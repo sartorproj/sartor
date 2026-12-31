@@ -17,6 +17,7 @@ limitations under the License.
 package alertlogs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -116,6 +117,8 @@ type result struct {
 	items    []Item
 	problems []problem
 	more     []string
+	// waiting are containers that haven't been started again.
+	waiting []string
 }
 
 // read asks the agent for the logs of an alert, except for those that are there already.
@@ -125,18 +128,27 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 	if err != nil || why != "" {
 		return &result{why: why}, err
 	}
-	r := &result{items: slices.Clone(there), more: t.more}
+	r := &reading{
+		Store: s, a: a, background: background, result: &result{items: slices.Clone(there), more: t.more},
+		lines: integration.MaxLogLines, size: integration.MaxLogBytes, fresh: map[name]bool{},
+	}
+	for _, i := range there {
+		r.lines, r.size = r.lines-len(i.Lines), r.size-i.size()
+	}
 	var asks []name
 	for _, pod := range t.pods {
 		for _, container := range t.containers {
-			// The container before a restart says why it ended.
-			asks = append(asks, name{pod, container, true}, name{pod, container, false})
+			// The container before a restart says why it ended. It is read last, because the
+			// log of one that restarts in between is then seen in both.
+			current, previous := name{pod, container, false}, name{pod, container, true}
+			switch {
+			case r.find(current) < 0:
+				// If the previous one is there, it can be from before another restart.
+				asks = append(asks, current, previous)
+			case r.find(previous) < 0:
+				asks = append(asks, previous)
+			}
 		}
-	}
-	lines, size := integration.MaxLogLines, integration.MaxLogBytes
-	for _, i := range there {
-		asks = slices.DeleteFunc(asks, func(n name) bool { return n == i.name() })
-		lines, size = lines-len(i.Lines), size-i.size()
 	}
 	if len(asks) > maxReads {
 		for _, n := range asks[maxReads:] {
@@ -144,75 +156,156 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 		}
 		asks = asks[:maxReads]
 	}
-	query := func(n name, lines, size int) *agentv1.PodLogsQuery {
-		return &agentv1.PodLogsQuery{
-			Namespace: a.Namespace, Pod: n.pod, Container: n.container, Previous: n.previous,
-			Since: timestamppb.New(a.started.Add(-before)), Until: timestamppb.New(a.started.Add(after)),
-			MaxLines: int32(max(lines, 1)), MaxBytes: int32(max(size, 1)), //nolint:gosec // They are small.
-		}
-	}
-	slow := ""
+	slow := map[string]*reason{}
 	for n, ask := range asks {
-		if ask.pod == slow {
-			r.problems = append(r.problems, problem{ask, reasonSlow})
-			continue
-		}
-		left := len(asks) - n
-		if lines <= 0 || size <= 0 {
-			r.problems = append(r.problems, problem{ask, reasonNoRoom})
-			continue
-		}
-		logs, err := s.Agents.PodLogs(ctx, a.Cluster, background, query(ask, lines/left, size/left))
-		if err != nil {
-			reason := reasonOf(ctx, err)
-			if reason == reasonGone && ask.previous {
-				continue // It has never been restarted.
-			}
+		if reason := slow[ask.pod]; reason != nil {
 			r.problems = append(r.problems, problem{ask, reason})
-			if reason.stops {
-				for _, n := range asks[n+1:] {
-					r.problems = append(r.problems, problem{n, reason})
-				}
-				break
-			}
-			if reason == reasonSlow || reason == reasonFailed {
-				slow = ask.pod // Its node may be the reason.
-			}
 			continue
 		}
-		if ask.previous && len(logs.GetLines()) == 0 {
-			continue // It ended before this time.
+		reason := r.ask(ctx, ask, len(asks)-n)
+		if reason != nil && reason.stops {
+			for _, n := range asks[n+1:] {
+				r.problems = append(r.problems, problem{n, reason})
+			}
+			break
 		}
-		i := itemOf(ask, logs, s.now())
-		lines, size = lines-len(i.Lines), size-i.size()
-		r.items = append(r.items, i)
+		if reason == reasonSlow || reason == reasonFailed {
+			slow[ask.pod] = reason // Its node may be the reason.
+		}
 	}
+	r.extend(ctx)
+	slices.SortStableFunc(r.items, func(a, b Item) int {
+		order := cmp.Or(strings.Compare(a.Pod, b.Pod), strings.Compare(a.Container, b.Container))
+		switch {
+		case order != 0 || a.Previous == b.Previous:
+			return order
+		case a.Previous:
+			return -1
+		}
+		return 1
+	})
+	return r.result, nil
+}
 
-	// Many containers write little, which leaves room for those that wrote more.
+// reading is the state of read.
+type reading struct {
+	*Store
+	*result
+
+	a          Alert
+	background bool
+	// lines and size are what there is room for.
+	lines, size int
+	// fresh are the logs that were read now.
+	fresh map[name]bool
+}
+
+func (r *reading) find(n name) int {
+	return slices.IndexFunc(r.items, func(i Item) bool { return i.name() == n })
+}
+
+func (r *reading) logs(ctx context.Context, n name, lines, size int) (Item, error) {
+	logs, err := r.Agents.PodLogs(ctx, r.a.Cluster, r.background, &agentv1.PodLogsQuery{
+		Namespace: r.a.Namespace, Pod: n.pod, Container: n.container, Previous: n.previous,
+		Since: timestamppb.New(r.a.started.Add(-before)), Until: timestamppb.New(r.a.started.Add(after)),
+		MaxLines: int32(max(lines, 1)), MaxBytes: int32(max(size, 1)), //nolint:gosec // They are small.
+	})
+	if err != nil {
+		return Item{}, err
+	}
+	return itemOf(n, logs, r.now()), nil
+}
+
+func (r *reading) keep(i Item) {
+	r.drop(i.name())
+	r.items = append(r.items, i)
+	r.fresh[i.name()] = true
+	r.lines, r.size = r.lines-len(i.Lines), r.size-i.size()
+}
+
+func (r *reading) drop(n name) {
+	if at := r.find(n); at >= 0 {
+		r.lines, r.size = r.lines+len(r.items[at].Lines), r.size+r.items[at].size()
+		r.items = slices.Delete(r.items, at, at+1)
+	}
+}
+
+// ask reads a log, with a part of the room, and returns why it couldn't. One that is there
+// already stays then.
+func (r *reading) ask(ctx context.Context, n name, parts int) *reason {
+	fail := func(n name, reason *reason) *reason {
+		r.problems = append(r.problems, problem{n, reason})
+		return reason
+	}
+	if r.lines <= 0 || r.size <= 0 {
+		return fail(n, reasonNoRoom)
+	}
+	i, err := r.logs(ctx, n, r.lines/parts, r.size/parts)
+	if err != nil {
+		reason := reasonOf(ctx, err)
+		if reason == reasonGone && n.previous {
+			return nil // It has never been restarted.
+		}
+		return fail(n, reason)
+	}
+	if !n.previous {
+		r.keep(i)
+		return nil
+	}
+	if len(i.Lines) == 0 {
+		return nil // It ended before this time.
+	}
+	r.keep(i)
+
+	current := name{n.pod, n.container, false}
+	at := r.find(current)
+	if at < 0 || !r.items[at].sameRun(i) {
+		return nil
+	}
+	// It has been restarted since it was read, or waits for that. Then Kubernetes returns the
+	// same log for both.
+	waits := r.fresh[current] && r.items[at].last().Equal(i.last())
+	r.drop(current)
+	if !waits {
+		again, err := r.logs(ctx, current, r.lines/parts, r.size/parts)
+		if err != nil {
+			return fail(current, reasonOf(ctx, err))
+		}
+		if waits = again.sameRun(i); !waits {
+			r.keep(again)
+		}
+	}
+	if waits {
+		r.waiting = append(r.waiting, current.String())
+	}
+	return nil
+}
+
+// extend reads more of logs that were cut. Many containers write little, which leaves room
+// for those that wrote more.
+func (r *reading) extend(ctx context.Context) {
 	var cut []int
-	for n := len(there); n < len(r.items); n++ {
-		if r.items[n].Truncated {
+	for n, i := range r.items {
+		if i.Truncated && r.fresh[i.name()] {
 			cut = append(cut, n)
 		}
 	}
 	for n, at := range cut {
 		i := &r.items[at]
-		moreLines, moreSize := lines/(len(cut)-n), size/(len(cut)-n)
+		moreLines, moreSize := r.lines/(len(cut)-n), r.size/(len(cut)-n)
 		if moreLines < worthwhile || moreSize < worthwhile*integration.MaxLogLine/10 {
 			break
 		}
-		logs, err := s.Agents.PodLogs(ctx, a.Cluster, background, query(i.name(), len(i.Lines)+moreLines, i.size()+moreSize))
+		longer, err := r.logs(ctx, i.name(), len(i.Lines)+moreLines, i.size()+moreSize)
 		if err != nil {
 			break // What is there is enough.
 		}
-		longer := itemOf(i.name(), logs, s.now())
-		if len(longer.Lines) < len(i.Lines) {
+		if len(longer.Lines) < len(i.Lines) || longer.first().After(i.first()) {
 			continue // It has been restarted since.
 		}
-		lines, size = lines+len(i.Lines)-len(longer.Lines), size+i.size()-longer.size()
+		r.lines, r.size = r.lines+len(i.Lines)-len(longer.Lines), r.size+i.size()-longer.size()
 		*i = longer
 	}
-	return r, nil
 }
 
 func itemOf(n name, logs *agentv1.PodLogs, now time.Time) Item {
@@ -228,6 +321,23 @@ func itemOf(n name, logs *agentv1.PodLogs, now time.Time) Item {
 		i.Lines = append(i.Lines, line)
 	}
 	return i
+}
+
+// sameRun reports whether i, which was read as the current log of a container, is of the
+// same run as its previous one: it began before that ended.
+func (i Item) sameRun(previous Item) bool {
+	return len(i.Lines) > 0 && len(previous.Lines) > 0 && !i.first().After(previous.last())
+}
+
+// first and last are the times of the first and the last line, or zero.
+func (i Item) first() time.Time { return i.timeOf(0) }
+func (i Item) last() time.Time  { return i.timeOf(len(i.Lines) - 1) }
+
+func (i Item) timeOf(line int) (at time.Time) {
+	if line >= 0 && line < len(i.Lines) && i.Lines[line].Time != nil {
+		at = *i.Lines[line].Time
+	}
+	return at
 }
 
 func (i Item) size() (n int) {
@@ -281,6 +391,9 @@ func (r *result) outcome() outcome {
 	}
 	if len(silent) > 0 {
 		parts = append(parts, "Wrote nothing in this time: "+list(silent))
+	}
+	if len(r.waiting) > 0 {
+		parts = append(parts, "Not started again after its last restart: "+list(r.waiting))
 	}
 	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". ")}
 	switch {

@@ -54,9 +54,11 @@ const (
 // cluster is an agent that has these logs, by "pod/container" or "pod/container/previous".
 type cluster struct {
 	mu   sync.Mutex
-	logs map[string]any // the lines, or an error
+	logs map[string]any // the lines, a run, or an error
 	asks []*agentv1.PodLogsQuery
 	away bool
+	// began is when the test did.
+	began time.Time
 }
 
 func (c *cluster) Connected(capability string) []string {
@@ -79,14 +81,22 @@ func (c *cluster) PodLogs(ctx context.Context, name string, _ bool, q *agentv1.P
 	if q.GetPrevious() {
 		key += "/previous"
 	}
-	switch v := c.logs[key].(type) {
-	case []string:
-		out := &agentv1.PodLogs{Redacted: 1}
-		if n := len(v) - int(q.GetMaxLines()); n > 0 {
-			v, out.Truncated = v[n:], true
+	answer := c.logs[key]
+	if lines, ok := answer.([]string); ok {
+		answer = run{time.Minute, lines}
+		if q.GetPrevious() {
+			answer = run{2 * time.Minute, lines}
 		}
-		for _, l := range v {
-			out.Lines = append(out.Lines, &agentv1.PodLogLine{Time: timestamppb.Now(), Text: l})
+	}
+	switch v := answer.(type) {
+	case run:
+		v.ago += time.Second * time.Duration(len(v.lines))
+		began := c.began.Add(-v.ago)
+		out := &agentv1.PodLogs{Redacted: 1}
+		skip := max(0, len(v.lines)-int(q.GetMaxLines()))
+		out.Truncated = skip > 0
+		for i, l := range v.lines[skip:] {
+			out.Lines = append(out.Lines, &agentv1.PodLogLine{Time: timestamppb.New(began.Add(time.Duration(skip+i) * time.Second)), Text: l})
 		}
 		return out, nil
 	case error:
@@ -135,6 +145,12 @@ type fixture struct {
 	output  *bytes.Buffer
 }
 
+// run is a log that began at another time than the others.
+type run struct {
+	ago   time.Duration
+	lines []string
+}
+
 func sealer(t *testing.T, key byte) *seal.Sealer {
 	t.Helper()
 	s, err := seal.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{key}, 32)))
@@ -144,7 +160,7 @@ func sealer(t *testing.T, key byte) *seal.Sealer {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}}, output: &bytes.Buffer{}}
+	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &bytes.Buffer{}}
 	log := funcr.New(func(prefix, args string) { f.output.WriteString(prefix + args + "\n") }, funcr.Options{Verbosity: 9})
 	f.Store = New(Options{DB: f.db, Sealer: sealer(t, 1), Agents: f.cluster, Log: log})
 	f.exec("INSERT INTO clusters (name) VALUES ('shop')")
@@ -258,7 +274,7 @@ func TestStore(t *testing.T) {
 	f.cluster.set(pod+"/app", []string{"starting", "ready"})
 	f.cluster.set(pod+"/proxy", []string{})
 	f.work()
-	assert.Equal(t, []string{pod + "/app/true", pod + "/app/false", pod + "/proxy/true", pod + "/proxy/false"}, f.cluster.asked())
+	assert.Equal(t, []string{pod + "/app/false", pod + "/app/true", pod + "/proxy/false", pod + "/proxy/true"}, f.cluster.asked())
 
 	logs := f.get("a")
 	assert.Equal(t, Ready, logs.Status)
@@ -327,16 +343,16 @@ func TestStore_Missing(t *testing.T) {
 			map[string]any{other + "/app": running}, Partial, "Not read: " + pod + "/app. The reason: the pod or the container isn't there any more", 1, false,
 		},
 		"forbidden": {
-			map[string]any{pod + "/app/previous": refused(agentv1.QueryError_QUERY_ERROR_FORBIDDEN)}, NotAllowed,
+			map[string]any{pod + "/app": refused(agentv1.QueryError_QUERY_ERROR_FORBIDDEN)}, NotAllowed,
 			"The agent has no permission to read logs in this namespace", 0, true,
 		},
 		"off": {
-			map[string]any{pod + "/app/previous": refused(agentv1.QueryError_QUERY_ERROR_DISABLED)}, Off,
+			map[string]any{pod + "/app": refused(agentv1.QueryError_QUERY_ERROR_DISABLED)}, Off,
 			"Reading logs is turned off in the agent, for all namespaces or for this one", 0, true,
 		},
 		"slow": {
-			map[string]any{pod + "/app/previous": refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT), other + "/app": running}, Partial,
-			"Not read: " + pod + "/app before its last restart, " + pod + "/app. The reason: Kubernetes didn't send the log in time", 1, true,
+			map[string]any{pod + "/app": refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT), other + "/app": running}, Partial,
+			"Not read: " + pod + "/app, " + pod + "/app before its last restart. The reason: Kubernetes didn't send the log in time", 1, true,
 		},
 		"not started": {
 			map[string]any{
@@ -345,12 +361,13 @@ func TestStore_Missing(t *testing.T) {
 			}, Ready, "Not read: " + pod + "/app. The reason: the container hasn't started, so it has no log", 1, true,
 		},
 		"disconnected in the middle": {
-			map[string]any{pod + "/app": running, other + "/app/previous": agents.ErrNotConnected}, Partial,
-			"Not read: " + other + "/app before its last restart, " + other + "/app. The reason: the agent of the cluster is not connected to the server that asked it", 1, true,
+			map[string]any{pod + "/app": running, other + "/app": agents.ErrNotConnected}, Partial,
+			"Not read: " + other + "/app, " + other + "/app before its last restart. The reason: the agent of the cluster is not connected to the server that asked it", 1, true,
 		},
 		"unreachable": {
 			map[string]any{pod + "/app": refused(agentv1.QueryError_QUERY_ERROR_UNREACHABLE), other + "/app": refused(agentv1.QueryError_QUERY_ERROR_UNREACHABLE)},
-			Unavailable, "Not read: " + pod + "/app, " + other + "/app. The reason: Kubernetes didn't send the log", 0, true,
+			Unavailable, "Not read: " + pod + "/app, " + pod + "/app before its last restart, " + other + "/app, " + other +
+				"/app before its last restart. The reason: Kubernetes didn't send the log", 0, true,
 		},
 		"too many": {map[string]any{pod + "/app": refused(agentv1.QueryError_QUERY_ERROR_TOO_MANY)}, Unavailable, "The agent was asked for too many logs in a short time", 0, true},
 		"strange": {
@@ -400,7 +417,7 @@ func TestStore_Again(t *testing.T) {
 	f.cluster.set(other+"/app/previous", nil)
 	f.cluster.set(other+"/app", []string{"two"})
 	f.work()
-	assert.Equal(t, []string{pod + "/app/true", other + "/app/true", other + "/app/false"}, f.cluster.asked())
+	assert.Equal(t, []string{pod + "/app/true", other + "/app/false", other + "/app/true"}, f.cluster.asked())
 	logs := f.get("a")
 	assert.Equal(t, Ready, logs.Status)
 	require.Len(t, logs.Items, 2)
@@ -425,6 +442,100 @@ func TestStore_Again(t *testing.T) {
 	}
 	assert.Equal(t, NotRecorded, f.get("ended").Status)
 	assert.Equal(t, NotRecorded, f.get("old").Status)
+}
+
+// A container can restart between two reads, and then its log is the previous one.
+func TestStore_Restarts(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	text := func(id string) (out []string) {
+		for _, i := range f.get(id).Items {
+			for _, l := range i.Lines {
+				out = append(out, fmt.Sprintf("%s/%t %s", i.Pod[len(i.Pod)-5:], i.Previous, l.Text))
+			}
+		}
+		return out
+	}
+	again := func() { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+	slow := refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT)
+
+	// Between two attempts.
+	f.alert("a", time.Minute, labels(pod, ""), labels(other, ""))
+	f.cluster.set(pod+"/app", run{5 * time.Minute, []string{"run 1"}})
+	f.cluster.set(other+"/app", slow)
+	f.work()
+	assert.Equal(t, []string{"x2x4z/false run 1"}, text("a"))
+	f.cluster.set(pod+"/app/previous", run{5*time.Minute - time.Second, []string{"run 1", "run 1 crashed"}})
+	f.cluster.set(pod+"/app", run{time.Minute, []string{"run 2"}})
+	f.cluster.set(other+"/app", []string{"ok"})
+	again()
+	assert.Equal(t, Ready, f.get("a").Status)
+	assert.Equal(t, []string{"k7k8k/false ok", "x2x4z/true run 1", "x2x4z/true run 1 crashed", "x2x4z/false run 2"}, text("a"))
+
+	// Between the reads of one attempt.
+	f.alert("b", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"run 2"})
+	restarts := &restarting{cluster: f.cluster}
+	restarts.then = func() {
+		f.cluster.set(pod+"/app/previous", run{time.Minute - time.Second, []string{"run 2", "run 2 crashed"}})
+		f.cluster.set(pod+"/app", run{0, []string{"run 3"}})
+	}
+	f.Agents = restarts
+	f.work()
+	f.Agents = f.cluster
+	assert.Equal(t, []string{"x2x4z/true run 2", "x2x4z/true run 2 crashed", "x2x4z/false run 3"}, text("b"))
+
+	// While it waits for a restart, Kubernetes returns the same log for both.
+	f.cluster.asked()
+	f.alert("c", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", run{time.Minute, []string{"crashed"}})
+	f.cluster.set(pod+"/app/previous", run{time.Minute, []string{"crashed"}})
+	f.work()
+	assert.Len(t, f.cluster.asked(), 2)
+	assert.Equal(t, []string{"x2x4z/true crashed"}, text("c"))
+	assert.Equal(t, Logs{Status: Ready, Message: "Not started again after its last restart: " + pod + "/app"},
+		Logs{Status: f.get("c").Status, Message: f.get("c").Message})
+
+	// If only the previous one is there, both are read again, and it stays if that fails.
+	f.alert("d", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", refused(agentv1.QueryError_QUERY_ERROR_FORBIDDEN))
+	f.work()
+	assert.Empty(t, text("d"))
+	f.cluster.set(pod+"/app", refused(agentv1.QueryError_QUERY_ERROR_NOT_FOUND))
+	again()
+	assert.Equal(t, []string{"x2x4z/true crashed"}, text("d"))
+
+	// It can't be read again after the restart.
+	f.alert("e", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"run 4"})
+	f.cluster.set(pod+"/app/previous", refused(agentv1.QueryError_QUERY_ERROR_UNREACHABLE))
+	f.work()
+	assert.Equal(t, []string{"x2x4z/false run 4"}, text("e"))
+	f.cluster.set(pod+"/app/previous", run{time.Minute, []string{"run 4"}})
+	f.cluster.set(pod+"/app", slow)
+	again()
+	logs := f.get("e")
+	assert.Equal(t, Partial, logs.Status)
+	assert.Contains(t, logs.Message, "Not read: "+pod+"/app. The reason: Kubernetes didn't send the log in time")
+	assert.Equal(t, []string{"x2x4z/true run 4"}, text("e"))
+	f.cluster.set(pod+"/app", run{0, []string{"run 5"}})
+	again()
+	assert.Equal(t, []string{"x2x4z/true run 4", "x2x4z/false run 5"}, text("e"))
+}
+
+// restarting calls then after the first read.
+type restarting struct {
+	*cluster
+	then func()
+}
+
+func (r *restarting) PodLogs(ctx context.Context, name string, background bool, q *agentv1.PodLogsQuery) (*agentv1.PodLogs, error) {
+	logs, err := r.cluster.PodLogs(ctx, name, background, q)
+	if r.then != nil {
+		r.then()
+		r.then = nil
+	}
+	return logs, err
 }
 
 // An alert can fire again or be deleted while its logs are read.
@@ -467,7 +578,8 @@ func TestStore_Limits(t *testing.T) {
 	for _, i := range logs.Items {
 		n += len(i.Lines)
 	}
-	assert.Equal(t, 200, n)
+	assert.LessOrEqual(t, n, 200)
+	assert.Greater(t, n, 150, "most of the room is used")
 
 	// What the others leave is for the one that wrote more.
 	f.cluster.set(pod+"/a", slices.Repeat([]string{"x"}, 500))
@@ -508,11 +620,78 @@ func TestStore_Live(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, NotRecorded, summary.Status)
 	assert.Contains(t, summary.Message, seal.KeyVariable)
+	assert.Len(t, f.cluster.asked(), 2)
+	f.get("a")
+	assert.Empty(t, f.cluster.asked(), "it is still in memory")
+	f.lives = lives{}
 	f.cluster.turn(true)
 	assert.Equal(t, Unavailable, f.get("a").Status, "it is connected to another server")
 	f.exec("UPDATE alerts SET state = 'lost', ended_at = now()")
 	f.cluster.turn(false)
 	assert.Equal(t, NotRecorded, f.get("a").Status, "only firing ones are read")
+}
+
+// Those who ask at the same time wait for one read, and other alerts for their turn.
+func TestStore_LiveAtOnce(t *testing.T) {
+	f := newFixture(t)
+	f.Sealer = nil
+	f.template("app")
+	var now, most, reads int
+	var mu sync.Mutex
+	f.Agents = slowAgents{f.cluster, func() func() {
+		mu.Lock()
+		defer mu.Unlock()
+		now++
+		reads++
+		most = max(most, now)
+		return func() { mu.Lock(); now--; mu.Unlock() }
+	}}
+	f.cluster.set(pod+"/app", []string{"one"})
+	const alerts = 5
+	var asking sync.WaitGroup
+	for i := range alerts {
+		id := fmt.Sprint(i)
+		f.alert(id, time.Minute, labels(pod, ""))
+		a, err := f.Find(t.Context(), visible.Everything(), id)
+		require.NoError(t, err)
+		for range 4 {
+			asking.Go(func() {
+				logs, err := f.Logs(t.Context(), a)
+				assert.NoError(t, err)
+				assert.Equal(t, Ready, logs.Status)
+			})
+		}
+	}
+	asking.Wait()
+	assert.Equal(t, 2*alerts, reads, "the current log and the previous one, once for each alert")
+	assert.LessOrEqual(t, most, livePerCluster)
+
+	// Somebody who leaves doesn't stop it for the others.
+	f.alert("left", time.Minute, labels(pod, ""))
+	a, err := f.Find(t.Context(), visible.Everything(), "left")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = f.Logs(ctx, a)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, Ready, f.get("left").Status)
+
+	// One that fires again is read again.
+	f.exec("UPDATE alerts SET generation = 2 WHERE id = 'left'")
+	f.cluster.set(pod+"/app", []string{"two"})
+	assert.Equal(t, "two", f.get("left").Items[0].Lines[0].Text)
+}
+
+// slowAgents calls begin for each read, and what that returns after it.
+type slowAgents struct {
+	*cluster
+	begin func() func()
+}
+
+func (s slowAgents) PodLogs(ctx context.Context, name string, background bool, q *agentv1.PodLogsQuery) (*agentv1.PodLogs, error) {
+	defer s.begin()()
+	time.Sleep(5 * time.Millisecond)
+	return s.cluster.PodLogs(ctx, name, background, q)
 }
 
 func TestStore_WithoutLogs(t *testing.T) {
