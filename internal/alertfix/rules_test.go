@@ -30,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -50,6 +49,11 @@ func TestJudge(t *testing.T) {
 		ago                  float64
 		kind, object, fields string
 		reason, revision     string
+		// usedBy is set for a ConfigMap of several workloads.
+		usedBy string
+	}
+	shared := func(ago float64, usedBy string) []change {
+		return []change{{ago: ago, kind: "config", object: "ConfigMap", reason: "Changed", fields: "[]", usedBy: usedBy}}
 	}
 	image := func(ago float64) change {
 		return change{ago: ago, kind: "rollout", object: "Deployment", reason: "Started", revision: "2",
@@ -103,6 +107,7 @@ func TestJudge(t *testing.T) {
 		"no recorder":                     {recorder: "SELECT 1", reason: "ChangesNotRecorded"},
 		"a gap":                           {gap: gap("30 minutes", "20 minutes", "bufferFull", "{}"), reason: "ChangesNotRecorded"},
 		"a gap for rollouts":              {gap: gap("30 minutes", "20 minutes", "forbidden", "{rollout}"), reason: "ChangesNotRecorded"},
+		"a gap for ConfigMaps":            {gap: gap("30 minutes", "20 minutes", "forbidden", "{config}"), reason: "ChangesNotRecorded"},
 		"a gap for others":                {gap: gap("30 minutes", "20 minutes", "forbidden", "{event,node}")},
 		"a gap that ended before":         {gap: gap("5 hours", "3 hours", "bufferFull", "{}")},
 		"a gap since the kill":            {gap: gap("1 minute", "30 seconds", "bufferFull", "{}")},
@@ -147,13 +152,15 @@ func TestJudge(t *testing.T) {
 			e.Sizing.Containers = []troubleshoot.ContainerSizing{{Container: "app", Signals: &autoscalingv1alpha1.ContainerSignals{LastOOMKill: new(metav1.NewTime(killed))}}}
 			return e
 		}},
-		"a shared ConfigMap": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+		"a kill that was seen before the last one": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
-			e.Changes.Items = []clusterchanges.Change{{
-				Position: clusterchanges.Position{At: killed.Add(-3 * time.Minute)}, Kind: clusterchanges.Config, Object: agentlink.Key{Kind: "ConfigMap", Name: "shared"}, Reason: "Changed",
-			}}
+			e.Usage.Containers[0].LastOOMKill, e.Usage.Containers[0].KilledBefore = new(killed.Add(3*time.Hour)), &killed
 			return e
-		}, reason: "OtherChange", says: "ConfigMap shared"},
+		}},
+		"a shared ConfigMap":           {changes: shared(5, "Used by Deployment api, Deployment web"), reason: "OtherChange", says: "ConfigMap web was changed, 3 minutes before. That can be why"},
+		"a shared ConfigMap since":     {changes: shared(0.5, "Used by Deployment api, Deployment web")},
+		"a shared ConfigMap of many":   {changes: shared(5, "Used by Deployment api, Deployment app and 9 others"), reason: "OtherChange", says: "doesn't know whether this one does"},
+		"a shared ConfigMap of others": {changes: shared(5, "Used by Deployment api, Deployment web-2")},
 	} {
 		w.T = t
 		t.Run(name, func(t *testing.T) {
@@ -172,6 +179,9 @@ func TestJudge(t *testing.T) {
 				w.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name, fields, reason, revision)
 					SELECT cluster_id, gen_random_uuid(), now() - $1 * interval '1 minute', $2, '', $3, 'shop', 'web', 'apps', 'Deployment', 'web', $4::jsonb, $5, $6 FROM agents`,
 					c.ago, c.kind, c.object, c.fields, c.reason, c.revision)
+				if c.usedBy != "" {
+					w.exec("UPDATE cluster_changes SET workload_group = '', workload_kind = '', workload_name = '', message = $1", c.usedBy)
+				}
 			}
 			a, err := w.read(t.Context(), alertID)
 			require.NoError(t, err)
