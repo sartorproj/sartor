@@ -73,6 +73,10 @@ func (e *Engine) WriteBack(
 			"Tailoring is paused, recommendations calculated but nothing written to Git")
 		return nil
 	}
+	if b := e.blocked(); b != nil {
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, b.Reason, b.Message)
+		return nil
+	}
 	if tailoring.Status.Ignored {
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonIgnored,
 			fmt.Sprintf("The last %s was closed with the %s label: recommendations calculated but nothing written to Git",
@@ -358,9 +362,8 @@ func (e *Engine) WriteBackGuard(
 	atelier *autoscalingv1alpha1.Atelier,
 	logger logr.Logger,
 ) writeback.Guard {
-	rails := SafetyRails(atelier)
 	profile := e.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
-	applySafetyRailsOverride(&rails, profile.safetyRails)
+	rails := e.rails(atelier, profile)
 	if d, err := e.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
 		rails.RequireCPU()
 	}

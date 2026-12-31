@@ -718,6 +718,12 @@ type TailoringStatus struct {
 	// +optional
 	LastAnalysis *AnalysisResult `json:"lastAnalysis,omitempty"`
 
+	// Policies are the names of the policies that the last analysis used, the
+	// highest priority first. Only a server that analyzes the cluster has policies.
+	// +listType=atomic
+	// +optional
+	Policies []string `json:"policies,omitempty"`
+
 	// ProfileRecommendation is the usage pattern of the workload at the last
 	// analysis and the strategy settings that suit it.
 	// +optional

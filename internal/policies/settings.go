@@ -261,7 +261,7 @@ func (g *Guardrails) check() error {
 	err := first(
 		checkQuantity("minCPU", g.MinCPU, false), checkQuantity("maxCPU", g.MaxCPU, false),
 		checkQuantity("minMemory", g.MinMemory, false), checkQuantity("maxMemory", g.MaxMemory, false),
-		checkRange("maxChangePercent", g.MaxChangePercent, 1, 1000),
+		checkRange("maxChangePercent", g.MaxChangePercent, 1, 99),
 	)
 	if err != nil {
 		return err

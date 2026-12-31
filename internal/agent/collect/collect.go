@@ -52,13 +52,14 @@ const (
 	CapabilityScaledObject = "collector.scaled-object/v1"
 	CapabilityTailoring    = "collector.tailoring/v1"
 	CapabilityFlux         = "collector.flux/v1"
+	CapabilityNamespace    = "collector.namespace/v1"
 )
 
 // Capabilities are all of them.
 func Capabilities() []string {
 	return []string{
 		CapabilityWorkload, CapabilityTargetKind, CapabilityQuota, CapabilityHPA, CapabilityHPAStatus, CapabilityVPA,
-		CapabilityScaledObject, CapabilityTailoring, CapabilityFlux,
+		CapabilityScaledObject, CapabilityTailoring, CapabilityFlux, CapabilityNamespace,
 	}
 }
 
@@ -118,6 +119,7 @@ func All(registry *targetkind.Registry) []*Collector {
 		simple(CapabilityWorkload, groupApps, "Deployment", "deployments", v.workload, "v1"),
 		simple(CapabilityWorkload, groupApps, "StatefulSet", "statefulsets", v.workload, "v1"),
 		simple(CapabilityWorkload, groupApps, "DaemonSet", "daemonsets", v.workload, "v1"),
+		simple(CapabilityNamespace, "", "Namespace", "namespaces", fields(), "v1"),
 		simple(CapabilityQuota, "", "ResourceQuota", "resourcequotas", changing([]string{fieldStatus}, fieldSpec), "v1"),
 		simple(CapabilityQuota, "", "LimitRange", "limitranges", fields(fieldSpec), "v1"),
 		simple(CapabilityHPA, "autoscaling", "HorizontalPodAutoscaler", "horizontalpodautoscalers",

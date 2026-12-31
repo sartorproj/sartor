@@ -31,6 +31,7 @@ import (
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,6 +46,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/snapshot"
 	"github.com/sartorproj/sartor/internal/store"
@@ -77,7 +79,9 @@ type Options struct {
 	TargetKinds *targetkind.Registry
 	// Interval is the time between two analyses of a Tailoring.
 	Interval time.Duration
-	Log      logr.Logger
+	// WriteToGit opens pull requests.
+	WriteToGit bool
+	Log        logr.Logger
 
 	// Now and Jitter are those of the engine.
 	Now    func() time.Time
@@ -91,6 +95,8 @@ type Fleet struct {
 	started time.Time
 	// timeout and saving are analysisTimeout and savingTime, except in tests.
 	timeout, saving time.Duration
+
+	policies *policies.Store
 
 	list list
 	// places are the clusters as they were last read.
@@ -120,7 +126,7 @@ func New(o Options) *Fleet {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Fleet{Options: o, started: o.Now(), timeout: analysisTimeout, saving: savingTime}
+	return &Fleet{Options: o, policies: policies.NewStore(o.DB), started: o.Now(), timeout: analysisTimeout, saving: savingTime}
 }
 
 // Run analyzes until ctx ends.
@@ -300,6 +306,16 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		Store: results, Cluster: own, WorkloadSource: engine.WorkloadSourceKubernetes, TargetKinds: f.TargetKinds,
 		Metrics: run.source, MetricsCluster: func(string) string { return run.label },
 		AnalysisInterval: f.interval(), ControllerNamespace: f.Namespace, StartedAt: f.started, Now: f.Now, Jitter: f.Jitter,
+	}
+	run.engine.Decide = func(
+		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
+	) (*engine.Decided, error) {
+		objects := run.engine.Cluster
+		if run.engine.WorkloadSource == engine.WorkloadSourceMetrics {
+			objects = nil
+		}
+		decided, err := f.decide(ctx, results, objects, home.Name, t, atelier, object)
+		return decided, run.interrupted.note(ctx, err)
 	}
 	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {
 		if target := find(func(p clusters.Place) bool { return p.Name == name }); target != nil {

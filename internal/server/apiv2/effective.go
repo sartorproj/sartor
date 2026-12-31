@@ -35,7 +35,7 @@ import (
 // foundWorkload is a workload with what decides about it.
 type foundWorkload struct {
 	history.Workload
-	annotations map[string]string
+	annotations, ofNamespace map[string]string
 	// tailoring and fitProfile are nil without one.
 	tailoring  *autoscalingv1alpha1.Tailoring
 	fitProfile *autoscalingv1alpha1.FitProfile
@@ -77,10 +77,10 @@ func (h *handler) gather(ctx context.Context, in []string, namespace, name strin
 		for _, s := range sent {
 			w := history.Workload(s.ID)
 			if i, ok := index[w]; ok {
-				out[i].annotations = s.Annotations
+				out[i].annotations, out[i].ofNamespace = s.Annotations, s.NamespaceAnnotations
 				continue
 			}
-			out = append(out, foundWorkload{Workload: w, annotations: s.Annotations})
+			out = append(out, foundWorkload{Workload: w, annotations: s.Annotations, ofNamespace: s.NamespaceAnnotations})
 		}
 	}
 	slices.SortFunc(out, func(a, b foundWorkload) int { return compareIdentities(a.Workload, b.Workload) })
@@ -133,7 +133,8 @@ func (h *handler) atelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, er
 // input returns what decides about w, without policies and overrides.
 func (w *foundWorkload) input(atelier *autoscalingv1alpha1.Atelier) policies.Input {
 	in := policies.Input{
-		Workload: policies.Workload(w.Workload), Annotations: w.annotations, Tailoring: w.tailoring, FitProfile: w.fitProfile, Atelier: atelier,
+		Workload: policies.Workload(w.Workload), Annotations: w.annotations, NamespaceAnnotations: w.ofNamespace,
+		Tailoring: w.tailoring, FitProfile: w.fitProfile, Atelier: atelier,
 	}
 	if w.tailoring != nil {
 		in.TailoringCluster = store.ClusterOf(w.tailoring)

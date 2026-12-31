@@ -34,8 +34,9 @@ const groupApps = "apps"
 
 // Workload is one that an agent sent, with a Tailoring or without.
 type Workload struct {
-	ID          autoscalingv1alpha1.TargetIdentity
-	Annotations map[string]string
+	ID autoscalingv1alpha1.TargetIdentity
+	// Annotations are its own, and NamespaceAnnotations those of its namespace.
+	Annotations, NamespaceAnnotations map[string]string
 }
 
 // WorkloadFilter selects workloads. An empty field selects all.
@@ -56,13 +57,13 @@ func Workloads(ctx context.Context, db *database.DB, kinds *targetkind.Registry,
 	}
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var w Workload
-		var annotations, owners, content []byte
+		var annotations, ofNamespace, owners, content []byte
 		id := &w.ID
-		if err := rows.Scan(&id.Cluster, &id.Group, &id.Kind, &id.Namespace, &id.Name, &annotations, &owners, &content); err != nil {
+		if err := rows.Scan(&id.Cluster, &id.Group, &id.Kind, &id.Namespace, &id.Name, &annotations, &ofNamespace, &owners, &content); err != nil {
 			return err
 		}
 		var references []metav1.OwnerReference
-		for data, into := range map[*[]byte]any{&annotations: &w.Annotations, &owners: &references} {
+		for data, into := range map[*[]byte]any{&annotations: &w.Annotations, &ofNamespace: &w.NamespaceAnnotations, &owners: &references} {
 			if *data == nil {
 				continue
 			}
@@ -93,9 +94,11 @@ func Workloads(ctx context.Context, db *database.DB, kinds *targetkind.Registry,
 			list = append(list, w)
 		}
 		return nil
-	}, `SELECT c.name, o.api_group, o.kind, o.namespace, o.name, o.content->'metadata'->'annotations', o.content->'metadata'->'ownerReferences',
+	}, `SELECT c.name, o.api_group, o.kind, o.namespace, o.name, o.content->'metadata'->'annotations',
+			n.content->'metadata'->'annotations', o.content->'metadata'->'ownerReferences',
 			CASE WHEN o.api_group = $1 AND o.kind IN ('Deployment', 'StatefulSet', 'DaemonSet') THEN NULL ELSE o.content END
 		FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id JOIN agents a ON a.cluster_id = o.cluster_id
+			LEFT JOIN cluster_objects n ON n.cluster_id = o.cluster_id AND n.api_group = '' AND n.kind = 'Namespace' AND n.name = o.namespace
 		WHERE a.snapshot_at IS NOT NULL AND (o.api_group, o.kind) IN (SELECT * FROM unnest($2::text[], $3::text[]))
 			AND ($4::text[] IS NULL OR c.name = ANY($4)) AND ($5 = '' OR o.namespace = $5) AND ($6 = '' OR o.name = $6)
 		ORDER BY 1, 4, 3, 5, 2`, groupApps, groups, names, f.Clusters, f.Namespace, f.Name)

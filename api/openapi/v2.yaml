@@ -2273,7 +2273,7 @@ components:
           type: integer
           format: int32
           minimum: 1
-          maximum: 1000
+          maximum: 99
           description: How far one pull request can move a request, in percent of its value now.
     PolicyInput:
       x-go-type: policies.Content
@@ -2520,8 +2520,8 @@ components:
           type: string
           description: |
             `tailoring`, `fitProfile`, `override`, `policy`, `atelier`, `default` for
-            what is built into Sartor, or `workload` for an annotation. There can be
-            others.
+            what is built into Sartor, or `workload` and `namespace` for an
+            annotation. There can be others.
         name:
           type: string
           description: Of the Tailoring, Fit Profile, policy or Atelier.
@@ -2602,8 +2602,8 @@ components:
                       policy, `guardrailConflict` when no value fits all guardrails,
                       `noFile` when Sartor doesn't know the file in Git,
                       `writesDisabled` for this server, `ignored` by the label
-                      of the last pull request, `clusterUnavailable`, or
-                      `controllerRunning` while a controller in a cluster does the
+                      of the last pull request, `clusterUnavailable`,
+                      or `controllerRunning` while a controller in a cluster does the
                       analysis, which knows neither policies nor overrides. There
                       can be others.
                   message: {type: string}

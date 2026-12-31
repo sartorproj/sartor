@@ -146,6 +146,14 @@ type resolvedFitProfile struct {
 // with default parameters, invalid parameters to default parameters, and an
 // unknown strategy to the percentile strategy; fallback records why.
 func (e *Engine) resolveFitProfile(
+	ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring, registry *strategy.StrategyRegistry, logger logr.Logger,
+) resolvedFitProfile {
+	profile := e.readFitProfile(ctx, tailoring, registry, logger)
+	e.limitChange(&profile)
+	return profile
+}
+
+func (e *Engine) readFitProfile(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	registry *strategy.StrategyRegistry,

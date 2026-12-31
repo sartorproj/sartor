@@ -131,6 +131,7 @@ func TestContent_Refused(t *testing.T) {
 		`{"priority": 1, "guardrails": {"minCPU": "2", "maxCPU": "1500m"}}`:                           "minCPU is more",
 		`{"priority": 1, "guardrails": {"maxMemory": "1Mi"}, "preset": "balanced"}`:                   "minMemory is more",
 		`{"priority": 1, "guardrails": {"maxChangePercent": 0}}`:                                      "maxChangePercent",
+		`{"priority": 1, "guardrails": {"maxChangePercent": 100}}`:                                    "maxChangePercent",
 	} {
 		var c Content
 		err := json.Unmarshal([]byte(body), &c)

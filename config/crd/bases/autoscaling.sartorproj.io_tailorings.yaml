@@ -2386,6 +2386,14 @@ spec:
                 - kind
                 - names
                 type: object
+              policies:
+                description: |-
+                  Policies are the names of the policies that the last analysis used, the
+                  highest priority first. Only a server that analyzes the cluster has policies.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
               prMessage:
                 description: PRMessage contains any error or status message.
                 type: string

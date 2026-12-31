@@ -10,11 +10,11 @@ kind: ClusterRole
 metadata:
   name: sartor-agent
 rules:
-# Its UID tells one cluster from another.
+# The UID of kube-system tells one cluster from another, and an annotation of a
+# namespace can stop pull requests.
 - apiGroups: [""]
   resources: [namespaces]
-  resourceNames: [kube-system]
-  verbs: [get]
+  verbs: [get, list, watch]
 - apiGroups: [apps]
   resources: [deployments, statefulsets, daemonsets]
   verbs: [list, watch]

@@ -43,8 +43,10 @@ const (
 	FromAtelier    SourceType = "atelier"
 	// FromDefault is what is built into Sartor.
 	FromDefault SourceType = "default"
-	// FromWorkload is an annotation of the workload.
-	FromWorkload SourceType = "workload"
+	// FromWorkload is an annotation of the workload, and FromNamespace one of its
+	// namespace.
+	FromWorkload  SourceType = "workload"
+	FromNamespace SourceType = "namespace"
 )
 
 // Source is where a value comes from.
@@ -92,16 +94,20 @@ const (
 	BlockControllerRunning  = "controllerRunning"
 )
 
-// AnnotationWriteBack on a workload stops all pull requests for it, unless its
-// value is enabled.
-const AnnotationWriteBack = "sartor.sartorproj.io/write-back"
+// AnnotationWriteBack on a workload or its namespace stops all pull requests for
+// it, unless the value is enabled.
+const (
+	AnnotationWriteBack = "sartor.sartorproj.io/write-back"
+	writeBackEnabled    = "enabled"
+)
 
 // Input is what Resolve decides from. Everything but Workload can be missing.
 type Input struct {
 	Workload Workload
-	// Annotations are those of the workload.
-	Annotations map[string]string
-	Tailoring   *autoscalingv1alpha1.Tailoring
+	// Annotations are those of the workload, and NamespaceAnnotations those of its
+	// namespace.
+	Annotations, NamespaceAnnotations map[string]string
+	Tailoring                         *autoscalingv1alpha1.Tailoring
 	// TailoringCluster is the cluster that the Tailoring is in.
 	TailoringCluster string
 	// FitProfile is that of the Tailoring, or nil if it doesn't exist.
@@ -462,8 +468,12 @@ func (r *Result) resolveWrites(in Input, conflicts []string) {
 	block := func(code string, source *Source, format string, args ...any) {
 		r.Blocks = append(r.Blocks, Block{Code: code, Message: fmt.Sprintf(format, args...), Source: source})
 	}
-	if v, ok := in.Annotations[AnnotationWriteBack]; ok && v != "enabled" {
+	if v, ok := in.Annotations[AnnotationWriteBack]; ok && v != writeBackEnabled {
 		block(BlockOptedOut, &Source{Type: FromWorkload}, "The annotation %s of the workload is %q", AnnotationWriteBack, v)
+	}
+	if v, ok := in.NamespaceAnnotations[AnnotationWriteBack]; ok && v != writeBackEnabled {
+		block(BlockOptedOut, &Source{Type: FromNamespace, Name: in.Workload.Namespace},
+			"The annotation %s of the namespace %s is %q", AnnotationWriteBack, in.Workload.Namespace, v)
 	}
 	if t := in.Tailoring; t != nil {
 		source := in.tailoringSource()
