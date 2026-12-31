@@ -21,7 +21,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -35,51 +34,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/dns/dnsmessage"
 	"k8s.io/utils/ptr"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
-// fakeDNS returns a resolver that gets the IPv4 address of every name from answer.
-func fakeDNS(t *testing.T, answer func() string) *net.Resolver {
-	t.Helper()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	go func() {
-		buffer := make([]byte, 1500)
-		for {
-			n, from, err := conn.ReadFrom(buffer)
-			if err != nil {
-				return
-			}
-			var m dnsmessage.Message
-			if m.Unpack(buffer[:n]) != nil {
-				continue
-			}
-			m.Response, m.Additionals = true, nil
-			if q := m.Questions[0]; q.Type == dnsmessage.TypeA {
-				m.Answers = []dnsmessage.Resource{{
-					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class},
-					Body:   &dnsmessage.AResource{A: [4]byte(net.ParseIP(answer()).To4())},
-				}}
-			}
-			packed, _ := m.Pack()
-			_, _ = conn.WriteTo(packed, from)
-		}
-	}()
-	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, "udp", conn.LocalAddr().String())
-	}}
-}
-
 var (
-	testKey    = base64.StdEncoding.EncodeToString(slices.Repeat([]byte{7}, keyLength))
+	testKey    = base64.StdEncoding.EncodeToString(slices.Repeat([]byte{7}, 32))
 	testSecret = secretPrefix + base64.StdEncoding.EncodeToString(slices.Repeat([]byte{9}, 24))
 	admin      = actor.Actor{Kind: actor.APIKey, ID: "k1", Name: "admin"}
 )
@@ -99,7 +66,7 @@ func put(t *testing.T, s *Store, name, address string, change ...func(*Settings)
 	for _, c := range change {
 		c(&set)
 	}
-	w, _, err := s.Put(actor.Into(t.Context(), admin), nil, name, nil, set)
+	w, _, err := s.Put(actor.Into(t.Context(), admin), access.Everything(), name, nil, set)
 	require.NoError(t, err)
 	return w
 }
@@ -146,7 +113,7 @@ func due(t *testing.T, db *database.DB) {
 
 func deliveriesOf(t *testing.T, s *Store, name string) []Delivery {
 	t.Helper()
-	list, err := s.Deliveries(t.Context(), nil, name, "", 0, 1000)
+	list, err := s.Deliveries(t.Context(), access.Everything(), name, "", 0, 1000)
 	require.NoError(t, err)
 	return list
 }
@@ -188,6 +155,8 @@ func TestSend(t *testing.T) {
 	put(t, s, "all", r.URL+"/hook?token=hunter2")
 	big := opened("evt_1")
 	big.Details = map[string]any{"values": slices.Repeat([]string{strings.Repeat("x", 1000)}, 60)}
+	big.Address, big.RequestID, big.OperationID = "192.0.2.99", "req_1", "op_1"
+	big.Changes = []audit.Change{{Field: "mode", From: "a", To: "b"}}
 	emit(t, db, big)
 	require.NoError(t, runOnce(t, NewSender(s, "v1", logr.Discard())))
 
@@ -199,6 +168,7 @@ func TestSend(t *testing.T) {
 	var m message
 	require.NoError(t, json.Unmarshal([]byte(r.bodies[0]), &m))
 	assert.Equal(t, audit.ChangeOpened, m.Type)
+	assert.NotContains(t, r.bodies[0], "192.0.2.99", "where somebody is, is nobody else's business")
 	assert.Equal(t, "a", m.Data.Object.Cluster)
 	assert.Equal(t, m.Timestamp, m.Data.Time)
 
@@ -245,11 +215,25 @@ func TestWhatIsSentWhere(t *testing.T) {
 		}
 		assert.ElementsMatch(t, want, got, name)
 	}
-	_, err := s.Test(t.Context(), nil, "clusters")
+
+	// Those of alerts have to be named.
+	put(t, s, "alerts", nowhere, func(s *Settings) { s.Actions = []string{"alert.*"} })
+	put(t, s, "fired", nowhere, func(s *Settings) { s.Actions = []string{"alert.fired"} })
+	before := len(deliveriesOf(t, s, "everything"))
+	emit(t, db, audit.Event{ID: "fired", Action: audit.AlertFired}, audit.Event{ID: "resolved", Action: audit.AlertResolved},
+		audit.Event{ID: "route", Action: audit.AlertRouteCreate})
+	assert.Len(t, deliveriesOf(t, s, "alerts"), 2)
+	assert.Len(t, deliveriesOf(t, s, "fired"), 1)
+	everything := deliveriesOf(t, s, "everything")
+	require.Len(t, everything, before+1)
+	assert.Equal(t, "route", everything[0].EventID, "alert_route is another group than alert")
+	kept := len(everything)
+
+	_, err := s.Test(t.Context(), access.Everything(), "clusters")
 	require.NoError(t, err)
 	assert.Equal(t, "webhook.test", deliveriesOf(t, s, "clusters")[0].Action)
-	assert.Len(t, deliveriesOf(t, s, "everything"), 5)
-	_, err = s.Test(t.Context(), nil, "disabled")
+	assert.Len(t, deliveriesOf(t, s, "everything"), kept)
+	_, err = s.Test(t.Context(), access.Everything(), "disabled")
 	require.ErrorIs(t, err, ErrDisabled)
 
 	// Disabling gives up on what waits.
@@ -288,7 +272,7 @@ func TestReceiverFails(t *testing.T) {
 		assert.Equal(t, Pending, first.State)
 		assert.Equal(t, test.problem, first.LastError)
 		assert.WithinDuration(t, time.Now().Add(delays[0]), *first.NextAttemptAt, 5*time.Second)
-		require.NoError(t, s.Delete(t.Context(), nil, name))
+		require.NoError(t, s.Delete(t.Context(), access.Everything(), name))
 	}
 	assert.Empty(t, internal.got())
 }
@@ -352,7 +336,7 @@ func TestSlowReceiver(t *testing.T) {
 	go func() { done <- runOnce(t, NewSender(s, "v1", logr.Discard())) }()
 	require.Eventually(t, func() bool { return len(fast.got()) == 3 && len(endless.got()) == 3 }, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, <-done)
-	assert.Less(t, time.Since(start), sendTimeout+5*time.Second)
+	assert.Less(t, time.Since(start), safehttp.Timeout+5*time.Second)
 	assert.Len(t, slow.got(), 1)
 	list := deliveriesOf(t, s, "slow")
 	assert.Equal(t, "There was no answer within 10s", list[len(list)-1].LastError)
@@ -459,14 +443,14 @@ func TestStore_Put(t *testing.T) {
 
 	same := put(t, s, "chat", address, func(s *Settings) { s.Actions = []string{"argocd.sync", "change.*"} })
 	assert.Equal(t, w, same, "the same again changes nothing")
-	kept, created, err := s.Put(t.Context(), nil, "chat", &w.Revision, Settings{Enabled: false})
+	kept, created, err := s.Put(t.Context(), access.Everything(), "chat", &w.Revision, Settings{Enabled: false})
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, w.Endpoint, kept.Endpoint)
 	assert.NotEqual(t, w.Revision, kept.Revision)
-	_, _, err = s.Put(t.Context(), nil, "chat", &w.Revision, Settings{Enabled: true})
+	_, _, err = s.Put(t.Context(), access.Everything(), "chat", &w.Revision, Settings{Enabled: true})
 	require.ErrorIs(t, err, ErrRevision)
-	_, _, err = s.Put(t.Context(), nil, "other", &w.Revision, Settings{Enabled: true})
+	_, _, err = s.Put(t.Context(), access.Everything(), "other", &w.Revision, Settings{Enabled: true})
 	require.ErrorIs(t, err, ErrRevision)
 
 	var row, events string
@@ -477,16 +461,24 @@ func TestStore_Put(t *testing.T) {
 		assert.NotContains(t, row, secret)
 		assert.NotContains(t, events, secret)
 	}
-	list, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Limit: 10})
+	list, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 10})
 	require.NoError(t, err)
 	actions := make([]string, 0, len(list))
 	for _, e := range list {
 		actions = append(actions, string(e.Action))
 	}
 	assert.Equal(t, []string{"webhook.update", "webhook.create"}, actions)
+	assert.Equal(t, []audit.Change{
+		{Field: "actions", From: []any{"argocd.sync", "change.*"}}, {Field: "enabled", From: true, To: false},
+	}, list[0].Changes)
+	_, _, err = s.Put(t.Context(), access.Everything(), "chat", nil, Settings{URL: new("https://hooks.example.com:8443/T0/hunter3"), Secret: new("whsec_" + strings.Repeat("aHVudGVy", 4))})
+	require.NoError(t, err)
+	list, err = audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 1})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []audit.Change{{Field: "url"}, {Field: "secret"}}, list[0].Changes, "without the values")
 
-	require.NoError(t, s.Delete(t.Context(), nil, "chat"))
-	require.ErrorIs(t, s.Delete(t.Context(), nil, "chat"), ErrNotFound)
+	require.NoError(t, s.Delete(t.Context(), access.Everything(), "chat"))
+	require.ErrorIs(t, s.Delete(t.Context(), access.Everything(), "chat"), ErrNotFound)
 	again := put(t, s, "chat", address)
 	assert.NotContains(t, []int64{w.Revision, kept.Revision}, again.Revision)
 }
@@ -507,22 +499,22 @@ func TestStore_PutRefuses(t *testing.T) {
 	} {
 		set := valid
 		change(&set)
-		_, _, err := s.Put(t.Context(), nil, "chat", nil, set)
+		_, _, err := s.Put(t.Context(), access.Everything(), "chat", nil, set)
 		var wrong *InvalidError
 		require.ErrorAs(t, err, &wrong, name)
 		assert.NotContains(t, err.Error(), "hunter2")
 	}
 	for _, name := range []string{"", "Upper", "-a", "a_b", strings.Repeat("a", 64)} {
-		_, _, err := s.Put(t.Context(), nil, name, nil, valid)
+		_, _, err := s.Put(t.Context(), access.Everything(), name, nil, valid)
 		require.Error(t, err, name)
 	}
-	_, _, err := NewStore(db, nil, Networks{}).Put(t.Context(), nil, "chat", nil, valid)
+	_, _, err := NewStore(db, nil, Networks{}).Put(t.Context(), access.Everything(), "chat", nil, valid)
 	require.ErrorIs(t, err, ErrNoKey)
 
 	_, err = db.Exec(t.Context(), `INSERT INTO webhooks (name, endpoint, encrypted_url, encrypted_secret, enabled, created_by)
 		SELECT 'w' || n, '', '', '', true, '{}' FROM generate_series(1, $1) n`, MaxWebhooks)
 	require.NoError(t, err)
-	_, _, err = s.Put(t.Context(), nil, "chat", nil, valid)
+	_, _, err = s.Put(t.Context(), access.Everything(), "chat", nil, valid)
 	require.ErrorIs(t, err, ErrTooMany)
 }
 
@@ -533,7 +525,8 @@ func TestStore_Scope(t *testing.T) {
 	put(t, s, "a", address, in("a"))
 	put(t, s, "ab", address, in("a", "b"))
 	put(t, s, "all", address)
-	scope := []string{"a"}
+	mine := []string{"a"}
+	scope := access.Exactly(mine)
 	list, err := s.List(t.Context(), scope)
 	require.NoError(t, err)
 	require.Len(t, list, 1)
@@ -546,14 +539,14 @@ func TestStore_Scope(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotFound)
 		_, err = s.Deliveries(t.Context(), scope, name, "", 0, 1)
 		require.ErrorIs(t, err, ErrNotFound)
-		_, _, err = s.Put(t.Context(), scope, name, nil, Settings{Clusters: scope, Enabled: true})
+		_, _, err = s.Put(t.Context(), scope, name, nil, Settings{Clusters: mine, Enabled: true})
 		require.ErrorIs(t, err, ErrOtherClusters)
 	}
 	for _, clusters := range [][]string{nil, {"b"}, {"a", "b"}} {
 		_, _, err := s.Put(t.Context(), scope, "a", nil, Settings{Clusters: clusters, Enabled: true})
 		require.ErrorContains(t, err, "this API key", clusters)
 	}
-	_, _, err = s.Put(t.Context(), scope, "a", nil, Settings{Clusters: scope})
+	_, _, err = s.Put(t.Context(), scope, "a", nil, Settings{Clusters: mine})
 	require.NoError(t, err)
 }
 
@@ -566,7 +559,7 @@ func TestStore_AtTheSameTime(t *testing.T) {
 	var running sync.WaitGroup
 	for range 10 {
 		running.Go(func() {
-			_, first, err := s.Put(t.Context(), nil, "chat", nil, Settings{URL: ptr.To(address), Secret: &testSecret, Enabled: true})
+			_, first, err := s.Put(t.Context(), access.Everything(), "chat", nil, Settings{URL: ptr.To(address), Secret: &testSecret, Enabled: true})
 			assert.NoError(t, err)
 			if first {
 				created.Add(1)
@@ -583,7 +576,7 @@ func TestStore_AtTheSameTime(t *testing.T) {
 		})
 	}
 	for _, name := range []string{"chat", "other"} {
-		running.Go(func() { assert.NoError(t, s.Delete(t.Context(), nil, name)) })
+		running.Go(func() { assert.NoError(t, s.Delete(t.Context(), access.Everything(), name)) })
 	}
 	running.Wait()
 }
@@ -594,7 +587,7 @@ func TestAnotherEncryptionKey(t *testing.T) {
 	r := newReceiver(t, nil)
 	put(t, s, "all", r.URL)
 	emit(t, db, opened("evt_1"))
-	otherKey, err := NewSealer(base64.StdEncoding.EncodeToString(make([]byte, keyLength)))
+	otherKey, err := NewSealer(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	require.NoError(t, err)
 	for sealer, problem := range map[*Sealer]string{nil: "is not set", otherKey: "encrypted with another"} {
 		due(t, db)
@@ -614,9 +607,9 @@ func TestAnotherEncryptionKey(t *testing.T) {
 		assert.NotContains(t, err.Error(), testKey[1:])
 	}
 	// What is stored for one webhook can't be used for another.
-	sealed := s.sealer.seal("a", purposeURL, "x")
+	sealed := encrypt(s.sealer, "a", purposeURL, "x")
 	for _, as := range [][2]string{{"b", purposeURL}, {"a", purposeSecret}} {
-		_, err := s.sealer.open(as[0], as[1], sealed)
+		_, err := decrypt(s.sealer, as[0], as[1], sealed)
 		require.Error(t, err)
 	}
 }

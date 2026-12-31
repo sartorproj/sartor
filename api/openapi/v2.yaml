@@ -42,8 +42,12 @@ tags:
   - name: consolidation
   - name: settings
   - name: costs
+  - name: access
   - name: audit
   - name: webhooks
+  - name: integrations
+  - name: alerts
+  - name: recorded
 
 paths:
   /server-info:
@@ -534,8 +538,9 @@ paths:
       tags: [policies]
       summary: The policies, the highest priority first
       description: |
-        Policies need a database. API keys that are limited to some clusters see
-        the policies that can apply in these, without the names of other clusters.
+        Policies need a database. API keys that are limited to some clusters or
+        namespaces see the policies that can apply in these, without the names of
+        others.
       responses:
         "200":
           description: All policies
@@ -848,6 +853,10 @@ paths:
 
         **Amounts** are for whole nodes that could go. Don't add them to the
         savings for CPU, memory or GPUs, because they can be about the same nodes.
+
+        **Rights** are needed for whole clusters here and for the blockers and nodes,
+        because a node has workloads of any namespace. Clusters of which the caller
+        only sees some namespaces are left out, and `403` is the answer without any other.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
       responses:
@@ -1084,7 +1093,8 @@ paths:
       summary: The settings that apply to all clusters
       description: |
         What the Atelier says, and whether Sartor reaches what is connected with it.
-        It never has credentials. Without an Atelier the answer is `404` with the
+        It never has credentials. API keys that are limited to namespaces see only what
+        workloads in these can use. Without an Atelier the answer is `404` with the
         code `atelier_not_found`.
       responses:
         "200":
@@ -1101,7 +1111,7 @@ paths:
       summary: What the pods cost in a time window, from OpenCost
       description: |
         `404` with the code `opencost_not_found` without OpenCost. It names clusters
-        in its own way, so keys that are limited to clusters can't read its costs.
+        in its own way, so keys that are limited to clusters or namespaces can't read its costs.
       parameters:
         - name: window
           in: query
@@ -1137,13 +1147,124 @@ paths:
       summary: What the nodes cost now, and what is allocated on them, from OpenCost
       description: |
         `404` with the code `opencost_not_found` without OpenCost. Keys that are
-        limited to clusters can't read it.
+        limited to clusters or namespaces can't read it.
       responses:
         "200":
           description: The current costs
           content:
             application/json:
               schema: {$ref: "#/components/schemas/CurrentCosts"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /api-keys:
+    get:
+      operationId: listApiKeys
+      tags: [access]
+      summary: The API keys in the database
+      description: |
+        For choosing the subject of an access rule. It needs an API key with the role
+        `admin` for all clusters, and never has a key itself or its hash. Keys are created
+        and revoked with the command `server keys`.
+
+        Keys in the Kubernetes Secret aren't here. They have no id, so no access rule can be
+        for them, and always have the role `admin` everywhere.
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the keys, newest first, also those that expired or were revoked
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ApiKeyList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /access-rules:
+    get:
+      operationId: listAccessRules
+      tags: [access]
+      summary: Who has which role in which clusters and namespaces
+      description: |
+        Access rules need a database, and an API key with the role `admin` for all
+        clusters. Several rules for the same subject add up, and an API key also keeps
+        the role that it was created with. No rule takes anything away.
+
+        Somebody can always change the rules: a change after which nobody has the role
+        `admin` everywhere is refused with `409` and `last_admin`. Keys in the Kubernetes
+        Secret count, and keys that expired or were revoked don't.
+      responses:
+        "200":
+          description: All rules, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRuleList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /access-rules/{rule}:
+    parameters:
+      - $ref: "#/components/parameters/AccessRulePath"
+    get:
+      operationId: getAccessRule
+      tags: [access]
+      summary: One access rule
+      responses:
+        "200":
+          description: The rule
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRule"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putAccessRule
+      tags: [access]
+      summary: Create or replace an access rule
+      description: |
+        It counts from the next request on. Sending the same again changes nothing.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`. A rule from the settings of the
+        server can't be changed here: the answer is `403`.
+
+        The answer is `409` and `last_admin` when nobody would have the role `admin`
+        everywhere any more.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AccessRuleInput"}
+      responses:
+        "200":
+          description: The rule was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRule"}
+        "201":
+          description: The rule was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRule"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deleteAccessRule
+      tags: [access]
+      summary: Delete an access rule
+      description: |
+        A rule from the settings of the server can't be deleted here. The answer is `409` and
+        `last_admin` when nobody would have the role `admin` everywhere any more.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The rule is gone
         default: {$ref: "#/components/responses/Problem"}
 
   /audit-events:
@@ -1157,18 +1278,19 @@ paths:
         single cluster, such as the ones about API keys.
 
         What happens to pull requests is found by looking at them, so such an
-        event can appear some minutes after its `time`.
+        event can appear some minutes after its `time`. Events are deleted after
+        the time set with `--audit-retention`, 400 days by default.
       parameters:
-        - name: cluster
-          in: query
-          description: Only events in this cluster. Can be repeated.
-          schema:
-            type: array
-            items: {type: string}
-        - name: action
-          in: query
-          description: An action, or a group of them such as `change.*`.
-          schema: {type: string}
+        - $ref: "#/components/parameters/AuditFromFilter"
+        - $ref: "#/components/parameters/AuditToFilter"
+        - $ref: "#/components/parameters/AuditClusterFilter"
+        - $ref: "#/components/parameters/AuditNamespaceFilter"
+        - $ref: "#/components/parameters/AuditActionFilter"
+        - $ref: "#/components/parameters/AuditActorFilter"
+        - $ref: "#/components/parameters/AuditObjectTypeFilter"
+        - $ref: "#/components/parameters/AuditObjectNameFilter"
+        - $ref: "#/components/parameters/AuditResultFilter"
+        - $ref: "#/components/parameters/AuditOperationFilter"
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/PageToken"
       responses:
@@ -1177,6 +1299,63 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/AuditEventList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /audit-events:export:
+    get:
+      operationId: exportAuditEvents
+      tags: [audit]
+      summary: Download the events
+      description: |
+        All events that match, newest first, as they are when the download starts. It
+        needs the same rights as the list, and is itself recorded as
+        `audit_log.export`. At most two run at once on a server; more are answered
+        with `429` and `too_many_exports`.
+
+        A download that is cut off has no last line: `jsonl` ends with a line
+        that has only `{"complete": true, "events": 123}`, and `csv` with a row
+        that has `complete` in the first column, the number in the second, and
+        nothing in the others.
+
+        `csv` is UTF-8 and starts with this row. There can be more columns later, after these:
+
+            id,time,action,result,reason,actorKind,actorId,actorName,actorCredentialId,actorOrigin,actorClient,address,requestId,operationId,objectType,objectId,cluster,namespace,objectGroup,objectKind,objectName,objectComponent,changes,details
+
+        - Every row ends with a line feed. A field in double quotes can have commas, line
+          breaks and doubled double quotes, so read it with a CSV parser and not by line.
+        - What is absent in the event is an empty field. `changes` and `details` are JSON.
+        - A `'` stands before a field that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+          return, because a spreadsheet would take it for a formula.
+      parameters:
+        - name: format
+          in: query
+          description: "`jsonl` has one event of the list per line, and `csv` one per row."
+          schema:
+            type: string
+            enum: [jsonl, csv]
+            default: jsonl
+            x-go-type-name: AuditExportFormat
+            x-enum-varnames: [AuditExportJSONL, AuditExportCSV]
+        - $ref: "#/components/parameters/AuditFromFilter"
+        - $ref: "#/components/parameters/AuditToFilter"
+        - $ref: "#/components/parameters/AuditClusterFilter"
+        - $ref: "#/components/parameters/AuditNamespaceFilter"
+        - $ref: "#/components/parameters/AuditActionFilter"
+        - $ref: "#/components/parameters/AuditActorFilter"
+        - $ref: "#/components/parameters/AuditObjectTypeFilter"
+        - $ref: "#/components/parameters/AuditObjectNameFilter"
+        - $ref: "#/components/parameters/AuditResultFilter"
+        - $ref: "#/components/parameters/AuditOperationFilter"
+      responses:
+        "200":
+          description: The events
+          headers:
+            Content-Disposition: {schema: {type: string}}
+          content:
+            application/x-ndjson:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string, format: binary}
         default: {$ref: "#/components/responses/Problem"}
 
   /webhooks:
@@ -1294,6 +1473,496 @@ paths:
               schema: {$ref: "#/components/schemas/WebhookDeliveryList"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /integrations:
+    get:
+      operationId: listIntegrations
+      tags: [integrations]
+      summary: The services that this version of Sartor can work with, and whether they are set up
+      description: |
+        They are configured with environment variables of the server, or in the
+        Atelier. Values are never in the answer, only whether they are set. Git,
+        Argo CD, Flux and OpenCost are in `/settings`.
+      responses:
+        "200":
+          description: All of them, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntegrationList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /integrations/{integration}:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationPath"
+    get:
+      operationId: getIntegration
+      tags: [integrations]
+      summary: One of the services
+      responses:
+        "200":
+          description: The integration
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntegrationStatus"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /integrations/{integration}/test:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationPath"
+    post:
+      operationId: testIntegration
+      tags: [integrations]
+      summary: Check now whether an integration works
+      description: |
+        Needs the role `admin`. It only reads something, so nobody gets a message;
+        `/alert-routes/{route}/test` sends one. A service that can't be reached is
+        an answer with the state `failed`, and no error of this request.
+
+        One that isn't set up, or can't be tested from here, is answered with `409`
+        and `integration_not_testable`.
+      responses:
+        "200":
+          description: The integration after the check
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntegrationStatus"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-receivers/{receiver}:
+    post:
+      operationId: receiveAlerts
+      tags: [alerts]
+      summary: Where services send their alerts
+      description: |
+        For the service with this name in `/integrations`, in its own format, of at
+        most 1 MiB. It needs no API key, but what the service signs or sends itself
+        with: see the documentation of the integration.
+
+        Every `2xx` means that it was stored, or that Sartor doesn't use this type
+        of event. The same delivery can be sent again. While the database is away,
+        the answer is `503`, so that the service tries it again.
+      security: []
+      parameters:
+        - name: receiver
+          in: path
+          required: true
+          description: The `id` of an integration for alerts.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        "202":
+          description: It was stored
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts:
+    get:
+      operationId: listAlerts
+      tags: [alerts]
+      summary: The alerts that Sartor received, and what they are about
+      description: |
+        An alert here is what Sartor puts together and sends one message about: the
+        `signals` of one service that belong together, are in the same cluster, and
+        are about the same workload.
+
+        Alerts are kept for 90 days after they ended. Those without a cluster are
+        only for callers who can see everything.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - name: state
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/AlertState"}
+        - name: severity
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/AlertSeverity"}
+        - name: since
+          in: query
+          description: Only alerts that were still firing at this time, or opened later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only alerts that opened before this time.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the alerts, the one that opened last first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    get:
+      operationId: getAlert
+      tags: [alerts]
+      summary: One alert, with its signals, its messages and what would fix it
+      responses:
+        "200":
+          description: The alert
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertDetail"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}/evidence:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    get:
+      operationId: getAlertEvidence
+      tags: [alerts]
+      summary: What happened around the start of an alert
+      description: |
+        It is collected once when the alert fires, and again when it fires again.
+        Each part has its own `status`, and only `ready` means that everything is
+        there. What is next to an alert in time doesn't have to be its cause.
+      responses:
+        "200":
+          description: What is known so far
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertEvidence"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}/logs:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    get:
+      operationId: getAlertLogs
+      tags: [alerts]
+      summary: The last lines of the containers around the start of an alert
+      description: |
+        Needs a role above `viewer`, and is recorded in the audit events. What looks
+        like a credential or like personal data was removed, but nothing finds all
+        of it. Logs are kept for 7 days.
+      responses:
+        "200":
+          description: The logs
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertLogs"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}/fix:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    post:
+      operationId: proposeAlertFix
+      tags: [alerts]
+      summary: Open a pull request with the fix of an alert
+      description: |
+        Needs the role `operator` for the workload. It does what `proposedFix` of
+        the alert says, in a pull or merge request that somebody has to merge.
+        Policies count as for every other change.
+
+        Send the `version` that you have read. If the fix is another one by now, the
+        answer is `409` and `fix_changed`. If there is nothing that can be done, it
+        is `409` and `fix_not_possible`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AlertFixRequest"}
+      responses:
+        "202":
+          description: The change, which can still wait for its pull request
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Change"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /incidents:
+    get:
+      operationId: listIncidents
+      tags: [alerts]
+      summary: The incidents of the services that send them
+      description: |
+        They aren't about a cluster, so only callers who can see everything get
+        them. They are kept for 90 days after they ended, or after the last news of
+        those whose `state` is `unknown`.
+      parameters:
+        - name: state
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/IncidentState"}
+        - name: since
+          in: query
+          description: Only incidents that were still going on at this time, or began later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only incidents that began before this time.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the incidents, the last one first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IncidentList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /incidents/{incident}:
+    get:
+      operationId: getIncident
+      tags: [alerts]
+      summary: One incident
+      parameters:
+        - name: incident
+          in: path
+          required: true
+          description: The `id` of the incident.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The incident
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Incident"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-routes:
+    get:
+      operationId: listAlertRoutes
+      tags: [alerts]
+      summary: Where messages about alerts are sent
+      description: |
+        The first route that matches an alert counts, and the ones after it only if
+        it has `continue`. An alert without a route goes to the integration that has
+        a default destination in its settings, if there is one.
+
+        Only callers who can see everything see the routes.
+      responses:
+        "200":
+          description: All routes, in their order
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRouteList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-routes/{route}:
+    parameters:
+      - $ref: "#/components/parameters/AlertRoutePath"
+    get:
+      operationId: getAlertRoute
+      tags: [alerts]
+      summary: One route
+      responses:
+        "200":
+          description: The route
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRoute"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putAlertRoute
+      tags: [alerts]
+      summary: Create or replace a route
+      description: |
+        Needs the role `admin`. What is left out isn't set any more. Sending the
+        same again changes nothing.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`. A position that another route has is
+        answered with `409` and `position_taken`.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AlertRouteInput"}
+      responses:
+        "200":
+          description: The route was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRoute"}
+        "201":
+          description: The route was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRoute"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deleteAlertRoute
+      tags: [alerts]
+      summary: Delete a route
+      description: Needs the role `admin`.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The route is gone
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-routes/{route}/test:
+    parameters:
+      - $ref: "#/components/parameters/AlertRoutePath"
+    post:
+      operationId: testAlertRoute
+      tags: [alerts]
+      summary: Send a test message to the destinations of a route
+      description: |
+        Needs the role `admin`. The messages say that they are a test. `/messages`
+        tells how it went.
+      responses:
+        "202":
+          description: The messages wait to be sent
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /messages:
+    get:
+      operationId: listMessages
+      tags: [alerts]
+      summary: The messages that were sent, wait, or failed
+      description: |
+        Needs the role `admin` for everything. Finished ones are kept for 30 days.
+      parameters:
+        - name: integration
+          in: query
+          description: Only messages of this integration.
+          schema: {type: string}
+        - name: alert
+          in: query
+          description: Only messages about the alert with this `id`.
+          schema: {type: string}
+        - name: state
+          in: query
+          schema: {$ref: "#/components/schemas/MessageState"}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the messages, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /cluster-changes:
+    get:
+      operationId: listClusterChanges
+      tags: [recorded]
+      summary: What changed in the clusters, whoever changed it
+      description: |
+        Rollouts, changed settings and warnings that the agents record where that is
+        turned on. `/changes` has the pull requests of Sartor. They are kept for 30
+        days.
+
+        An empty list doesn't mean that nothing happened. Look at `gaps`: it has the
+        times in which nobody looked. Changes of nodes are only for callers who can
+        see the whole cluster.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - name: type
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/ClusterChangeType"}
+        - name: since
+          in: query
+          description: Only changes at this time or later. By default 24 hours before `before`.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only changes before this time. By default now.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the changes, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterChangeList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /promotion-stages:
+    get:
+      operationId: listPromotionStages
+      tags: [recorded]
+      summary: The stages of Kargo, and what is in them
+      description: For callers who can see everything, or the namespace of the stage and the workloads.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the stages, sorted by cluster, project and name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PromotionStageList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /promotions:
+    get:
+      operationId: listPromotions
+      tags: [recorded]
+      summary: The promotions of Kargo
+      description: |
+        As long as Kargo keeps them. The filters for cluster, namespace, kind and
+        name are about the workloads that a promotion changes, which can be in
+        another cluster than Kargo. A promotion whose workloads aren't known is only
+        found without them, by callers who can see everything.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - name: since
+          in: query
+          description: Only promotions created at this time or later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only promotions created before this time.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the promotions, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PromotionList"}
+        default: {$ref: "#/components/responses/Problem"}
+
 components:
   securitySchemes:
     bearer:
@@ -1326,11 +1995,108 @@ components:
       required: true
       description: The name of the policy, of at most 63 lower case letters, digits and dashes.
       schema: {type: string}
+    AccessRulePath:
+      name: rule
+      in: path
+      required: true
+      description: The name of the rule, of at most 63 lower case letters, digits and dashes.
+      schema: {type: string}
+    AuditFromFilter:
+      name: from
+      in: query
+      description: Only events at this time or later.
+      schema: {type: string, format: date-time}
+    AuditToFilter:
+      name: to
+      in: query
+      description: Only events before this time.
+      schema: {type: string, format: date-time}
+    AuditClusterFilter:
+      name: cluster
+      in: query
+      description: Only events in this cluster. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    AuditNamespaceFilter:
+      name: namespace
+      in: query
+      description: Only events in this namespace. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    AuditActionFilter:
+      name: action
+      in: query
+      description: An action, or a group of them such as `change.*`.
+      schema: {type: string}
+    AuditActorFilter:
+      name: actor
+      in: query
+      description: Only what was done by the one with exactly this name or id.
+      schema: {type: string, maxLength: 253}
+    AuditObjectTypeFilter:
+      name: objectType
+      in: query
+      description: Only events about this type of object, as in `object.type`. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    AuditObjectNameFilter:
+      name: object
+      in: query
+      description: Only events about an object with exactly this name or id.
+      schema: {type: string, maxLength: 253}
+    AuditResultFilter:
+      name: result
+      in: query
+      description: Can be repeated.
+      schema:
+        type: array
+        items: {$ref: "#/components/schemas/AuditResult"}
+    AuditOperationFilter:
+      name: operationId
+      in: query
+      description: Only the events of this operation, to find the result of one that was `started`.
+      schema: {type: string, minLength: 1}
     WebhookPath:
       name: webhook
       in: path
       required: true
       description: The name of the webhook, of at most 63 lower case letters, digits and dashes.
+      schema: {type: string}
+    WorkloadNamespace:
+      name: namespace
+      in: query
+      description: The namespace of the workload.
+      schema: {type: string}
+    WorkloadKind:
+      name: kind
+      in: query
+      description: The kind of the workload, as `Kind` or `Kind.group`.
+      schema: {type: string}
+    WorkloadName:
+      name: name
+      in: query
+      description: The name of the workload.
+      schema: {type: string}
+    IntegrationPath:
+      name: integration
+      in: path
+      required: true
+      description: The `id` of the integration, such as `slack`.
+      schema: {type: string}
+    AlertPath:
+      name: alert
+      in: path
+      required: true
+      description: The `id` of the alert.
+      schema: {type: string}
+    AlertRoutePath:
+      name: route
+      in: path
+      required: true
+      description: The name of the route, of at most 63 lower case letters, digits and dashes.
       schema: {type: string}
     ClusterPath:
       name: cluster
@@ -1440,7 +2206,9 @@ components:
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
-            `agents_required` or `cluster_exists`. There can be others.
+            `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`,
+            `too_many_exports`, `integration_not_testable`, `fix_changed`,
+            `fix_not_possible`, `position_taken` or `too_many_routes`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1460,9 +2228,27 @@ components:
           description: The name of the cluster Sartor runs in.
         database:
           $ref: "#/components/schemas/DatabaseState"
+        features:
+          type: array
+          description: |
+            What this version can do, sorted, whether it is set up or not. What isn't
+            in here needs a newer server. Absent in versions that don't say it.
+
+            In addition to the features of `MissingFeature`, these names are fixed for
+            integrations and troubleshooting:
+            - `integrations`: `/integrations` and testing them
+            - `alerts`: `/alerts`, `/incidents` and `/alert-receivers/{receiver}`
+            - `messages`: `/messages` and posting to configured messengers
+            - `alertEvidence`: `/alerts/{alert}/evidence`
+            - `alertLogs`: `/alerts/{alert}/logs`
+            - `alertFixes`: `/alerts/{alert}/fix`
+            - `alertRoutes`: `/alert-routes`
+            - `clusterChanges`: `/cluster-changes`
+            - `promotions`: `/promotions` and `/promotion-stages`
+          items: {type: string}
         missing:
           type: array
-          description: What this server can't do, and why.
+          description: What of `features` this server can't do because it is turned off or not set up, and why.
           items: {$ref: "#/components/schemas/MissingFeature"}
         problems:
           type: array
@@ -1491,22 +2277,200 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`."
+          description: |
+            `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
+            `auditEvents`, `accessRules`, `webhooks`, `policies`, `gitWriteback`,
+            `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
+            `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+            be others.
         reason: {type: string}
     Caller:
       type: object
-      required: [role, authenticated]
+      required: [role, grants, authenticated]
       properties:
         role:
           type: string
-          description: "`viewer`, `operator` or `admin`."
+          description: |
+            `viewer`, `operator`, `approver` or `admin`. The strongest one of `grants`, which can
+            hold only in some places.
         clusters:
           type: array
-          description: The only clusters the caller can see. Absent when that is all of them.
+          description: |
+            The only clusters the caller can see something in. Absent when that is all of
+            them. In names, `*` stands for any characters.
           items: {type: string}
+        grants:
+          type: array
+          description: |
+            What the caller may do, and where. They add up. A role that isn't here isn't
+            held anywhere.
+          items: {$ref: "#/components/schemas/Grant"}
         authenticated:
           type: boolean
           description: False when the server has no API keys, so that everybody can do everything.
+        subject: {$ref: "#/components/schemas/CallerSubject"}
+    CallerSubject:
+      type: object
+      description: |
+        Who the caller is. Absent for a request without an API key. A rule is about the
+        caller when its `subject` has the same `type` and `id`.
+      required: [type, name]
+      properties:
+        type:
+          type: string
+          description: "`apiKey`. There can be others later, for example for people who signed in."
+        id:
+          type: string
+          description: Absent for a key in the Kubernetes Secret, which no rule can be for.
+        name: {type: string, description: What it is called now.}
+    ApiKey:
+      type: object
+      required: [id, name, role, state, createdAt, expiresAt]
+      properties:
+        id: {type: string, description: The `id` in the subject of an access rule.}
+        name: {type: string, description: Several keys can have the same.}
+        role:
+          allOf: [{$ref: "#/components/schemas/AccessRole"}]
+          description: The one it was created with. Access rules can give it more.
+        clusters:
+          type: array
+          description: Where it has this role. Absent for all clusters. `*` stands for any characters.
+          items: {type: string}
+        namespaces:
+          type: array
+          description: Absent for whole clusters. `*` stands for any characters.
+          items: {type: string}
+        state:
+          type: string
+          enum: [active, expired, revoked]
+          x-enum-varnames: [ApiKeyActive, ApiKeyExpired, ApiKeyRevoked]
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        revokedAt: {type: string, format: date-time}
+    ApiKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ApiKey"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    AccessRole:
+      type: string
+      description: |
+        - `viewer` reads.
+        - `operator` also changes how workloads are sized, writes to Git, and reads the logs around alerts.
+        - `approver` also reads the logs around alerts, and decides about changes that wait for an approval. Only people can:
+          an API key can never approve.
+        - `admin` does everything. It is never limited to namespaces.
+      enum: [viewer, operator, approver, admin]
+      x-go-type: access.Role
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/access}
+    Grant:
+      type: object
+      description: A role in some places. In names, `*` stands for any characters.
+      required: [role]
+      properties:
+        role: {$ref: "#/components/schemas/AccessRole"}
+        clusters:
+          type: array
+          description: Absent for all clusters.
+          items: {type: string}
+        namespaces:
+          type: array
+          description: |
+            The namespaces in these clusters. Absent for whole clusters, with what isn't in a
+            namespace.
+          items: {type: string}
+    AccessSubject:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          description: |
+            Only `apiKey` for now. A rule for anything else, such as a group or a person, is
+            refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
+            There can be others later.
+        id:
+          type: string
+          maxLength: 253
+          description: The id of the API key, from `GET /api-keys` or the command `server keys list`.
+        name:
+          type: string
+          readOnly: true
+          description: What it is called now. Absent when it isn't there any more.
+    AccessRuleInput:
+      type: object
+      additionalProperties: false
+      required: [subject, role]
+      properties:
+        description: {type: string, maxLength: 1000}
+        subject: {$ref: "#/components/schemas/AccessSubject"}
+        role:
+          allOf: [{$ref: "#/components/schemas/AccessRole"}]
+          description: |
+            An API key can never approve, so a rule that gives one the role `approver` is refused
+            with `400` and `invalid_parameter`. So is `admin` with `clusters` or `namespaces`.
+        clusters:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: All clusters when it is left out. In names, `*` stands for any characters.
+          items: {type: string}
+        namespaces:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Whole clusters when it is left out. In names, `*` stands for any characters.
+          items: {type: string}
+    AccessRule:
+      type: object
+      required: [name, subject, role, source, revision, createdAt, updatedAt, createdBy, updatedBy]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        subject: {$ref: "#/components/schemas/AccessSubject"}
+        role: {$ref: "#/components/schemas/AccessRole"}
+        clusters:
+          type: array
+          description: Absent for all clusters.
+          items: {type: string}
+        namespaces:
+          type: array
+          description: Absent for whole clusters.
+          items: {type: string}
+        source:
+          type: string
+          description: "`api`, or `settings` for a rule from the settings of the server, which can't be changed here."
+        revision:
+          type: integer
+          format: int64
+          description: The number in the `ETag`.
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+        updatedBy: {$ref: "#/components/schemas/AuditActor"}
+    AccessRuleList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AccessRule"}
+    Coverage:
+      type: object
+      description: |
+        What the totals are about: how many clusters and namespaces with workloads. Only for
+        callers that don't see everything.
+      required: [clusters, namespaces]
+      x-go-type: service.Coverage
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        clusters: {type: integer}
+        namespaces: {type: integer, description: The same name in two clusters counts twice.}
 
     Cluster:
       type: object
@@ -2921,6 +3885,10 @@ components:
           type: boolean
           readOnly: true
           description: True when the policy also names clusters that the caller can't see.
+        otherNamespaces:
+          type: boolean
+          readOnly: true
+          description: True when the policy also names namespaces that the caller can't see.
     SizingSettings:
       x-go-type: policies.Settings
       x-go-type-import: *policies
@@ -3474,6 +4442,7 @@ components:
       x-go-type: service.SavingsReport
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        coverage: {$ref: "#/components/schemas/Coverage"}
         totals: {$ref: "#/components/schemas/Amounts"}
         byCluster:
           type: array
@@ -3524,6 +4493,7 @@ components:
       x-go-type: service.VerifiedSavingsReport
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        coverage: {$ref: "#/components/schemas/Coverage"}
         totals:
           type: object
           description: What the verified changes saved. Negative when the requests went up.
@@ -3576,6 +4546,7 @@ components:
       x-go-type: service.FleetReport
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        coverage: {$ref: "#/components/schemas/Coverage"}
         scope: {type: string}
         workloads: {type: integer}
         excluded:
@@ -3691,6 +4662,7 @@ components:
           type: boolean
           description: True when workloads are missing because the time ran out or a query failed.
         metricsSource: {type: string, description: Where the usage was read from.}
+        coverage: {$ref: "#/components/schemas/Coverage"}
         totals: {$ref: "#/components/schemas/DiscoveryTotals"}
         pricing: {$ref: "#/components/schemas/Pricing"}
         warnings:
@@ -3702,7 +4674,7 @@ components:
           description: |
             The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
             cover other clusters too, so it is absent for keys that are limited to
-            clusters.
+            clusters or namespaces.
           additionalProperties: true
           x-go-type: scan.GPUReport
           x-go-type-import: {path: github.com/sartorproj/sartor/internal/scan}
@@ -4247,26 +5219,79 @@ components:
         name: {type: string, description: The name of the Atelier.}
         metricsSource:
           type: object
-          required: [type, url, connected]
+          required: [type, url]
+          description: |
+            The metrics backend of the Atelier, and whether the metrics can be read.
+            When a controller analyzes, it's the controller that finds out. When the
+            server does, it is the server itself (`checkedBy: server`), or the agents
+            if all metrics come from them (`checkedBy: agents`), who can have other
+            backends than `type` and `url` say. `clusters` tells it for each.
           x-go-type: service.MetricsSourceSummary
           x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
           properties:
             type: {type: string, description: "`prometheus` or `clickhouse`."}
             url: {type: string, description: Without credentials.}
-            connected: {type: boolean}
+            connected:
+              type: boolean
+              description: |
+                Whether the last check worked, with `checkedBy: agents` that of all
+                clusters the caller can see. Absent when nobody knows, for example
+                before the first check: then it isn't disconnected. Only a controller
+                says `false` before its first check.
             message: {type: string, description: Why the last check of the connection failed.}
             preset: {type: string, description: The queries that are used with ClickHouse.}
+            checkedBy:
+              type: string
+              description: "`server` or `agents`. Absent when a controller checks it. There can be others."
+            checkedAt:
+              type: string
+              format: date-time
+              description: When it was checked last, or the oldest check of the agents. Absent when a controller checks it.
+            clusters:
+              type: array
+              description: |
+                The clusters with an agent that the caller can see, and whether the usage
+                of their workloads can be read. Absent when there are none, and when a
+                controller checks it.
+              items:
+                type: object
+                required: [cluster, source]
+                properties:
+                  cluster: {type: string}
+                  source: {type: string, description: "`agent` for the backend that the agent asks, `central` for that of the Atelier."}
+                  type: {type: string, description: "`prometheus` or `clickhouse`. Absent when the agent has no backend."}
+                  connected: {type: boolean, description: Absent when nobody knows.}
+                  message: {type: string, description: "Why it can't be read, or why nobody knows."}
+                  checkedAt: {type: string, format: date-time}
         gitProvider:
           type: object
-          required: [type, connected]
+          required: [type]
           x-go-type-name: GitProviderSettings
           properties:
             type: {type: string, description: "Such as `github` or `gitlab`."}
-            connected: {type: boolean}
-            reason: {type: string}
+            connected:
+              type: boolean
+              description: |
+                Whether the credentials work. Absent when nobody knows, for example before
+                the first check: then it isn't disconnected. Only a controller says `false`
+                before its first check.
+            reason:
+              type: string
+              description: |
+                `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+                server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+                (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+                pull requests need), `Unreachable`, and without a broken connection
+                `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+                see everything), `RateLimited` (requests go on by themselves) and
+                `WriteBackDisabled` (nothing is checked). There can be others.
             message:
               type: string
               description: Why it isn't connected, or what needs attention although it is.
+            checkedAt:
+              type: string
+              format: date-time
+              description: When a check or a real pull request last told. Absent when a controller checks it.
         argoCD: {$ref: "#/components/schemas/Integration"}
         flux: {$ref: "#/components/schemas/Integration"}
         openCost: {$ref: "#/components/schemas/Integration"}
@@ -4455,6 +5480,11 @@ components:
         origin:
           type: string
           description: "`api`, `mcp`, `command`, `controller` or `agent`."
+        client:
+          type: string
+          description: |
+            What an MCP client calls itself, with its version, or else its user agent. Anybody can
+            choose that name.
     AuditObject:
       type: object
       description: What it was done with, as it was called at that time.
@@ -4464,7 +5494,7 @@ components:
       properties:
         type:
           type: string
-          description: "`apiKey`, `argocdApplication`, `change`, `cluster`, `policy`, `webhook` or `workload`. There can be others."
+          description: "`accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `integration`, `operation`, `policy`, `settings`, `webhook` or `workload`. There can be others."
         id: {type: string}
         cluster:
           type: string
@@ -4474,6 +5504,10 @@ components:
         kind: {type: string}
         name: {type: string}
         component: {type: string}
+    AuditResult:
+      type: string
+      enum: [succeeded, failed, started]
+      x-enum-varnames: [AuditSucceeded, AuditFailed, AuditStarted]
     AuditEvent:
       type: object
       required: [id, time, actor, action, object, result]
@@ -4489,6 +5523,12 @@ components:
             What was done. What stands before the dot is its group.
 
             - `api_key.create` and `api_key.revoke`
+            - `access_rule.create`, `access_rule.update` and `access_rule.delete`
+            - `access.refused`: Somebody with an API key tried to change something without the
+              right to. `object.name` is the operation. The same one is
+              recorded once a minute, and `details.attempts` counts the others.
+            - `audit_log.export`, and `audit_log.prune` for old events that were deleted.
+            - `settings.update`: The server started with other options than the last one.
             - `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove` and
               `cluster_token.create`: what the command `server clusters` does.
             - `cluster.register`: An agent registered its cluster, or was refused,
@@ -4499,10 +5539,19 @@ components:
             - `policy.create`, `policy.update` and `policy.delete`
             - `override.create`, `override.update` and `override.delete`: the
               override of a workload.
+            - `change.opening`: Sartor is about to write a proposal to Git, and then the
+              result is `started`. If `change.opened` doesn't follow, the change with the id in
+              `object.id` tells why. It is gone when it became a part of a pull request that was
+              open already. Webhooks don't get this event.
             - `change.opened`, `change.reopened`, `change.merged`, `change.closed`,
               `change.verified`, `change.regressed` and `change.inconclusive`:
               This happened to a pull or merge request that Sartor opened, or
               was seen after it was merged.
+            - `integration.test`
+            - `alert_route.create`, `alert_route.update` and `alert_route.delete`
+            - `fix.propose`: Somebody sent the fix of an alert to Git.
+            - `alert.fired`, `alert.resolved` and `alert.logs_read`: webhooks get
+              these only if their `actions` name them or `alert.*`.
 
             There can be others.
         object: {$ref: "#/components/schemas/AuditObject"}
@@ -4516,6 +5565,26 @@ components:
           type: string
           description: Why it failed.
         operationId: {type: string}
+        requestId:
+          type: string
+          description: The same for all events of one request. The answer has it in the header `X-Request-Id`.
+        address:
+          type: string
+          description: |
+            The IP address the request came from. Behind proxies it is only right with
+            `--trusted-proxies`. Webhooks don't get it.
+        changes:
+          type: array
+          description: What changed. Secret values are never here.
+          items:
+            type: object
+            required: [field]
+            x-go-type: audit.Change
+            x-go-type-import: {path: github.com/sartorproj/sartor/internal/audit}
+            properties:
+              field: {type: string, description: "The name of the field, such as `settings.analysisWindow`."}
+              from: {description: The value before. Absent when there was none.}
+              to: {description: The new value. Absent when it was removed.}
         details:
           type: object
           description: More about it, depending on the action.
@@ -4541,7 +5610,7 @@ components:
           example: https://hooks.example.com
         actions:
           type: array
-          description: The only actions, or groups of them, that are sent. Absent when all are.
+          description: The only actions, or groups of them, that are sent. Absent when all are, except those of `alert.*`.
           items: {type: string}
         clusters:
           type: array
@@ -4582,7 +5651,7 @@ components:
             base64.
         actions:
           type: array
-          description: The only actions to send, or groups of them such as `change.*`. All by default.
+          description: The only actions to send, or groups of them such as `change.*`. By default all except those of `alert.*`.
           items: {type: string}
         clusters:
           type: array
@@ -4630,3 +5699,717 @@ components:
         nextPageToken:
           type: string
           description: Absent on the last page.
+
+    IntegrationKind:
+      type: string
+      description: |
+        What it is for: `messaging` posts messages, `alerts` sends alerts to Sartor,
+        `metrics` and `logs` are read, and `promotions` are read by the agents.
+      enum: [messaging, alerts, metrics, logs, promotions]
+      x-enum-varnames: [IntegrationMessaging, IntegrationAlerts, IntegrationMetrics, IntegrationLogs, IntegrationPromotions]
+    IntegrationState:
+      type: string
+      description: |
+        `connected` after the last check worked, and `failed` after it didn't or
+        when the settings are wrong. `notChecked` is set up, but nobody knows yet.
+      enum: [notConfigured, notChecked, connected, failed]
+      x-enum-varnames: [IntegrationNotConfigured, IntegrationNotChecked, IntegrationConnected, IntegrationFailed]
+    IntegrationSetting:
+      type: object
+      description: One setting. Its value is never shown.
+      required: [name, secret, required, set]
+      properties:
+        name: {type: string, description: "The environment variable of the server, or the field of the Atelier.", example: SARTOR_SLACK_BOT_TOKEN}
+        secret: {type: boolean}
+        required: {type: boolean}
+        set: {type: boolean, description: "Whether it has a value, also when that is wrong."}
+        default: {type: string}
+        help: {type: string}
+    IntegrationCluster:
+      type: object
+      description: What the agent of a cluster says about it.
+      required: [cluster, state]
+      properties:
+        cluster: {type: string}
+        state: {$ref: "#/components/schemas/IntegrationState"}
+        message: {type: string}
+        lastContactAt: {type: string, format: date-time}
+    IntegrationStatus:
+      type: object
+      required: [id, name, kinds, docsURL, configuredBy, state, testable, settings]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        kinds:
+          type: array
+          items: {$ref: "#/components/schemas/IntegrationKind"}
+        docsURL: {type: string}
+        configuredBy:
+          type: string
+          description: "`environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others."
+        state: {$ref: "#/components/schemas/IntegrationState"}
+        message: {type: string, description: "Why it failed, or what is missing."}
+        testable: {type: boolean, description: "Whether `/test` can check it."}
+        checkedAt:
+          type: string
+          format: date-time
+          description: When it was checked last, or when Sartor last sent something to it if that is newer. When it has several checks, the oldest of them.
+        lastSignalAt:
+          type: string
+          format: date-time
+          description: When something was received from it last. Only for alerts.
+        settings:
+          type: array
+          items: {$ref: "#/components/schemas/IntegrationSetting"}
+        rights:
+          type: array
+          description: What its credential has to be allowed, in the words of the service.
+          items: {type: string}
+        clusters:
+          type: array
+          description: The clusters that the caller can see. Only for what agents read.
+          items: {$ref: "#/components/schemas/IntegrationCluster"}
+    IntegrationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/IntegrationStatus"}
+
+    AlertState:
+      type: string
+      description: "`lost` means that the service doesn't report it any more, without having said that it is resolved."
+      enum: [firing, resolved, lost]
+      x-enum-varnames: [AlertFiring, AlertResolved, AlertLost]
+    IncidentState:
+      type: string
+      description: "`unknown` is only for incidents that are `restricted`, when the service doesn't say whether they are over. They don't count as open."
+      enum: [firing, resolved, unknown]
+      x-enum-varnames: [IncidentFiring, IncidentResolved, IncidentUnknown]
+    AlertSeverity:
+      type: string
+      description: "`unknown` when the service doesn't say it in a way that Sartor knows."
+      enum: [critical, warning, info, unknown]
+      x-enum-varnames: [SeverityCritical, SeverityWarning, SeverityInfo, SeverityUnknown]
+    Alert:
+      type: object
+      required: [id, receiver, state, severity, title, generation, openedAt, lastSeenAt, signalCount]
+      properties:
+        id:
+          type: string
+          description: |
+            Never changes, so `/alerts/{id}` in the UI is a permanent address for as
+            long as the alert is kept. It stays the same when the alert fires again
+            within 30 minutes.
+        receiver: {type: string, description: "The `id` of the integration that it came from."}
+        state: {$ref: "#/components/schemas/AlertState"}
+        severity: {$ref: "#/components/schemas/AlertSeverity"}
+        title: {type: string}
+        cluster: {type: string, description: Absent when it isn't known.}
+        workload:
+          allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+          description: Absent when it isn't about exactly one workload that Sartor knows.
+        unmatched: {type: string, description: Why there is no workload or no cluster.}
+        generation: {type: integer, format: int32, description: "Starts with 1, and grows when it fires again."}
+        openedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time, description: Absent while it is firing.}
+        lastSeenAt: {type: string, format: date-time}
+        signalCount: {type: integer, description: How many alerts of the service are in it.}
+        sourceURL: {type: string, description: Where the service shows it.}
+    AlertList:
+      type: object
+      required: [items, total]
+      properties:
+        total: {type: integer, description: How many alerts match on all pages.}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Alert"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+    AlertSignal:
+      type: object
+      description: One alert of the service. Its texts and labels come from there. What looks like a credential was removed.
+      required: [fingerprint, state, severity, title, labels, lastSeenAt, seenCount]
+      properties:
+        fingerprint: {type: string}
+        state: {$ref: "#/components/schemas/AlertState"}
+        severity: {$ref: "#/components/schemas/AlertSeverity"}
+        title: {type: string}
+        description: {type: string}
+        labels:
+          type: object
+          additionalProperties: {type: string}
+        sourceURL: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        lastSeenAt: {type: string, format: date-time}
+        seenCount: {type: integer, format: int64}
+    MessageState:
+      type: string
+      description: "`failed` means that Sartor has given up."
+      enum: [pending, sent, failed]
+      x-enum-varnames: [MessagePending, MessageSent, MessageFailed]
+    AlertMessage:
+      type: object
+      description: Where a message about the alert went.
+      required: [integration, state, at]
+      properties:
+        integration: {type: string}
+        destination: {type: string, description: "Such as a channel. Absent for the one in the settings of the integration."}
+        state: {$ref: "#/components/schemas/MessageState"}
+        at: {type: string, format: date-time, description: "When it was sent, when Sartor gave up, or since when it waits."}
+        error: {type: string, description: Why it isn't sent. Only for the role `admin`.}
+    AlertDetail:
+      allOf:
+        - $ref: "#/components/schemas/Alert"
+        - type: object
+          required: [signals, messages, proposedFix]
+          properties:
+            description: {type: string}
+            signals:
+              type: array
+              description: At most 100 of them, those that fire first.
+              items: {$ref: "#/components/schemas/AlertSignal"}
+            messages:
+              type: array
+              description: One for each destination, with its last message.
+              items: {$ref: "#/components/schemas/AlertMessage"}
+            proposedFix: {$ref: "#/components/schemas/AlertFix"}
+    AlertFixState:
+      type: string
+      description: |
+        - `pending`: it isn't worked out yet.
+        - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
+        - `alreadyOpen`: there is a pull request with these values. `change` names it.
+        - `blocked`: Sartor knows what to change, but can't, for example because a
+          policy forbids it or nobody said where the values are in Git.
+        - `notPossible`: Sartor knows no change of requests or limits that helps.
+      enum: [pending, ready, alreadyOpen, blocked, notPossible]
+      x-enum-varnames: [FixPending, FixReady, FixAlreadyOpen, FixBlocked, FixNotPossible]
+    AlertFix:
+      type: object
+      description: What Sartor would change in Git, to read before it is sent.
+      required: [state]
+      properties:
+        state: {$ref: "#/components/schemas/AlertFixState"}
+        version:
+          type: string
+          description: Changes with everything else in here except `change`. Absent when there is nothing to send.
+        reason:
+          type: string
+          description: |
+            A word for programs, such as `OOMKilled` or `CPUThrottled`, or why it is
+            `blocked` or `notPossible`. There can be new ones.
+        message: {type: string, description: The same for people.}
+        before:
+          type: array
+          description: The resources of the containers that would change.
+          items: {$ref: "#/components/schemas/NamedResources"}
+        after:
+          type: array
+          items: {$ref: "#/components/schemas/NamedResources"}
+        costPerMonth:
+          type: object
+          description: What the higher requests cost with the current replicas. Absent without prices.
+          required: [difference]
+          x-go-type-name: AlertFixCost
+          properties:
+            difference: {type: number, description: Positive when it costs more.}
+            currency: {type: string}
+        target:
+          type: object
+          description: The file in Git. The repository is without credentials.
+          required: [repository, path]
+          x-go-type-name: AlertFixTarget
+          properties:
+            repository: {type: string}
+            branch: {type: string}
+            path: {type: string}
+        change: {type: string, description: The `id` of the change with its pull request.}
+        computedAt: {type: string, format: date-time}
+    AlertFixRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: string, minLength: 1, maxLength: 128, description: "`proposedFix.version` of the alert."}
+
+    EvidenceStatus:
+      type: string
+      description: |
+        - `pending`: it isn't there yet.
+        - `ready`: it is complete, also when it is empty.
+        - `partial`: something is missing, and `message` says what.
+        - `off`: it is turned off or not set up.
+        - `notAllowed`: the agent or the credential of the service lacks a permission.
+        - `notRecorded`: nobody looked at that time.
+        - `notSupported`: the source can't tell it.
+        - `agentTooOld`: the agent of the cluster needs a newer version.
+        - `gone`: it isn't there any more, such as the logs of a deleted pod.
+        - `unavailable`: the source didn't answer.
+        - `noWorkload`: the alert isn't about a known workload.
+      enum: [pending, ready, partial, "off", notAllowed, notRecorded, notSupported, agentTooOld, gone, unavailable, noWorkload]
+      x-enum-varnames: [EvidencePending, EvidenceReady, EvidencePartial, EvidenceOff, EvidenceNotAllowed, EvidenceNotRecorded, EvidenceNotSupported, EvidenceAgentTooOld, EvidenceGone, EvidenceUnavailable, EvidenceNoWorkload]
+    EvidencePart:
+      type: object
+      required: [status]
+      properties:
+        status: {$ref: "#/components/schemas/EvidenceStatus"}
+        message: {type: string}
+        collectedAt: {type: string, format: date-time}
+    AlertEvidence:
+      type: object
+      required: [generation, complete, changes, usage, sizing, sartorChanges, promotions, logs]
+      properties:
+        generation: {type: integer, format: int32, description: Which `generation` of the alert it is about.}
+        complete: {type: boolean, description: Whether nothing is `pending` any more.}
+        changes: {$ref: "#/components/schemas/ChangeEvidence"}
+        usage: {$ref: "#/components/schemas/UsageEvidence"}
+        sizing: {$ref: "#/components/schemas/SizingEvidence"}
+        sartorChanges: {$ref: "#/components/schemas/SartorChangeEvidence"}
+        promotions: {$ref: "#/components/schemas/PromotionEvidence"}
+        logs: {$ref: "#/components/schemas/LogEvidence"}
+    ChangeEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: What changed in the 2 hours before the alert, the nearest first. At most 50.
+              items: {$ref: "#/components/schemas/ClusterChange"}
+            gaps:
+              type: array
+              items: {$ref: "#/components/schemas/RecorderGap"}
+    UsageEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [containers]
+          properties:
+            containers:
+              type: array
+              description: From 1 hour before the start until 1 hour after it.
+              items: {$ref: "#/components/schemas/EvidenceUsage"}
+    SizingEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [containers]
+          properties:
+            containers:
+              type: array
+              items: {$ref: "#/components/schemas/EvidenceSizing"}
+    SartorChangeEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: The changes of Sartor that went live before the alert, the last first. At most 5.
+              items: {$ref: "#/components/schemas/Change"}
+    PromotionEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: {$ref: "#/components/schemas/Promotion"}
+    LogEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          description: Only whether there are logs. `/alerts/{alert}/logs` has them.
+          properties:
+            lines: {type: integer, description: How many lines there are.}
+            expiresAt: {type: string, format: date-time}
+    EvidenceUsage:
+      type: object
+      required: [container]
+      properties:
+        container: {type: string}
+        cpu:
+          type: array
+          description: In cores, of the pod that uses most.
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+        memory:
+          type: array
+          description: In GiB, of the pod that uses most.
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+        throttledPercent:
+          type: array
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+        restarts:
+          type: array
+          description: How many there were since the point before, in all pods.
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+    EvidencePoint:
+      type: object
+      required: [at]
+      properties:
+        at: {type: string, format: date-time}
+        value: {type: number, description: Absent when there is no sample.}
+    EvidenceSizing:
+      type: object
+      required: [container]
+      properties:
+        container: {type: string}
+        current: {$ref: "#/components/schemas/ContainerResources"}
+        recommended: {$ref: "#/components/schemas/ContainerResources"}
+        signals: {$ref: "#/components/schemas/ContainerSignals"}
+    AlertLogs:
+      type: object
+      required: [status, items]
+      properties:
+        status: {$ref: "#/components/schemas/EvidenceStatus"}
+        message: {type: string}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerLogs"}
+    ContainerLogs:
+      type: object
+      required: [pod, container, previous, source, lines, truncated, redacted, readAt]
+      properties:
+        pod: {type: string}
+        container: {type: string}
+        previous: {type: boolean, description: Whether it is the container before the last restart.}
+        source: {type: string, description: "`agent`, or the `id` of an integration."}
+        lines:
+          type: array
+          description: The last ones, oldest first.
+          items:
+            type: object
+            required: [text]
+            x-go-type-name: ContainerLogLine
+            properties:
+              time: {type: string, format: date-time}
+              text: {type: string}
+        truncated: {type: boolean, description: Whether there were more in this time.}
+        redacted: {type: integer, description: How many values were removed.}
+        readAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time, description: When they are deleted. Absent when they aren't stored.}
+
+    Incident:
+      type: object
+      required: [id, receiver, state, severity, title, restricted, startedAt, lastSeenAt]
+      properties:
+        id: {type: string}
+        receiver: {type: string}
+        externalId: {type: string, description: What the service calls it.}
+        state: {$ref: "#/components/schemas/IncidentState"}
+        severity: {$ref: "#/components/schemas/AlertSeverity"}
+        title: {type: string}
+        restricted: {type: boolean, description: "Whether the service hides it from some people. Sartor then knows only its id, and `title` says that."}
+        sourceURL: {type: string}
+        startedAt: {type: string, format: date-time, description: "When it began, or when Sartor first heard of it if the service doesn't say that."}
+        endedAt: {type: string, format: date-time}
+        lastSeenAt: {type: string, format: date-time}
+    IncidentList:
+      type: object
+      required: [items, total]
+      properties:
+        total: {type: integer, description: How many incidents match on all pages.}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Incident"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    AlertMatch:
+      type: object
+      additionalProperties: false
+      description: |
+        Which alerts a route is for. All fields that are set must match, and of each
+        one value is enough. Without any it is for all alerts.
+      properties:
+        receivers: {type: array, maxItems: 20, items: {type: string}}
+        clusters: {type: array, maxItems: 100, items: {type: string}}
+        namespaces: {type: array, maxItems: 100, items: {type: string}}
+        severities: {type: array, items: {$ref: "#/components/schemas/AlertSeverity"}}
+        labels:
+          type: object
+          description: Labels that at least one of the signals has, with exactly these values.
+          additionalProperties: {type: string}
+    MessageDestination:
+      type: object
+      additionalProperties: false
+      required: [integration]
+      properties:
+        integration: {type: string, description: "The `id` of an integration for `messaging`."}
+        channel: {type: string, maxLength: 256, description: "The id of a channel. Absent for the one in the settings of the integration."}
+    AlertRouteInput:
+      type: object
+      additionalProperties: false
+      required: [position, destinations]
+      properties:
+        description: {type: string, maxLength: 1000}
+        position:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The lowest one comes first. Each route has another one.
+        enabled: {type: boolean, default: true}
+        match: {$ref: "#/components/schemas/AlertMatch"}
+        destinations:
+          type: array
+          description: Where to send messages. None means that there are none about these alerts.
+          maxItems: 5
+          items: {$ref: "#/components/schemas/MessageDestination"}
+        fallback:
+          allOf: [{$ref: "#/components/schemas/MessageDestination"}]
+          description: Where a message goes that couldn't be sent for 5 minutes.
+        continue: {type: boolean, default: false, description: Whether the routes after this one count too.}
+    AlertRoute:
+      type: object
+      required: [name, position, enabled, match, destinations, continue, revision, createdAt, updatedAt, createdBy]
+      properties:
+        name: {type: string}
+        description: {type: string, maxLength: 1000}
+        position:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The lowest one comes first. Each route has another one.
+        enabled: {type: boolean, default: true}
+        match: {$ref: "#/components/schemas/AlertMatch"}
+        destinations:
+          type: array
+          description: Where to send messages. None means that there are none about these alerts.
+          maxItems: 5
+          items: {$ref: "#/components/schemas/MessageDestination"}
+        fallback:
+          allOf: [{$ref: "#/components/schemas/MessageDestination"}]
+          description: Where a message goes that couldn't be sent for 5 minutes.
+        continue: {type: boolean, default: false, description: Whether the routes after this one count too.}
+        revision: {type: integer, format: int64, description: The number in the `ETag`.}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+        updatedBy:
+          allOf: [{$ref: "#/components/schemas/AuditActor"}]
+          description: Who made or last changed it.
+    AlertRouteList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AlertRoute"}
+    Message:
+      type: object
+      required: [id, integration, state, title, attempts, createdAt]
+      properties:
+        id: {type: string}
+        integration: {type: string}
+        destination: {type: string, description: Absent for the one in the settings of the integration.}
+        alert: {type: string, description: The `id` of the alert it is about.}
+        title: {type: string}
+        state: {$ref: "#/components/schemas/MessageState"}
+        attempts: {type: integer}
+        createdAt: {type: string, format: date-time}
+        nextAttemptAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        error: {type: string, description: What went wrong with the last attempt.}
+    MessageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Message"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    ClusterChangeType:
+      type: string
+      description: |
+        - `rollout`: a new revision of a workload.
+        - `spec`: another field of a workload or its autoscaler.
+        - `config`: a ConfigMap.
+        - `kubernetesEvent`: a warning that Kubernetes wrote.
+        - `oomPatch`: the agent of Sartor raised the memory after an OOM kill.
+        - `node`: a node came, went or has a problem.
+      enum: [rollout, spec, config, kubernetesEvent, oomPatch, node]
+      x-enum-varnames: [ClusterChangeRollout, ClusterChangeSpec, ClusterChangeConfig, ClusterChangeKubernetesEvent, ClusterChangeOOMPatch, ClusterChangeNode]
+    ChangedField:
+      type: object
+      required: [path]
+      properties:
+        path: {type: string, example: "spec.template.spec.containers[name=app].image"}
+        before: {type: string, description: Absent when it wasn't there.}
+        after: {type: string, description: Absent when it isn't there any more.}
+        withheld: {type: boolean, description: "True when it changed, but the agent doesn't send how."}
+    ChangedObject:
+      type: object
+      required: [kind, name]
+      properties:
+        group: {type: string}
+        kind: {type: string}
+        namespace: {type: string, description: Absent for what isn't in one.}
+        name: {type: string}
+    ClusterChange:
+      type: object
+      required: [id, cluster, at, type, object, count]
+      properties:
+        id: {type: string}
+        cluster: {type: string}
+        at: {type: string, format: date-time}
+        type: {$ref: "#/components/schemas/ClusterChangeType"}
+        object: {$ref: "#/components/schemas/ChangedObject"}
+        workload:
+          allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+          description: What the object belongs to. Absent when there is nothing or it isn't known.
+        fields:
+          type: array
+          items: {$ref: "#/components/schemas/ChangedField"}
+        reason: {type: string, description: "A word for programs, such as `BackOff`."}
+        message: {type: string}
+        count: {type: integer, format: int32, description: How often it happened.}
+        manager: {type: string, description: "The program that changed it, such as `argocd-controller`. Never a person."}
+        revision: {type: string, description: That of a rollout.}
+        backfilled: {type: boolean, description: True when nobody watched at that time and only the object is known that it made.}
+    RecorderGap:
+      type: object
+      description: A time in which changes could happen that nobody recorded.
+      required: [cluster, reason]
+      properties:
+        cluster: {type: string}
+        from: {type: string, format: date-time, description: Absent when it began before the time that was asked for.}
+        to: {type: string, format: date-time, description: Absent when it goes on.}
+        reason:
+          type: string
+          description: |
+            `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
+            when the agent didn't run, `bufferFull` when it had to drop some,
+            `watchFailed` when the agent ran but got no changes from Kubernetes,
+            `forbidden` when it lacks the permission, or `expired` for what is older
+            than what is kept. There can be new ones.
+        types:
+          type: array
+          description: The types of changes that can be missing. Absent for all.
+          items: {$ref: "#/components/schemas/ClusterChangeType"}
+        dropped: {type: integer, format: int64, description: "How many changes of the whole cluster are known to be missing. Absent for callers who can't see the whole cluster."}
+    ClusterChangeList:
+      type: object
+      required: [items, gaps]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ClusterChange"}
+        gaps:
+          type: array
+          description: |
+            For all clusters that were asked for, from `since` to `before` and not
+            only for this page. Empty when everything was recorded. Callers who can
+            only see some namespaces of a cluster get its gaps too.
+          items: {$ref: "#/components/schemas/RecorderGap"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    Freight:
+      type: object
+      description: What a stage of Kargo gets.
+      required: [name]
+      properties:
+        name: {type: string}
+        alias: {type: string}
+        images:
+          type: array
+          items:
+            type: object
+            required: [repository]
+            x-go-type-name: FreightImage
+            properties:
+              repository: {type: string}
+              tag: {type: string}
+              digest: {type: string}
+        commits:
+          type: array
+          items:
+            type: object
+            required: [repository, id]
+            x-go-type-name: FreightCommit
+            properties:
+              repository: {type: string, description: Without credentials.}
+              id: {type: string}
+              tag: {type: string}
+              branch: {type: string}
+        charts:
+          type: array
+          items:
+            type: object
+            required: [repository, version]
+            x-go-type-name: FreightChart
+            properties:
+              repository: {type: string}
+              name: {type: string}
+              version: {type: string}
+    Promotion:
+      type: object
+      required: [id, cluster, project, stage, phase, createdAt, workloads]
+      properties:
+        id: {type: string}
+        cluster: {type: string, description: The cluster that Kargo runs in.}
+        project: {type: string}
+        stage: {type: string}
+        name: {type: string}
+        phase:
+          type: string
+          description: "`Pending`, `Running`, `Succeeded`, `Failed`, `Errored` or `Aborted`, as Kargo says it. There can be new ones."
+        message: {type: string}
+        freight: {$ref: "#/components/schemas/Freight"}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        workloads:
+          type: array
+          description: Those that the caller can see. Empty when Sartor can't tell which ones it changes.
+          items: {$ref: "#/components/schemas/WorkloadIdentity"}
+    PromotionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Promotion"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+    PromotionStage:
+      type: object
+      required: [cluster, project, name, workloads]
+      properties:
+        cluster: {type: string, description: The cluster that Kargo runs in.}
+        project: {type: string}
+        name: {type: string}
+        health: {type: string, description: "As Kargo says it, such as `Healthy`."}
+        freight: {$ref: "#/components/schemas/Freight"}
+        lastPromotion: {$ref: "#/components/schemas/Promotion"}
+        currentPromotion: {$ref: "#/components/schemas/Promotion"}
+        writesTo:
+          type: array
+          description: |
+            The files or folders in Git that the stage writes to, as far as Sartor
+            can tell. A change of Sartor in there can be overwritten by the next promotion.
+          items:
+            type: object
+            required: [repository]
+            x-go-type-name: PromotionTarget
+            properties:
+              repository: {type: string, description: Without credentials.}
+              branch: {type: string}
+              path: {type: string}
+        workloads:
+          type: array
+          description: Those that the caller can see. Empty when Sartor can't tell which ones are in it.
+          items: {$ref: "#/components/schemas/WorkloadIdentity"}
+    PromotionStageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PromotionStage"}
+        nextPageToken: {type: string, description: Absent on the last page.}

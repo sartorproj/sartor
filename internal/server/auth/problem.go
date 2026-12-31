@@ -47,11 +47,19 @@ const (
 	CodeTooManyWebhooks     = "too_many_webhooks"
 	CodePriorityTaken       = "priority_taken"
 	CodeTooManyPolicies     = "too_many_policies"
+	CodeLastAdmin           = "last_admin"
+	CodeTooManyAccessRules  = "too_many_access_rules"
+	CodeTooManyExports      = "too_many_exports"
 	CodeRevisionMismatch    = "revision_mismatch"
 	CodeRevisionRequired    = "revision_required"
 	CodeClusterExists       = "cluster_exists"
 	CodeAgentsRequired      = "agents_required"
 	CodeRequestTooLarge     = "request_too_large"
+	CodeNotTestable         = "integration_not_testable"
+	CodeFixChanged          = "fix_changed"
+	CodeFixNotPossible      = "fix_not_possible"
+	CodePositionTaken       = "position_taken"
+	CodeTooManyRoutes       = "too_many_routes"
 )
 
 // Problem is an error of the API v2, as described in RFC 9457.

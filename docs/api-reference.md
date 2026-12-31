@@ -4,7 +4,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 
 ## Conventions
 
-**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`.
+**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`, and so does one that is limited to some clusters or namespaces, except for the [API v2](api-v2.md).
 
 Without API keys, every request is accepted. Without a database, that is only the case when the Secret has the default name and doesn't exist, when it is empty, or with `--api-key-secret-name=""`. In every other case the server retries for 30 seconds and then stops with an error instead of serving without authentication:
 
@@ -55,12 +55,13 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 |-------|-------------|
 | `metricsSource.type` | `prometheus` or `clickhouse` |
 | `metricsSource.url` | Address of the backend |
-| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
+| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed. When the server analyzes and not a controller, the server or the agents check it, and it's absent as long as nobody knows |
+| `metricsSource.checkedBy`, `metricsSource.checkedAt`, `metricsSource.clusters` | Only when the server analyzes: `server` or `agents`, when, and the same for each cluster with an agent, as in the [API v2](api-v2.md) |
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
-| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
-| `gitProviderType`, `gitProviderConnected` | `spec.gitProvider.type`, and whether the last connection check succeeded; `false` until the first check |
-| `gitProviderReason`, `gitProviderMessage` | Why Git is not connected, or what needs attention although it is, such as `TokenExpiresSoon`: the reason and the message of the `GitProviderConnected` condition, without credentials and URL query strings. Absent when connected without anything to report, until the first check, and after a change of the spec until the next check |
+| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend, and absent when `metricsSource.connected` is |
+| `gitProviderType`, `gitProviderConnected` | `spec.gitProvider.type`, and whether the last connection check succeeded; `false` until the first check. When the server analyzes and not a controller, the server checks it, and it's absent as long as nobody knows |
+| `gitProviderReason`, `gitProviderMessage` | Why Git is not connected, or what needs attention although it is, such as `TokenExpiresSoon`: the reason and the message of the `GitProviderConnected` condition, without credentials and URL query strings. Absent when connected without anything to report, until the first check, and after a change of the spec until the next check. When the server analyzes, there are [more reasons](configuration.md#without-a-controller) |
 | `fluxEnabled` | `spec.flux.enabled` |
 
 `targetKinds` lists the [target kinds](target-kinds.md#configuration) besides Deployment, StatefulSet and DaemonSet, from `status.targetKinds` of the Atelier.
@@ -1278,7 +1279,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 |-------------|---------|-------------|
 | `--auto-discover` | `false` | Turns the scans on. With `--enable-analysis`, clusters with an agent are scanned too, for the [API v2](api-v2.md) only |
 | `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration); give the controller the same |
-| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
+| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. While there is no Atelier, Sartor looks for one every 15 seconds and then scans. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
 | `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
 | `--auto-discover-read-nodes` | `false` | Reads the [machine types](gpu.md#machine-types) of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them |

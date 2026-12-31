@@ -34,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/consolidation"
@@ -387,10 +388,10 @@ type checked struct {
 	result   *consolidation.Result
 }
 
-// Consolidations returns what is known about the nodes of each cluster with an agent,
-// by name. Nobody may change the reports.
-func (f *Fleet) Consolidations(ctx context.Context) ([]Consolidation, error) {
-	list, err := f.Clusters.List(ctx)
+// Consolidations returns what is known about the nodes of each cluster with an agent that is
+// in scope as a whole, by name. Nobody may change the reports.
+func (f *Fleet) Consolidations(ctx context.Context, scope access.Scope) ([]Consolidation, error) {
+	list, err := f.Clusters.List(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -400,6 +401,9 @@ func (f *Fleet) Consolidations(ctx context.Context) ([]Consolidation, error) {
 	}
 	out := make([]Consolidation, 0, len(list))
 	for _, c := range list {
+		if !scope.Includes(c.Name, "") {
+			continue
+		}
 		r := reports[c.Name]
 		item := Consolidation{Cluster: c.Name, Result: r.result}
 		item.State, item.Message = consolidationState(c, r, f.Now())
@@ -529,9 +533,13 @@ func inBrackets(version string) string {
 	return " (" + version + ")"
 }
 
-// Resolved returns the blockers that are gone in these clusters, or in all without
-// any.
-func (f *Fleet) Resolved(ctx context.Context, names []string) (list []Found, err error) {
+// Resolved returns the blockers that are gone in the clusters that are in scope as a whole.
+func (f *Fleet) Resolved(ctx context.Context, scope access.Scope) (list []Found, err error) {
+	args := []any{keepResolved}
+	where := scope.SQL("c.name", "''", func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	})
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
 		var found Found
 		var content []byte
@@ -547,6 +555,6 @@ func (f *Fleet) Resolved(ctx context.Context, names []string) (list []Found, err
 		list = append(list, found)
 		return nil
 	}, `SELECT b.content, b.resolved_at FROM consolidation_blockers b JOIN clusters c ON c.id = b.cluster_id
-		WHERE b.resolved_at > now() - $1::interval AND (c.name = ANY ($2) OR $2 IS NULL)`, keepResolved, names)
+		WHERE b.resolved_at > now() - $1::interval AND `+where, args...)
 	return list, err
 }

@@ -150,6 +150,46 @@ func (p *Provider) CheckConnection(ctx context.Context) (provider.Connection, er
 	return provider.Connection{}, nil
 }
 
+// Probe implements provider.Prober. GitHub doesn't count this request, and refuses it
+// without valid credentials.
+func (p *Provider) Probe(ctx context.Context) (out provider.Connection, err error) {
+	defer p.sent.clean(&err)
+	limits, resp, err := p.client.RateLimit.Get(ctx)
+	if isStatus(err, http.StatusNotFound) {
+		// GitHub Enterprise Server without rate limits.
+		if p.config.IsApp() {
+			_, resp, err = p.client.Apps.ListRepos(ctx, &github.ListOptions{PerPage: 1})
+		} else {
+			_, resp, err = p.client.Users.Get(ctx, "")
+		}
+	}
+	if err != nil {
+		return out, fmt.Errorf("failed to connect to GitHub: %w", asRateLimit(err))
+	}
+	// The tokens of an app are replaced every hour.
+	if expiry := resp.TokenExpiration; !expiry.IsZero() && !p.config.IsApp() {
+		out.TokenExpiresAt = &expiry.Time
+	}
+	if core := limits.GetCore(); core != nil && core.Limit > 0 && core.Remaining == 0 && core.Reset.After(time.Now()) {
+		out.RateLimitedUntil = &core.Reset.Time
+	}
+	return out, nil
+}
+
+// ReadRepository implements provider.RepositoryReader.
+func (p *Provider) ReadRepository(ctx context.Context, repository string) (err error) {
+	defer p.sent.clean(&err)
+	owner, repo, err := parseRepository(repository)
+	if err != nil {
+		return err
+	}
+	_, _, err = p.client.Repositories.Get(ctx, owner, repo)
+	if isStatus(err, http.StatusNotFound) {
+		return fmt.Errorf("repository %s: %w", repository, provider.ErrNotFound)
+	}
+	return asRateLimit(err)
+}
+
 // parseRepository splits "owner/repo" into owner and repo.
 func parseRepository(repository string) (owner, repo string, err error) {
 	parts := strings.Split(repository, "/")

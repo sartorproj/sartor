@@ -49,10 +49,28 @@ func Unavailable(err error) bool {
 	if errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
+	return Status(err) >= http.StatusInternalServerError
+}
+
+// Status returns the HTTP status that err is about, or 0 without an answer.
+func Status(err error) int {
 	var answer *github.ErrorResponse
 	if errors.As(err, &answer) && answer.Response != nil {
-		return answer.Response.StatusCode >= http.StatusInternalServerError
+		return answer.Response.StatusCode
 	}
 	var other interface{ HTTPStatus() int }
-	return errors.As(err, &other) && other.HTTPStatus() >= http.StatusInternalServerError
+	if errors.As(err, &other) {
+		return other.HTTPStatus()
+	}
+	return 0
+}
+
+// RateLimited tells whether err only means that the provider wants fewer requests.
+func RateLimited(err error) bool {
+	var (
+		limited   *RateLimitError
+		primary   *github.RateLimitError
+		secondary *github.AbuseRateLimitError
+	)
+	return errors.As(err, &limited) || errors.As(err, &primary) || errors.As(err, &secondary) || Status(err) == http.StatusTooManyRequests
 }

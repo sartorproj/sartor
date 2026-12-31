@@ -38,8 +38,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The parent of the merge commit is what a pull request is compared with.
+          fetch-depth: 2
+
+      # Not a filter for paths above, and not a job of its own: this way the checks
+      # have a result under their names, and code doesn't wait for one more runner.
+      - name: Look for more than documentation
+        id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+            echo "Only documentation changed, so nothing is tested."
+          fi
 
       - name: Setup Go
+        if: steps.changes.outputs.docs-only != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -52,12 +67,15 @@ jobs:
           git diff test/integration-env/versions.env
 
       - name: Create the test cluster
+        if: steps.changes.outputs.docs-only != 'true'
         run: make integration-cluster
 
       - name: Install the tools
+        if: steps.changes.outputs.docs-only != 'true'
         run: make integration-${{ matrix.part }}
 
       - name: Test
+        if: steps.changes.outputs.docs-only != 'true'
         run: make test-integration-${{ matrix.part }}
 
       - name: Show the state of the cluster

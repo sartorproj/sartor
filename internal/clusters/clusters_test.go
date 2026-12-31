@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -113,7 +114,7 @@ func (f *fixture) open(c *x509.Certificate, uid, instance string) (Session, erro
 
 func (f *fixture) cluster(name string) Cluster {
 	f.t.Helper()
-	list, err := f.List(f.t.Context())
+	list, err := f.List(f.t.Context(), access.Everything())
 	require.NoError(f.t, err)
 	for _, c := range list {
 		if c.Name == name {
@@ -275,7 +276,7 @@ func TestStore_Events(t *testing.T) {
 	// news returns the events since the last time, oldest first.
 	news := func() (events []audit.Event) {
 		t.Helper()
-		all, err := log.Events(t.Context(), audit.Query{Limit: 100})
+		all, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 100})
 		require.NoError(t, err)
 		for _, e := range all {
 			if !known[e.ID] {
@@ -675,7 +676,7 @@ func TestStore_TokenExpiresAt(t *testing.T) {
 	s := NewStore(databasetest.New(t))
 	require.NoError(t, s.Create(t.Context(), "shop", actor.Actor{Kind: actor.System}))
 	expires := func() *time.Time {
-		list, err := s.List(t.Context())
+		list, err := s.List(t.Context(), access.Everything())
 		require.NoError(t, err)
 		return list[0].TokenExpiresAt
 	}
@@ -821,7 +822,7 @@ func TestStore_DatabaseLostAtAnyPoint(t *testing.T) {
 	})
 	assert.Equal(t, 1, f.cluster("bank").Objects)
 	atAnyPoint("list", func() error {
-		_, err := f.List(ctx)
+		_, err := f.List(ctx, access.Everything())
 		return err
 	})
 	atAnyPoint("revoke", func() error { return f.Revoke(ctx, "bank", creator) })

@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -42,7 +43,7 @@ func (f *fixture) policy(name, body string) {
 	f.t.Helper()
 	var c policies.Content
 	require.NoError(f.t, json.Unmarshal([]byte(body), &c), body)
-	_, _, err := policies.NewStore(f.db).Put(f.t.Context(), nil, name, policies.Condition{}, c)
+	_, _, err := policies.NewStore(f.db).Put(f.t.Context(), access.Everything(), name, policies.Condition{}, c)
 	require.NoError(f.t, err)
 }
 
@@ -364,12 +365,12 @@ func TestWorkloads(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, []string{"east/api", "east/owned", "east/cache/redis", "east/cache/sentinel", "west/api"}, names(registry, WorkloadFilter{}))
-	assert.Equal(t, []string{"east/api", "east/created", "east/owned", "west/api"}, names(nil, WorkloadFilter{}), "nobody sizes the owner")
-	assert.Equal(t, []string{"west/api"}, names(registry, WorkloadFilter{Clusters: []string{"west"}}))
-	assert.Empty(t, names(registry, WorkloadFilter{Clusters: []string{}}), "a key for no cluster sees nothing")
-	assert.Empty(t, names(registry, WorkloadFilter{Namespace: "other"}))
-	list, err := Workloads(t.Context(), f.db, registry, WorkloadFilter{Clusters: []string{"east"}, Name: "api"})
+	assert.Equal(t, []string{"east/api", "east/owned", "east/cache/redis", "east/cache/sentinel", "west/api"}, names(registry, WorkloadFilter{Scope: access.Everything()}))
+	assert.Equal(t, []string{"east/api", "east/created", "east/owned", "west/api"}, names(nil, WorkloadFilter{Scope: access.Everything()}), "nobody sizes the owner")
+	assert.Equal(t, []string{"west/api"}, names(registry, WorkloadFilter{Scope: access.Exactly([]string{"west"})}))
+	assert.Empty(t, names(registry, WorkloadFilter{}), "a key for no cluster sees nothing")
+	assert.Empty(t, names(registry, WorkloadFilter{Scope: access.Everything(), Namespace: "other"}))
+	list, err := Workloads(t.Context(), f.db, registry, WorkloadFilter{Scope: access.Exactly([]string{"east"}), Name: "api"})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "disabled", list[0].Annotations[policies.AnnotationWriteBack])

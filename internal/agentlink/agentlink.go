@@ -79,6 +79,14 @@ const (
 	// CapabilityNodes is that of an agent that can collect nodes and pods, also when
 	// that is turned off, and of a server that stores them.
 	CapabilityNodes = "collector.nodes/v1"
+	// CapabilityChanges is that of an agent that can record what changes in its
+	// cluster, also when that is turned off, and of a server that stores it.
+	CapabilityChanges = "recorder.changes/v1"
+	// CapabilityPodLogs is that of an agent that can read the logs of a pod, also when
+	// that is turned off.
+	CapabilityPodLogs = "query.pod-logs/v1"
+	// CapabilityKargo is that of the collectors for the promotions of Kargo.
+	CapabilityKargo = "collector.kargo/v1"
 	// CapabilityForecast is that of an agent that answers KEDA with forecasts.
 	CapabilityForecast = "forecast.serve/v1"
 )

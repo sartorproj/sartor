@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
@@ -31,7 +32,7 @@ const noFleet = "This server doesn't check nodes. Start it with --enable-analysi
 
 // GetConsolidation returns the last report of each cluster.
 func (h *handler) GetConsolidation(ctx context.Context, r GetConsolidationRequestObject) (GetConsolidationResponseObject, error) {
-	allowed, err := clustersOf(ctx, r.Params.Cluster)
+	scope, err := narrowed(permitted(ctx), r.Params.Cluster, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +45,7 @@ func (h *handler) GetConsolidation(ctx context.Context, r GetConsolidationReques
 	}
 	known := map[string]fleet.Consolidation{}
 	if h.Fleet != nil {
-		list, err := h.Fleet.Consolidations(ctx)
+		list, err := h.Fleet.Consolidations(ctx, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -54,7 +55,7 @@ func (h *handler) GetConsolidation(ctx context.Context, r GetConsolidationReques
 	}
 	out := GetConsolidation200JSONResponse{Items: []ClusterConsolidation{}}
 	for _, c := range clusters {
-		if len(allowed) > 0 && !slices.Contains(allowed, c.Name) {
+		if !scope.Includes(c.Name, "") {
 			continue
 		}
 		item := ClusterConsolidation{Cluster: c.Name}
@@ -82,21 +83,22 @@ func reportOf(r *consolidation.Report) *ConsolidationReport {
 	}
 }
 
-// consolidations returns the last report on each of the asked clusters that has one.
-func (h *handler) consolidations(ctx context.Context, asked *[]string) (out []fleet.Consolidation, allowed []string, err error) {
-	if allowed, err = clustersOf(ctx, asked); err != nil || h.Fleet == nil {
-		return nil, allowed, err
+// consolidations returns the last report on each of the asked clusters that has one, and the scope of
+// these clusters.
+func (h *handler) consolidations(ctx context.Context, asked *[]string) (out []fleet.Consolidation, scope access.Scope, err error) {
+	if scope, err = narrowed(permitted(ctx), asked, nil); err != nil || h.Fleet == nil {
+		return nil, scope, err
 	}
-	list, err := h.Fleet.Consolidations(ctx)
+	list, err := h.Fleet.Consolidations(ctx, scope)
 	if err != nil {
-		return nil, nil, err
+		return nil, scope, err
 	}
 	for _, c := range list {
-		if c.Result != nil && (len(allowed) == 0 || slices.Contains(allowed, c.Cluster)) {
+		if c.Result != nil {
 			out = append(out, c)
 		}
 	}
-	return out, allowed, nil
+	return out, scope, nil
 }
 
 // numbersPlace is a place in a list that is sorted by numbers, the first one that
@@ -131,14 +133,14 @@ func (h *handler) ListConsolidationBlockers(
 	if err != nil {
 		return nil, err
 	}
-	reports, allowed, err := h.consolidations(ctx, p.Cluster)
+	reports, scope, err := h.consolidations(ctx, p.Cluster)
 	if err != nil {
 		return nil, err
 	}
 	var found []fleet.Found
 	if value(p.Resolved, false) {
 		if h.Fleet != nil {
-			if found, err = h.Fleet.Resolved(ctx, allowed); err != nil {
+			if found, err = h.Fleet.Resolved(ctx, scope); err != nil {
 				return nil, err
 			}
 		}
@@ -192,9 +194,11 @@ func matchesBlocker(f fleet.Found, p ListConsolidationBlockersParams) bool {
 	if !slices.ContainsFunc(objects, func(o consolidation.Object) bool { return strings.Contains(strings.ToLower(o.Name), search) }) {
 		return false
 	}
+	kinds := value(p.Kind, nil)
 	return slices.ContainsFunc(objects, func(o consolidation.Object) bool {
 		w := history.Workload{Namespace: o.Namespace, Group: o.Group, Kind: o.Kind, Name: o.Name}
-		return matchesPlace(w, p.Namespace, p.Kind) && (name == "" || name == o.Name)
+		return contains(p.Namespace, o.Namespace) && (name == "" || name == o.Name) &&
+			(len(kinds) == 0 || slices.ContainsFunc(kinds, func(kind string) bool { return parseKind(kind).matches(w) }))
 	})
 }
 

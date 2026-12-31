@@ -25,6 +25,12 @@ load() { # manifest
   done
 }
 
+# The components of two clusters watch more files than most machines allow.
+if [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 512 ]; then
+  sudo -n sysctl -q -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288 ||
+    echo "Set fs.inotify.max_user_instances to 512, or a second cluster doesn't start" >&2
+fi
+
 # kube-proxy uses nftables, because some machines don't have the kernel modules that
 # services with several pods need with iptables.
 kind get clusters 2>/dev/null | grep -qx "$name" ||
