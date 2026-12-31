@@ -78,6 +78,8 @@ func TestWithoutTailoring(t *testing.T) {
 		item := analyzed(cluster, "apps", "web", "250m")
 		item.Name, item.UID = "Deployment.apps:web", store.PolicyUID+"apps/Deployment.apps:web"
 		item.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(7, "merged", 2)}
+		item.Status.LastAnalysis.Explanation = &autoscalingv1alpha1.RecommendationExplanation{Strategy: "percentile"}
+		item.Status.Ignored = cluster == "west"
 		status, err := json.Marshal(item.Status)
 		require.NoError(t, err)
 		_, err = db.Exec(t.Context(), `INSERT INTO tailoring_status (cluster_id, namespace, name, uid, status)
@@ -110,6 +112,7 @@ func TestWithoutTailoring(t *testing.T) {
 				assert.Nil(t, w.Tailoring)
 				assert.Nil(t, w.FitProfile)
 				assert.Nil(t, w.FitProfileNamespace)
+				assert.Equal(t, "percentile", *w.Strategy)
 				assert.Equal(t, 1, w.Containers)
 			} else {
 				assert.Equal(t, "own", w.Tailoring.Name)
@@ -138,6 +141,8 @@ func TestWithoutTailoring(t *testing.T) {
 	get(eastPath+"web/effective-settings", &settings, admin)
 	assert.Equal(t, []string{policies.BlockNoFile}, codesOf(settings)[:1])
 	assert.NotContains(t, codesOf(settings), policies.BlockNoTailoring)
+	get("/clusters/west/namespaces/apps/workloads/Deployment/web/effective-settings", &settings, admin)
+	assert.Contains(t, codesOf(settings), policies.BlockIgnored)
 	var overview ClusterList
 	get("/clusters", &overview, admin)
 	for _, item := range overview.Items {
