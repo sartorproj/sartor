@@ -549,8 +549,12 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 const whyRestored = "The database was restored from a backup"
 
 const (
-	// thisTable is another one after pg_restore, also into the same database.
-	thisTable = "(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '.' || 'sign_in'::regclass::oid"
+	// thisTable is another one after pg_restore, also into the same database. Two new PostgreSQL
+	// servers can give the same numbers to both, so it has the server too when PostgreSQL lets
+	// this user read it.
+	thisTable = "CASE WHEN has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') " +
+		"THEN (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) || '.' ELSE '' END || " +
+		"(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '.' || 'sign_in'::regclass::oid"
 	// setRestored says in sign_in that a restore is handled now.
 	setRestored = "restored_at = clock_timestamp(), restored_in = " + thisTable
 	// restoreHandled is whether restored_at was written after the last restore, and isn't from the
