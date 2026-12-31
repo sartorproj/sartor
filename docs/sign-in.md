@@ -71,7 +71,7 @@ EOF
 
 Signing out ends the session in Sartor, and then the browser goes to the identity provider to end the one there. `redirectTo` in the answer of `POST /auth/logout` has the address.
 
-- It contains the ID token of the session as `id_token_hint`, so that the provider doesn't ask again. The token has the name, the email and the groups of the person. Pages must not log the address or send it anywhere else.
+- It contains the ID token of the session as `id_token_hint`, so that the provider doesn't ask again. The token has the name, the email and the groups of the person. Pages must not log the address or send it anywhere else. It stays in the history of the browser, as with every sign-out with OpenID Connect that sends this hint.
 - Sartor keeps the token encrypted with `cookie-key` and deletes it with the session. After that key was changed, or if the address would be longer than 4000 characters, the token is left out, and the provider may ask the person.
 - If the provider doesn't answer within 3 seconds, `redirectTo` can be missing. The session in Sartor has ended anyway.
 
@@ -97,7 +97,13 @@ Put a file `recovery-key` with at least 32 random characters in the directory wi
 
 Signing in and out, refused attempts, personal tokens and the recovery key are in the [audit events](webhooks.md#audit-events). Consider `--audit-log-stdout` together with sign-in, so that a copy is where admins of Sartor can't delete it.
 
-After the database was restored from a backup, run `server sessions end-all`, because the backup can have sessions that were ended since. If agents are connected, the server also does it itself when it notices.
+## After a restore
+
+After the database was restored from a backup, run `server sessions end-all`, because the backup can have sessions that were ended since.
+
+If a cluster has an [agent](agent.md), the server can also do it itself. Before each write to Git, the agent gets a mark that the database has signed. The server ends all sessions and personal tokens when an agent has such a mark that the database doesn't know, and that is newer than all it knows of this cluster. Nothing else that an agent sends can end a session. It works once for each restore, and only if Sartor wrote to Git for that cluster after the backup. So don't rely on it, and run the command.
+
+The log of the server and `details.noticedBy` of the event `session.end_all` have the name of the cluster. If its agent shouldn't have been able to do that, disconnect it with `server clusters revoke NAME`.
 
 ## Try it with Keycloak
 

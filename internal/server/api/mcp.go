@@ -59,6 +59,7 @@ const (
 	toolGetWorkloadMetrics = "get_workload_metrics"
 	toolGetSavingsSummary  = "get_savings_summary"
 	toolGetGPUReport       = "get_gpu_report"
+	toolGetConsolidation   = "get_consolidation_blockers"
 )
 
 const mcpInstructions = `Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.
@@ -66,7 +67,8 @@ A Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its las
 current and recommended requests/limits of each container and how they were calculated.
 Start with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),
 use get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured
-usage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used.`
+usage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used, and
+get_consolidation_blockers what keeps Karpenter or the Cluster Autoscaler from removing nodes.`
 
 const mcpReadOnlyInstructions = `
 All tools are read-only.`
@@ -228,6 +230,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 	}, h.mcpListRecommendations(writes != nil))
 
 	h.addGPUReportTool(server)
+	h.addConsolidationTool(server)
 
 	if writes != nil {
 		addTool(server, &mcp.Tool{
@@ -264,6 +267,8 @@ func addTool[In any](server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler
 		switch can := auth.CallerOf(ctx).Scope(needed.Action); {
 		case can.Nowhere():
 			return nil, nil, errors.New("this needs the role " + string(access.For(needed.Action)))
+		case needed.Reach == access.WholeCluster && needed.Within(can).Nowhere():
+			return nil, nil, errors.New("this needs an API key for whole clusters")
 		case needed.Within(can).Nowhere():
 			return nil, nil, errors.New("this needs rights for all clusters")
 		}

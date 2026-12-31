@@ -27,17 +27,13 @@ import (
 	"github.com/sartorproj/sartor/internal/pricing"
 )
 
-// gpuTable is a table of the GPU part.
-type gpuTable struct {
-	title  string
-	header []string
-	rows   [][]string
-	// noun names a row.
-	noun string
+// part is about cluster, the one that the rest of the report is about.
+func (g *GPUReport) part(cluster string) *part {
+	return &part{
+		title: "GPUs", notesTitle: "Notes about GPUs",
+		summary: g.summary(), remarks: g.remarks(cluster), tables: g.tables(), notes: g.notes(),
+	}
 }
-
-// gpuNote is a note about a workload or node.
-type gpuNote struct{ id, text string }
 
 // summary returns the headline figures as label and value. Savings and
 // efficiency gains are never added up.
@@ -162,8 +158,8 @@ func (g *GPUReport) remarks(cluster string) []string {
 	return out
 }
 
-func (g *GPUReport) tables() []gpuTable {
-	var out []gpuTable
+func (g *GPUReport) tables() []partTable {
+	var out []partTable
 	rows := func(low bool) [][]string {
 		var rows [][]string
 		for i := range g.Workloads {
@@ -176,13 +172,13 @@ func (g *GPUReport) tables() []gpuTable {
 	header := g.withCluster("Cluster", "Workload", "Pods", "GPUs per pod", "GPU", "Busy", "Recommendation", "Confidence",
 		"Saved per month", "Freed GPU hours")
 	if r := rows(false); len(r) > 0 {
-		out = append(out, gpuTable{title: "GPU workloads", header: header, rows: r, noun: "more workload"})
+		out = append(out, partTable{title: "GPU workloads", header: header, rows: r, noun: "more workload"})
 	}
 	if r := rows(true); len(r) > 0 {
-		out = append(out, gpuTable{title: "GPU workloads with low confidence, not in the savings", header: header, rows: r, noun: "more workload"})
+		out = append(out, partTable{title: "GPU workloads with low confidence, not in the savings", header: header, rows: r, noun: "more workload"})
 	}
 
-	nodes := gpuTable{title: "GPU nodes whose workloads need less", noun: "more node",
+	nodes := partTable{title: "GPU nodes whose workloads need less", noun: "more node",
 		header: g.withCluster("Cluster", "Node", "Pool", "GPUs", "Machine", "Result", "Saved per month")}
 	for i := range g.Nodes {
 		if n := &g.Nodes[i]; n.changes() {
@@ -288,8 +284,8 @@ func (r *GPURecommendation) short() string {
 	return noneText
 }
 
-func (g *GPUReport) notes() []gpuNote {
-	var out []gpuNote
+func (g *GPUReport) notes() []partNote {
+	var out []partNote
 	id := func(cluster, name string) string {
 		if len(g.Clusters) > 1 {
 			return cluster + ": " + name
@@ -299,16 +295,16 @@ func (g *GPUReport) notes() []gpuNote {
 	for i := range g.Workloads {
 		w := &g.Workloads[i]
 		for _, text := range w.details() {
-			out = append(out, gpuNote{id(w.Cluster, w.id()), text})
+			out = append(out, partNote{id(w.Cluster, w.id()), text})
 		}
 	}
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
 		for _, b := range n.BlockedBy {
-			out = append(out, gpuNote{id(n.Cluster, "node "+n.Name), b.Message})
+			out = append(out, partNote{id(n.Cluster, "node "+n.Name), b.Message})
 		}
 		for _, text := range n.Notes {
-			out = append(out, gpuNote{id(n.Cluster, "node "+n.Name), text})
+			out = append(out, partNote{id(n.Cluster, "node "+n.Name), text})
 		}
 	}
 	return out
