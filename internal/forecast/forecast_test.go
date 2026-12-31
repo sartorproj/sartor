@@ -407,3 +407,35 @@ func TestCarryOver(t *testing.T) {
 	late := CarryOver(third, flat(start.Add(2*time.Hour), 3), tenMin, start.Add(60*time.Hour), tenMin)
 	assert.Zero(t, late.known())
 }
+
+// TestSimulation_limit has 20 pods now, and had 10 or 30 five minutes ago.
+func TestSimulation_limit(t *testing.T) {
+	policy := func(kind autoscalingv2.HPAScalingPolicyType, value, seconds int32) autoscalingv2.HPAScalingPolicy {
+		return autoscalingv2.HPAScalingPolicy{Type: kind, Value: value, PeriodSeconds: seconds}
+	}
+	pods, percent := autoscalingv2.PodsScalingPolicy, autoscalingv2.PercentScalingPolicy
+	type policies = []autoscalingv2.HPAScalingPolicy
+	for name, tt := range map[string]struct {
+		policies policies
+		choose   *autoscalingv2.ScalingPolicySelect
+		up, down int32
+	}{
+		"none":                  {up: 100, down: 0},
+		"disabled":              {policies: policies{policy(pods, 4, 60)}, choose: new(autoscalingv2.DisabledPolicySelect), up: 20, down: 20},
+		"pods in five periods":  {policies: policies{policy(pods, 1, 60)}, up: 25, down: 15},
+		"percent in one period": {policies: policies{policy(percent, 10, 300)}, up: 22, down: 18},
+		"percent in two":        {policies: policies{policy(percent, 50, 150)}, up: 45, down: 5},
+		"the larger":            {policies: policies{policy(pods, 1, 300), policy(percent, 10, 300)}, up: 22, down: 18},
+		"the smaller":           {policies: policies{policy(pods, 1, 300), policy(percent, 10, 300)}, choose: new(autoscalingv2.MinChangePolicySelect), up: 21, down: 19},
+		"more than there are":   {policies: policies{policy(pods, 500, 300)}, up: 100, down: 0},
+		"most of it is used":    {policies: policies{policy(pods, 12, 600)}, up: 22, down: 18},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rules := &autoscalingv2.HPAScalingRules{SelectPolicy: tt.choose, Policies: tt.policies}
+			s := simulation{target: Target{Min: 1, Max: 100}, replicas: []int32{10, 20}}
+			assert.Equal(t, tt.up, s.limit(rules, 20, 1), "up")
+			s.replicas = []int32{30, 20}
+			assert.Equal(t, tt.down, s.limit(rules, 20, -1), "down")
+		})
+	}
+}

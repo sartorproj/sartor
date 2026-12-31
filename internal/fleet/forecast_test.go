@@ -340,6 +340,12 @@ func TestForecast_NotCovered(t *testing.T) {
 			cpuTarget(t).Before, cpuTarget(t).After = autoscalingv1alpha1.TargetValue{AverageValue: new(resource.MustParse("700m"))}, nil
 			cpuTarget(t).State, cpuTarget(t).RequestBase = autoscalingv1alpha1.TargetFixed, nil
 		}},
+		"unreadable minimum": {code: forecast.ScalesToZero, object: set("two", "spec", "minReplicaCount")},
+		"numbers with a point and a behavior": {state: forecast.StateReady, object: func(u *unstructured.Unstructured) {
+			set(2.0, "spec", "minReplicaCount")(u)
+			set(map[string]any{"scaleDown": map[string]any{"stabilizationWindowSeconds": int64(600)}},
+				"spec", "advanced", "horizontalPodAutoscalerConfig", "behavior")(u)
+		}},
 		"out of memory": {code: forecast.Constrained, status: func(t *autoscalingv1alpha1.Tailoring) {
 			t.Status.LastAnalysis.Signals[0].OOMKills = new(int32(50))
 		}},
@@ -507,6 +513,24 @@ type oldAgent struct{}
 
 func (oldAgent) RunQuery(context.Context, clickhouse.Query) (int, []byte, error) {
 	return 0, nil, fmt.Errorf("unknown query: %w", metrics.ErrNotSupported)
+}
+
+// TestForecast_Missing has a workload that is gone, and an agent without metrics.
+func TestForecast_Missing(t *testing.T) {
+	f := newForecaster(t)
+	gone, blind := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow), scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	f.cluster("east", f.metrics, gone, scaledObjectFor("api")).Results(t, gone)
+	west := f.cluster("west", nil, blind, deployment("api"), scaledObjectFor("api"))
+	west.Results(t, blind)
+	west.Set(t, "metrics_source = 'agent', capabilities = ARRAY['"+agentlink.CapabilitySnapshot+"', '"+agentlink.CapabilityStatus+"']")
+	f.forecastAll()
+	assert.Nil(t, f.report("api"), "the analysis says that it is gone")
+	w := workloadNamed("api")
+	w.Cluster = "west"
+	reports, err := f.server.Forecasts(t.Context(), []policies.Workload{w})
+	require.NoError(t, err)
+	require.Equal(t, forecast.StateWaiting, reports[w].State)
+	assert.Contains(t, reports[w].Reasons[0].Message, "has no metrics backend")
 }
 
 // TestForecast_SameWorkload has two Tailorings for it. The older one counts.

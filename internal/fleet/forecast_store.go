@@ -44,7 +44,7 @@ import (
 
 // ignoreMissing leaves out what the analysis of the workload says as well.
 func ignoreMissing(err error) error {
-	if errors.Is(err, workload.ErrNotFound) || errors.Is(err, workload.ErrForbidden) || errors.Is(err, workload.ErrInvalidTarget) {
+	if errors.Is(err, errNotSeen) || errors.Is(err, workload.ErrNotFound) || errors.Is(err, workload.ErrForbidden) || errors.Is(err, workload.ErrInvalidTarget) {
 		return nil
 	}
 	return err

@@ -167,7 +167,7 @@ func (s *simulation) limit(rules *autoscalingv2.HPAScalingRules, now int32, sign
 		c := float64(p.Value) * math.Floor(periods)
 		if p.Type == autoscalingv2.PercentScalingPolicy {
 			c = sign * float64(from) * (math.Pow(max(0, 1+sign*float64(p.Value)/100), math.Floor(periods)) - 1)
-			c = math.Ceil(c)
+			c = math.Ceil(c - 1e-9)
 		}
 		c -= sign * float64(now-from)
 		if i == 0 || least == (c < change) {

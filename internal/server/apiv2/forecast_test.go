@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/forecast"
 )
@@ -72,4 +73,19 @@ func TestScalingForecast(t *testing.T) {
 		c.get(path+"/scaling-forecast", &empty)
 		assert.Equal(t, ScalingForecastSeries{Measured: []forecast.MeasuredPoint{}, Forecast: []forecast.Point{}, Checks: []forecast.DayCheck{}}, empty)
 	}
+}
+
+func TestScalingForecast_DatabaseAway(t *testing.T) {
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	c := newFleetTesterOn(t, databasetest.Connect(t, proxy.URL), atelierOf(newBackend(t), "cluster"), full())
+	c.cluster("east", []*autoscalingv1alpha1.Tailoring{analyzed("", "apps", "web", "2")})
+	fleettest.Forecast(t, c.db, "east", "apps", "Deployment", "web")
+	var list WorkloadList
+	c.get("/workloads", &list)
+	require.NotNil(t, list.Items[0].Autoscaling)
+
+	proxy.Cut()
+	c.get("/workloads", &list)
+	require.Equal(t, []string{"east/apps/web", home + "/apps/web"}, names(list.Items))
+	assert.Nil(t, list.Items[0].Autoscaling)
 }

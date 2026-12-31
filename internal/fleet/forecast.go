@@ -184,7 +184,7 @@ func (j *forecastJob) do(ctx context.Context) (time.Duration, error) {
 			return forecastAgain, ignoreMissing(err)
 		}
 		if object, err = j.run.target(ctx, j.tailoring); err != nil {
-			return forecastAgain, err
+			return forecastAgain, ignoreMissing(err)
 		}
 	}
 	in, _, err := j.fleet.policyInput(ctx, j.run.results, j.run.objects(), j.home.Name, j.tailoring, atelier, object)
