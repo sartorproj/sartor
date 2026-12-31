@@ -137,7 +137,7 @@ The log at the start says how many rules have no effect. `GET /scim-providers` h
 
 ### What counts
 
-- **People** are found by `externalId`. It must be what the provider writes into `subjectClaim`, is required, and can't be changed later. If you change `subjectClaim`, everybody is somebody new: rules for a single `person` have to be made again, and personal tokens too.
+- **People** are found by `externalId`. It must be what the provider writes into `subjectClaim`, or with SAML into the persistent NameID or `saml.subjectAttribute`, is required, and can't be changed later. If you change `subjectClaim`, or `saml.subjectAttribute` with SAML, everybody is somebody new: rules for a single `person` have to be made again, and personal tokens too.
 - **Groups** are known by the `id` that Sartor gives them, never by the name. A rule doesn't move to another group with the same name or the same `externalId`.
 - **The admin group** is found by its `externalId` or its `id`. If it is deleted and created again, the new one **isn't** the admin group. Enter its `id` from `GET /groups`, or give it a rule, with the recovery key or an API key.
 - **When the admin group doesn't count,** the log, `GET /scim-providers` (`adminGroupProblem`) and, for admins, `problems` in `/server-info` say why: it is `not_sent`, `deleted`, `recreated` or `empty`.
