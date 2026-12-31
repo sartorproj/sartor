@@ -91,6 +91,8 @@ When a node has no room, the notice is `NoRoom`. The agent tries again every 30 
 
 **Values that need a restart**, for example because the container has `resizePolicy: RestartContainer`, come with the next new pod. **It changes nothing** for pods on Windows or with resources for the whole pod, for workloads with a VerticalPodAutoscaler that changes them, and where [an annotation](policies.md#who-may-write-to-git) stops writes. A quota or LimitRange that the values don't fit stops the change before it begins.
 
+**Only what was approved is set.** A change names all values that pods get, also those that stay and those that a LimitRange adds. The agent refuses one that leaves a value out.
+
 With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 
 ## Prepare the server

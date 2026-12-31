@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -86,7 +87,28 @@ func (e *Engine) prepareForAgent(
 			})
 		}
 	}
+	for i, u := range req.Updates {
+		req.Updates[i] = complete(u, target.Live[u.ContainerName])
+	}
 	return req, plan
+}
+
+// complete adds the values that stay as they are. The agent sets them too, so whoever approves
+// the change has to see them, and the approval has to be about them.
+func complete(u writer.ResourceUpdate, live autoscalingv1alpha1.ResourceRequirements) writer.ResourceUpdate {
+	fill := func(update *writer.ResourceValues, live *autoscalingv1alpha1.ResourceValues) *writer.ResourceValues {
+		if update == nil || live == nil {
+			return cmp.Or(update, writerValues(live))
+		}
+		return &writer.ResourceValues{CPU: cmp.Or(update.CPU, live.CPU), Memory: cmp.Or(update.Memory, live.Memory)}
+	}
+	u.Requests, u.Limits = fill(u.Requests, live.Requests), fill(u.Limits, live.Limits)
+	return u
+}
+
+// ValuesOf returns all that u sets.
+func ValuesOf(u writer.ResourceUpdate) autoscalingv1alpha1.ResourceRequirements {
+	return autoscalingv1alpha1.ResourceRequirements{Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits)}
 }
 
 func newValue(update *writer.ResourceValues, live *autoscalingv1alpha1.ResourceValues) bool {

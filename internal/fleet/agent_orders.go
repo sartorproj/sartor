@@ -44,7 +44,6 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
-	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/incluster"
 	"github.com/sartorproj/sartor/internal/server/agents"
@@ -165,9 +164,9 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 		SentAt:   timestamppb.New(g.fleet.Now()), StartBefore: timestamppb.New(r.ExpiresAt),
 	}
 	for _, u := range r.Content.Updates {
-		live := r.Content.Live[u.ContainerName]
 		m.Containers = append(m.Containers, &agentv1.ContainerChange{
-			Name: u.ContainerName, Template: messageOf(r.Content.Object.Template[u.ContainerName]), From: messageOf(live), To: messageOf(with(live, u)),
+			Name: u.ContainerName, Template: messageOf(r.Content.Object.Template[u.ContainerName]),
+			From: messageOf(r.Content.Live[u.ContainerName]), To: messageOf(engine.ValuesOf(u)),
 		})
 	}
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
@@ -181,26 +180,6 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 		return nil, &unconfirmedError{err}
 	}
 	return &writeback.Result{Outcome: writeback.OutcomeSent}, nil
-}
-
-// with returns live with the values of u.
-func with(live autoscalingv1alpha1.ResourceRequirements, u writer.ResourceUpdate) autoscalingv1alpha1.ResourceRequirements {
-	set := func(live *autoscalingv1alpha1.ResourceValues, u *writer.ResourceValues) *autoscalingv1alpha1.ResourceValues {
-		if u == nil {
-			return live
-		}
-		out := &autoscalingv1alpha1.ResourceValues{CPU: u.CPU, Memory: u.Memory}
-		if live != nil {
-			if out.CPU == nil {
-				out.CPU = live.CPU
-			}
-			if out.Memory == nil {
-				out.Memory = live.Memory
-			}
-		}
-		return out
-	}
-	return autoscalingv1alpha1.ResourceRequirements{Requests: set(live.Requests, u.Requests), Limits: set(live.Limits, u.Limits)}
 }
 
 func messageOf(r autoscalingv1alpha1.ResourceRequirements) *agentv1.ResourceValues {

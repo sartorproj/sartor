@@ -17,10 +17,12 @@ limitations under the License.
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
@@ -63,7 +66,46 @@ func newApplying(t *testing.T, policy string) *applying {
 	a.agent = a.agents.Apply(t, a.east, appNamespace)
 	a.agent.Ahead = func() time.Duration { return time.Duration(a.later.Load()) }
 	a.follower = newFollower(a.server)
+	t.Cleanup(a.onlyApproved)
 	return a
+}
+
+// onlyApproved checks for all that the agent got that each value of it is in the approval, and in
+// what the UI shows of the change.
+func (a *applying) onlyApproved() {
+	ctx := context.WithoutCancel(a.t.Context())
+	list, err := history.NewReader(a.db).Changes(ctx, history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, Limit: 100})
+	require.NoError(a.t, err)
+	shown := map[string]autoscalingv1alpha1.ChangeRecord{}
+	for _, c := range list {
+		shown[c.ID] = c.Record
+	}
+	for _, m := range a.sent() {
+		found, err := approval.Of(ctx, a.db, []string{m.GetChange()})
+		require.NoError(a.t, err)
+		r, record := found[m.GetChange()], shown[m.GetChange()]
+		if r == nil || len(record.Written) == 0 {
+			continue // The test brought back an older database.
+		}
+		digest, err := r.Content.Digest()
+		require.NoError(a.t, err)
+		assert.Equal(a.t, r.Digest, digest)
+		n := len(m.GetContainers())
+		require.Len(a.t, r.Content.Updates, n)
+		require.Len(a.t, record.Before, n)
+		require.Len(a.t, record.Written, n)
+		stored := a.agent.Record(a.t, m.GetWorkload().GetNamespace()).Workloads[AppliedKey(m.GetWorkload().GetKind(), m.GetWorkload().GetName())]
+		for i, c := range m.GetContainers() {
+			to := c.GetTo().String()
+			assert.Equal(a.t, r.Content.Updates[i].ContainerName, c.GetName())
+			assert.Equal(a.t, messageOf(engine.ValuesOf(r.Content.Updates[i])).String(), to)
+			assert.Equal(a.t, messageOf(record.Written[i].ResourceRequirements).String(), to)
+			assert.Equal(a.t, messageOf(record.Before[i].ResourceRequirements).String(), c.GetFrom().String())
+			if stored.Change == m.GetChange() && stored.Phase != autoscalingv1alpha1.AppliedUndoing && stored.Phase != autoscalingv1alpha1.AppliedUndone {
+				assert.Equal(a.t, messageOf(resourcesOf(stored.Containers[c.GetName()].To)).String(), to)
+			}
+		}
+	}
 }
 
 // follow lets the server read what the agent has sent.
@@ -141,6 +183,81 @@ func TestInCluster(t *testing.T) {
 	a.reach(autoscalingv1alpha1.AppliedDone)
 	assert.Equal(t, []string{bob}, a.texts("SELECT DISTINCT details->'approvedBy'->>'id' FROM audit_events WHERE details ? 'approvedBy'"))
 	assert.Zero(t, a.git.Commits())
+}
+
+// TestInCluster_AllValuesApproved has values that the workload doesn't have itself. The agent sets
+// them too, so they have to be in what somebody approves.
+func TestInCluster_AllValuesApproved(t *testing.T) {
+	list := func(cpu, memory string) corev1.ResourceList {
+		l := corev1.ResourceList{}
+		for name, v := range map[corev1.ResourceName]string{corev1.ResourceCPU: cpu, corev1.ResourceMemory: memory} {
+			if v != "" {
+				l[name] = resource.MustParse(v)
+			}
+		}
+		return l
+	}
+	for name, tt := range map[string]struct {
+		requests, limits corev1.ResourceList
+		rule             *corev1.LimitRangeItem
+		live             string
+	}{
+		"only requests":         {list("200m", "1Gi"), nil, nil, "200m//1Gi/"},
+		"requests and limits":   {list("200m", "1Gi"), list("1", "2Gi"), nil, "200m/1/1Gi/2Gi"},
+		"requests from limits":  {list("200m", ""), list("1", "1Gi"), nil, "200m/1/1Gi/1Gi"},
+		"limits of a rule":      {list("200m", "1Gi"), nil, &corev1.LimitRangeItem{Default: list("1", "2Gi")}, "200m/1/1Gi/2Gi"},
+		"one limit of a rule":   {list("200m", "1Gi"), list("", "2Gi"), &corev1.LimitRangeItem{Default: list("1", "3Gi")}, "200m/1/1Gi/2Gi"},
+		"most of a rule":        {list("200m", ""), nil, &corev1.LimitRangeItem{Default: list("1", "2Gi"), DefaultRequest: list("100m", "1Gi")}, "200m/1/1Gi/2Gi"},
+		"another kind of limit": {list("200m", "1Gi"), nil, &corev1.LimitRangeItem{Type: corev1.LimitTypePod, Max: list("8", "8Gi")}, "200m//1Gi/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApplying(t, withAgent)
+			d := deployment("api")
+			d.Spec.Template.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: tt.requests, Limits: tt.limits}
+			objects := []client.Object{written("api", "east.yaml"), d, namespaceObject()}
+			if tt.rule != nil {
+				tt.rule.Type = cmp.Or(tt.rule.Type, corev1.LimitTypeContainer)
+				objects = append(objects, &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: "rules"},
+					Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{*tt.rule}}})
+			}
+			a.east.Send(t, objects...)
+			r := a.pending()
+			require.NoError(t, a.decide(bob, r, true))
+			a.apply()
+			require.Len(t, a.sent(), 1)
+			c := a.sent()[0].GetContainers()[0]
+			brief := func(m *agentv1.ResourceValues) string {
+				return strings.Join([]string{m.GetCpuRequest(), m.GetCpuLimit(), m.GetMemoryRequest(), m.GetMemoryLimit()}, "/")
+			}
+			assert.Equal(t, tt.live, brief(c.GetFrom()))
+			assert.Equal(t, strings.Count(tt.live, "//"), strings.Count(brief(c.GetTo()), "//"), brief(c.GetTo()))
+			assert.Equal(t, strings.HasSuffix(tt.live, "/"), strings.HasSuffix(brief(c.GetTo()), "/"), brief(c.GetTo()))
+			assert.Equal(t, engine.ReasonSentToAgent, readyCondition(t, a.status(a.east, "api")).Reason)
+			a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedWatching)
+			a.analyzeNow()
+			assert.Empty(t, a.proposals(), "it isn't asked for again")
+		})
+	}
+}
+
+// TestInCluster_RuleComesLater has a LimitRange that comes after somebody has approved the change.
+func TestInCluster_RuleComesLater(t *testing.T) {
+	a := newApplying(t, withAgent)
+	r := a.pending()
+	require.NoError(t, a.decide(bob, r, true))
+	a.east.Send(t, written("api", "east.yaml"), deployment("api"), namespaceObject(), &corev1.LimitRange{
+		ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: "rules"},
+		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+			Type: corev1.LimitTypeContainer, Default: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+		}}},
+	})
+	a.apply()
+	assert.Empty(t, a.sent(), "nobody has approved the limit")
+	again := a.pending()
+	assert.NotEqual(t, r.Digest, again.Digest)
+	require.NotNil(t, again.Content.Updates[0].Limits)
+	assert.NotNil(t, again.Content.Updates[0].Limits.Memory)
 }
 
 // newStarted has an agent that has a change that somebody approved.

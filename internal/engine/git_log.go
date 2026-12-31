@@ -241,11 +241,7 @@ func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now
 	for _, u := range req.Updates {
 		before := req.Live[u.ContainerName]
 		r.Before = append(r.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: *before.DeepCopy()})
-		r.Written = append(r.Written, autoscalingv1alpha1.ContainerResourcesRecord{
-			Name: u.ContainerName, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
-				Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits),
-			},
-		})
+		r.Written = append(r.Written, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: ValuesOf(u)})
 	}
 	if req.Agent != nil {
 		r.Applied = &autoscalingv1alpha1.ChangeApplied{}

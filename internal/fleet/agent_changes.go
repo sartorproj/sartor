@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/policies"
 )
 
@@ -134,7 +135,16 @@ func (f *Fleet) forAgent(
 	for i := range containers {
 		d.Agent.Template[containers[i].Name] = sizing.CurrentResources(&containers[i])
 	}
-	d.Agent.Live = maps.Clone(d.Agent.Template)
+	ranges := &corev1.LimitRangeList{}
+	if objects != nil {
+		if err := objects.List(ctx, ranges, client.InNamespace(w.Namespace)); err != nil && !meta.IsNoMatchError(err) {
+			return nil, fmt.Errorf("listing the LimitRanges: %w", err)
+		}
+	}
+	d.Agent.Live = map[string]autoscalingv1alpha1.ResourceRequirements{}
+	for name, v := range d.Agent.Template {
+		d.Agent.Live[name] = resourcesOf(podvalues.Defaulted(appliedValues(v), ranges.Items))
+	}
 	if entry, ok := entryOf(applied, w.Kind, w.Name, object); ok && entry.Active {
 		d.Agent.Changed = slices.Sorted(maps.Keys(entry.Containers))
 		for name, c := range newPods(applied, entry, containers) {
@@ -228,6 +238,26 @@ func stillTemplate(c *corev1.Container, template autoscalingv1alpha1.AppliedValu
 		}
 	}
 	return true
+}
+
+func appliedValues(r autoscalingv1alpha1.ResourceRequirements) (v autoscalingv1alpha1.AppliedValues) {
+	if r.Requests != nil {
+		v.CPURequest, v.MemoryRequest = r.Requests.CPU, r.Requests.Memory
+	}
+	if r.Limits != nil {
+		v.CPULimit, v.MemoryLimit = r.Limits.CPU, r.Limits.Memory
+	}
+	return v
+}
+
+func resourcesOf(v autoscalingv1alpha1.AppliedValues) (r autoscalingv1alpha1.ResourceRequirements) {
+	if v.CPURequest != nil || v.MemoryRequest != nil {
+		r.Requests = &autoscalingv1alpha1.ResourceValues{CPU: v.CPURequest, Memory: v.MemoryRequest}
+	}
+	if v.CPULimit != nil || v.MemoryLimit != nil {
+		r.Limits = &autoscalingv1alpha1.ResourceValues{CPU: v.CPULimit, Memory: v.MemoryLimit}
+	}
+	return r
 }
 
 func withValues(list corev1.ResourceList, cpu, memory *resource.Quantity) corev1.ResourceList {
