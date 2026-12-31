@@ -1,0 +1,145 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package redact
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestLog(t *testing.T) {
+	// In parts, so that no scanner takes them for real ones.
+	const chars = "0123456789abcdefghijABCDEFGHIJ012345678"
+	const secret = "hunter-2"
+	keyLine := strings.Repeat("aB3/", 16)
+	for line, want := range map[string]string{
+		// named values
+		"password=" + secret:                     "password=REDACTED",
+		"DB_PASSWORD=" + secret + " user=x":      "DB_PASSWORD=REDACTED user=x",
+		"password: hunter":                       "password: REDACTED",
+		"password='two words' host=db":           "password='REDACTED' host=db",
+		`{"password":"a\"b","user":"x"}`:         `{"password":"REDACTED","user":"x"}`,
+		`{"password":"a\\","user":"x"}`:          `{"password":"REDACTED","user":"x"}`,
+		`{"msg":"{\"apiKey\":\"k1\",\"a\":1}"}`:  `{"msg":"{\"apiKey\":\"REDACTED\",\"a\":1}"}`,
+		`{"msg":"password=abc","a":1}`:           `{"msg":"password=REDACTED","a":1}`,
+		`{\"msg\":\"password=abc\"}`:             `{\"msg\":\"password=REDACTED\"}`,
+		`{'secret': 'x y', 'a': 1}`:              `{'secret': 'REDACTED', 'a': 1}`,
+		`"password":"never closed`:               `"password":"REDACTED`,
+		"{Password:abc User:x}":                  "{Password:REDACTED User:x}",
+		"token=a&secret=b&page=2":                "token=REDACTED&secret=REDACTED&page=2",
+		"Server=db;Password=a;b;User=x":          "Server=db;Password=REDACTED;User=x",
+		"AccountKey=" + chars + "==;Suffix=x":    "AccountKey=REDACTED;Suffix=x",
+		`{"credentials":{"password":"x"}}`:       `{"credentials":{"password":"REDACTED"}}`,
+		`{"token":["a","b"],"c":1}`:              `{"token":[REDACTED],"c":1}`,
+		"run --password " + secret + " --user x": "run --password REDACTED --user x",
+		"run --api-key=" + secret:                "run --api-key=REDACTED",
+		"token => abc1":                          "token => REDACTED",
+
+		// headers
+		"Authorization: Bearer abc":                     "Authorization: REDACTED",
+		"authorization: basic abc":                      "authorization: REDACTED",
+		`curl -H "Authorization: token abc" http://a/b`: `curl -H "Authorization: REDACTED" http://a/b`,
+		`{"Authorization":["Bearer abc"],"a":1}`:        `{"Authorization":[REDACTED],"a":1}`,
+		"map[Authorization:[Bearer abc] Host:[a]]":      "map[Authorization:[REDACTED] Host:[a]]",
+		"Set-Cookie: sid=abc; Path=/":                   "Set-Cookie: REDACTED",
+		"sent Bearer " + chars:                          "sent Bearer REDACTED",
+
+		// addresses
+		"GET https://user:pw@example.com/a?page=2 200":                              "GET https://example.com/a?page=REDACTED 200",
+		"redis://:pw@cache:6379/0, retrying":                                        "redis://cache:6379/0, retrying",
+		"app:p@ss:w/d@tcp(db:3306)/shop":                                            "REDACTED@tcp(db:3306)/shop",
+		`dsn="app:pw@unix(/run/db.sock)/shop"`:                                      `dsn="REDACTED@unix(/run/db.sock)/shop"`,
+		`parse "http://u:12/pw@h": invalid port ":12" after host`:                   `parse "REDACTED": invalid port "REDACTED" after host`,
+		`{"e":"parse \"http://u:12/pw@h\": invalid port \":12\" after host","a":1}`: `{"e":"parse \"REDACTED\": invalid port \"REDACTED\" after host","a":1}`,
+		"POST https://hooks." + "slack.com/services/T0/B0/abc failed":               "POST REDACTED failed",
+
+		// keys and tokens
+		"-----BEGIN RSA " + "PRIVATE KEY-----":                                                    "REDACTED",
+		`{"key":"-----BEGIN ` + `PRIVATE KEY-----\nabc\n-----END ` + `PRIVATE KEY-----\n","a":1}`: `{"key":"REDACTED\n","a":1}`,
+		keyLine:                                  "REDACTED",
+		"12:00:00 " + keyLine + "\n":             "12:00:00 REDACTED\n",
+		"id AK" + "IA" + "ABCDEFGHIJ234567 used": "id REDACTED used",
+		"AI" + "za" + chars[:35]:                 "REDACTED",
+		"xo" + "xb-" + chars:                     "REDACTED",
+		"sk_" + "live_" + chars:                  "REDACTED",
+		"s" + "k-" + chars:                       "REDACTED",
+		"np" + "m_" + chars[:36]:                 "REDACTED",
+		"S" + "G." + chars[:22] + "." + chars:    "REDACTED",
+		"gh" + "p_" + chars:                      "REDACTED",
+		"ey" + "Jhbg.eyJpc3M.c2ln x":             "REDACTED x",
+
+		// people
+		"mail to jane.doe+x@mail.example.com failed": "mail to REDACTED failed",
+		"IBAN DE89 3704 0044 0532 0130 00 used":      "IBAN REDACTED used",
+		"from GB82WEST12345698765432XY":              "from REDACTEDXY",
+		"card 4111 1111 1111 1111 12/30":             "card REDACTED 12/30",
+		"card=4111-1111-1111-1111":                   "card=REDACTED",
+		"2026 5555555555554444":                      "2026 REDACTED",
+		"id 1234 3782 822463 10005 7":                "id 1234 REDACTED 7",
+	} {
+		got, removed := Log(line)
+		assert.Equal(t, want, got)
+		assert.Equal(t, max(1, strings.Count(want, placeholder)), removed, line)
+		again, removed := Log(got)
+		assert.Equal(t, got, again, "a clean line stays as it is")
+		assert.Zero(t, removed, got)
+	}
+}
+
+func TestLog_NothingToRemove(t *testing.T) {
+	for _, line := range []string{
+		"", " ", "GET /healthz 200 1.2ms", "ÄÖ 日本 \xff\xfe",
+		"invalid token: expired", "the token: must be set", "password: must not be empty", "the flag --token is missing",
+		"authorization: denied for this user", "authorization: failed", "tokens: 512", "max_tokens=512", "tokenizer=fast",
+		`{"token":null,"password":"","secret":false}`, "password=***", "secret: <nil>",
+		"https://example.com/a/b, https://example.com/c.", "git@github.com:example/repo.git",
+		"image registry.example.com/app@sha256:" + strings.Repeat("0a", 32),
+		"trace 4bf92f3577b34da6a3ce929d0e0e4736", "commit " + strings.Repeat("0a", 20),
+		"at 1767182400123456789, 1767182400123456 and 2026-12-31 13:49:00.123456789",
+		"4111111111111112", "DE00370400440532013000", "XX89370400440532013000", "ratio 0.4111111111111111", "41111111111111111",
+		`invalid character '<' looking for beginning of value`, `parsing "abc": invalid syntax`,
+	} {
+		got, removed := Log(line)
+		assert.Equal(t, line, got)
+		assert.Zero(t, removed, line)
+	}
+}
+
+func FuzzLog(f *testing.F) {
+	for _, seed := range []string{`password=\"x`, "token:[", "DE89", "4111 1111 ", `secret='\`, "a:b@tcp(", "--password "} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		if clean, removed := Log(line); removed == 0 && clean != line {
+			t.Errorf("%q became %q, which isn't counted", line, clean)
+		}
+		const secret = "Zq7-unlikely"
+		if clean, _ := Log(line + "\npassword=" + secret); !strings.Contains(line, "pass") && strings.Contains(clean, secret) {
+			t.Errorf("a password after %q stays", line)
+		}
+	})
+}
+
+func BenchmarkLog(b *testing.B) {
+	line := `{"level":"info","msg":"request done","path":"/api/v1/orders?page=2","status":200,"token":"abc","ms":12}`
+	b.SetBytes(int64(len(line)))
+	for b.Loop() {
+		Log(line)
+	}
+}

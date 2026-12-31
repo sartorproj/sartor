@@ -25,6 +25,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -44,19 +46,23 @@ const (
 )
 
 func (h *handler) ListIntegrations(ctx context.Context, _ ListIntegrationsRequestObject) (ListIntegrationsResponseObject, error) {
-	all, err := h.integrations(ctx)
+	entries, err := h.integrations(ctx)
 	if err != nil {
 		return nil, err
+	}
+	all := make([]IntegrationStatus, 0, len(entries))
+	for _, e := range entries {
+		all = append(all, e.status())
 	}
 	return ListIntegrations200JSONResponse{Items: all}, nil
 }
 
 func (h *handler) GetIntegration(ctx context.Context, r GetIntegrationRequestObject) (GetIntegrationResponseObject, error) {
-	i, err := h.integration(ctx, r.Integration)
+	e, err := h.integration(ctx, r.Integration)
 	if err != nil {
 		return nil, err
 	}
-	return GetIntegration200JSONResponse(i), nil
+	return GetIntegration200JSONResponse(e.status()), nil
 }
 
 func (h *handler) TestIntegration(ctx context.Context, r TestIntegrationRequestObject) (TestIntegrationResponseObject, error) {
@@ -67,27 +73,33 @@ func (h *handler) TestIntegration(ctx context.Context, r TestIntegrationRequestO
 	case limited != nil:
 		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin for all clusters"}
 	}
-	i, err := h.integration(ctx, r.Integration)
+	e, err := h.integration(ctx, r.Integration)
 	if err != nil {
 		return nil, err
 	}
-	if !i.Testable {
-		return nil, notTestable
-	}
-	if i.ConfiguredBy == byAtelier {
-		err = h.checkMetrics(ctx, &i)
-	} else {
-		var result checks.Result
-		if result, err = h.Integrations.Check(ctx, i.ID); err == nil {
-			show(&i, result, true)
+	if !e.status().Testable {
+		return nil, &auth.Problem{
+			Status: http.StatusConflict, Code: auth.CodeNotTestable, Detail: "The integration is not set up, or can't be checked from here",
 		}
 	}
-	switch {
-	case errors.Is(err, checks.ErrNotTestable):
-		return nil, notTestable
-	case err != nil:
+	// Both at once, because the server ends an answer that takes too long.
+	var both errgroup.Group
+	if e.own != nil && e.own.Testable {
+		both.Go(func() error {
+			result, err := h.Integrations.Check(ctx, e.own.ID)
+			if err == nil {
+				show(e.own, result, true)
+			}
+			return err
+		})
+	}
+	if e.metrics != nil && e.metrics.Testable {
+		both.Go(func() error { return h.checkMetrics(ctx, e.metrics) })
+	}
+	if err := both.Wait(); err != nil {
 		return nil, err
 	}
+	i := e.status()
 	event := audit.Event{Action: audit.IntegrationTest, Object: audit.Object{Type: audit.TypeIntegration, ID: i.ID, Name: i.Name}}
 	if i.State == IntegrationFailed {
 		event.Result, event.Reason = audit.Failed, value(i.Message, "")
@@ -96,31 +108,77 @@ func (h *handler) TestIntegration(ctx context.Context, r TestIntegrationRequestO
 	return TestIntegration200JSONResponse(i), nil
 }
 
-var notTestable = &auth.Problem{
-	Status: http.StatusConflict, Code: auth.CodeNotTestable, Detail: "The integration is not set up, or can't be checked from here",
+// integrationEntry is one of the integrations. A service that is a source of metrics and
+// more has both parts.
+type integrationEntry struct {
+	own *IntegrationStatus
+	// metrics is what the Atelier says about it.
+	metrics *IntegrationStatus
 }
 
-func (h *handler) integration(ctx context.Context, id string) (IntegrationStatus, error) {
+// states are from the best to the worst. The worst part is the state of all.
+var states = []IntegrationState{IntegrationNotConfigured, IntegrationConnected, IntegrationNotChecked, IntegrationFailed}
+
+func worst(a, b IntegrationState) IntegrationState {
+	return states[max(slices.Index(states, a), slices.Index(states, b))]
+}
+
+func (e integrationEntry) status() IntegrationStatus {
+	switch {
+	case e.metrics == nil:
+		return *e.own
+	case e.own == nil:
+		return *e.metrics
+	}
+	i, m := *e.own, *e.metrics
+	i.Kinds = append(slices.Clone(i.Kinds), m.Kinds...)
+	if m.State == IntegrationNotConfigured {
+		return i // the fields of the Atelier are only for those who use them
+	}
+	i.Settings = append(slices.Clone(i.Settings), m.Settings...)
+	if i.State == IntegrationNotConfigured {
+		i.State, i.Message, i.CheckedAt, i.Testable, i.ConfiguredBy = m.State, m.Message, m.CheckedAt, m.Testable, m.ConfiguredBy
+		return i
+	}
+	i.State, i.Testable = worst(i.State, m.State), i.Testable || m.Testable
+	if m.Message != nil {
+		message := "Metrics: " + *m.Message
+		if i.Message != nil {
+			message = *i.Message + ". " + message
+		}
+		i.Message = &message
+	}
+	switch {
+	case i.CheckedAt == nil || m.CheckedAt == nil:
+		i.CheckedAt = nil
+	case m.CheckedAt.Before(*i.CheckedAt):
+		i.CheckedAt = m.CheckedAt
+	}
+	return i
+}
+
+func (h *handler) integration(ctx context.Context, id string) (integrationEntry, error) {
 	all, err := h.integrations(ctx)
 	if err != nil {
-		return IntegrationStatus{}, err
+		return integrationEntry{}, err
 	}
-	i := slices.IndexFunc(all, func(i IntegrationStatus) bool { return i.ID == id })
+	i := slices.IndexFunc(all, func(e integrationEntry) bool { return e.status().ID == id })
 	if i < 0 {
-		return IntegrationStatus{}, notFound("There is no such integration")
+		return integrationEntry{}, notFound("There is no such integration")
 	}
 	return all[i], nil
 }
 
 // integrations returns all of them, sorted by name.
-func (h *handler) integrations(ctx context.Context) ([]IntegrationStatus, error) {
+func (h *handler) integrations(ctx context.Context) ([]integrationEntry, error) {
 	results, err := h.Integrations.Results(ctx)
 	if err != nil {
 		return nil, err
 	}
-	all := []IntegrationStatus{}
+	var all []integrationEntry
 	for _, c := range h.Integrations.All() {
-		all = append(all, configured(c, results[c.Descriptor.ID]))
+		i := configured(c, results[c.Descriptor.ID])
+		all = append(all, integrationEntry{own: &i})
 	}
 
 	atelier, err := h.Service.Atelier(ctx)
@@ -129,9 +187,11 @@ func (h *handler) integrations(ctx context.Context) ([]IntegrationStatus, error)
 		return nil, err
 	}
 	for _, b := range factory.Backends() {
-		// A service that also has other uses has one entry, which says so itself.
-		if _, ok := h.Integrations.Get(string(b.Type)); !ok {
-			all = append(all, metricsSource(b, atelier))
+		m := metricsSource(b, atelier)
+		if i := slices.IndexFunc(all, func(e integrationEntry) bool { return e.own != nil && e.own.ID == m.ID }); i >= 0 {
+			all[i].metrics = &m
+		} else {
+			all = append(all, integrationEntry{metrics: &m})
 		}
 	}
 
@@ -139,9 +199,10 @@ func (h *handler) integrations(ctx context.Context) ([]IntegrationStatus, error)
 	if err != nil {
 		return nil, err
 	}
-	all = append(all, kargo)
-	slices.SortFunc(all, func(a, b IntegrationStatus) int {
-		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ID, b.ID))
+	all = append(all, integrationEntry{own: &kargo})
+	slices.SortFunc(all, func(a, b integrationEntry) int {
+		x, y := a.status(), b.status()
+		return cmp.Or(strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)), strings.Compare(x.ID, y.ID))
 	})
 	return all, nil
 }
@@ -177,15 +238,20 @@ func configured(c integration.Configured, r checks.Result) IntegrationStatus {
 func show(i *IntegrationStatus, r checks.Result, checkable bool) {
 	i.State, i.Message, i.CheckedAt, i.LastSignalAt = IntegrationNotChecked, nil, nil, utcOf(r.LastSignalAt)
 	switch {
-	case !checkable && r.LastSignalAt != nil:
-		i.State = IntegrationConnected
-	case !checkable:
-		i.Message = optional("Nothing was received yet")
 	case r.CheckedAt != nil:
 		i.State, i.CheckedAt, i.Message = IntegrationConnected, utcOf(r.CheckedAt), optional(r.Message)
 		if r.Code != "" {
 			i.State = IntegrationFailed
 		}
+	case checkable:
+	case r.LastSignalAt != nil:
+		i.State = IntegrationConnected
+	case !slices.Contains(i.Kinds, IntegrationMessaging):
+		i.Message = optional("Nothing was received yet")
+	case !slices.Contains(i.Kinds, IntegrationAlerts):
+		i.Message = optional("Nothing was sent yet")
+	default:
+		i.Message = optional("Nothing was sent or received yet")
 	}
 }
 
@@ -260,17 +326,13 @@ func (h *handler) kargo(ctx context.Context) (IntegrationStatus, error) {
 		return i, err
 	}
 	scope := visibleTo(auth.CallerOf(ctx))
-	// The worst of them is the state of all.
-	order := []IntegrationState{IntegrationNotConfigured, IntegrationConnected, IntegrationNotChecked, IntegrationFailed}
 	for _, c := range all {
 		if !scope.Some(c.Name) || !slices.Contains(c.Capabilities, agentlink.CapabilityKargo) {
 			continue
 		}
 		state := kargoIn(c, time.Now())
 		*i.Clusters = append(*i.Clusters, state)
-		if slices.Index(order, state.State) > slices.Index(order, i.State) {
-			i.State = state.State
-		}
+		i.State = worst(i.State, state.State)
 	}
 	return i, nil
 }
@@ -279,6 +341,11 @@ func kargoIn(c clusters.Cluster, now time.Time) IntegrationCluster {
 	out := IntegrationCluster{Cluster: c.Name, State: IntegrationNotChecked, LastContactAt: utcOf(c.LastSeenAt)}
 	if s := c.State(now); s != clusters.StateConnected && s != clusters.StateDisconnected {
 		out.Message = optional("The agent of the cluster isn't connected")
+		return out
+	}
+	// Without any, the agent didn't report yet.
+	if len(c.Collectors) > 0 && !slices.ContainsFunc(c.Collectors, func(k clusters.Collector) bool { return k.Capability == agentlink.CapabilityKargo }) {
+		out.State, out.Message = IntegrationNotConfigured, optional("Not turned on in the agent")
 		return out
 	}
 	for _, k := range c.Collectors {

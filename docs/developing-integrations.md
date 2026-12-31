@@ -47,7 +47,7 @@ var Provider = integration.Provider{
 
 4. **Never quote** a credential, a setting or an answer in an error. People see errors in the API.
 
-5. **Return `false` from `CanCheck`** if there is nothing to ask, for example when alerts are received without a token for the API of the service. The integration counts as connected once something arrives.
+5. **Return `false` from `CanCheck`** if there is nothing to ask, for example when alerts are received without a token for the API of the service, or when a check could only post a message. The integration counts as connected once something arrives or is sent. Who stores a delivery calls `checks.Signal` or `checks.Delivered` in the same transaction.
 
 ### Tests
 
