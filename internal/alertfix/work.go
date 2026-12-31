@@ -146,6 +146,9 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		if err != nil {
 			return err
 		}
+		if c != nil && c.Phase() == history.Proposed && c.WaitingFor != nil && decided(c.WaitingFor) && carries(&c.Record, a.row.proposal.After) {
+			return nil // Somebody has to decide about it.
+		}
 		if c != nil && (c.Record.MergedAt != nil && a.row.proposal.in(&c.Record) || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
 			return nil // What became of it is read from the change.
 		}
@@ -384,6 +387,11 @@ func (f *Fixer) goOn(ctx context.Context, a *alert) (time.Duration, error) {
 		return 5 * time.Minute, nil
 	}
 	return 0, err
+}
+
+// decided tells whether somebody has to approve what waits.
+func decided(w *history.Wait) bool {
+	return w.Code == history.WaitApproval || w.Code == history.WaitSignIn
 }
 
 // temporary tells whether to try again what waits.

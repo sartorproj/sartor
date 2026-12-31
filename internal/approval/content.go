@@ -92,6 +92,8 @@ type Values struct {
 	VPABounds        map[string]map[string]writer.VPABounds `json:"vpaBounds,omitempty"`
 	Autoscaler       *writeback.AutoscalerEdit              `json:"autoscaler,omitempty"`
 	AlignedResources []string                               `json:"alignedResources,omitempty"`
+	// OnlyRaises is true for a fix of an alert: a value that is as high in Git already stays.
+	OnlyRaises bool `json:"onlyRaises,omitempty"`
 }
 
 // Texts describe the values in Git. They aren't a part of the digest.
@@ -99,6 +101,9 @@ type Texts struct {
 	Title         string `json:"title"`
 	Body          string `json:"body"`
 	CommitMessage string `json:"commitMessage"`
+	// Why and Notes are those of a writeback.Raise.
+	Why   string              `json:"why,omitempty"`
+	Notes map[string][]string `json:"notes,omitempty"`
 }
 
 // ContentOf returns what req writes to w. Without intoOpen, its open pull request is closed first.
@@ -113,6 +118,9 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 			Updates: req.Updates, VPABounds: req.VPABounds, Autoscaler: req.Autoscaler, AlignedResources: slices.Sorted(slices.Values(req.AlignedResources)),
 		},
 		Rules: rules, Texts: Texts{Title: req.Title, Body: req.Body, CommitMessage: req.CommitMessage},
+	}
+	if r := req.Raise; r != nil {
+		c.OnlyRaises, c.Texts.Why, c.Texts.Notes = true, r.Why, r.Notes
 	}
 	for _, u := range req.Updates {
 		c.Live[u.ContainerName] = req.Live[u.ContainerName]
@@ -204,6 +212,10 @@ func (c Content) Digest() (string, error) {
 func (c Content) Fill(req writeback.Request) writeback.Request {
 	req.Updates, req.VPABounds, req.Autoscaler, req.AlignedResources = c.Updates, c.VPABounds, c.Autoscaler, c.AlignedResources
 	req.Title, req.Body, req.CommitMessage = c.Texts.Title, c.Texts.Body, c.Texts.CommitMessage
+	req.Raise = nil
+	if c.OnlyRaises {
+		req.Raise = &writeback.Raise{Why: c.Texts.Why, Notes: c.Texts.Notes}
+	}
 	// Values that nobody has approved aren't corrected on the way.
 	req.NoShrink = nil
 	req.Current, req.Live = map[string]*writer.ResourceValues{}, maps.Clone(req.Live)

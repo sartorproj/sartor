@@ -76,6 +76,7 @@ func (g *gitLog) gate(
 		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
 		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
+		atelier:   atelier,
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
 	}
 	p.closeLow = engine.CloseLowPercent(atelier)
@@ -129,6 +130,7 @@ type proposal struct {
 	// Values that differ by less than minChange percent are about the same. An open pull request is
 	// closed when it is too low by closeLow percent, or never when that is zero.
 	minChange, closeLow int32
+	atelier             *autoscalingv1alpha1.Atelier
 	cooldown            time.Duration
 }
 
@@ -162,7 +164,8 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
 	compared := *p.req
-	if p.approved && p.last != nil {
+	fix := p.keepsFix(by)
+	if p.approved && p.last != nil || fix {
 		compared.Updates = p.last.Content.Updates // The last analysis can have others.
 	}
 	low := writeback.OpenTooLow(compared, p.closeLow)
@@ -173,6 +176,18 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
+	if fix && !p.last.Content.SamePlace(content) {
+		// The workload or its pull request is another one by now, so the analysis counts.
+		low = writeback.OpenTooLow(*p.req, engine.CloseLowPercent(p.atelier))
+		p.closeLow = 0
+		if low {
+			p.closeLow = engine.CloseLowPercent(p.atelier)
+		}
+		if content, err = approval.ContentOf(p.change.Workload, p.req, p.rules, !low); err != nil {
+			return gate{}, err
+		}
+		fix = false
+	}
 	if content.Edits, err = policies.EditsOf(ctx, p.tx, policies.Workload(p.change.Workload), p.matching, p.override); err != nil {
 		return gate{}, err
 	}
@@ -180,7 +195,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
-	if p.counts(content) {
+	if fix || p.counts(content) {
 		return p.again(ctx, asking)
 	}
 	if p.approved {
@@ -201,6 +216,12 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 			rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
 	}
 	return p.ask(ctx, content, asking)
+}
+
+// keepsFix tells whether an analysis finds a request for the fix of an alert. Somebody asked for
+// that, so what is recommended by now doesn't take its place.
+func (p *proposal) keepsFix(by actor.Actor) bool {
+	return approval.ByItself(by) && !p.approved && p.usable() && p.last.Content.OnlyRaises && p.last.Content.Rules.Equal(p.rules)
 }
 
 // usable tells whether the last request is open, or used by a write that is tried again.
@@ -491,15 +512,29 @@ func (f *Fleet) apply(ctx context.Context, d approval.Due) error {
 		if err != nil {
 			return err
 		}
+		if asked, err := approval.Of(ctx, f.DB, []string{d.Change}); err != nil {
+			return err
+		} else if r := asked[d.Change]; r != nil && r.Content.OnlyRaises {
+			// A fix is for what the workload had then, which can be newer than the last analysis.
+			if req.Live, err = w.Engine.LiveNow(ctx, w.Tailoring, log); err != nil {
+				return err
+			}
+		}
 		run.git.approved = true
 		result, err := w.Engine.ApplyToGit(ctx, w.Tailoring, w.Atelier, &req)
 		if err != nil {
 			return err
 		}
 		log.Info("Applied an approved change", "change", d.Change, "outcome", result.Outcome)
+		if req.Raise != nil && result.PR == nil {
+			return run.results.inTx(ctx, func(tx pgx.Tx) error { return history.Withdraw(ctx, tx, run.git.job, NothingToRaise) })
+		}
 		return w.Save(ctx, key, func(t *autoscalingv1alpha1.Tailoring) { w.Engine.RecordWritten(t, req, result) })
 	})
 }
+
+// NothingToRaise is why a fix that somebody approved was given up.
+const NothingToRaise = "Git has these values already, or higher ones"
 
 // renewed is what renewRequests has done.
 type renewed struct {

@@ -34,8 +34,9 @@ type Raise struct {
 	// Describe renders the description from everything that the pull request changes. The
 	// request has only a part of that when one is open already.
 	Describe func(Plan) string
-	// Why is the reason in that description.
-	Why string
+	// Why is the reason in that description, and Notes say what limits the values, by container.
+	Why   string
+	Notes map[string][]string
 }
 
 // onlyRaising returns r without the values that the file has as high or higher, and whether

@@ -293,6 +293,12 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 			r.state, r.change, r.proposal.Asked = AlreadyOpen, written.Change, nil
 			r.proposal.Higher, r.proposal.Written = written.Result.Higher, values
 		})
+	case written != nil && written.Wait != nil && written.Change != "" && decided(written.Wait):
+		err = nil
+		keep(func(r *row) {
+			r.change, r.proposal.Asked = written.Change, nil
+			r.proposal.Higher, r.proposal.Written = false, nil
+		})
 	case written != nil && written.Wait != nil && temporary(written.Wait):
 		err = nil
 		keep(func(r *row) {
@@ -322,6 +328,13 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 	case errors.Is(err, agents.ErrNotConnected) && p.Asked.waits(time.Now()):
 	case errors.Is(err, agents.ErrNotConnected):
 		keep(func(r *row) { r.proposal.Asked = nil })
+	case errors.As(err, &refused) && refused.Reason == engine.ReasonPullRequestCurrent:
+		message := "The open pull request has about these values already"
+		err = &NotPossibleError{message}
+		keep(func(r *row) {
+			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, alreadyInGit, message, "", nil
+			r.proposal.Higher = true
+		})
 	case errors.As(err, &refused):
 		err = &NotPossibleError{refused.Message}
 		keep(func(r *row) {

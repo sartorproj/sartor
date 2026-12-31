@@ -192,14 +192,11 @@ func (e *Engine) PlanRaise(
 		out.Blocked = cmp.Or(out.Blocked, &Blocked{Reason: ReasonWriteBackSkipped, Message: "Nothing is written until the scaling targets are the same in Git and in the cluster"})
 		return out, nil
 	}
-	describe := func(p writeback.Plan) string {
-		p.Notes = plan.Notes
-		return why + buildPRBody(t, p, req.TargetName(), req.Provider)
-	}
 	// The bounds and scaling targets are for all containers, and can be lower than now.
 	req.VPABounds, req.Autoscaler, req.AlignedResources = nil, nil, nil
-	req.Raise = &writeback.Raise{Describe: describe, Why: why}
-	req.Body = describe(writeback.Plan{Updates: req.Updates, Current: plan.Current, CurrentLimits: plan.CurrentLimits})
+	req.Raise = &writeback.Raise{Why: why, Notes: plan.Notes}
+	describeRaise(t, &req)
+	req.Body = req.Raise.Describe(writeback.Plan{Updates: req.Updates, Current: plan.Current, CurrentLimits: plan.CurrentLimits})
 	req.CommitMessage = fmt.Sprintf("chore(sartor): raise resources of %s %s/%s, which ran short", req.Target.Kind, req.Target.Namespace, req.Target.Name)
 	if c := req.Workload.Component; c != "" {
 		req.CommitMessage += " (" + c + ")"
@@ -209,6 +206,28 @@ func (e *Engine) PlanRaise(
 	}
 	out.Request = req
 	return out, nil
+}
+
+// describeRaise lets a request that only raises values describe them. One that somebody had to
+// approve can't do that by itself.
+func describeRaise(t *autoscalingv1alpha1.Tailoring, req *writeback.Request) {
+	if req.Raise == nil || req.Raise.Describe != nil {
+		return
+	}
+	raise, target, git := req.Raise, req.TargetName(), req.Provider
+	raise.Describe = func(p writeback.Plan) string {
+		p.Notes = raise.Notes
+		return raise.Why + buildPRBody(t, p, target, git)
+	}
+}
+
+// LiveNow returns the requests and limits that the containers of t have now.
+func (e *Engine) LiveNow(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) (map[string]autoscalingv1alpha1.ResourceRequirements, error) {
+	c, failed := e.collect(ctx, t.DeepCopy(), logger)
+	if failed != nil {
+		return nil, errors.New(failed.message)
+	}
+	return c.view.Current, nil
 }
 
 // raiseBlocked returns why the values can't be sent to Git, although they are known.

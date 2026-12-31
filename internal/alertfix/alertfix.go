@@ -294,6 +294,10 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		return true
 	}
 	phase := c.Phase()
+	waiting := phase == history.Proposed && c.WaitingFor != nil && decided(c.WaitingFor)
+	if waiting && !carries(&c.Record, r.proposal.After) {
+		return false // Somebody has asked for something else since.
+	}
 	if phase != history.Proposed && phase != history.Ignored && !r.proposal.in(&c.Record) {
 		return false
 	}
@@ -301,6 +305,13 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 	case history.Proposed:
 		if c.WaitingFor == nil {
 			return link(AlreadyOpen, "Waiting", "Sartor is writing the change to Git")
+		}
+		if waiting {
+			text := "The fix waits until somebody approves it, because a policy requires that"
+			if c.WaitingFor.Code == history.WaitSignIn {
+				text = "A policy requires that somebody approves the fix, and nobody can, because sign-in is turned off"
+			}
+			return link(AlreadyOpen, "WaitingForApproval", text)
 		}
 		text := "The change waits, because Git can't be written to at the moment"
 		if c.WaitingFor.Message != "" {
@@ -315,8 +326,16 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 			return link(AlreadyOpen, alreadyInGit, "The open pull request has these values already, or higher ones that somebody else set there")
 		}
 		return link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), r.message)
-	case history.Closed, history.Withdrawn:
+	case history.Withdrawn:
+		return c.Withdrawn.Reason == fleet.NothingToRaise && link(NotPossible, alreadyInGit, c.Withdrawn.Reason)
+	case history.Closed:
 		return false
+	case history.Rejected:
+		text := "Somebody decided against the fix"
+		if c.Withdrawn.Reason != "" {
+			text += ": " + c.Withdrawn.Reason
+		}
+		return link(Blocked, engine.ReasonRejected, text)
 	case history.Ignored:
 		return link(Blocked, engine.ReasonIgnored, "The pull request was closed with the label "+engine.SartorIgnoreLabel+", so Sartor opens no more for the workload")
 	}

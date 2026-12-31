@@ -95,13 +95,14 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 	if s.reason == "CPUThrottled" && tooEarly(a, e) {
 		return nil, no("TooEarly", "The workload is slowed down by its CPU limit, but the metrics can't show yet whether a container was killed for its memory as well. Sartor looks again in a few minutes")
 	}
-	// ConfigMaps that other workloads use as well are only in the evidence.
-	for _, c := range e.Changes.Items {
-		if c.Kind == clusterchanges.Config && c.Workload.Kind == "" {
-			changes = append(changes, c)
-		}
+	shared, err := clusterchanges.List(ctx, f.DB, clusterchanges.Query{
+		Scope: visible.Exactly([]string{a.Cluster}), Clusters: []string{a.Cluster}, Namespace: a.Namespace, Types: []clusterchanges.Kind{clusterchanges.Config},
+		Since: a.started.Add(-before), Before: s.until.Add(late), Limit: maxChanges,
+	})
+	if err != nil {
+		return nil, err
 	}
-	if len(changes) >= maxChanges {
+	if len(changes) >= maxChanges || len(shared) >= maxChanges {
 		return nil, no("TooManyChanges", "The workload was changed so often around the alert that Sartor can't tell what made it run short")
 	}
 	for i := range changes {
@@ -112,8 +113,20 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 			return nil, no("OtherChange", "%s, %s. That can be why it ran short, so more resources could hide the problem", why, ago(changes[i].At, s.until))
 		}
 	}
+	for i := range shared {
+		c := &shared[i]
+		if c.Workload.Kind != "" {
+			continue // It is among the changes of its workload.
+		}
+		switch used, others := usedBy(c.Message, a.Kind+" "+a.Name); {
+		case used:
+			return nil, no("OtherChange", "%s, %s. That can be why it ran short, so more resources could hide the problem", s.explains(c, nil), ago(c.At, s.until))
+		case others:
+			return nil, no("OtherChange", "%s, %s. So many workloads use it that Sartor doesn't know whether this one does", s.explains(c, nil), ago(c.At, s.until))
+		}
+	}
 	gaps, err := clusterchanges.Gaps(ctx, f.DB, clusterchanges.Query{
-		Scope: visible.Everything(), Clusters: []string{a.Cluster}, Types: []clusterchanges.Kind{clusterchanges.Rollout, clusterchanges.Spec},
+		Scope: visible.Everything(), Clusters: []string{a.Cluster}, Types: []clusterchanges.Kind{clusterchanges.Rollout, clusterchanges.Spec, clusterchanges.Config},
 		Since: a.started.Add(-before), Before: s.until,
 	}, "", a.now)
 	if err != nil {
@@ -123,6 +136,14 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 		return nil, no("ChangesNotRecorded", "Sartor can't tell whether something else was changed shortly before, because %s. %s", gapText(gaps[0]), howToRecord(gaps[0]))
 	}
 	return s, nil
+}
+
+// usedBy reads the message of a ConfigMap that several workloads use, "Used by Deployment a,
+// Deployment b and 2 others", and tells whether there are such others.
+func usedBy(message, name string) (used, others bool) {
+	names, ok := strings.CutPrefix(message, "Used by ")
+	names, _, others = strings.Cut(names, " and ")
+	return ok && slices.Contains(strings.Split(names, ", "), name), ok && others
 }
 
 // tooEarly tells whether the metrics were read before they had counted what happened around
@@ -140,7 +161,7 @@ func noShortage(e *troubleshoot.Evidence) error {
 		}
 		return no("CauseUnknown", "Nothing shows that the workload ran short of memory or CPU")
 	case troubleshoot.OutOfMemory:
-		return no("CauseUnclear", "A container was killed for its memory, but so long before the alert that something else can be the cause")
+		return no("CauseUnclear", "A container was killed for its memory, but not close enough to the start of the alert, so something else can be the cause")
 	default:
 		return no("OtherCause", "More memory or CPU isn't known to help: %s", c.Summary)
 	}
@@ -172,6 +193,7 @@ func shortOf(a *alert, e *troubleshoot.Evidence, changes []clusterchanges.Change
 		}
 		for _, c := range e.Usage.Containers {
 			killed(c.Container, c.LastOOMKill)
+			killed(c.Container, c.KilledBefore)
 		}
 		for _, c := range e.Sizing.Containers {
 			if c.Signals != nil && c.Signals.LastOOMKill != nil {

@@ -87,6 +87,7 @@ func (e *Engine) ApplyToGit(
 				return lost, err
 			}
 		}
+		describeRaise(t, req)
 		return writeback.Apply(ctx, p, *req)
 	})
 }

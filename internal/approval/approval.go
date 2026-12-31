@@ -239,6 +239,9 @@ func (r *Request) details() map[string]any {
 	if len(c.ContainerPaths) > 0 {
 		details["containerPaths"] = c.ContainerPaths
 	}
+	if c.OnlyRaises {
+		details["onlyRaises"], details["why"] = true, c.Texts.Why
+	}
 	if bounds := c.Bounds(); len(bounds) > 0 {
 		details["verticalPodAutoscalers"] = bounds
 	}
