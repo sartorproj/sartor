@@ -1,0 +1,121 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: default
+  namespace: argocd
+spec:
+  sourceRepos: ["*"]
+  destinations:
+  - {server: "*", namespace: "*"}
+  clusterResourceWhitelist:
+  - {group: "*", kind: "*"}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: example-api-test
+  namespace: argocd
+  annotations:
+    kargo.akuity.io/authorized-stage: example-project:test
+spec:
+  project: default
+  source:
+    repoURL: http://test-host.integration-env:18080/git/apps.git
+    targetRevision: stage/test
+    path: example-api
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: example-kargo
+  syncPolicy:
+    syncOptions: [CreateNamespace=true]
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Project
+metadata:
+  name: example-project
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: ProjectConfig
+metadata:
+  name: example-project
+  namespace: example-project
+spec:
+  promotionPolicies:
+  - stageSelector: {name: test}
+    autoPromotionEnabled: true
+  - stageSelector: {name: broken}
+    autoPromotionEnabled: true
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: example
+  namespace: example-project
+spec:
+  subscriptions:
+  - git:
+      repoURL: http://test-host.integration-env:18080/git/apps.git
+      branch: main
+  - image:
+      repoURL: test-host.integration-env:18443/example/api
+      constraint: ^1.0.0
+      insecureSkipTLSVerify: true
+---
+# A promotion that writes to Git and lets Argo CD deploy it.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: test
+  namespace: example-project
+spec:
+  requestedFreight:
+  - origin: {kind: Warehouse, name: example}
+    sources: {direct: true}
+  promotionTemplate:
+    spec:
+      vars:
+      - name: repo
+        value: http://test-host.integration-env:18080/git/apps.git
+      - name: image
+        value: test-host.integration-env:18443/example/api
+      steps:
+      - uses: git-clone
+        config:
+          repoURL: ${{ vars.repo }}
+          checkout:
+          - {branch: stage/test, path: ./out}
+      - uses: yaml-update
+        config:
+          path: ./out/example-api/deployment.yaml
+          updates:
+          - key: spec.template.spec.containers.0.image
+            value: ${{ vars.image }}@${{ imageFrom(vars.image).Digest }}
+      - uses: git-commit
+        config:
+          path: ./out
+          message: Promote ${{ imageFrom(vars.image).Tag }}
+      - uses: git-push
+        config:
+          path: ./out
+      - uses: argocd-update
+        config:
+          apps:
+          - name: example-api-test
+            sources:
+            - repoURL: ${{ vars.repo }}
+---
+# A promotion that fails.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: broken
+  namespace: example-project
+spec:
+  requestedFreight:
+  - origin: {kind: Warehouse, name: example}
+    sources: {direct: true}
+  promotionTemplate:
+    spec:
+      steps:
+      - uses: fail
+        config: {message: this stage always fails}
