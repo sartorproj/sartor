@@ -193,7 +193,23 @@ func (f *Fleet) sendForecastsTo(ctx context.Context, cluster string) error {
 
 	b := &forecastBatch{fleet: f, cluster: cluster, to: to, message: &agentv1.Forecasts{}, rows: map[string]sentRow{}}
 	for k, row := range to.rows {
-		if !now[k] {
+		if now[k] {
+			continue
+		}
+		// Another workload can have the same ScaledObject now. The agent gets its forecast
+		// again, because it can have the one of the workload that is gone.
+		again := false
+		for other, r := range to.rows {
+			if now[other] && r.namespace == row.namespace && r.scaledObject == row.scaledObject {
+				again = true
+				if !slices.Contains(changed, other) {
+					changed = append(changed, other)
+				}
+			}
+		}
+		if again {
+			b.rows[k] = sentRow{}
+		} else {
 			off := &agentv1.Forecast{
 				Namespace: row.namespace, ScaledObject: row.scaledObject, Withheld: agentv1.ForecastWithheld_FORECAST_WITHHELD_OFF,
 			}

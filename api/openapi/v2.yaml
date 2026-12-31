@@ -3182,7 +3182,7 @@ components:
             - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
             - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
               the setting was changed to `show` or `off` in between.
-            - `leftOver`: the setting isn't `write` any more. The agent answers 0, and a pull
+            - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
               request removes the trigger.
         reason: {$ref: "#/components/schemas/ForecastReason"}
         url: {type: string, description: The address in the cluster that KEDA reads. Absent when the agent has none.}
@@ -3195,12 +3195,13 @@ components:
           description: What the agent answers KEDA now, as far as the server knows. Absent when it has no address.
           required: [pods, reason]
           properties:
-            pods: {type: integer, format: int32, description: "0 leaves the decision to the other triggers."}
+            pods: {type: integer, format: int32, description: "At least 1, which leaves the decision to the other triggers."}
             reason:
               type: string
               description: |
-                `Forecast`, or why it is 0: `NotReceived`, `Expired`, `Off`, `NotAccurate`,
-                `TargetChanged` or `ClockWrong`. There can be new ones.
+                `Forecast`, or why it is 1: `NotReceived`, `Expired`, `Off`, `NotAccurate`,
+                `TargetChanged`, `ClockWrong` or `ReadByAnother`, when the trigger of another
+                ScaledObject reads the forecast of this one. There can be new ones.
             validUntil:
               type: string
               format: date-time

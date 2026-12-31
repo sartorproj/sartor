@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -67,8 +66,9 @@ func (f *Fleet) forecastWish(
 	wish.LiveHas, wish.LiveOnly, wish.MinReplicas = live.Reads, live.Only, live.Min
 	wish.NoFallback, wish.DropFallback = !agentlink.FallsBackLate(keda), agentlink.FallsBackEarly(keda)
 	wish.LiveFallback, wish.FallbackProblem = live.Fallback, oldKedaMessage(keda)
+	wish.Address = address
 	if liveFound && address != "" {
-		wish.URL = strings.TrimSuffix(address, "/") + "/v1/" + live.Workload.Namespace + "/" + name
+		wish.URL = agentlink.ForecastURL(address, live.Workload.Namespace, name)
 	}
 
 	nothing := func(reason, message string) (*engine.TriggerWish, error) {
@@ -324,6 +324,9 @@ func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, fact
 		return out
 	case liveHas:
 		out.State, out.Reason = liveTriggerState(facts, now)
+		if out.Reason == nil && rec != nil && rec.Reason == string(forecast.SharedFile) {
+			out.Reason = recordReason(rec, forecast.SharedFile, "")
+		}
 		return out
 	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed:
 		out.State = forecast.TriggerProposed
@@ -366,7 +369,7 @@ func (f triggerFacts) url(w policies.Workload, name string) string {
 	case f.record != nil && f.record.URL != "":
 		return f.record.URL
 	case f.address != "" && name != "":
-		return strings.TrimSuffix(f.address, "/") + "/v1/" + w.Namespace + "/" + name
+		return agentlink.ForecastURL(f.address, w.Namespace, name)
 	}
 	return ""
 }
@@ -466,7 +469,7 @@ func (m *madeForecast) triggerAnswer(report forecast.Report, facts triggerFacts,
 	} else {
 		return nil
 	}
-	out := &forecast.Answer{Reason: forecast.AnswerReason(reason)}
+	out := &forecast.Answer{Pods: forecast.NoForecastPods, Reason: forecast.AnswerReason(reason)}
 	if reason != string(forecast.AnswerForecast) {
 		return out
 	}
@@ -481,7 +484,7 @@ func (m *madeForecast) triggerAnswer(report forecast.Report, facts triggerFacts,
 	if facts.scaled != nil && facts.scaled.Max > 0 {
 		pods = min(pods, facts.scaled.Max)
 	}
-	out.Pods = pods
+	out.Pods = max(pods, forecast.NoForecastPods)
 	validUntil := m.served.ValidUntil.UTC()
 	out.ValidUntil = &validUntil
 	return out

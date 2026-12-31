@@ -280,7 +280,7 @@ func TestTriggerEdit_Title(t *testing.T) {
 		"removed with fallback": {writer.TriggerChange{RemoveFallback: true}, true, "take the forecast trigger out of" + object},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, "chore(sartor): "+tt.want, triggerEdit(req, addWish(), tt.change, tt.found).Title)
+			assert.Equal(t, "chore(sartor): "+tt.want, triggerEdit(req, addWish(), tt.change, writer.TriggerState{Found: tt.found}).Title)
 		})
 	}
 }
@@ -697,6 +697,18 @@ func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
 		content, _ := p.File(tl.Status.BranchName, triggerPath)
 		assert.Equal(t, triggeredFile, content)
 		assert.Nil(t, tl.Status.ForecastTrigger)
+
+		p.SetPRState(tl.Status.PRNumber, "closed", false)
+		p.DeleteBranch(tl.Status.BranchName)
+		tl.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		tl.Status.LastPRUpdateTime = &metav1.Time{Time: e.Now()}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 1, "not again at once")
+		assert.Equal(t, "PullRequestClosed", tl.Status.ForecastTrigger.Reason)
+		later := e.Now().Add(365 * 24 * time.Hour)
+		e.Now = func() time.Time { return later }
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 2)
 	})
 	t.Run("the open pull request is older", func(t *testing.T) {
 		for _, want := range []TriggerWant{TriggerAdd, TriggerRemove} {
@@ -837,7 +849,284 @@ func TestForecastTriggerStep_OnlyInTheCluster(t *testing.T) {
 	e, tl, c := triggerEngine(t, p, nil, wish)
 	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
 	assert.Zero(t, p.Commits())
-	assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+	assert.Empty(t, tl.Status.ForecastTrigger.State, "it isn't in this file")
+}
+
+// takeOut takes only the trigger out of the file, as somebody would by hand.
+func takeOut(t *testing.T, p *gfake.Provider) {
+	t.Helper()
+	content, _ := p.File("main", triggerPath)
+	trigger := strings.Index(content, "    - type: metrics-api")
+	require.Positive(t, trigger)
+	rest := ""
+	if fallback := strings.Index(content[trigger:], "  fallback:"); fallback > 0 {
+		rest = content[trigger+fallback:]
+	}
+	p.SetFile("main", triggerPath, content[:trigger]+rest)
+}
+
+func TestForecastTriggerStep_ByHandWhileLive(t *testing.T) {
+	again := func(t *testing.T, p *gfake.Provider, e *Engine, tl *autoscalingv1alpha1.Tailoring, c *collected) {
+		t.Helper()
+		commits := p.Commits()
+		for range 3 {
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Equal(t, autoscalingv1alpha1.ForecastTriggerRemoved, tl.Status.ForecastTrigger.State)
+			assert.Equal(t, "RemovedByHand", tl.Status.ForecastTrigger.Reason)
+		}
+		assert.Equal(t, commits, p.Commits())
+	}
+	t.Run("in the base branch", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		takeOut(t, p)
+		wish.LiveHas = true
+		again(t, p, e, tl, c)
+		assert.Contains(t, tl.Status.ForecastTrigger.Message, "The fallback is still there")
+		wish.LiveHas = false
+		again(t, p, e, tl, c)
+
+		*wish = TriggerWish{Want: TriggerRemove, ScaledObject: "api"}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Nil(t, tl.Status.ForecastTrigger)
+		*wish = *addWish()
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 1, "after off and write again")
+	})
+	t.Run("after the merge, before the next analysis", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		wish := addWish()
+		e, tl, c := triggerEngine(t, p, nil, wish)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		p.SetFile("main", triggerPath, content)
+		p.SetPRState(tl.Status.PRNumber, "closed", true)
+		p.DeleteBranch(tl.Status.BranchName)
+		tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+		takeOut(t, p)
+		wish.LiveHas = true
+		again(t, p, e, tl, c)
+	})
+	t.Run("with a problem of another cluster", func(t *testing.T) {
+		p, e, tl, c := inBase(t, addWish())
+		takeOut(t, p)
+		otherCluster(e, tl, &TriggerWish{}, nil)
+		again(t, p, e, tl, c)
+		assert.Contains(t, tl.Status.ForecastTrigger.Message, "in every cluster and namespace that uses the file")
+	})
+	t.Run("another cluster knows", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		other := otherCluster(e, tl, addWish(), nil)
+		other.Status.ForecastTrigger = &autoscalingv1alpha1.ForecastTrigger{ScaledObject: "api", State: autoscalingv1alpha1.ForecastTriggerRemoved}
+		e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			return []autoscalingv1alpha1.Tailoring{*other}, nil
+		}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, "RemovedByHand", tl.Status.ForecastTrigger.Reason)
+		assert.Zero(t, p.Commits())
+	})
+}
+
+const keptFallback = "has a fallback that isn't Sartor's, so it stays. KEDA 2.17 and newer refuse"
+
+// KEDA 2.17 and newer refuse a fallback that is left with only cpu and memory triggers.
+func TestForecastTriggerStep_FallbackGoesToo(t *testing.T) {
+	off := TriggerWish{Want: TriggerRemove, ScaledObject: "api", LiveHas: true, MinReplicas: 2}
+	turnOff := func(t *testing.T, p *gfake.Provider, e *Engine, tl *autoscalingv1alpha1.Tailoring, c *collected, wish *TriggerWish) (file, body string) {
+		t.Helper()
+		*wish = off
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		file, _ = p.File(tl.Status.BranchName, triggerPath)
+		assert.NotContains(t, file, "metrics-api")
+		all := p.PullRequests()
+		require.NotEmpty(t, all)
+		for _, pr := range all {
+			if pr.Number == tl.Status.PRNumber {
+				body = pr.Body
+			}
+		}
+		return file, body
+	}
+	t.Run("ours", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		file, body := turnOff(t, p, e, tl, c, wish)
+		assert.Equal(t, triggeredFile, file)
+		assert.Contains(t, body, "also takes out the fallback that Sartor added")
+	})
+	t.Run("somebody changed it", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		content, _ := p.File("main", triggerPath)
+		p.SetFile("main", triggerPath, strings.Replace(content, "replicas: 2", "replicas: 3", 1))
+		file, body := turnOff(t, p, e, tl, c, wish)
+		assert.Contains(t, file, "replicas: 3")
+		assert.Contains(t, body, keptFallback)
+	})
+	t.Run("the record is lost", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		tl.Status.ForecastTrigger = nil
+		file, _ := turnOff(t, p, e, tl, c, wish)
+		assert.Equal(t, triggeredFile, file)
+	})
+	t.Run("the pull request with another one was closed", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		for _, pods := range []int32{3, 4} {
+			wish.MinReplicas = pods
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		}
+		assert.EqualValues(t, 2, *tl.Status.ForecastTrigger.ReplacedFallbackReplicas)
+		p.SetPRState(tl.Status.PRNumber, "closed", false)
+		p.DeleteBranch(tl.Status.BranchName)
+		tl.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		tl.Status.LastPRUpdateTime = &metav1.Time{Time: e.Now()}
+		commits := p.Commits()
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, commits, p.Commits())
+		assert.Equal(t, "PullRequestClosed", tl.Status.ForecastTrigger.Reason)
+		later := e.Now().Add(365 * 24 * time.Hour)
+		e.Now = func() time.Time { return later }
+		file, _ := turnOff(t, p, e, tl, c, wish)
+		assert.Equal(t, triggeredFile, file)
+	})
+	t.Run("another trigger needs it", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		content, _ := p.File("main", triggerPath)
+		content = strings.Replace(content, "replicas: 2", "replicas: 3", 1)
+		p.SetFile("main", triggerPath, strings.Replace(content, "    - type: cpu",
+			"    - type: cron\n      metadata: {timezone: UTC, start: 0 8 * * *, end: 0 9 * * *, desiredReplicas: \"5\"}\n    - type: cpu", 1))
+		_, body := turnOff(t, p, e, tl, c, wish)
+		assert.NotContains(t, body, "2.17")
+	})
+	t.Run("a minimum of 0", func(t *testing.T) {
+		wish := addWish()
+		wish.MinReplicas = 0
+		p, _, tl, _ := inBase(t, wish)
+		content, _ := p.File("main", triggerPath)
+		assert.Contains(t, content, "replicas: 1")
+		assert.EqualValues(t, 1, *tl.Status.ForecastTrigger.FallbackReplicas)
+	})
+}
+
+// Everybody with the same file gets the trigger, also those that don't want it.
+func TestForecastTriggerStep_RightForAll(t *testing.T) {
+	const address = "http://sartor-forecast.agent.svc:8082"
+	tooOld := func(w TriggerWish) *TriggerWish {
+		w.NoFallback, w.DropFallback, w.FallbackProblem = true, true, "KEDA 2.14.0 is too old"
+		return &w
+	}
+	for name, tt := range map[string]struct {
+		theirs   *TriggerWish
+		says     string
+		fallback bool
+	}{
+		"off without an agent":         {theirs: &TriggerWish{Reason: "ModeOff", ScaledObject: "api"}, says: "the agent of the cluster west doesn't answer KEDA"},
+		"nothing known":                {says: "the agent of the cluster west doesn't answer KEDA"},
+		"waits with another address":   {theirs: &TriggerWish{Reason: "NotReady", ScaledObject: "api", Address: "http://other:8082"}, says: "KEDA in the cluster west would read"},
+		"off with an old KEDA":         {theirs: tooOld(TriggerWish{Reason: "ModeOff", ScaledObject: "api", Address: address})},
+		"off with a new KEDA":          {theirs: &TriggerWish{Reason: "ModeOff", ScaledObject: "api", Address: address}, fallback: true},
+		"wants it, and has a new KEDA": {theirs: addWish(), fallback: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+			e, tl, c := triggerEngine(t, p, nil, addWish())
+			otherCluster(e, tl, tt.theirs, nil)
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			rec := tl.Status.ForecastTrigger
+			if tt.says != "" {
+				assert.Zero(t, p.Commits())
+				assert.Equal(t, writer.ReasonSharedFile, rec.Reason)
+				assert.Contains(t, rec.Message, tt.says)
+				assert.Contains(t, rec.Message, "The file "+triggerPath)
+				return
+			}
+			assert.Empty(t, rec.Reason)
+			content, _ := p.File(tl.Status.BranchName, triggerPath)
+			assert.Contains(t, content, "metrics-api")
+			assert.Equal(t, tt.fallback, strings.Contains(content, "fallback:"))
+		})
+	}
+
+	inNamespace := func(e *Engine, tl *autoscalingv1alpha1.Tailoring, namespace string, theirs *TriggerWish) {
+		other, ours := tl.DeepCopy(), e.ForecastTrigger
+		other.Namespace, other.Spec.Target.Namespace = namespace, namespace
+		e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			return []autoscalingv1alpha1.Tailoring{*other}, nil
+		}
+		e.ForecastTrigger = func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+			if t.Namespace == namespace {
+				return theirs, nil
+			}
+			return ours(ctx, t, mode)
+		}
+	}
+	staging := &TriggerWish{Reason: "ModeOff", ScaledObject: "api", Address: address}
+	t.Run("another namespace", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		inNamespace(e, tl, "staging", staging)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Zero(t, p.Commits())
+		assert.Contains(t, tl.Status.ForecastTrigger.Message, "ScaledObject staging/api")
+	})
+	t.Run("another namespace came later", func(t *testing.T) {
+		p, e, tl, c := inBase(t, addWish())
+		inNamespace(e, tl, "staging", staging)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		require.Len(t, p.PullRequests(), 1)
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Equal(t, triggeredFile, content)
+		assert.Contains(t, p.PullRequests()[0].Body, "would get the forecast of payments/api")
+		commits := p.Commits()
+		for range 2 {
+			assert.Equal(t, writer.ReasonSharedFile, tl.Status.ForecastTrigger.Reason)
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		}
+		assert.Equal(t, commits, p.Commits())
+	})
+	t.Run("the agent went away later", func(t *testing.T) {
+		p, e, tl, c := inBase(t, addWish())
+		otherCluster(e, tl, tooOld(TriggerWish{ScaledObject: "api"}), nil)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "metrics-api", "it can be back in a minute")
+		assert.NotContains(t, content, "fallback:", "but its KEDA scales to that")
+		assert.Equal(t, writer.ReasonSharedFile, tl.Status.ForecastTrigger.Reason)
+	})
+	t.Run("only in the open pull request", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		otherCluster(e, tl, &TriggerWish{ScaledObject: "api"}, nil)
+		for range 2 {
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			content, _ := p.File(tl.Status.BranchName, triggerPath)
+			assert.Equal(t, triggeredFile, content)
+			assert.Equal(t, writer.ReasonSharedFile, tl.Status.ForecastTrigger.Reason)
+		}
+	})
+	t.Run("another ScaledObject in the same file", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		inNamespace(e, tl, "staging", &TriggerWish{ScaledObject: "other"})
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 1)
+	})
+}
+
+// Values are for every release with the file, whatever its ScaledObject is called.
+func TestSameFile_OtherNames(t *testing.T) {
+	theirs := autoscalingv1alpha1.TargetIdentity{Cluster: "west", Kind: "Deployment", Namespace: "payments", Name: "api-west"}
+	others := sameFile{users: []fileUser{{theirs, &TriggerWish{ScaledObject: "api-west", Address: "http://a:8082"}, nil}}}
+	others.agree("values.yaml", "payments", addWish())
+	assert.True(t, others.foreign)
+	assert.Contains(t, others.problem, "payments/api-west of the cluster west")
+	theirs.Cluster = ""
+	assert.NotContains(t, fileUser{target: theirs}.name(), "cluster")
 }
 
 func TestFollowTrigger_Unknown(t *testing.T) {
@@ -856,7 +1145,7 @@ func TestForecastSection(t *testing.T) {
 	wish.BadMinutesBefore, wish.BadMinutesAfter = 120, 10
 	wish.PodHoursBefore, wish.PodHoursAfter, wish.ExtraPodHoursPercent = 100, 104.5, new(4.5)
 	wish.ErrorPercent = new(12.4)
-	text := triggerEdit(writeback.Request{Provider: "gitlab"}, wish, writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, false).Section
+	text := triggerEdit(writeback.Request{Provider: "gitlab"}, wish, writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, writer.TriggerState{}).Section
 	for _, want := range []string{
 		"This merge request lets KEDA scale", "10 of 120 minutes", "104.5 pod hours instead of 100 pod hours, 4% more",
 		"start 15 minutes before", "at most 12% of the load", "as 2 pods after 3 failed reads",

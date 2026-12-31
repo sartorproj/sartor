@@ -442,11 +442,12 @@ func (j *forecastJob) compareInputs(ctx context.Context, scaledObject string) (b
 	}
 	j.object = scaled
 	j.seen = forecastData{ScaledObject: scaledObject, Inputs: inputs}
-	if last := j.last; last != nil && last.data.ScaledObject == scaledObject && last.data.Inputs != "" && inputs != "" {
+	switch last := j.last; {
+	case last != nil && last.data.ScaledObject == scaledObject && last.data.Inputs != "" && (last.data.Inputs == inputs || inputs == ""):
 		j.seen.InputsSince = last.data.InputsSince
-		if last.data.Inputs != inputs {
-			j.seen.InputsSince = &j.now
-		}
+	case inputs != "":
+		// The first time counts too: nobody knows whether the last analysis was with these.
+		j.seen.InputsSince = &j.now
 	}
 	since, analyzed := j.seen.InputsSince, j.tailoring.Status.LastAnalysis
 	if since == nil || analyzed != nil && !analyzed.Timestamp.Time.Before(since.Truncate(time.Second)) {

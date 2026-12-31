@@ -2852,11 +2852,12 @@ type ForecastState string
 type ForecastTrigger struct {
 	// Answer What the agent answers KEDA now, as far as the server knows. Absent when it has no address.
 	Answer *struct {
-		// Pods 0 leaves the decision to the other triggers.
+		// Pods At least 1, which leaves the decision to the other triggers.
 		Pods int32 `json:"pods"`
 
-		// Reason `Forecast`, or why it is 0: `NotReceived`, `Expired`, `Off`, `NotAccurate`,
-		// `TargetChanged` or `ClockWrong`. There can be new ones.
+		// Reason `Forecast`, or why it is 1: `NotReceived`, `Expired`, `Off`, `NotAccurate`,
+		// `TargetChanged`, `ClockWrong` or `ReadByAnother`, when the trigger of another
+		// ScaledObject reads the forecast of this one. There can be new ones.
 		Reason string `json:"reason"`
 
 		// ValidUntil Until when the agent uses this forecast without the server.
@@ -2879,7 +2880,7 @@ type ForecastTrigger struct {
 	// - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
 	// - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
 	//   the setting was changed to `show` or `off` in between.
-	// - `leftOver`: the setting isn't `write` any more. The agent answers 0, and a pull
+	// - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
 	//   request removes the trigger.
 	State ForecastTriggerState `json:"state"`
 
@@ -2895,7 +2896,7 @@ type ForecastTrigger struct {
 //   - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
 //   - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
 //     the setting was changed to `show` or `off` in between.
-//   - `leftOver`: the setting isn't `write` any more. The agent answers 0, and a pull
+//   - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
 //     request removes the trigger.
 type ForecastTriggerState string
 

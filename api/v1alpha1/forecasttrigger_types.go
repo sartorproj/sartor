@@ -51,6 +51,10 @@ type ForecastTrigger struct {
 	// wrote, so it can tell it from one somebody else wrote.
 	// +optional
 	FallbackReplicas *int32 `json:"fallbackReplicas,omitempty"`
+	// ReplacedFallbackReplicas is the number before that, which Git has until
+	// the pull request is merged.
+	// +optional
+	ReplacedFallbackReplicas *int32 `json:"replacedFallbackReplicas,omitempty"`
 	// Reason and Message say why the trigger isn't there, or isn't touched.
 	// +optional
 	Reason string `json:"reason,omitempty"`

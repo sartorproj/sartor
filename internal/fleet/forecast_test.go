@@ -813,6 +813,14 @@ func TestForecast_Trigger(t *testing.T) {
 	assert.Equal(t, forecast.TriggerRead, trigger.State)
 	require.NotNil(t, trigger.LastReadAt)
 	assert.Equal(t, f.server.Now().Add(-time.Minute), *trigger.LastReadAt)
+	api.Status.ForecastTrigger.Reason = string(forecast.SharedFile)
+	api.Status.ForecastTrigger.Message = "the agent of the cluster west doesn't answer KEDA"
+	c.Results(t, api)
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerRead, trigger.State)
+	assert.Equal(t, &forecast.Reason{Code: forecast.SharedFile, Message: api.Status.ForecastTrigger.Message}, trigger.Reason)
+	api.Status.ForecastTrigger.Reason, api.Status.ForecastTrigger.Message = "", ""
+	c.Results(t, api)
 
 	answer(f.server.Now().Add(-11 * time.Minute))
 	f.exec("UPDATE cluster_objects SET updated_at = '" + f.server.Now().Add(-11*time.Minute).Format(time.RFC3339Nano) +
@@ -846,7 +854,7 @@ func TestForecast_Trigger(t *testing.T) {
 	assert.Equal(t, forecast.TriggerRemoved, trigger.State)
 	assert.Equal(t, "taken out by hand", trigger.Reason.Message)
 
-	// In show mode a trigger that is still there is left over, and the agent answers 0.
+	// In show mode a trigger that is still there is left over, and the agent has no forecast.
 	api.Status.ForecastTrigger.State = autoscalingv1alpha1.ForecastTriggerProposed
 	api.Spec.Autoscaling.Forecast = autoscalingv1alpha1.ForecastShow
 	c.Send(t, api, deployment("api"), triggered)
@@ -857,7 +865,7 @@ func TestForecast_Trigger(t *testing.T) {
 	assert.Equal(t, forecast.TriggerLeftOver, trigger.State, "%+v", trigger)
 	require.NotNil(t, trigger.Answer)
 	assert.Equal(t, forecast.AnswerOff, trigger.Answer.Reason)
-	assert.Zero(t, trigger.Answer.Pods)
+	assert.EqualValues(t, forecast.NoForecastPods, trigger.Answer.Pods)
 }
 
 // KEDA before 2.17 scales to a fallback after one failed read, so there Sartor adds none,
@@ -940,6 +948,50 @@ func TestForecast_OtherInputs(t *testing.T) {
 	list, _ = f.served()
 	assert.NotEqual(t, before, list["api"].GetInputs())
 	assert.InDelta(t, 0.5, *f.series().CPUPerPod, 1e-9)
+}
+
+// The target went from 70% to 90% after the last analysis and before the first forecast.
+func TestForecast_FirstWithOldAnalysis(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	api.Status.LastAnalysis.Timestamp = metav1.NewTime(f.server.Now().Add(-5 * time.Hour))
+	other := scaledObjectFor("api", set([]any{
+		map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "90"}},
+	}, "spec", "triggers"))
+	c := f.cluster("east", f.metrics, api, deployment("api"), other)
+	c.Results(t, api)
+	f.sync(f.server)
+	f.forecastAll()
+	assert.Equal(t, []forecast.Code{forecast.RequestNotConfirmed}, codes(f.report("api")))
+	assert.EqualValues(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at <= now()"), "the next analysis comes soon")
+
+	f.later(10 * time.Minute)
+	api.Status.LastAnalysis.Timestamp = metav1.NewTime(f.server.Now())
+	cpuTarget(api).After.AverageValue = new(resource.MustParse("900m"))
+	c.Results(t, api)
+	f.forecastAll()
+	assert.Equal(t, forecast.StateReady, f.report("api").State)
+	assert.InDelta(t, 0.9, *f.series().CPUPerPod, 1e-9)
+}
+
+// The Deployment of a ScaledObject was replaced by one with another name.
+func TestForecast_SentForTheSameScaledObject(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	f.exec("INSERT INTO forecasts SELECT (jsonb_populate_record(f, '{\"name\": \"old\", \"job_key\": \"x\"}')).* FROM forecasts f WHERE name = 'api'")
+	list, _ := f.served()
+	require.NotEmpty(t, list["api"].GetRuns())
+	f.exec("DELETE FROM forecasts WHERE name = 'old'")
+	list, _ = f.served()
+	assert.NotEmpty(t, list["api"].GetRuns(), "the agent gets the one that is left again")
+	list, _ = f.served()
+	assert.Empty(t, list)
+	f.exec("DELETE FROM forecasts")
+	list, _ = f.served()
+	assert.Equal(t, agentv1.ForecastWithheld_FORECAST_WITHHELD_OFF, list["api"].GetWithheld())
 }
 
 // 2,000 forecasts take several messages, of which only the last one is complete.
@@ -1080,7 +1132,7 @@ func TestTriggerAnswer(t *testing.T) {
 			}
 			require.NotNil(t, got)
 			assert.Equal(t, tt.reason, got.Reason)
-			assert.Equal(t, tt.pods, got.Pods)
+			assert.Equal(t, max(tt.pods, forecast.NoForecastPods), got.Pods)
 			assert.Nil(t, tt.made.triggerAnswer(tt.report, tt.facts, "", start), "no address")
 		})
 	}

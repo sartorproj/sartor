@@ -1163,6 +1163,12 @@ spec:
                     description: Reason and Message say why the trigger isn't there,
                       or isn't touched.
                     type: string
+                  replacedFallbackReplicas:
+                    description: |-
+                      ReplacedFallbackReplicas is the number before that, which Git has until
+                      the pull request is merged.
+                    format: int32
+                    type: integer
                   scaledObject:
                     description: ScaledObject is the one that has the trigger.
                     type: string
