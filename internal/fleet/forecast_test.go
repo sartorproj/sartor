@@ -1124,3 +1124,50 @@ func TestForecast_NoDatabase(t *testing.T) {
 	list, _ = f.served()
 	assert.Empty(t, list)
 }
+
+// What another version stored and this one can't read is an error, and never no pods.
+func TestForecast_Unreadable(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	read := func() error {
+		_, err := f.server.Forecasts(t.Context(), []policies.Workload{workloadNamed("api")})
+		return err
+	}
+	require.NoError(t, read())
+	for column, value := range map[string]string{"report": `{"state": 1}`, "data": `{"scaledObject": 1}`, "served": `{"scaledObject": 1}`} {
+		t.Run(column, func(t *testing.T) {
+			f.exec("CREATE TABLE kept AS SELECT * FROM forecasts")
+			f.exec("UPDATE forecasts SET " + column + " = '" + value + "', updated_at = now()")
+			require.ErrorContains(t, read(), "a forecast can't be read")
+			if column == "served" {
+				require.NoError(t, f.server.sendForecasts(t.Context()), "other agents get theirs")
+				assert.Empty(t, f.agents.Forecasts("east"))
+			} else {
+				_, err := f.server.forecastWish(t.Context(), "east", api, autoscalingv1alpha1.ForecastWrite)
+				require.Error(t, err)
+			}
+			f.exec("DELETE FROM forecasts")
+			f.exec("INSERT INTO forecasts SELECT * FROM kept")
+			f.exec("DROP TABLE kept")
+			require.NoError(t, read())
+		})
+	}
+	for name, table := range map[string]string{"clusters": "agents", "objects": "cluster_objects"} {
+		t.Run("without the "+name, func(t *testing.T) {
+			f.failing("SELECT", table, func() {
+				_, err := f.server.forecastWish(t.Context(), "east", api, autoscalingv1alpha1.ForecastWrite)
+				require.Error(t, err)
+			})
+		})
+	}
+
+	f.exec(`UPDATE cluster_objects SET content = '{"spec": {"triggers": 1}}' WHERE kind = 'ScaledObject'`)
+	require.Error(t, read())
+	_, err := f.server.forecastWish(t.Context(), "east", api, autoscalingv1alpha1.ForecastWrite)
+	require.Error(t, err)
+	_, err = f.server.triggerSeen(t.Context(), workloadNamed("api"), "api")
+	require.Error(t, err)
+}

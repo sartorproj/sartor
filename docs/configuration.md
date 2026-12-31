@@ -837,6 +837,14 @@ Turning the mode back to `show` or `off` makes Sartor propose taking the trigger
 
 The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trigger is, what the agent answers KEDA now, and when KEDA last read it. After the merge it is `starting` with the reason `NotDeployed`, until the change is applied to the cluster. `leftOver` means that the mode is `show` but the ScaledObject still has the trigger; with `off` the API shows nothing about the forecast, also while the trigger is still there. `notRead` means that the ScaledObject has the trigger but KEDA doesn't reach the agent. It takes about 10 minutes until that shows.
 
+**The order of updates** before you turn on `forecast: write`:
+
+1. **KEDA to 2.17 or newer**, in every cluster. An older one works, but has no fallback, so nothing scales down while the agent is away.
+2. **The server**, then **the agents**, as [always](agent.md#operation), and turn on [answering KEDA](agent.md#answering-keda-with-the-forecast) in the agents.
+3. **`forecast: write`**, for a few workloads first.
+
+Before going back to an agent that can't answer KEDA, set the mode to `show` and merge the pull requests that take the trigger out. With the trigger still there, KEDA treats it like an agent that is away.
+
 **KEDA before 2.17** scales to a fallback after a single failed read, however much load there is. So with such a version, Sartor adds no fallback, and doesn't add the trigger to a ScaledObject that has one (`KedaTooOld`). **On KEDA 2.14 to 2.16, pods are therefore added but not removed while the agent is away.** They are removed again once it answers. After an update of KEDA it adds the fallback; after a downgrade it proposes taking its fallback out, or the trigger when the fallback is somebody else's. Sartor reads the version from the labels of the autoscalers that KEDA makes, and treats an unknown one as old. KEDA 2.14 is the oldest version that is tested.
 
 **One file for several clusters.** The trigger stays until none of them has `forecast: write` any more, and the oldest KEDA decides about the fallback. All agents need the same address then, which they have when they run in the same namespace. Otherwise Sartor changes nothing, with the reason `SharedFile`.

@@ -399,6 +399,44 @@ func TestStore_TooMany(t *testing.T) {
 	assert.True(t, s.pieces[0].full)
 }
 
+// A ScaledObject or workload that can't be read doesn't change what KEDA gets for others,
+// and its own forecast isn't taken for one that no longer fits.
+func TestStore_UnreadableObjects(t *testing.T) {
+	w := newWorld(t)
+	s := New(Options{
+		Client: w.client, Namespace: "sartor", Collectors: []*collect.Collector{w.objects, w.workloads},
+		Log: testr.New(t), Now: func() time.Time { return time.Unix(0, w.now.Load()) },
+	})
+	close(s.ready)
+	w.take(s, Seen{}, true, w.forecast())
+	require.NoError(t, s.compare())
+	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason)
+
+	set(t, w.workloads, agentlink.Key{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "web"}, []int{1})
+	require.ErrorContains(t, s.compare(), "shop/api")
+	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason)
+	set(t, w.objects, agentlink.Key{Group: "keda.sh", Kind: "ScaledObject", Namespace: "shop", Name: "api"}, map[string]any{"spec": 1})
+	require.Error(t, s.compare())
+	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason)
+	s.lead(t.Context())
+
+	// Long after it expired, it is forgotten.
+	w.scale("70", "1", 50, true)
+	w.at(start.Add(24*time.Hour + keepExpired + time.Minute))
+	require.NoError(t, s.compare())
+	assert.Equal(t, load.AnswerNotReceived, s.Answer(api).Reason)
+}
+
+// Before the stored forecasts are read, nothing is taken that they would replace.
+func TestStore_TakeWaits(t *testing.T) {
+	w := newWorld(t)
+	s := New(Options{Client: w.client, Log: testr.New(t)})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, s.Take(ctx, &agentv1.Forecasts{Forecasts: []*agentv1.Forecast{w.forecast()}}, Seen{}), context.Canceled)
+	assert.Empty(t, s.forecasts)
+}
+
 func TestServer_Start(t *testing.T) {
 	w := newWorld(t)
 	s, _ := w.pod()

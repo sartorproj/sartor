@@ -184,8 +184,30 @@ func TestCorrectOpen_KeepsForecastSection(t *testing.T) {
 type failing struct {
 	*fake.Provider
 	commit, create, update error
+	branch, read, find     error
 	// beforeCreate runs before a pull request is opened.
 	beforeCreate func()
+}
+
+func (f *failing) GetBranchSHA(ctx context.Context, repo, branch string) (string, error) {
+	if f.branch != nil {
+		return "", f.branch
+	}
+	return f.Provider.GetBranchSHA(ctx, repo, branch)
+}
+
+func (f *failing) GetFileContent(ctx context.Context, repo, path, ref string) ([]byte, error) {
+	if f.read != nil {
+		return nil, f.read
+	}
+	return f.Provider.GetFileContent(ctx, repo, path, ref)
+}
+
+func (f *failing) FindOpenPullRequest(ctx context.Context, repo, head, base string) (*provider.PullRequest, error) {
+	if f.find != nil {
+		return nil, f.find
+	}
+	return f.Provider.FindOpenPullRequest(ctx, repo, head, base)
 }
 
 func (f *failing) Commit(ctx context.Context, req provider.CommitRequest) (string, error) {
@@ -294,6 +316,43 @@ func TestApplyTrigger_Fails(t *testing.T) {
 		_, err = ApplyTrigger(t.Context(), p, req)
 		require.ErrorContains(t, err, correctionPath)
 	})
+}
+
+// When Git can't be read, nothing is written that is based on a guess.
+func TestApplyTrigger_CantRead(t *testing.T) {
+	down := errors.New("down")
+	for _, open := range []bool{false, true} {
+		p, req := &failing{Provider: fake.New("main", map[string]string{correctionPath: scaledFile})}, triggerRequest()
+		if open {
+			_, err := ApplyTrigger(t.Context(), p, req)
+			require.NoError(t, err)
+			req.Trigger.Change.URL = "http://new.agent.svc:8082/v1/default/api"
+		}
+		commits := p.Commits()
+		for _, fails := range []*error{&p.find, &p.read, &p.branch} {
+			if open && fails == &p.branch {
+				continue // The open pull request says what its head is.
+			}
+			*fails = down
+			_, err := ApplyTrigger(t.Context(), p, req)
+			require.ErrorIs(t, err, down)
+			*fails = nil
+		}
+		assert.Equal(t, commits, p.Commits())
+	}
+	p := &failing{Provider: fake.New("main", nil), read: down}
+	_, err := ReadTriggerAt(t.Context(), p, triggerRequest(), "main", autoscalingv1alpha1.AutoscalerKindScaledObject, "api", "sartor-forecast")
+	require.ErrorIs(t, err, down)
+}
+
+// Without the path of the triggers in Helm values, nobody can tell where they are.
+func TestReadTriggerAt_HelmWithoutPath(t *testing.T) {
+	req := triggerRequest()
+	req.Type, req.HelmValuePath = autoscalingv1alpha1.WriteBackTypeHelm, "api.resources"
+	p := fake.New("main", map[string]string{correctionPath: "api:\n  resources: {}\n"})
+	_, err := ReadTriggerAt(t.Context(), p, req, "main", autoscalingv1alpha1.AutoscalerKindScaledObject, "api", "sartor-forecast")
+	var why *writer.TargetsError
+	require.ErrorAs(t, err, &why)
 }
 
 func TestReadTriggerAt_NoFile(t *testing.T) {

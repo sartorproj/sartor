@@ -815,6 +815,42 @@ func TestForecastTriggerStep_SharedWithAnotherWorkload(t *testing.T) {
 	assert.Zero(t, p.Commits())
 }
 
+// The agent has no address for now.
+func TestForecastTriggerStep_KeptInTheOpenPullRequest(t *testing.T) {
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	wish := addWish()
+	e, tl, c := triggerEngine(t, p, nil, wish)
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	commits := p.Commits()
+	wish.Want, wish.URL = TriggerKeep, ""
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	assert.Equal(t, commits, p.Commits())
+	assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, tl.Status.ForecastTrigger.State)
+	assert.Equal(t, addWish().URL, tl.Status.ForecastTrigger.URL)
+}
+
+// The cluster has the trigger, but not from this file, so there is nothing to change.
+func TestForecastTriggerStep_OnlyInTheCluster(t *testing.T) {
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	wish := addWish()
+	wish.Want, wish.LiveHas = TriggerKeep, true
+	e, tl, c := triggerEngine(t, p, nil, wish)
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	assert.Zero(t, p.Commits())
+	assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+}
+
+func TestFollowTrigger_Unknown(t *testing.T) {
+	e := &Engine{Now: time.Now, TriggerSeen: func(context.Context, *autoscalingv1alpha1.Tailoring, string) (TriggerSeen, error) {
+		return TriggerSeen{}, errors.New("no database")
+	}}
+	c := &autoscalingv1alpha1.ChangeRecord{Trigger: &autoscalingv1alpha1.ChangeTrigger{
+		Action: autoscalingv1alpha1.ChangeTriggerRemoved, URL: "u",
+	}}
+	e.followTrigger(t.Context(), wbTailoring("500m"), c, nil, logr.Discard())
+	assert.Empty(t, c.Trigger.Result, "it isn't gone because nobody can tell")
+}
+
 func TestForecastSection(t *testing.T) {
 	wish := addWish()
 	wish.BadMinutesBefore, wish.BadMinutesAfter = 120, 10

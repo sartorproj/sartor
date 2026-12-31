@@ -182,3 +182,36 @@ func TestSetTrigger_Refuses(t *testing.T) {
 		})
 	}
 }
+
+func TestSetTrigger_FallbackRefused(t *testing.T) {
+	for name, tt := range map[string]struct{ file, want string }{
+		"empty fallback": {strings.Replace(cpuObject, "  triggers:", "  fallback:\n  triggers:", 1), "The fallback in the file is empty"},
+		"not YAML":       {"a: [", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := SetTrigger([]byte(tt.file), kedaPlace(), forecastName, TriggerChange{URL: forecastURL, Fallback: new(int32(2))})
+			require.ErrorContains(t, err, tt.want)
+			_, err = ReadTrigger([]byte("a: ["), kedaPlace(), forecastName)
+			require.Error(t, err)
+		})
+	}
+}
+
+// Taking the trigger out works in any style of the file, and leaves the rest.
+func TestSetTrigger_RemovesFromOtherStyles(t *testing.T) {
+	for name, file := range map[string]string{
+		"flow": "apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata: {name: web}\nspec: {scaleTargetRef: {name: web}, " +
+			"fallback: {failureThreshold: 3, replicas: 2}, triggers: [{type: cpu, metricType: Utilization, metadata: {value: \"70\"}}, {type: metrics-api, name: sartor-forecast, metadata: {url: u}}]}\n",
+		"dash on its own line": strings.Replace(cpuObject, "  # Nothing", "  -\n    type: metrics-api\n    name: sartor-forecast\n    metadata: {url: u}\n  # Nothing", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := SetTrigger([]byte(file), kedaPlace(), forecastName, TriggerChange{RemoveFallback: true})
+			require.NoError(t, err)
+			state, err := ReadTrigger(res.Content, kedaPlace(), forecastName)
+			require.NoError(t, err)
+			assert.Equal(t, TriggerState{Only: true}, state)
+			assert.Contains(t, string(res.Content), `"70"`)
+			assert.NotContains(t, string(res.Content), "metrics-api")
+		})
+	}
+}

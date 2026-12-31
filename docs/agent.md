@@ -248,7 +248,7 @@ The user needs the same [grants](configuration.md#clickhouse) as for an Atelier.
 | `tooOld` | The agent has to be updated |
 | `certificateRevoked`, `certificateExpired` | The agent needs a new token |
 
-**Updates.** Update the server first. Agents can be up to two minor versions older; the server refuses older ones, and says which version it needs. A newer agent works too.
+**Updates.** Update the server first. Agents can be up to two minor versions older; the server refuses older ones, and says which version it needs. A newer agent works too. To scale on the forecast, update [KEDA before both](configuration.md#scaling-on-the-forecast).
 
 **A new token** for a cluster that was registered before: `server clusters token shop`, then replace the token in the Secret. If the cluster was built again, or the agent runs in another cluster now, add `--replace`. That revokes the certificate of the old one.
 
