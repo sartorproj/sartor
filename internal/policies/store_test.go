@@ -17,18 +17,22 @@ limitations under the License.
 package policies
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
 
@@ -113,6 +117,76 @@ func TestStore_Policies(t *testing.T) {
 	assert.Equal(t, []any{"mode", "priority"}, events[2].Details["changed"])
 	assert.Equal(t, []audit.Change{{Field: "mode", From: "write"}, {Field: "priority", From: 10.0, To: 11.0}}, events[2].Changes)
 	assert.Empty(t, events[3].Changes, "a new one has all of it in the policy")
+}
+
+// TestStore_DatabaseLost loses the database at every message of an edit. Who edited what was there
+// before is kept exactly when the edit is.
+func TestStore_DatabaseLost(t *testing.T) {
+	first := content(t, `{"priority": 1, "settings": {"analysisWindow": "7d"}}`)
+	second := content(t, `{"priority": 1, "settings": {"analysisWindow": "14d"}}`)
+	override := func(percent int) (c OverrideContent) {
+		require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"settings": {"minChangePercent": %d}}`, percent), &c))
+		return c
+	}
+	for name, edit := range map[string]func(context.Context, *Store, Policy, Override) error{
+		"a policy": func(ctx context.Context, s *Store, p Policy, _ Override) error {
+			_, _, err := s.Put(ctx, access.Everything(), "shop", Condition{Revision: &p.Revision.Number}, second)
+			return err
+		},
+		"a policy is deleted": func(ctx context.Context, s *Store, _ Policy, _ Override) error {
+			return s.Delete(ctx, access.Everything(), "shop", nil)
+		},
+		"an override": func(ctx context.Context, s *Store, _ Policy, o Override) error {
+			_, _, err := s.PutOverride(ctx, web, Condition{Revision: &o.Revision.Number}, override(9))
+			return err
+		},
+		"an override is deleted": func(ctx context.Context, s *Store, _ Policy, _ Override) error {
+			return s.DeleteOverride(ctx, web, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			url := databasetest.URL(t)
+			direct, proxy := databasetest.Connect(t, url), databasetest.NewProxy(t, url)
+			db := databasetest.Connect(t, proxy.URL)
+			as := func(who string) context.Context {
+				return actor.Into(t.Context(), actor.Actor{Kind: actor.Person, ID: who, Name: who})
+			}
+			p, _, err := NewStore(direct).Put(as("ann"), access.Everything(), "shop", Condition{}, first)
+			require.NoError(t, err)
+			o, _, err := NewStore(direct).PutOverride(as("ann"), web, Condition{}, override(5))
+			require.NoError(t, err)
+			former := func() (who []string) {
+				require.NoError(t, direct.Query(t.Context(), func(rows pgx.Rows) error {
+					var by string
+					err := rows.Scan(&by)
+					who = append(who, by)
+					return err
+				}, "SELECT concat(edited_by->>'id', ' ', replaced_by->>'id') FROM former_rules"))
+				return who
+			}
+			for n := 1; ; n++ {
+				require.Less(t, n, 100)
+				require.Eventually(t, func() bool { return db.Ping(t.Context()) == nil }, 10*time.Second, time.Millisecond)
+				proxy.CutAt(n)
+				err := edit(as("bob"), NewStore(db), p, o)
+				proxy.Restore()
+				if err == nil {
+					require.Greater(t, n, 3)
+					break
+				}
+				require.ErrorIs(t, err, database.ErrUnavailable)
+				require.Empty(t, former(), "message %d", n)
+				p, err := NewStore(direct).Get(t.Context(), access.Everything(), "shop")
+				require.NoError(t, err)
+				require.Equal(t, "ann", p.Revision.UpdatedBy.ID)
+				o, err := NewStore(direct).Override(t.Context(), web)
+				require.NoError(t, err)
+				require.Equal(t, "ann", o.Revision.UpdatedBy.ID)
+			}
+			assert.Equal(t, []string{"ann bob"}, former())
+		})
+	}
 }
 
 func TestStore_AtOnce(t *testing.T) {

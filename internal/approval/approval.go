@@ -29,6 +29,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
 )
@@ -229,6 +230,7 @@ func (r *Request) details() map[string]any {
 	details := map[string]any{
 		"digest": r.Digest, "applyWith": c.ApplyWith, "repository": c.Repository, "branch": c.BaseBranch, "path": c.Path, "headBranch": c.Branch,
 		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names, "ruleChanges": c.Edits,
+		"fileChanges": append([]writeback.FileEdit{}, c.FileChanges...),
 	}
 	if c.Edits == nil {
 		details["ruleChanges"] = []policies.Edit{}
