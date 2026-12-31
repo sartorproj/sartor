@@ -177,15 +177,20 @@ func configured(c integration.Configured, r checks.Result) IntegrationStatus {
 func show(i *IntegrationStatus, r checks.Result, checkable bool) {
 	i.State, i.Message, i.CheckedAt, i.LastSignalAt = IntegrationNotChecked, nil, nil, utcOf(r.LastSignalAt)
 	switch {
-	case !checkable && r.LastSignalAt != nil:
-		i.State = IntegrationConnected
-	case !checkable:
-		i.Message = optional("Nothing was received yet")
 	case r.CheckedAt != nil:
 		i.State, i.CheckedAt, i.Message = IntegrationConnected, utcOf(r.CheckedAt), optional(r.Message)
 		if r.Code != "" {
 			i.State = IntegrationFailed
 		}
+	case checkable:
+	case r.LastSignalAt != nil:
+		i.State = IntegrationConnected
+	case !slices.Contains(i.Kinds, IntegrationMessaging):
+		i.Message = optional("Nothing was received yet")
+	case !slices.Contains(i.Kinds, IntegrationAlerts):
+		i.Message = optional("Nothing was sent yet")
+	default:
+		i.Message = optional("Nothing was sent or received yet")
 	}
 }
 

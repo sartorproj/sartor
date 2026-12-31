@@ -230,6 +230,7 @@ func TestIntegrations_Environment(t *testing.T) {
 			assert.Equal(t, IntegrationNotConfigured, c.integration("off").State)
 			i = c.integration("passive")
 			assert.Equal(t, IntegrationNotChecked, i.State)
+			assert.Equal(t, "Nothing was sent yet", *i.Message)
 			for _, id := range []string{"wrong", "off", "passive"} {
 				assert.False(t, c.integration(id).Testable, id)
 				c.problemOf(c.send(http.MethodPost, "/integrations/"+id+"/test"), id, http.StatusConflict, auth.CodeNotTestable)
@@ -244,6 +245,15 @@ func TestIntegrations_Environment(t *testing.T) {
 			assert.Equal(t, IntegrationConnected, i.State)
 			assert.NotNil(t, i.LastSignalAt)
 			assert.Nil(t, i.CheckedAt)
+
+			for problem, want := range map[error]IntegrationState{integration.ErrUnauthorized: IntegrationFailed, nil: IntegrationConnected} {
+				require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return checks.Delivered(t.Context(), tx, "passive", problem) }))
+				i = c.integration("passive")
+				assert.Equal(t, want, i.State)
+				assert.Equal(t, problem != nil, i.Message != nil)
+				assert.NotNil(t, i.CheckedAt)
+				assert.False(t, i.Testable)
+			}
 		})
 	}
 }
@@ -357,4 +367,17 @@ func TestIntegrations_Kargo(t *testing.T) {
 	i = c.integration("kargo", newKey(t, db, apikey.Viewer, "east", "old")...)
 	assert.Equal(t, IntegrationConnected, i.State, "a key only shows its clusters")
 	assert.Len(t, *i.Clusters, 1)
+}
+
+func TestShow_NothingYet(t *testing.T) {
+	for want, kinds := range map[string][]IntegrationKind{
+		"Nothing was received yet":         {IntegrationAlerts, IntegrationLogs},
+		"Nothing was sent yet":             {IntegrationMessaging},
+		"Nothing was sent or received yet": {IntegrationMessaging, IntegrationAlerts},
+	} {
+		i := IntegrationStatus{Kinds: kinds}
+		show(&i, checks.Result{}, false)
+		assert.Equal(t, IntegrationNotChecked, i.State)
+		assert.Equal(t, want, *i.Message)
+	}
 }
