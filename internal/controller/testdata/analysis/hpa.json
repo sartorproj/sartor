@@ -1,5 +1,5 @@
 {
-  "queries": 17,
+  "queries": 19,
   "status": {
     "conditions": [
       {
@@ -39,10 +39,10 @@
       },
       {
         "type": "ScalingPointShifted",
-        "status": "False",
+        "status": "True",
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "SizedForUtilizationTarget",
-        "message": "The cpu requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count"
+        "message": "The cpu requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count. With the lower cpu request, the same percentage stands for less usage, so pods are added earlier than now"
       },
       {
         "type": "Analyzed",
@@ -464,6 +464,24 @@
           }
         }
       ],
+      "conversion": {
+        "utilizationTargets": "keep",
+        "cpuRequestFloor": "scalingPoint",
+        "targets": [
+          {
+            "kind": "HorizontalPodAutoscaler",
+            "name": "api",
+            "resource": "cpu",
+            "before": {
+              "averageUtilization": 60
+            },
+            "requestBase": "250m",
+            "state": "waiting",
+            "reason": "RequestNotConfirmed",
+            "message": "HorizontalPodAutoscaler api hasn't reported a cpu usage to check the request of the pods with."
+          }
+        ]
+      },
       "reason": "Requests for cpu sized for the Utilization target of HorizontalPodAutoscaler api at 3 replicas (2-6)."
     },
     "provisioning": "overProvisioned",

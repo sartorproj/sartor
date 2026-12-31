@@ -179,10 +179,15 @@ func (e *Engine) setScalingPointCondition(
 	aligned := alignedResources(t)
 	changed := writeback.WithoutResources(writeback.ChangedRequests(updates, cur), aligned)
 	shifted := writeback.ShiftedHPAs(t.Status.Autoscalers, changed, keptBy)
+	sized := "The " + strings.Join(aligned, "/") + " requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count"
+	moves := writeback.AlignedShift(aligned, updates, cur)
 	if len(shifted) == 0 {
-		if len(aligned) > 0 {
-			e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "SizedForUtilizationTarget",
-				"The "+strings.Join(aligned, "/")+" requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count")
+		switch {
+		case len(aligned) > 0 && moves != "":
+			e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionTrue, "SizedForUtilizationTarget", sized+". "+moves)
+			return
+		case len(aligned) > 0:
+			e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "SizedForUtilizationTarget", sized+". They don't change")
 			return
 		}
 		e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "ScalingPointKept",
@@ -194,6 +199,9 @@ func (e *Engine) setScalingPointCondition(
 		names = append(names, fmt.Sprintf("%s (%s)", name, strings.Join(res, "/")))
 	}
 	sort.Strings(names)
-	e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionTrue, "UtilizationRelativeToRequests",
-		"HPA "+strings.Join(names, ", ")+": Utilization targets are relative to requests; the recommended requests shift the scaling point")
+	message := "HPA " + strings.Join(names, ", ") + ": Utilization targets are relative to requests; the recommended requests shift the scaling point"
+	if moves != "" {
+		message += ". " + moves
+	}
+	e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionTrue, "UtilizationRelativeToRequests", message)
 }

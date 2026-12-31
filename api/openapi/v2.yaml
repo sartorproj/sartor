@@ -1978,7 +1978,7 @@ components:
             Not convertible: `ContainerWithoutRequest`, `VPAActive`,
             `SeveralAutoscalers`, `OwnedByOtherTool`, `NotLowered` when the request
             wouldn't go down, `LimitTooLow` when a limit or guardrail leaves too little
-            room, `FixedReplicas`, `UnsupportedKind`, `AgentTooOld` or `MetricsOnly`.
+            room, `FixedReplicas`, `UnsupportedKind` or `MetricsOnly`.
             Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods` or
             `RequestNotConfirmed` when the numbers of the autoscaler don't confirm
             `requestBase`. There can be others.

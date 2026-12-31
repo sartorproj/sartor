@@ -578,11 +578,16 @@ func (r Reader) ReadTarget(ctx context.Context, src metricsapi.Source, t *Target
 		Object: t.object, Current: containerResources(t.Containers), Containers: t.Containers, InitContainers: t.InitContainers,
 		MemorySettings: t.MemorySettings, Replicas: t.Replicas, RollingOut: t.RollingOut, Disagreeing: t.Disagreeing,
 		NoNewRuns:   t.Suspended || t.Once,
-		VPAPolicies: map[string][]scaling.VPAPolicy{},
+		VPAPolicies: map[string][]scaling.VPAPolicy{}, AutoscalerDetails: map[string]scaling.Details{},
 	}
 	r.readNamespace(ctx, t.ID.Namespace, view, logger)
-	for _, scaled := range t.scaled {
-		view.Autoscalers = append(view.Autoscalers, r.detectAutoscalers(ctx, t.ID.Namespace, scaled, logger, view.VPAPolicies)...)
+	for i, scaled := range t.scaled {
+		group := t.ID.Group
+		if i > 0 {
+			group = appsv1.GroupName // The operator generated it.
+		}
+		view.Autoscalers = append(view.Autoscalers,
+			r.detectAutoscalers(ctx, t.ID.Namespace, group, scaled, logger, view.VPAPolicies, view.AutoscalerDetails)...)
 	}
 	sortAutoscalers(view.Autoscalers)
 	return view, nil

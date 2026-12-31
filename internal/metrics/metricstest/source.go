@@ -41,6 +41,7 @@ type Source struct {
 	GetWorkloadStateFunc     func(ctx context.Context, namespace string, w metrics.Workload) (*metrics.WorkloadState, error)
 	GetReplicasFunc          func(ctx context.Context, namespace string, w metrics.Workload) (*int32, error)
 	GetSafetySignalsFunc     func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (map[string]metrics.SafetySignals, error)
+	GetPodRequestsFunc       func(ctx context.Context, namespace string, w metrics.Workload) (*metrics.PodRequests, error)
 	GetWindowSignalsFunc     func(ctx context.Context, namespace string, w metrics.Workload, window, longer time.Duration) (*metrics.WindowSignals, error)
 	GetLargestNodeMemoryFunc func(ctx context.Context, cluster string) (*resource.Quantity, error)
 	GetRunsFunc              func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration, last int) (*metrics.RunHistory, error)
@@ -55,6 +56,7 @@ var (
 	_ metrics.FleetReader        = (*FleetSource)(nil)
 	_ metrics.SafetySignalReader = (*Source)(nil)
 	_ metrics.WindowSignalReader = (*Source)(nil)
+	_ metrics.PodRequestReader   = (*Source)(nil)
 	_ metrics.RunReader          = (*Source)(nil)
 )
 
@@ -194,6 +196,15 @@ func (s *Source) GetSafetySignals(ctx context.Context, namespace string, w metri
 		return nil, metrics.ErrNotSupported
 	}
 	return s.GetSafetySignalsFunc(ctx, namespace, w, window)
+}
+
+// GetPodRequests implements metrics.PodRequestReader.
+func (s *Source) GetPodRequests(ctx context.Context, namespace string, w metrics.Workload) (*metrics.PodRequests, error) {
+	s.record("GetPodRequests", namespace, w)
+	if s.GetPodRequestsFunc == nil {
+		return nil, metrics.ErrNotSupported
+	}
+	return s.GetPodRequestsFunc(ctx, namespace, w)
 }
 
 // GetWindowSignals implements metrics.WindowSignalReader.

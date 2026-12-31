@@ -1791,6 +1791,7 @@ spec:
                                     - NodeAllocatable
                                     - OOMHistory
                                     - CPUThrottling
+                                    - ScalingTarget
                                     type: string
                                   message:
                                     description: Message explains what the guard checked

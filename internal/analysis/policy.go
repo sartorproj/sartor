@@ -100,6 +100,8 @@ type policyOutcome struct {
 	applied    *autoscalingv1alpha1.AppliedPolicy
 	limitRange *autoscalingv1alpha1.LimitRangeConstraints
 	results    map[string]*policy.Result
+	// input is what the policy was applied to.
+	input policy.Input
 }
 
 // applyRecommendationPolicy applies the limit policy and the guards to recs.
@@ -112,6 +114,7 @@ func applyRecommendationPolicy(
 	summary *autoscalingv1alpha1.ScalingSummary,
 	safety *safetyState,
 	notes map[string][]string,
+	floors map[string]map[string]policy.LimitFloor,
 	logger logr.Logger,
 ) policyOutcome {
 	cfg, view, rails := in.Policy, in.View, in.SafetyRails
@@ -136,7 +139,7 @@ func applyRecommendationPolicy(
 	}
 	anyCap := false
 	for _, m := range metrics {
-		ci := policy.ContainerInput{PeakPodMemory: m.PeakPodMemory, Runs: m.Runs, VPABaseline: vpaBaseline[m.ContainerName]}
+		ci := policy.ContainerInput{PeakPodMemory: m.PeakPodMemory, Runs: m.Runs, VPABaseline: vpaBaseline[m.ContainerName], LimitFloors: floors[m.ContainerName]}
 		ci.Warnings = append(ci.Warnings, cfg.Warnings...)
 		ci.Warnings = append(ci.Warnings, lrWarnings...)
 		ci.Warnings = append(ci.Warnings, notes[m.ContainerName]...)
@@ -168,6 +171,7 @@ func applyRecommendationPolicy(
 	return policyOutcome{
 		applied:    cfg.Applied(view.Containers != nil),
 		limitRange: lrc,
+		input:      policyIn,
 		results:    policy.Apply(recs, policyIn),
 	}
 }
@@ -223,8 +227,8 @@ func addPolicyExplanation(ex *autoscalingv1alpha1.RecommendationExplanation, out
 
 var guardRank = map[autoscalingv1alpha1.GuardKind]int{
 	autoscalingv1alpha1.GuardAutoscaler: 0, autoscalingv1alpha1.GuardPeakPodMemory: 1, autoscalingv1alpha1.GuardObservedPeak: 2,
-	autoscalingv1alpha1.GuardRuntimeMemoryCap: 3, autoscalingv1alpha1.GuardOOMHistory: 4, autoscalingv1alpha1.GuardCPUThrottling: 5,
-	autoscalingv1alpha1.GuardLimitRange: 6, autoscalingv1alpha1.GuardNodeAllocatable: 7,
+	autoscalingv1alpha1.GuardRuntimeMemoryCap: 3, autoscalingv1alpha1.GuardScalingTarget: 4, autoscalingv1alpha1.GuardOOMHistory: 5,
+	autoscalingv1alpha1.GuardCPUThrottling: 6, autoscalingv1alpha1.GuardLimitRange: 7, autoscalingv1alpha1.GuardNodeAllocatable: 8,
 }
 
 func guardOrder(g autoscalingv1alpha1.AppliedGuard) int {

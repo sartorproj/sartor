@@ -52,7 +52,7 @@ func applyScaling(
 		Current:         view.Current,
 		Metrics:         metrics,
 		CurrentReplicas: view.Replicas,
-		HPAs:            horizontalAutoscalers(view.Autoscalers),
+		HPAs:            horizontalAutoscalers(&view),
 		VPAs:            verticalAutoscalers(view.Autoscalers, view.VPAPolicies),
 		OOMKilled:       safety.oomKilled,
 		Throttled:       safety.throttled,
@@ -105,7 +105,8 @@ func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *au
 
 // horizontalAutoscalers returns the HPAs, plus the ScaledObjects whose HPA
 // was not detected.
-func horizontalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler) []scaling.HPA {
+func horizontalAutoscalers(view *WorkloadView) []scaling.HPA {
+	detected := view.Autoscalers
 	managed := map[string]bool{}
 	for _, a := range detected {
 		if a.Kind == autoscalingv1alpha1.AutoscalerKindHPA && a.ManagedBy != "" {
@@ -121,10 +122,26 @@ func horizontalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler) []
 				Kind: a.Kind, Name: a.Name, ManagedBy: a.ManagedBy,
 				MinReplicas: a.MinReplicas, MaxReplicas: a.MaxReplicas,
 				Targets: a.UtilizationTargets, OtherMetrics: a.OtherMetrics,
+				Details: view.autoscalerDetails(a),
 			})
 		}
 	}
 	return out
+}
+
+// autoscalerDetails returns nil in metrics-only mode. For the HPA of a
+// ScaledObject, the ScaledObject says who owns it and whether it is paused.
+func (v *WorkloadView) autoscalerDetails(a autoscalingv1alpha1.DetectedAutoscaler) *scaling.Details {
+	d, ok := v.AutoscalerDetails[scaling.DetailsKey(a.Kind, a.Name)]
+	if !ok {
+		return nil
+	}
+	if a.ManagedBy != "" {
+		if so, ok := v.AutoscalerDetails[scaling.DetailsKey(autoscalingv1alpha1.AutoscalerKindScaledObject, a.ManagedBy)]; ok {
+			d.Owner, d.Paused = so.Owner, so.Paused
+		}
+	}
+	return &d
 }
 
 func verticalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler, policies map[string][]scaling.VPAPolicy) []scaling.VPA {

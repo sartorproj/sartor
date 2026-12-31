@@ -189,6 +189,7 @@ func (e *Engine) analysisInput(
 		SafetyRails:         safetyRails,
 		MinChangePercent:    MinChangePercent(atelier),
 		Profile:             profileOptions(tailoring, profile),
+		Conversion:          conversionOptions(tailoring),
 		Now:                 e.Clock,
 	}, windowFallback
 }

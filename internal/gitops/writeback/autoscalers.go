@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
@@ -62,6 +64,39 @@ func WithoutResources(changed, drop []string) []string {
 		}
 	}
 	return out
+}
+
+// AlignedShift says how the new requests of the resources that are sized for a
+// Utilization target change when pods are added, or "" when they are the same.
+func AlignedShift(aligned []string, updates []writer.ResourceUpdate, current map[string]*writer.ResourceValues) string {
+	var parts []string
+	for _, res := range aligned {
+		of := func(v *writer.ResourceValues) *resource.Quantity {
+			switch {
+			case v == nil:
+				return nil
+			case res == "cpu":
+				return v.CPU
+			}
+			return v.Memory
+		}
+		diff, changed := 0.0, false
+		for _, u := range updates {
+			before, after := of(current[u.ContainerName]), of(u.Requests)
+			if before == nil || after == nil || before.Cmp(*after) == 0 {
+				continue
+			}
+			diff += after.AsApproximateFloat64() - before.AsApproximateFloat64()
+			changed = true
+		}
+		switch {
+		case changed && diff < 0:
+			parts = append(parts, fmt.Sprintf("With the lower %s request, the same percentage stands for less usage, so pods are added earlier than now", res))
+		case changed && diff > 0:
+			parts = append(parts, fmt.Sprintf("With the higher %s request, the same percentage stands for more usage, so pods are added later than now", res))
+		}
+	}
+	return strings.Join(parts, ". ")
 }
 
 // ShiftedHPAs returns the HPAs whose cpu/memory Utilization target is
@@ -130,8 +165,12 @@ func autoscalingSection(req Request, r *rendered) string {
 		}
 	}
 	if len(req.AlignedResources) > 0 {
-		lines = append(lines, fmt.Sprintf("- The %s requests are sized so the Utilization target matches the typical per-pod usage at the typical replica count; Utilization targets are kept as they are.",
-			strings.Join(req.AlignedResources, "/")))
+		line := fmt.Sprintf("- The %s requests are sized so the Utilization target matches the typical per-pod usage at the typical replica count; Utilization targets are kept as they are.",
+			strings.Join(req.AlignedResources, "/"))
+		if moves := AlignedShift(req.AlignedResources, req.Updates, req.Current); moves != "" {
+			line += " " + moves + "."
+		}
+		lines = append(lines, line)
 	}
 	for _, name := range sortedKeys(req.VPABounds) {
 		if !inFile[string(autoscalingv1alpha1.AutoscalerKindVPA)+"/"+name] {

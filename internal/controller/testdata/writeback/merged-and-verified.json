@@ -371,6 +371,23 @@
             "name": "app"
           }
         ],
+        "conversion": {
+          "cpuRequestFloor": "scalingPoint",
+          "targets": [
+            {
+              "before": {
+                "averageUtilization": 60
+              },
+              "kind": "ScaledObject",
+              "message": "The autoscaler is only known from metrics, which don't show enough about it.",
+              "name": "web",
+              "reason": "MetricsOnly",
+              "resource": "cpu",
+              "state": "notConvertible"
+            }
+          ],
+          "utilizationTargets": "keep"
+        },
         "reason": "1 autoscaler conflict(s) flagged."
       },
       "targetFound": true,
@@ -696,6 +713,23 @@
             "name": "app"
           }
         ],
+        "conversion": {
+          "cpuRequestFloor": "scalingPoint",
+          "targets": [
+            {
+              "before": {
+                "averageUtilization": 60
+              },
+              "kind": "ScaledObject",
+              "message": "The autoscaler is only known from metrics, which don't show enough about it.",
+              "name": "web",
+              "reason": "MetricsOnly",
+              "resource": "cpu",
+              "state": "notConvertible"
+            }
+          ],
+          "utilizationTargets": "keep"
+        },
         "reason": "1 autoscaler conflict(s) flagged."
       }
     },
@@ -1926,6 +1960,23 @@
             "name": "app"
           }
         ],
+        "conversion": {
+          "cpuRequestFloor": "scalingPoint",
+          "targets": [
+            {
+              "before": {
+                "averageUtilization": 60
+              },
+              "kind": "ScaledObject",
+              "message": "The autoscaler is only known from metrics, which don't show enough about it.",
+              "name": "web",
+              "reason": "MetricsOnly",
+              "resource": "cpu",
+              "state": "notConvertible"
+            }
+          ],
+          "utilizationTargets": "keep"
+        },
         "reason": "1 autoscaler conflict(s) flagged."
       }
     },

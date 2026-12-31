@@ -104,11 +104,13 @@ func TestMetricsMode_HPAAlignedRequests(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, conflict.Status)
 	shifted := condition(tl, ConditionTypeScalingPointShifted)
 	require.NotNil(t, shifted)
-	assert.Equal(t, metav1.ConditionFalse, shifted.Status)
+	assert.Equal(t, metav1.ConditionTrue, shifted.Status, "the request changes and the target doesn't")
 	assert.Equal(t, "SizedForUtilizationTarget", shifted.Reason)
+	assert.Contains(t, shifted.Message, "pods are added earlier than now")
 
 	body := fx.git.Body(tl.Status.PRNumber)
 	assert.Contains(t, body, "The cpu requests are sized so the Utilization target matches the typical per-pod usage")
+	assert.Contains(t, body, "pods are added earlier than now")
 	assert.NotContains(t, body, "scaling point shifts")
 }
 

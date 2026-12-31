@@ -108,7 +108,7 @@ func TestDetectAutoscalers_Kubernetes(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, true)).WithObjects(objs...).Build()
 	r := Reader{Reader: c}
 
-	got := r.detectAutoscalers(context.Background(), "blue", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil)
+	got := r.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil, nil)
 	five, zero, hundred := int32(5), int32(0), int32(100)
 	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
 		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "keda-hpa-web", UtilizationResources: []string{"memory"}, ManagedBy: "web", MaxReplicas: &five},
@@ -123,7 +123,7 @@ func TestDetectAutoscalers_CRDsNotInstalled(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, false)).
 		WithObjects(hpa("blue", "web", "web", nil, resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType))).Build()
 	r := Reader{Reader: c}
-	got := r.detectAutoscalers(context.Background(), "blue", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil)
+	got := r.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil, nil)
 	five := int32(5)
 	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
 		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", UtilizationResources: []string{"cpu"}, MaxReplicas: &five},
@@ -175,7 +175,7 @@ func TestScaledObjectDetails(t *testing.T) {
 			"not a trigger",
 		},
 	}}
-	d := scaledObjectDetails("web", obj)
+	d, _ := scaledObjectDetails("web", obj)
 	assert.Equal(t, int32(2), *d.MinReplicas)
 	assert.Equal(t, int32(30), *d.MaxReplicas)
 	assert.Equal(t, []string{"cpu", "memory"}, d.UtilizationResources)
@@ -185,7 +185,7 @@ func TestScaledObjectDetails(t *testing.T) {
 	}, d.UtilizationTargets)
 	assert.Equal(t, []string{"cpu Utilization", "cpu Utilization", "memory AverageValue", "rabbitmq"}, d.OtherMetrics)
 
-	d = scaledObjectDetails("web", map[string]interface{}{"spec": map[string]interface{}{
+	d, _ = scaledObjectDetails("web", map[string]interface{}{"spec": map[string]interface{}{
 		"minReplicaCount": float64(-3), "maxReplicaCount": float64(math.MaxInt64),
 	}})
 	assert.Equal(t, int32(kedaDefaultMinReplicas), *d.MinReplicas, "invalid counts fall back to the KEDA defaults")
