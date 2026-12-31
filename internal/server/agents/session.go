@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -415,6 +416,10 @@ func newStoredState(hashes map[agentlink.Key][]byte) storedState {
 	return s
 }
 
+// applied is what the agent wrote down about the changes it made. It doesn't read that when it
+// isn't allowed to make any more, but new pods still get the values.
+var applied = agentlink.Key{Group: autoscalingv1alpha1.GroupVersion.Group, Kind: "AppliedResources"}
+
 func kindOf(k agentlink.Key) agentlink.Key { return agentlink.Key{Group: k.Group, Kind: k.Kind} }
 
 func (s *storedState) set(k agentlink.Key, hash []byte) {
@@ -505,13 +510,18 @@ func (s *session) report(r *agentv1.Report) (last *agentv1.ConnectResponse, done
 	}
 	collectors := make([]clusters.Collector, 0, len(r.GetCollectors()))
 	clear(s.state.failed)
+	s.state.failed[applied] = true
 	for _, c := range r.GetCollectors() {
 		state, ok := states[c.GetState()]
 		if !ok {
 			state = clusters.CollectorFailed
 		}
-		if state == clusters.CollectorFailed {
-			s.state.failed[agentlink.Key{Group: c.GetGroup(), Kind: c.GetKind()}] = true
+		kind := agentlink.Key{Group: c.GetGroup(), Kind: c.GetKind()}
+		switch {
+		case state == clusters.CollectorFailed:
+			s.state.failed[kind] = true
+		case kind == applied && state != clusters.CollectorForbidden:
+			delete(s.state.failed, kind)
 		}
 		collectors = append(collectors, clusters.Collector{
 			Capability: clean(c.GetCapability()), Group: clean(c.GetGroup()), Kind: clean(c.GetKind()), Version: clean(c.GetVersion()),

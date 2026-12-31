@@ -55,6 +55,23 @@ func RecordSeen(ctx context.Context, db *database.DB) error {
 	return err
 }
 
+// Place is a namespace, or a whole cluster when that is empty.
+type Place struct{ Cluster, Namespace string }
+
+// Places returns where an agent has applied something, or where changes are paused or stopped.
+func Places(ctx context.Context, db *database.DB) (list []Place, err error) {
+	err = db.Query(ctx, func(rows pgx.Rows) error {
+		var p Place
+		err := rows.Scan(&p.Cluster, &p.Namespace)
+		list = append(list, p)
+		return err
+	}, `SELECT c.name, o.namespace FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id WHERE o.kind = 'AppliedResources' AND o.api_group = $1
+			AND (COALESCE(o.content->'workloads', '{}') <> '{}' OR o.content @> '{"paused": true}' OR o.content @> '{"stopped": true}')
+		UNION SELECT c.name, b.namespace FROM change_brakes b JOIN clusters c ON c.id = b.cluster_id WHERE b.brake <> 'none'`,
+		autoscalingv1alpha1.GroupVersion.Group)
+	return list, err
+}
+
 func recordSeen(ctx context.Context, tx pgx.Tx, n namespaceOf) error {
 	// Other servers do the same.
 	if _, err := tx.Exec(ctx, "INSERT INTO seen_brakes (cluster_id, namespace) VALUES ($1, $2) ON CONFLICT DO NOTHING", n.cluster, n.namespace); err != nil {

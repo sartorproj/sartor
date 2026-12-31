@@ -404,6 +404,41 @@ func TestHub_KeepsWhatCannotBeRead(t *testing.T) {
 	assert.Equal(t, []string{"StatefulSet/db=1"}, f.names())
 }
 
+// An agent that isn't allowed to apply changes any more doesn't read what it applied before, and new
+// pods still get those values.
+func TestHub_KeepsWhatWasApplied(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	applied := object("AppliedResources", "applied", "1")
+	applied.Key.Group = "autoscaling.sartorproj.io"
+	report := func(state agentv1.CollectorState) *agentv1.ConnectRequest {
+		m := reportOf(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE)
+		m.GetReport().Collectors = append(m.GetReport().Collectors, &agentv1.Collector{Group: "autoscaling.sartorproj.io", Kind: "AppliedResources", State: state})
+		return m
+	}
+	connected := func(report *agentv1.ConnectRequest, objects ...*agentv1.Object) []string {
+		a := f.connect(r, config, false, helloOf("shop", "1.4.0"))
+		a.welcome()
+		a.store(report)
+		a.store(begin())
+		a.store(a.objects(objects))
+		a.store(end())
+		a.send(a.heartbeat())
+		require.NotNil(t, a.receive().GetHeartbeatReply())
+		return f.names()
+	}
+	web := object("Deployment", "web", "1")
+	both := []string{"AppliedResources/applied=1", "Deployment/web=1"}
+	assert.Equal(t, both, connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web, applied))
+	assert.Equal(t, both, connected(reportOf(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web))
+	assert.Equal(t, both, connected(report(agentv1.CollectorState_COLLECTOR_STATE_FORBIDDEN), web))
+	assert.Equal(t, both, connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web, applied))
+	assert.Equal(t, both[1:], connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web), "somebody has deleted it")
+	connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web, applied)
+	assert.Equal(t, both[1:], connected(report(agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED), web))
+}
+
 func TestHub_LeavesOutWhatTheDatabaseCannotKeep(t *testing.T) {
 	f := newFixture(t, databasetest.URL(t))
 	r := f.replica(testTiming)

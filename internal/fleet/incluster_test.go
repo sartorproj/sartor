@@ -298,9 +298,11 @@ func (a *applying) brake(level incluster.Level, namespace string) error {
 	if level == incluster.None {
 		all, err := incluster.Brakes(a.t.Context(), a.db, "east")
 		require.NoError(a.t, err)
-		i := slices.IndexFunc(all, func(b incluster.Brake) bool { return b.Namespace == namespace })
-		require.NotEqual(a.t, -1, i)
-		return incluster.End(a.t.Context(), a.db, "east", namespace, all[i].ID, person(bob))
+		id := incluster.ByAgent
+		if i := slices.IndexFunc(all, func(b incluster.Brake) bool { return b.Namespace == namespace }); i >= 0 {
+			id = all[i].ID
+		}
+		return incluster.End(a.t.Context(), a.db, "east", namespace, id, person(bob))
 	}
 	return incluster.Set(a.t.Context(), a.db, incluster.Brake{Cluster: "east", Namespace: namespace, Level: level, Reason: "a test", By: person(bob)})
 }

@@ -3061,7 +3061,7 @@ components:
 
     Cluster:
       type: object
-      required: [name, own, workloads, openPullRequests]
+      required: [name, own, workloads, openPullRequests, changesWithoutGit]
       properties:
         name: {type: string}
         own:
@@ -3077,6 +3077,11 @@ components:
           type: string
           format: date-time
           description: When the last one of them was analyzed.
+        changesWithoutGit:
+          type: boolean
+          description: |
+            Whether `GET /clusters/{cluster}/applying` has something to show: its agent can apply changes,
+            it has applied some before, or they are paused or stopped here.
         agent:
           $ref: "#/components/schemas/Agent"
     Agent:
@@ -4655,7 +4660,9 @@ components:
           items: {$ref: "#/components/schemas/Brake"}
         namespaces:
           type: array
-          description: Those in which the agent can apply changes, as it reported them last.
+          description: |
+            Those in which the agent can apply changes, as it reported them last. They stay when it
+            can't do that any more, because new pods may still get the values.
           items: {$ref: "#/components/schemas/ApplyingNamespace"}
     ApplyingNamespace:
       type: object
@@ -4680,7 +4687,14 @@ components:
               id: {type: string}
               workload: {$ref: "#/components/schemas/WorkloadIdentity"}
               phase: {type: string, description: As in `ChangeApplied`.}
-              active: {type: boolean, description: Whether new pods get other values than those of the workload.}
+              active: {type: boolean, description: "Whether new pods get other values than those of the workload. While the changes are stopped, they don't."}
+              newPods:
+                type: object
+                description: |
+                  What new pods get instead, by container, when `active` is true. These aren't always
+                  the values of the change: after an undo by Sartor itself, or when the change didn't
+                  get far, they can be others.
+                additionalProperties: {$ref: "#/components/schemas/ContainerResources"}
               known:
                 type: boolean
                 description: |

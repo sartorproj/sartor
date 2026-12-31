@@ -56,7 +56,7 @@ func TestApplying(t *testing.T) {
 	assert.Equal(t, "shop", n.Name)
 	assert.Equal(t, "NodesHidden", n.Notices[0].Reason, "it says why running pods don't get more")
 	require.Len(t, n.Changes, 1)
-	assert.Equal(t, AppliedChange{ID: "chg_shop", Workload: n.Changes[0].Workload, Phase: "Batches", Active: true}, n.Changes[0])
+	assert.Equal(t, AppliedChange{ID: "chg_shop", Workload: n.Changes[0].Workload, Phase: "Batches", Active: true, NewPods: n.Changes[0].NewPods}, n.Changes[0])
 	assert.Equal(t, "bare", n.Changes[0].Workload.Name)
 	c.problem("/clusters/"+hidden+"-cluster/applying", http.StatusForbidden, auth.CodeForbidden, key...)
 	c.problem("/clusters/none/applying", http.StatusNotFound, auth.CodeNotFound, admin...)

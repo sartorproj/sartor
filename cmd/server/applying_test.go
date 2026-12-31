@@ -377,6 +377,64 @@ func TestApplying_Blocks(t *testing.T) {
 	blocked(policies.BlockNoApprover)
 }
 
+// What new pods really get, and where there is something to see, also when the agent can't apply
+// changes any more.
+func TestApplying_Shown(t *testing.T) {
+	a := newApplying(t)
+	require.Equal(t, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/agent", withAgent).Code)
+	bank := a.member("bankers", "viewer", "bank")
+	a.start()
+	a.eventually("nobody was asked", func() bool { return len(a.asked()) == 1 })
+	shown := func(b *signintest.Browser) (all []string) {
+		var list apiv2.ClusterList
+		require.NoError(t, json.Unmarshal(b.Send(http.MethodGet, "/api/v2/clusters", "").Body.Bytes(), &list))
+		for _, c := range list.Items {
+			if c.ChangesWithoutGit {
+				all = append(all, c.Name)
+			}
+		}
+		return all
+	}
+	now := func() (now apiv2.Applying) {
+		rec := a.alice.Send(http.MethodGet, "/api/v2/clusters/east/applying", "")
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &now), rec.Body.String())
+		return now
+	}
+	assert.Equal(t, []string{"east"}, shown(a.alice))
+	lose := func() { a.exec("UPDATE agents SET capabilities = array_remove(capabilities, 'apply/v1')") }
+	lose()
+	assert.Empty(t, shown(a.alice), "it never changed anything")
+	a.exec("UPDATE agents SET capabilities = array_append(capabilities, 'apply/v1')")
+
+	c := a.read(a.approver, a.asked()[0].ID)
+	require.Equal(t, http.StatusOK, decide(a.approver, c.ID, "approve", c.Approval.Digest).Code)
+	a.eventually("the agent didn't get it", func() bool { return len(a.agent.Messages()) == 1 })
+	a.agent.Go(t, "shop", "Deployment/web", autoscalingv1alpha1.AppliedFirst)
+	assert.Nil(t, now().Namespaces[0].Changes[0].NewPods)
+	a.agent.Go(t, "shop", "Deployment/web", autoscalingv1alpha1.AppliedBatches)
+	a.agent.Change(t, "shop", func(r *autoscalingv1alpha1.AppliedResources) {
+		e := r.Workloads["Deployment/web"]
+		app := e.Containers["app"]
+		app.NewPods.MemoryRequest = new(resource.MustParse("1Gi"))
+		e.Phase, e.OnlyMore, e.Containers["app"] = autoscalingv1alpha1.AppliedUndone, true, app
+		r.Workloads["Deployment/web"] = e
+	})
+	a.agent.Report(t)
+	lose()
+	got := now()
+	assert.False(t, got.CanApply)
+	change := got.Namespaces[0].Changes[0]
+	assert.Equal(t, "Undone", change.Phase)
+	assert.True(t, change.Active)
+	assert.Equal(t, "1Gi", (*change.NewPods)["app"].Requests.Memory.String())
+	assert.Equal(t, []string{"east"}, shown(a.alice))
+	assert.Empty(t, shown(bank), "it is in another namespace")
+
+	require.Equal(t, http.StatusOK, a.alice.Send(http.MethodPut, "/api/v2/clusters/east/brake", `{"level": "pause"}`).Code)
+	assert.Equal(t, []string{"east"}, shown(bank))
+	a.eventually("the rest can't be undone", func() bool { return send(a.approver, c.ID, "undo", `{}`).Code == http.StatusOK })
+}
+
 func value[T any](p *T) (v T) {
 	if p != nil {
 		v = *p

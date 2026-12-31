@@ -94,7 +94,7 @@ kubectl get appliedresources applied -n shop -o yaml
 kubectl patch appliedresources applied -n shop --type merge -p '{"stopped":true,"stoppedBy":null}'
 ```
 
-Only `kubectl` can end a stop that was made this way: the same command with `"stopped":false`. To turn everything off, first stop it, and then delete the policy, its binding and the permissions, and remove the flag.
+Only `kubectl` can end a stop that was made this way: the same command with `"stopped":false`. To turn everything off, first stop it, and then delete the policy, its binding and the permissions, and remove the flag. Until the policy is deleted, new pods can still get values of earlier changes, also from an agent without the flag. That is why the server keeps showing what the agent reported last.
 
 **Room on the nodes.** To see if a node has room for more, the agent has to list the nodes and the pods of all namespaces. That permission is in `config/agent/nodes_role.yaml`. Without it, the notice `NodesNotReadable` says what doesn't happen:
 

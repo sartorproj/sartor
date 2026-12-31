@@ -1619,7 +1619,8 @@ type Applying struct {
 	CanApply bool   `json:"canApply"`
 	Cluster  string `json:"cluster"`
 
-	// Namespaces Those in which the agent can apply changes, as it reported them last.
+	// Namespaces Those in which the agent can apply changes, as it reported them last. They stay when it
+	// can't do that any more, because new pods may still get the values.
 	Namespaces []ApplyingNamespace `json:"namespaces"`
 }
 
@@ -1641,13 +1642,18 @@ type ApplyingNamespace struct {
 
 // AppliedChange defines model for ApplyingNamespace.changes.
 type AppliedChange struct {
-	// Active Whether new pods get other values than those of the workload.
+	// Active Whether new pods get other values than those of the workload. While the changes are stopped, they don't.
 	Active bool   `json:"active"`
 	ID     string `json:"id"`
 
 	// Known Whether this server has the change. It doesn't after its database was restored from an
 	// older backup. Such a change can still be undone.
 	Known bool `json:"known"`
+
+	// NewPods What new pods get instead, by container, when `active` is true. These aren't always
+	// the values of the change: after an undo by Sartor itself, or when the change didn't
+	// get far, they can be others.
+	NewPods *map[string]ContainerResources `json:"newPods,omitempty"`
 
 	// Phase As in `ChangeApplied`.
 	Phase    string           `json:"phase"`
@@ -2500,6 +2506,10 @@ type ChangedObject struct {
 type Cluster struct {
 	// Agent The agent of a cluster that is registered with this server.
 	Agent *Agent `json:"agent,omitempty"`
+
+	// ChangesWithoutGit Whether `GET /clusters/{cluster}/applying` has something to show: its agent can apply changes,
+	// it has applied some before, or they are paused or stopped here.
+	ChangesWithoutGit bool `json:"changesWithoutGit"`
 
 	// LastAnalysis When the last one of them was analyzed.
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`

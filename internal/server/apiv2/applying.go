@@ -503,9 +503,17 @@ func (h *handler) applying(ctx context.Context, cluster string) (*Applying, erro
 		for _, key := range slices.Sorted(maps.Keys(a.Workloads)) {
 			entry := a.Workloads[key]
 			ids = append(ids, entry.Change)
-			n.Changes = append(n.Changes, AppliedChange{
-				ID: entry.Change, Workload: identityOf(workloadAt(cluster, name, key)), Phase: string(entry.Phase), Active: entry.Active,
-			})
+			c := AppliedChange{ID: entry.Change, Workload: identityOf(workloadAt(cluster, name, key)), Phase: string(entry.Phase), Active: entry.Active}
+			if entry.Active {
+				values := map[string]autoscalingv1alpha1.ResourceRequirements{}
+				for container, v := range entry.Containers {
+					if v.NewPods != nil {
+						values[container] = requirements(*v.NewPods)
+					}
+				}
+				c.NewPods = &values
+			}
+			n.Changes = append(n.Changes, c)
 		}
 		out.Namespaces = append(out.Namespaces, n)
 	}
