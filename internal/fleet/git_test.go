@@ -481,7 +481,7 @@ func TestGit_OpenPullRequest(t *testing.T) {
 func TestGit_Verified(t *testing.T) {
 	f := newFixture(t)
 	git := f.git()
-	f.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("60d"))
+	f.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("1440h"))
 	metrics := usage(0.1)
 	metrics.Before = func(w http.ResponseWriter, query string) bool {
 		if !strings.Contains(query, `"oom_kills"`) {
