@@ -46,8 +46,9 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
+| `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
 
-The document also describes `/alert-receivers`, `/alerts`, `/incidents`, `/alert-routes`, `/messages`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` until they are in `features` of `/server-info`.
+The document also describes `/alert-receivers`, `/alerts`, `/incidents`, `/alert-routes`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -101,4 +102,4 @@ When the database is away, `/clusters` still answers, but without what the datab
 
 ## Without a database
 
-Everything works, except for `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

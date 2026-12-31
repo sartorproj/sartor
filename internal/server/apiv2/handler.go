@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -94,6 +95,8 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// messages is nil without a database.
+	messages *messages.Store
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
