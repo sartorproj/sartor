@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
@@ -105,7 +106,7 @@ func TestAlertReceivers(t *testing.T) {
 	c.problemOf(c.sendBody(http.MethodPost, "/alert-receivers/other", "{}"), "other", http.StatusNotFound, auth.CodeNotFound)
 	c.deliver(delivery("large", "east", "firing") + strings.Repeat(" ", maxBody))
 
-	key := newKey(t, db, apikey.Viewer)
+	key := newKey(t, db, access.Viewer)
 	var list AlertList
 	c.get("/alerts", &list, key...)
 	assert.Equal(t, 2, list.Total)
@@ -118,7 +119,7 @@ func TestAlertReceivers(t *testing.T) {
 func TestAlertReceivers_UnknownCluster(t *testing.T) {
 	db := databasetest.New(t)
 	c := alertTester(t, db, senderToken, "home")
-	key := newKey(t, db, apikey.Viewer)
+	key := newKey(t, db, access.Viewer)
 	c.deliver(delivery("a", "", "firing"))
 	i := c.integration("alertmanager", key...)
 	assert.Equal(t, IntegrationFailed, i.State)
@@ -184,7 +185,7 @@ func TestAlerts(t *testing.T) {
 	c.deliver(delivery("w", "west", "firing"))
 	c.deliver(delivery("n0", "east", "resolved", 10*time.Minute))
 
-	admin, east := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Viewer, "east")
+	admin, east := newKey(t, db, access.Admin), newKey(t, db, access.Viewer, "east")
 	titles := func(query string, key []string) (out []string) {
 		t.Helper()
 		var token string
@@ -205,6 +206,15 @@ func TestAlerts(t *testing.T) {
 	assert.Equal(t, []string{"n0"}, titles("&state=resolved", admin))
 	assert.Equal(t, []string{"n2", "n1"}, titles("&state=firing&cluster=east&kind=Deployment&name=web&severity=critical", admin))
 	assert.Empty(t, titles("&kind=StatefulSet", admin))
+	in := func(namespace string) []string {
+		return keyFor(t, db, apikey.Key{Role: access.Operator, Clusters: []string{"east"}, Namespaces: []string{namespace}})
+	}
+	shop, bank := in("shop"), in("bank")
+	assert.Equal(t, []string{"n2", "n1", "n0"}, titles("", shop))
+	assert.Empty(t, titles("", bank))
+	var none AlertList
+	c.get("/alerts", &none, bank...)
+	assert.Zero(t, none.Total)
 	c.problem("/alerts?cluster=west", http.StatusForbidden, auth.CodeForbidden, east...)
 	c.problem("/alerts?pageToken=x", http.StatusBadRequest, auth.CodeInvalidPageToken, admin...)
 
@@ -216,6 +226,8 @@ func TestAlerts(t *testing.T) {
 	assert.Nil(t, own.Unmatched)
 	assert.Equal(t, WorkloadIdentity{Cluster: "east", Namespace: "shop", Group: "apps", Kind: "Deployment", Name: "web"}, *own.Workload)
 	c.problem("/alerts/"+west.ID, http.StatusNotFound, auth.CodeNotFound, east...)
+	missing := c.problem("/alerts/none", http.StatusNotFound, auth.CodeNotFound, bank...)
+	assert.Equal(t, missing.Detail, c.problem("/alerts/"+own.ID, http.StatusNotFound, auth.CodeNotFound, bank...).Detail)
 	c.problem("/alerts/none", http.StatusNotFound, auth.CodeNotFound, admin...)
 
 	_, err = db.Exec(t.Context(), `INSERT INTO messages (key, alert_id, integration, destination, content, state, error)
@@ -229,9 +241,15 @@ func TestAlerts(t *testing.T) {
 	assert.Equal(t, "no permission", *detail.Messages[0].Error)
 	c.get("/alerts/"+own.ID, &detail, east...)
 	assert.Nil(t, detail.Messages[0].Error, "only for admins")
+	c.get("/alerts/"+own.ID, &detail, newKey(t, db, access.Admin, "east")...)
+	assert.Equal(t, "no permission", *detail.Messages[0].Error)
 
 	var incidents IncidentList
 	c.get("/incidents", &incidents, admin...)
 	assert.Empty(t, incidents.Items)
 	c.problem("/incidents/none", http.StatusNotFound, auth.CodeNotFound, admin...)
+	for _, key := range [][]string{east, shop} {
+		c.problem("/incidents", http.StatusForbidden, auth.CodeForbidden, key...)
+		c.problem("/incidents/none", http.StatusForbidden, auth.CodeForbidden, key...)
+	}
 }

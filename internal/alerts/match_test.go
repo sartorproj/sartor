@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -395,4 +396,87 @@ func TestMatch_ResolvedInBetween(t *testing.T) {
 
 	require.NoError(t, f.placeAgain(t.Context(), between))
 	assert.Equal(t, 1, times, "nothing new is known")
+}
+
+// A signal that was over when its alert got a workload may be about another one.
+func TestMatch_FiresAgainAfterTheOthersWerePlaced(t *testing.T) {
+	about := func(deployment string) map[string]string {
+		return labels("cluster", "east", "namespace", "shop", "deployment", deployment)
+	}
+	for name, webEnded := range map[string]bool{"web fires": false, "web ended": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			web := amAlert{"f1", about("web"), 3 * time.Hour, firing}
+			f.alertmanager(amBody("g", web, amAlert{"f2", about("api"), 3 * time.Hour, firing}))
+			over := amAlert{"f2", about("api"), 3 * time.Hour, 10 * time.Minute}
+			f.alertmanager(amBody("g", web, over))
+			id := f.one().ID
+			f.agent("east", true)
+			f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+			f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
+			f.placed()
+			require.Equal(t, "web", f.one().Name)
+			if webEnded {
+				web.ended = 6 * time.Minute
+				f.alertmanager(amBody("g", web))
+			}
+
+			f.alertmanager(amBody("g", amAlert{"f2", about("api"), 5 * time.Minute, firing}))
+			got := map[string]string{}
+			for _, a := range f.list() {
+				got[a.Name] = a.State
+				assert.Equal(t, a.ID == id, a.Name == "web")
+			}
+			state := map[bool]string{false: "firing", true: "resolved"}[webEnded]
+			assert.Equal(t, map[string]string{"web": state, "api": "firing"}, got)
+
+			// What is late is still compared with what was last known of it.
+			f.alertmanager(amBody("g", amAlert{"f2", about("api"), 5 * time.Minute, 2 * time.Minute}))
+			f.alertmanager(amBody("g", amAlert{"f2", about("api"), 5 * time.Minute, firing}))
+			got = map[string]string{}
+			for _, a := range f.list() {
+				got[a.Name] = a.State
+			}
+			assert.Equal(t, map[string]string{"web": state, "api": "resolved"}, got)
+		})
+	}
+}
+
+// What ended before the alert had a workload can be from elsewhere, also when it is sent again.
+func TestMatch_SignalsFromElsewhere(t *testing.T) {
+	f := newFixture(t)
+	about := func(cluster, namespace string) map[string]string {
+		return labels("cluster", cluster, "namespace", namespace, "deployment", "web")
+	}
+	shop := amAlert{"shop", about("east", "shop"), time.Hour, firing}
+	f.alertmanager(amBody("g", shop, amAlert{"bank", about("east", "bank"), time.Hour, firing}, amAlert{"west", about("west", "shop"), time.Hour, firing}))
+	over := func() {
+		f.alertmanager(amBody("g", shop, amAlert{"bank", about("east", "bank"), time.Hour, 0}, amAlert{"west", about("west", "shop"), time.Hour, 0}))
+	}
+	over()
+	id := f.one().ID
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.placed()
+	over()
+	for name, c := range map[string]struct {
+		scope visible.Scope
+		want  []string
+	}{
+		"everything": {visible.Everything(), []string{"bank", "shop", "west"}},
+		"cluster":    {visible.Exactly([]string{"east"}), []string{"bank", "shop"}},
+		"namespace":  {access.In(access.Place{Clusters: []string{"east"}, Namespaces: []string{"shop"}}), []string{"shop"}},
+	} {
+		d, err := f.Get(t.Context(), c.scope, id)
+		require.NoError(t, err)
+		var got []string
+		for _, s := range d.Signals {
+			got = append(got, s.Fingerprint)
+		}
+		assert.ElementsMatch(t, c.want, got, name)
+	}
+	for _, namespaces := range [][]string{{"bank"}, {}} {
+		_, err := f.Get(t.Context(), access.In(access.Place{Namespaces: namespaces}), id)
+		require.ErrorIs(t, err, ErrNotFound)
+	}
 }

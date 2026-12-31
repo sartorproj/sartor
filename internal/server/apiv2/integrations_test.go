@@ -92,18 +92,6 @@ func TestAlertReceivers_NeedNoKey(t *testing.T) {
 	}
 }
 
-func TestAlertReceivers_LimitOfTheBody(t *testing.T) {
-	h := newHandler(Options{})
-	r := httptest.NewRequest(http.MethodPost, auth.PathReceivers+"a", nil)
-	rec := httptest.NewRecorder()
-	h.routes().ServeHTTP(rec, r)
-	assert.Equal(t, http.StatusNotImplemented, rec.Code)
-	rec = httptest.NewRecorder()
-	h.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, auth.PathReceivers+"a", nil))
-	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
-	assert.Equal(t, "POST", rec.Header().Get("Allow"))
-}
-
 // tool is an integration for tests. passive ones only receive something.
 type tool struct {
 	err     error

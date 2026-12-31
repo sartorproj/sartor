@@ -164,6 +164,13 @@ type previous struct {
 	noCluster, noWorkload bool
 }
 
+// moved tells whether a signal that was over fires for another workload than its alert is
+// about. The alert can have got its workload from others in the meantime.
+func (p previous) moved(s placed) bool {
+	return p.alert != nil && p.state != string(integration.Firing) && s.State == integration.Firing &&
+		s.workload.Name != "" && p.alert.key[halfKey:] != placeKey(s.place)
+}
+
 // apply changes alerts by what the signals say. There is at most one of each fingerprint.
 func (u *update) apply(ctx context.Context, signals []placed) error {
 	if len(signals) == 0 {
@@ -194,6 +201,8 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 		}
 		if a, ok := relocated[s.Fingerprint]; ok {
 			p.alert = a
+		} else if p.moved(s) {
+			p.alert = nil
 		}
 		alert, err := u.alertOf(ctx, s, p, changes)
 		if err != nil {
@@ -230,7 +239,7 @@ func (u *update) load(ctx context.Context, signals []placed) (map[string]previou
 			a.cluster_id IS NULL, a.name = ''
 		FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
 		WHERE a.receiver = $1 AND s.fingerprint = ANY($2)
-		ORDER BY s.fingerprint, s.state = 'firing' DESC, a.ended_at IS NULL DESC, a.ended_at DESC, a.id`, u.receiver, fingerprints)
+		ORDER BY s.fingerprint, s.state = 'firing' DESC, s.last_seen_at DESC, a.ended_at IS NULL DESC, a.ended_at DESC, a.id`, u.receiver, fingerprints)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +318,8 @@ func (u *update) outdated(s integration.Signal, p previous) bool {
 // alertOf returns the alert that a signal belongs to, or nil if there are too many.
 func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx.Batch) (*alert, error) {
 	key := groupKey(u.receiver, s)
-	// A signal stays in its alert, also when its group or its workload is another one now.
+	// A signal that fires stays in its alert, also when its group or its workload is another
+	// one now.
 	if p.alert != nil {
 		if p.alert.ended == nil || s.State != integration.Firing {
 			return p.alert, nil

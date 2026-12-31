@@ -45,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/messages"
@@ -187,10 +188,7 @@ func main() {
 		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
 	integrations := wireIntegrations(webhookNetworks, db, setupLog)
-	var received *alerts.Alerts
-	if db != nil {
-		received = alerts.New(alerts.Options{DB: db, Integrations: integrations.Set, TargetKinds: targetKinds, Log: setupLog})
-	}
+	received := receivedAlerts(db, integrations.Set, targetKinds)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -291,6 +289,14 @@ func main() {
 	}
 
 	setupLog.Info("server stopped")
+}
+
+// receivedAlerts returns nil without a database.
+func receivedAlerts(db *database.DB, integrations *integration.Set, kinds *targetkind.Registry) *alerts.Alerts {
+	if db == nil {
+		return nil
+	}
+	return alerts.New(alerts.Options{DB: db, Integrations: integrations, TargetKinds: kinds, Log: setupLog})
 }
 
 // tailoringsOf returns what lists the Tailorings that a controller analyzes. analyses,
