@@ -66,7 +66,7 @@ receivers:
             credentials_file: /etc/alertmanager/secrets/sartor-alertmanager/token
 ```
 
-   **Nest the existing routes under `receiver: EXISTING`.** The receiver at the top only gets what no route matches, and the new `sartor` route matches everything; without the wrapper, `EXISTING` gets nothing, and putting `EXISTING` as a last sibling route would also send alerts from any existing `continue: true` route to `EXISTING`. `amtool check-config` doesn't notice either mistake. Compare where alerts go before and after — including labels that hit any `continue: true` route — and show the user both results. Only `sartor` may be new:
+   **Nest the existing routes under `receiver: EXISTING`.** The receiver at the top only gets what no route matches, and the new `sartor` route matches everything; without the wrapper, `EXISTING` gets nothing, and putting `EXISTING` as a last sibling route would also send alerts from any existing `continue: true` route to `EXISTING`. `amtool check-config` doesn't notice either mistake. Compare where alerts go before and after, and show the user both results. Only `sartor` may be new. Test the labels of each route that was there, above all of those with `continue: true`, and labels that match none:
 
 ```bash
 amtool config routes test --config.file=FILE severity=critical namespace=NAMESPACE
@@ -93,7 +93,7 @@ Way back: the user deletes the webhook and the API key there, then the keys and 
 It only reads. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/datadog.md)
 
 - The user creates an application key of a service account with only `timeseries_query` for metrics, and `logs_read_data` for logs.
-- **Metrics,** in place of Prometheus: a Secret `datadog`, and the source in the settings for metrics. Leave out the address of Prometheus then.
+- **Metrics,** in place of Prometheus: a Secret `datadog`, and the source in the settings for metrics. The chart can't combine it with an address of Prometheus or with discovery, so leave both out. Say before that Sartor then only shows workloads that have a Tailoring or that a policy selects, and not what all of them could save.
 - **Logs:** the keys for logs.
 
 ## GitHub and GitLab
@@ -115,10 +115,17 @@ They are settings of the agent, without a token. Each gives it more rights, so a
 | | Say before |
 |-|------------|
 | [Recorded changes](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#recorded-changes) | Without them, Sartor can't say what was changed before an alert. Recommended with alerts. With ConfigMaps, the agent can read all of them, also passwords that somebody put there |
-| [Logs for alerts](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts) | Logs can have personal data and secrets. Sartor removes what it recognizes, and **that is never everything**. it needs a list of named namespaces (see [settings.md](settings.md#chart-values)); a wildcard there gives a ClusterRole for pod logs in every namespace, so ask for that separately |
+| [Logs for alerts](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts) | Logs can have personal data and secrets. Sartor removes what it recognizes, and **that is never everything**. It needs a list of namespaces: recommend names. All namespaces is a question of its own, because the agent can then read the logs of every pod. [Check first](#which-alerts-get-logs) whether the alerts name a pod |
 | [Kargo](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#kargo) | Only in the cluster where Kargo runs. It reads stages and promotions |
 
 Way back: remove the value and upgrade. The rights go with it.
+
+### Which alerts get logs
+
+Sartor has to know the pod. Before you turn logs on, look at the labels of the alerts that the user cares about, in Alertmanager or in the rules of Prometheus:
+
+- **They have the label `pod`:** nothing else is needed.
+- **They only name a workload,** such as `deployment`: there are no logs, and Sartor says "The alert names no pod". Suggest a label `pod` in the rule. Or turn on the collection of nodes and pods, which gives the agent more rights, so ask for it on its own. Recorded changes help only if something was recorded about a pod shortly before the alert.
 
 ## Another cluster
 

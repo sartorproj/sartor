@@ -40,7 +40,7 @@ If the comments of the values, or an error of Helm, say that the modes need newe
 | `metrics.type` | `prometheus` or `clickhouse` | `prometheus` |
 | `metrics.credentialsSecret` | A Secret with the keys `username` and `password`, or `token` | |
 | `atelier.create` | Creates the settings for metrics and Git without `metrics.url`, for example for Datadog | off |
-| `atelier.spec.metricsSource` | Datadog. [Fields](https://github.com/sartorproj/sartor/blob/main/docs/datadog.md#metrics) | |
+| `atelier.spec.metricsSource` | Datadog. [Fields](https://github.com/sartorproj/sartor/blob/main/docs/datadog.md#metrics). Not together with `metrics.url` or `server.autoDiscover.enabled` | |
 | `atelier.spec.gitProvider.type` | `github` or `gitlab` | `github` |
 | `server.autoDiscover.enabled` | Shows what all workloads could save | off |
 | `server.image.tag` | The build of the server | the release |
@@ -51,9 +51,9 @@ If the comments of the values, or an error of Helm, say that the modes need newe
 | `agent.record.changes` | Records what changes in the cluster | off |
 | `agent.record.config` | Also which keys of ConfigMaps changed (needs `agent.record.changes`). **The agent can then read all of them** | off |
 | `agent.logs.enabled` | **Logs of pods** for alerts | off |
-| `agent.logs.namespaces` | The namespaces whose pod logs the agent may read. Required when `agent.logs.enabled` is on; there is no default. `[]` or `["*"]` means every namespace, and gives the agent a ClusterRole for pod logs, so ask separately and recommend named namespaces | — |
+| `agent.logs.namespaces` | A list of the namespaces for `agent.logs.enabled`, which needs it. `["*"]` is **every namespace**, with a ClusterRole for the logs of all pods. Recommend names, and ask separately before you use `["*"]` | none |
 | `agent.collectKargo.enabled` | Promotions of Kargo | off |
-| `agent.collectNodes.enabled` | What keeps nodes running | off |
+| `agent.collectNodes.enabled` | What keeps nodes running, and which pods a workload has. The agent can then list pods, nodes and volumes in the whole cluster | off |
 | `agent.oomPatching.enabled` | **Raises the memory of workloads** that ran out of it. The agent can then change all of them | off |
 | `ui.enabled` | The UI | off |
 | `ui.image.tag` | The build of the UI | the release |
@@ -75,7 +75,7 @@ What the chart values set. Only needed to find something in a log, or for an ins
 
 ## NetworkPolicy
 
-The chart creates no NetworkPolicy. If the cluster has one, follow [what the chart README says to allow](https://github.com/sartorproj/sartorproj-helm). Don't ask for a policy to be loosened without showing the change.
+The chart has a NetworkPolicy only for its database. If the cluster restricts traffic, follow [what the chart README says to allow](https://github.com/sartorproj/sartorproj-helm). Don't ask for a policy to be loosened without showing the change.
 
 ## Secrets and their keys
 
