@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,12 +33,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/nodes"
-	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const (
@@ -79,18 +82,50 @@ func (f *Fleet) withNodes(ctx context.Context) (ids []int64, err error) {
 }
 
 // syncConsolidations makes sure that there is one job for each cluster whose nodes
-// are collected, which is due when there are new ones.
+// are collected, which is due when there are new ones or the prices change. Otherwise
+// the clusters would have amounts with old and new prices.
 func (f *Fleet) syncConsolidations(ctx context.Context) error {
-	_, err := f.DB.Exec(ctx, `WITH wanted AS (
-			SELECT cluster_id AS id, extract(epoch FROM received_at)::text AS version FROM node_snapshots
+	prices, err := f.pricesVersion(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = f.DB.Exec(ctx, `WITH wanted AS (
+			SELECT cluster_id AS id, extract(epoch FROM received_at)::text || ' ' || $2 AS version FROM node_snapshots
 		), gone AS (
 			DELETE FROM jobs WHERE id IN (SELECT id FROM jobs j
 				WHERE j.kind = $1 AND NOT EXISTS (SELECT FROM wanted w WHERE w.id = j.cluster_id) FOR UPDATE SKIP LOCKED)
 		)
 		INSERT INTO jobs (kind, key, cluster_id, version) SELECT $1, w.id::text, w.id, w.version FROM wanted w
 		WHERE NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = w.id::text AND j.version = w.version)
-		ON CONFLICT (kind, key) DO UPDATE SET version = excluded.version, run_at = now() WHERE jobs.version <> excluded.version`, checkKind)
+		ON CONFLICT (kind, key) DO UPDATE SET version = excluded.version, run_at = now() WHERE jobs.version <> excluded.version`, checkKind, prices)
 	return err
+}
+
+// pricesVersion changes with what the Atelier says about prices. It leaves out those
+// that OpenCost answers with, because each server could have others.
+func (f *Fleet) pricesVersion(ctx context.Context) (string, error) {
+	if f.NodePrices == nil {
+		return "", nil
+	}
+	atelier, err := f.ownAtelier(ctx)
+	if err != nil || atelier == nil {
+		return "", err
+	}
+	data, err := json.Marshal([]any{atelier.Spec.Pricing, atelier.Spec.OpenCost})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8]), nil
+}
+
+// ownAtelier returns nil when there is none.
+func (f *Fleet) ownAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
+	atelier, err := f.Own.Atelier(ctx)
+	if errors.Is(err, store.ErrNoAtelier) {
+		return nil, nil
+	}
+	return atelier, err
 }
 
 // runCheck checks one cluster. When it fails, the last report stays.
@@ -145,13 +180,9 @@ func (f *Fleet) nodePrices(ctx context.Context) (consolidation.Prices, error) {
 	if f.NodePrices == nil {
 		return consolidation.Prices{}, nil
 	}
-	atelier, err := f.Own.Atelier(ctx)
-	var missing *service.NotFoundError
-	if err != nil && !errors.As(err, &missing) {
-		return consolidation.Prices{}, err
-	}
+	atelier, err := f.ownAtelier(ctx)
 	if err != nil {
-		atelier = nil
+		return consolidation.Prices{}, err
 	}
 	return f.NodePrices(ctx, atelier), nil
 }

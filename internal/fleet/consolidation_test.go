@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
@@ -35,6 +36,8 @@ import (
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // checker is a server that prices a node with 4 cores at 116.80 a month.
@@ -151,6 +154,62 @@ func TestConsolidations(t *testing.T) {
 	require.NoError(t, clusters.NewStore(f.db).Remove(t.Context(), "west", actor.Actor{Kind: actor.System}))
 	assert.Zero(t, f.count("consolidation_reports"))
 	assert.Zero(t, f.count("consolidation_blockers"))
+}
+
+// TestConsolidations_PricesChange has a cluster whose agent sends nothing new.
+func TestConsolidations_PricesChange(t *testing.T) {
+	f := newFixture(t)
+	f.atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{CPUPerCoreHour: "0.04", MemoryPerGiBHour: "0"}
+	server := f.server(f.db)
+	server.NodePrices = service.New(service.Options{}).NodePrices
+	kube := server.Own.(store.Kubernetes).Client
+	at := collecttest.NodesAt
+	names := []string{"east", "west"}
+	for _, name := range names {
+		f.cluster(name, nil).SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), at)
+	}
+	f.check(server)
+	price := func(name string) *consolidation.NodePrice {
+		t.Helper()
+		p := f.consolidation(server, name).Report.Nodes[0].Price
+		require.NotNil(t, p)
+		return p
+	}
+	change := func(fn func(*autoscalingv1alpha1.Atelier)) {
+		t.Helper()
+		atelier := &autoscalingv1alpha1.Atelier{}
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKey{Name: f.atelier.Name}, atelier))
+		fn(atelier)
+		require.NoError(t, kube.Update(t.Context(), atelier))
+	}
+	due := "jobs WHERE kind = 'consolidation' AND run_at <= now()"
+	for _, name := range names {
+		assert.InDelta(t, 4*0.04*730, price(name).PerMonth, 1e-6)
+	}
+	since := f.consolidation(server, "east").Report.Blockers[0].Since
+
+	change(func(a *autoscalingv1alpha1.Atelier) { a.Spec.Pricing.CPUPerCoreHour = "0.08" })
+	f.check(server)
+	for _, name := range names {
+		assert.InDelta(t, 4*0.08*730, price(name).PerMonth, 1e-6)
+	}
+	assert.Equal(t, since, f.consolidation(server, "east").Report.Blockers[0].Since)
+
+	change(func(a *autoscalingv1alpha1.Atelier) { a.Spec.Prometheus.URL = "http://other.invalid" })
+	require.NoError(t, server.syncConsolidations(t.Context()))
+	assert.Zero(t, f.count(due), "it has nothing to do with prices")
+
+	change(func(a *autoscalingv1alpha1.Atelier) { a.Spec.Pricing = nil })
+	f.check(server)
+	for _, name := range names {
+		assert.Equal(t, "USD", price(name).Currency)
+	}
+
+	// Without an Atelier, the list prices count too.
+	require.NoError(t, kube.DeleteAllOf(t.Context(), &autoscalingv1alpha1.Atelier{}))
+	f.check(server)
+	assert.Equal(t, 2, f.count("jobs WHERE kind = 'consolidation' AND failures = 0 AND run_at > now() + interval '20 hours'"))
+	assert.Equal(t, consolidation.PriceList, f.consolidation(server, "west").Report.Pricing.Source)
 }
 
 // TestConsolidations_Since has a blocker whose age only the server knows.

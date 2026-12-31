@@ -311,8 +311,8 @@ func (a *assessment) evictable(p *pod, add func(finding), respected bool) {
 			}
 		default:
 			f.code, f.effect = CodePDBNotNow, Temporary
-			f.message = fmt.Sprintf("%s allows no pod to go at the moment: %d of the %d healthy pods it needs are there.",
-				f.object, b.CurrentHealthy, b.DesiredHealthy)
+			f.message = fmt.Sprintf("%s allows no pod to go at the moment: it needs %s and has %d.",
+				f.object, count(b.DesiredHealthy, "healthy pod"), b.CurrentHealthy)
 		}
 		add(f)
 	}
@@ -356,6 +356,13 @@ func (a *assessment) caPod(p *pod, add func(finding)) {
 		}
 		return MayBlock
 	}
+	// unread is for the message of a rule with a flag.
+	unread := func(s setting, flag string) string {
+		if s.sure {
+			return ""
+		}
+		return fmt.Sprintf(" This only matters if %s of the Cluster Autoscaler is true, which is its default. The flag can't be read.", flag)
+	}
 	safe := s.Annotations[annotationSafe]
 	// It skips all rules, but the Eviction API still counts.
 	if safe == yes {
@@ -372,17 +379,22 @@ func (a *assessment) caPod(p *pod, add func(finding)) {
 			"Run it with a Deployment, a StatefulSet or a Job, or delete it.", "")
 	} else if a.ca.custom.on && !slices.Contains(replicated, p.owner.Kind) {
 		pod(CodeCustomController, effect(a.ca.custom),
-			fmt.Sprintf("Pods of %s are run by a %s. The Cluster Autoscaler doesn't know whether it creates them again.", w, p.owner.Kind),
+			fmt.Sprintf("Pods of %s are run by a %s. The Cluster Autoscaler doesn't know whether it creates them again.", w, p.owner.Kind)+
+				unread(a.ca.custom, "--skip-nodes-with-custom-controller-pods"),
 			fmt.Sprintf(`Set the annotation %s: "true" on the pods if their controller creates them again.`, annotationSafe),
 			"The Cluster Autoscaler then skips its other checks for these pods too, such as that for local storage.")
 	}
 	if p.Namespace == "kube-system" && len(p.Budgets) == 0 && a.ca.system.on {
 		message := fmt.Sprintf("Pods of %s run in kube-system without a PodDisruptionBudget.", w)
 		fix := "Add a PodDisruptionBudget for them that allows one disruption."
+		systemPods := " The Cluster Autoscaler doesn't move such pods."
+		if !a.ca.system.sure {
+			systemPods = unread(a.ca.system, "--skip-nodes-with-system-pods")
+		}
 		age := a.now.Sub(time.Unix(p.Created, 0))
 		switch {
 		case a.ca.minor > 0 && a.ca.minor < 33:
-			pod(CodeSystemPod, effect(a.ca.system), message+" The Cluster Autoscaler doesn't move such pods.", fix, "")
+			pod(CodeSystemPod, effect(a.ca.system), message+systemPods, fix, "")
 		case age <= a.ca.timeout:
 			pod(CodeSystemPod, Temporary, message+fmt.Sprintf(" The Cluster Autoscaler moves such pods only %s after they were created.", a.ca.timeout), "", "")
 		case a.ca.minor > 0:
@@ -398,8 +410,13 @@ func (a *assessment) caPod(p *pod, add func(finding)) {
 			"Remove the annotation from the pods.", "The pods can be restarted on another node at any time.")
 	}
 	if volumes := localVolumes(s); len(volumes) > 0 && a.ca.local.on {
-		pod(CodeLocalStorage, effect(a.ca.local),
-			fmt.Sprintf("Pods of %s keep data on their node (%s), so the Cluster Autoscaler doesn't remove it.", w, strings.Join(volumes, ", ")),
+		message := fmt.Sprintf("Pods of %s keep data on their node (%s)", w, strings.Join(volumes, ", "))
+		if a.ca.local.sure {
+			message += ", so the Cluster Autoscaler doesn't remove it."
+		} else {
+			message += "." + unread(a.ca.local, "--skip-nodes-with-local-storage")
+		}
+		pod(CodeLocalStorage, effect(a.ca.local), message,
 			fmt.Sprintf("Set the annotation %s: %q on the pods if the data can be lost.", annotationVolumes, strings.Join(volumes, ",")),
 			`What is in these volumes is lost when a pod is moved. Don't use safe-to-evict: "true" for it, which skips all other checks too.`)
 	}

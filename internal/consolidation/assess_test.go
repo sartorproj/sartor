@@ -19,6 +19,7 @@ package consolidation
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,11 +175,10 @@ func TestNodeGroups(t *testing.T) {
 	eks := func(name string) func(*corev1.Node) { return nodeLabel("eks.amazonaws.com/nodegroup", name) }
 	provider := func(id string) func(*corev1.Node) { return func(n *corev1.Node) { n.Spec.ProviderID = id } }
 	for _, tt := range []struct {
-		name    string
-		nodes   []corev1.Node
-		groups  []string
-		want    []Outcome
-		warning bool
+		name   string
+		nodes  []corev1.Node
+		groups []string
+		want   []Outcome
 	}{
 		{name: "EKS, one above the minimum", nodes: []corev1.Node{aNode("a", eks("web")), aNode("b", eks("web")), aNode("c", eks("web"))},
 			groups: []string{aGroup("eks-web"+uid, 2, 3)}, want: []Outcome{OutcomeGoesAnyway, OutcomePoolMinimum, OutcomePoolMinimum}},
@@ -192,12 +192,12 @@ func TestNodeGroups(t *testing.T) {
 			aNode("aks-system-12345678-vmss000001", provider("azure:///x"), nodeLabel("kubernetes.azure.com/agentpool", "system"))},
 			groups: []string{aGroup("aks-pool1-12345678-vmss", 0, 1)}, want: []Outcome{OutcomeGoesAnyway, OutcomeNotManaged}},
 		{name: "names that say nothing", nodes: []corev1.Node{aNode("a"), aNode("b")}, groups: []string{aGroup("my-asg", 1, 2)},
-			want: []Outcome{OutcomeGoesAnyway, OutcomeNoRoom}, warning: true},
-		{name: "no groups in the status", nodes: []corev1.Node{aNode("a"), aNode("b")}, want: []Outcome{OutcomeGoesAnyway, OutcomeNoRoom}, warning: true},
+			want: []Outcome{OutcomeNotSure, OutcomeNoRoom}},
+		{name: "no groups in the status", nodes: []corev1.Node{aNode("a"), aNode("b")}, want: []Outcome{OutcomeNotSure, OutcomeNoRoom}},
 		{name: "a node outside of all groups", nodes: []corev1.Node{aNode("a", eks("web")), aNode("self")},
 			groups: []string{aGroup("eks-web"+uid, 0, 1)}, want: []Outcome{OutcomeGoesAnyway, OutcomeNotManaged}},
 		{name: "a group we can't match", nodes: []corev1.Node{aNode("a", eks("web")), aNode("self")},
-			groups: []string{aGroup("eks-web"+uid, 1, 1), aGroup("my-asg", 0, 1)}, want: []Outcome{OutcomePoolMinimum, OutcomeGoesAnyway}},
+			groups: []string{aGroup("eks-web"+uid, 1, 1), aGroup("my-asg", 0, 1)}, want: []Outcome{OutcomePoolMinimum, OutcomeNotSure}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := caWorld()
@@ -209,10 +209,45 @@ func TestNodeGroups(t *testing.T) {
 			for i, n := range tt.nodes {
 				got := r.node(t, n.Name)
 				assert.Equal(t, tt.want[i], got.Outcome, "%s: %s", n.Name, got.Message)
-				assert.Equal(t, tt.warning || got.Pool == "" && got.Autoscaler != "", len(got.Warnings) > 0)
+				assert.Equal(t, got.Outcome == OutcomeNotSure, strings.Contains(got.Message, "the minimum size of its node group isn't known"), got.Message)
 			}
 		})
 	}
+}
+
+// A node whose group isn't known has no amount, whatever holds it.
+func TestGroupUnknown(t *testing.T) {
+	// The budget holds a, whose group is known, and c and d.
+	w := caWorld(aPod("web-a", "a", app("web")), aPod("web-c", "c", app("web")), aPod("web-d", "d", app("web")), aPod("bare", "e", bare), aPod("stays", "b", requests("cpu", "9")))
+	allocatable("cpu", "16")(&w.nodes[1])
+	w.nodes = append(w.nodes, aNode("c"), aNode("d"), aNode("e"))
+	w.status = caStatus(aGroup("eks-web"+uid, 0, 5), aGroup("my-asg", 0, 5))
+	w.pdbs = []policyv1.PodDisruptionBudget{aPDB("web", 3, 3, 3)}
+	r := w.assess(t)
+	assert.Equal(t, OutcomeRemovable, r.node(t, "a").Outcome)
+	for _, name := range []string{"c", "d", "e"} {
+		n := r.node(t, name)
+		assert.Equal(t, OutcomeNotSure, n.Outcome, n.Message)
+		assert.Zero(t, n.SavingPerMonth)
+		assert.NotNil(t, n.Price)
+	}
+	assert.Equal(t, 1, r.Totals.Removable.Nodes)
+	budget := r.blocker(t, CodePDBNeverAllows)
+	assert.Equal(t, 1, budget.Alone.Nodes)
+	assert.InDelta(t, month, budget.Alone.PerMonth, 1e-6)
+	assert.Contains(t, budget.Message, "2 nodes that it holds have no amount, because the minimum size of their node groups isn't known.")
+	alone := r.blocker(t, CodePodWithoutController)
+	assert.Equal(t, ReasonNotSure, alone.Reason)
+	assert.Zero(t, alone.Alone.Nodes+alone.Together.Nodes)
+	assert.Contains(t, alone.Message, "1 node that it holds has no amount, because the minimum size of its node group isn't known.")
+
+	// With room for only one of them, the one with an amount gets it.
+	w = caWorld(aPod("one", "a", bare, requests("cpu", "1400m")), aPod("two", "0", bare, requests("cpu", "1400m")), aPod("stays", "b", requests("cpu", "2100m")))
+	w.nodes = append(w.nodes, aNode("0"))
+	w.status = caStatus(aGroup("eks-web"+uid, 0, 5), aGroup("my-asg", 0, 5))
+	r = w.assess(t)
+	assert.Equal(t, OutcomeRemovable, r.node(t, "a").Outcome, r.node(t, "a").Message)
+	assert.NotEqual(t, OutcomeNotSure, r.node(t, "0").Outcome, r.node(t, "0").Message)
 }
 
 // The minimum counts over all steps: what goes by itself uses it up.
@@ -225,6 +260,7 @@ func TestPoolMinimumAcrossSteps(t *testing.T) {
 	r := w.assess(t)
 	assert.Equal(t, OutcomeGoesAnyway, r.node(t, "a").Outcome)
 	assert.Equal(t, OutcomePoolMinimum, r.node(t, "c").Outcome)
+	assert.Equal(t, "Its node group eks-web"+uid+" can't get smaller than 1 node.", r.node(t, "c").Message)
 	assert.Equal(t, ReasonPoolMinimum, r.blocker(t, CodePodWithoutController).Reason)
 }
 

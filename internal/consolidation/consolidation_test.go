@@ -341,9 +341,15 @@ func karpenterWorld(pods ...corev1.Pod) *world {
 	}
 }
 
+// inGroup puts a node in the group of webGroup, which can get smaller.
+func inGroup(n *corev1.Node) { nodeLabel("eks.amazonaws.com/nodegroup", "web")(n) }
+
+func webGroup() *corev1.ConfigMap { return caStatus(aGroup("eks-web"+uid, 0, 5)) }
+
+// caWorld is the same for the Cluster Autoscaler, which doesn't remove b.
 func caWorld(pods ...corev1.Pod) *world {
 	return &world{
-		nodes: []corev1.Node{aNode("a"), aNode("b", nodeNote("cluster-autoscaler.kubernetes.io/scale-down-disabled", "true"))},
-		pods:  pods, deployments: []appsv1.Deployment{caDeployment("1.35.0")}, opts: Options{Prices: unitPrices()},
+		nodes: []corev1.Node{aNode("a", inGroup), aNode("b", inGroup, nodeNote("cluster-autoscaler.kubernetes.io/scale-down-disabled", "true"))},
+		pods:  pods, deployments: []appsv1.Deployment{caDeployment("1.35.0")}, status: webGroup(), opts: Options{Prices: unitPrices()},
 	}
 }

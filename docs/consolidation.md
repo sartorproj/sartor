@@ -20,7 +20,7 @@ An amount is the price of whole nodes. A blocker only has one when all of this i
 
 - It has lasted for a day, and so has the node. The server counts from when it first saw the blocker. A scan, which sees the cluster once, goes by the age of the pods, budgets and nodes, and can't tell how old a setting is.
 - The node could really go without it: nothing else holds the node, and all its pods fit on the other nodes. The free room of the other nodes is only used once.
-- The autoscaler would remove it. The Cluster Autoscaler leaves nodes alone whose pods request more than its threshold, and doesn't make a node group smaller than its minimum.
+- The autoscaler would remove it. The Cluster Autoscaler leaves nodes alone whose pods request more than its threshold, and doesn't make a node group smaller than its minimum. When that minimum isn't known, there is no amount, see [below](#which-autoscaler-removes-a-node).
 
 Otherwise `reason` says why there is none. `alone` is what fixing only this blocker brings, and `together` what fixing all blockers of its nodes brings. Several blockers can hold the same node, so never add them up: `totals.removable` counts each node once.
 
@@ -65,7 +65,7 @@ A node with the label `karpenter.sh/nodepool` belongs to Karpenter. For all othe
 | GKE | `<name of the node without its last part>-grp` |
 | AKS | `<name of the node without its last 6 characters>`, in upper or lower case |
 
-A node whose group isn't found that way, such as one of a self-managed Auto Scaling group, still counts as managed by the Cluster Autoscaler, but the minimum size of its group isn't known then. It counts as not managed when other nodes of the same kind have a group and this one doesn't, or when all groups belong to other nodes.
+A node whose group isn't found that way, such as one of a self-managed Auto Scaling group, still counts as managed by the Cluster Autoscaler, but the minimum size of its group isn't known then. The group may not be able to get smaller, so when nothing else keeps such a node, its outcome is `notSure` and it has no amount. It counts as not managed when other nodes of the same kind have a group and this one doesn't, or when all groups belong to other nodes.
 
 ## Whether pods fit elsewhere
 
@@ -75,7 +75,7 @@ The autoscalers simulate this again, with what they know at that time, so a node
 
 ## Prices
 
-The first of these that is there counts for a cluster:
+The first of these that is there counts for a cluster. When the prices in the Atelier change, the server works out the amounts of all clusters again, also of those whose agent isn't connected.
 
 1. Your own prices for CPU and memory in the Atelier ([`spec.pricing`](configuration.md#pricingconfig)). Nodes with GPUs also need your price of the GPU.
 2. The prices of [OpenCost](configuration.md#pricingconfig), if the Atelier uses them. Nodes with GPUs need your price of the GPU here too.

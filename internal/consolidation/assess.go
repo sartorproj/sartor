@@ -98,6 +98,8 @@ type blocker struct {
 	jobsOnly  bool
 	// kept is why nodes can't go although only this blocker holds them.
 	kept map[Reason]int
+	// sizeUnknown is how many nodes have no amount for that reason.
+	sizeUnknown int
 }
 
 // Assess works out what keeps the nodes of a cluster. When ctx ends before it is
@@ -278,10 +280,12 @@ func (a *assessment) judge(s *state) {
 		}, "Pods on it use local volumes. Karpenter doesn't take them into account, and the pods can't start anywhere else.")
 		warn(func(p *pod) bool { return p.shape.Preferences },
 			"Pods on it have preferred rules for where they run. Karpenter can keep the node because of them.")
-	} else if s.group == nil {
-		s.warnings = append(s.warnings, "The minimum size of its node group isn't known. Check that the group can get smaller.")
 	}
 }
+
+// sizeUnknown tells whether the node may have to stay because its node group can't get
+// smaller, which can't be said when its group wasn't found.
+func (s *state) sizeUnknown() bool { return s.manager == ClusterAutoscaler && s.group == nil }
 
 // blocked tells whether something has to be fixed before the node can go.
 func (s *state) blocked() bool {
@@ -305,6 +309,17 @@ func expensiveFirst(x, y *state) int {
 	return cmp.Or(cmp.Compare(y.perMonth(), x.perMonth()), strings.Compare(x.Name, y.Name))
 }
 
+// sureFirst is so that nodes that may have to stay don't take the room of the others.
+func sureFirst(x, y *state) int {
+	switch {
+	case x.sizeUnknown() == y.sizeUnknown():
+		return expensiveFirst(x, y)
+	case x.sizeUnknown():
+		return 1
+	}
+	return -1
+}
+
 // simulate finds out which nodes could go, so that no room is used twice.
 func (a *assessment) simulate(ctx context.Context) {
 	var free, blocked, recent []*state
@@ -320,7 +335,7 @@ func (a *assessment) simulate(ctx context.Context) {
 		}
 	}
 	for _, list := range [][]*state{free, blocked, recent} {
-		slices.SortFunc(list, expensiveFirst)
+		slices.SortFunc(list, sureFirst)
 	}
 	to := a.targets(recent, blocked, free)
 	try := func(s *state) (Outcome, string) {
@@ -341,13 +356,22 @@ func (a *assessment) simulate(ctx context.Context) {
 		}
 	}
 	for _, s := range free {
-		if s.outcome, s.message = try(s); s.outcome == "" {
+		if s.outcome, s.message = try(s); s.outcome == "" && s.sizeUnknown() {
+			s.outcome, s.message = OutcomeNotSure, "Nothing holds it, but the minimum size of its node group isn't known, so it may have to stay."
+		} else if s.outcome == "" {
 			s.outcome, s.message = OutcomeGoesAnyway, "Nothing holds it, so the autoscaler can remove it by itself."
 		}
 	}
 	start := len(a.log)
 	for _, s := range blocked {
-		if s.outcome, s.message = try(s); s.outcome == "" {
+		if s.outcome, s.message = try(s); s.outcome == "" && s.sizeUnknown() {
+			s.outcome, s.message = OutcomeNotSure, "Its pods fit on other nodes, but the minimum size of its node group isn't known, so it may have to stay."
+			for _, h := range s.held {
+				if h.effect == Blocks {
+					h.sizeUnknown++
+				}
+			}
+		} else if s.outcome == "" {
 			s.outcome, s.message, s.removed = OutcomeRemovable, "Its pods fit on other nodes, so it can go when what blocks it is fixed.", true
 		}
 	}
@@ -380,10 +404,13 @@ func (a *assessment) fixOne(blocked []*state, try func(*state) (Outcome, string)
 	}
 	for _, b := range blockers {
 		for _, s := range alone[b] {
-			if outcome, _ := try(s); outcome == "" {
-				b.Alone.add(s)
-			} else {
+			switch outcome, _ := try(s); {
+			case outcome != "":
 				b.kept[reasonOf[outcome]]++
+			case s.sizeUnknown():
+				b.kept[ReasonNotSure]++
+			default:
+				b.Alone.add(s)
 			}
 		}
 		a.undo(start)
@@ -419,7 +446,7 @@ func (a *assessment) try(s *state, to []*node) (Outcome, string) {
 			return OutcomeTooBusy, fmt.Sprintf("Its pods request %.0f%% of it. The Cluster Autoscaler only removes nodes below its threshold.", 100*part)
 		}
 		if s.group != nil && a.left[s.group] <= 0 {
-			return OutcomePoolMinimum, fmt.Sprintf("Its node group %s can't get smaller than %d nodes.", s.group.Name, s.group.MinSize)
+			return OutcomePoolMinimum, fmt.Sprintf("Its node group %s can't get smaller than %s.", s.group.Name, count(s.group.MinSize, "node"))
 		}
 	}
 	if p := a.remove(s.node, to); p != nil {
@@ -479,6 +506,13 @@ func (b *blocker) reason() Reason {
 	return best
 }
 
+func count(n int32, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
 func compareObjects(a, b Object) int {
 	return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Group, b.Group))
 }
@@ -531,6 +565,12 @@ func (a *assessment) report() *Result {
 			}
 		}
 		b.Reason, b.Currency = b.reason(), a.opts.Prices.Currency
+		switch {
+		case b.sizeUnknown == 1:
+			b.Message += " 1 node that it holds has no amount, because the minimum size of its node group isn't known."
+		case b.sizeUnknown > 1:
+			b.Message += fmt.Sprintf(" %d nodes that it holds have no amount, because the minimum size of their node groups isn't known.", b.sizeUnknown)
+		}
 		if b.Reason == ReasonOtherBlockers {
 			b.addOthers()
 		}

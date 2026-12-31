@@ -234,7 +234,7 @@ func ca(version string, args ...string) func(*world) {
 // managed is a Cluster Autoscaler that the provider runs.
 func managed(provider string) func(*world) {
 	return func(w *world) {
-		w.deployments, w.status = nil, caStatus()
+		w.deployments, w.status = nil, webGroup()
 		for i := range w.nodes {
 			w.nodes[i].Spec.ProviderID = provider + "://x"
 		}
@@ -330,7 +330,7 @@ func TestClusterAutoscalerRules(t *testing.T) {
 		{name: "GKE: without a controller", pods: []corev1.Pod{aPod("web", "a", bare)}, change: managed("gce"), codes: []string{"podWithoutController blocks"}, outcome: OutcomeRemovable},
 		{name: "AKS: local storage", pods: local, change: managed("azure"), outcome: OutcomeGoesAnyway},
 		{name: "another provider: local storage", pods: local, change: managed("other"), codes: []string{"localStorage mayBlock"}, outcome: OutcomeNotSure},
-		{name: "no autoscaler", change: func(w *world) { w.deployments = nil }, outcome: OutcomeNotManaged},
+		{name: "no autoscaler", change: func(w *world) { w.deployments, w.status = nil, nil }, outcome: OutcomeNotManaged},
 		{name: "no permission for the status", change: func(w *world) { w.deployments, w.forbidden = nil, []string{"configmaps"} }, outcome: OutcomeNotSure},
 		{name: "a status that is old", change: func(w *world) { managed("gce")(w); w.opts.CollectedAt = now.Add(2 * time.Hour) }, outcome: OutcomeNotManaged},
 	} {
@@ -371,4 +371,29 @@ func TestTexts(t *testing.T) {
 	assert.Equal(t, CodeLocalStorage, b.OtherBlockers[0].Code)
 	assert.Equal(t, Saving{}, b.Alone)
 	assert.Equal(t, 1, b.Together.Nodes)
+}
+
+// When a flag can't be read, the message says so instead of what the flag would do.
+func TestUnreadableFlags(t *testing.T) {
+	pods := []corev1.Pod{
+		aPod("web", "a", volume("cache", emptyDir)), aPod("db", "a", owned("example.com/v1", "Database", "db")), aPod("dns", "a", in("kube-system")),
+	}
+	flags := map[Code]string{
+		CodeLocalStorage: "--skip-nodes-with-local-storage", CodeCustomController: "--skip-nodes-with-custom-controller-pods", CodeSystemPod: "--skip-nodes-with-system-pods",
+	}
+	for code, flag := range flags {
+		w := caWorld(pods...)
+		ca("1.32.1", flag+"=$(X)")(w)
+		b := w.assess(t).blocker(t, code)
+		assert.Equal(t, MayBlock, b.Effect)
+		assert.Contains(t, b.Message, "This only matters if "+flag+" of the Cluster Autoscaler is true, which is its default. The flag can't be read.")
+		assert.NotContains(t, b.Message, "doesn't remove it")
+		assert.NotContains(t, b.Message, "doesn't move such pods")
+
+		w = caWorld(pods...)
+		ca("1.32.1")(w)
+		b = w.assess(t).blocker(t, code)
+		assert.Equal(t, Blocks, b.Effect)
+		assert.NotContains(t, b.Message, "can't be read")
+	}
 }
