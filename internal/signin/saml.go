@@ -49,10 +49,13 @@ func (s replayStore) Consume(ctx context.Context, key []byte, expiresAt time.Tim
 		`INSERT INTO saml_replay (key, expires_at) VALUES ($1, $2)
 			ON CONFLICT (key) DO UPDATE SET expires_at = EXCLUDED.expires_at
 			WHERE saml_replay.expires_at <= now() RETURNING key`, key, expiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return saml.ErrAssertionReplayed
+	if err != nil {
+		return err
 	}
-	return err
+	if used == nil {
+		return saml.ErrAssertionReplayed // It is recorded already, and hasn't expired.
+	}
+	return nil
 }
 
 // samlConfig is the SAML service provider for p. It needs the database for the replay record.
