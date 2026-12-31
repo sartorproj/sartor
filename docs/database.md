@@ -60,7 +60,7 @@ There is no flag for it, since the arguments of a process are visible to others.
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
 
-**Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys: one that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
+**Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys and access rules: a key that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
 
 For clusters with an [agent](agent.md), Sartor notices by itself that the database is older than what it did last. Such a cluster has the problem `databaseRestored`. Sartor then compares each of its Tailorings with Git, and writes nothing for one before that. Pull requests that were opened, merged or closed after the backup, also with `sartor-ignore`, are found that way. For each branch, Sartor finds only the last pull request. If several were opened after the backup, the earlier ones are missing in `/changes`. Those it finds get a new id, and which values they changed isn't known. The problem goes away by itself when everything is compared, which needs `--enable-analysis` and access to Git. If Git can't be read, Sartor tries again, at the latest after 10 minutes, and the problem stays. The log of the server then names the Tailoring (`Job failed` with `track-pull-request`). Tailorings that are paused don't count. Policies, overrides and revoked certificates are those of the backup.
 
@@ -75,8 +75,8 @@ Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working ne
 | Role | Can |
 |------|-----|
 | `viewer` | Read everything |
-| `operator` | Also start what changes something: `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
-| `admin` | Also read the [audit events](webhooks.md#audit-events) and manage [webhooks](webhooks.md) |
+| `operator` | Also start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
+| `admin` | Also change [policies](policies.md), read the [audit events](webhooks.md#audit-events), manage [webhooks](webhooks.md), clusters and [access rules](#access-rules) |
 
 The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):
 
@@ -93,10 +93,30 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 | `--name` | | What the key is for. Required |
 | `--role` | `viewer` | See above |
 | `--expires-in` | `90d` | Days (`30d`) or a duration (`12h`), at most 366 days |
-| `--cluster` | all | A cluster the key can be used for. Can be repeated |
+| `--cluster` | all | A cluster the key can be used for. Can be repeated. `*` stands for any characters: `--cluster 'prod-*'` |
+| `--namespace` | all | The same for a namespace in each of these clusters. Not with the role `admin` |
 
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
-- **A key for some clusters** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out all other clusters. The API v1 answers `403`.
+- **The last admin key** isn't revoked unless you add `--allow-no-admin`, because nobody could manage access over the API then. If it has leaked, create another one first, or use the flag: `server keys create` works without a key. This counts keys in the database with the role `admin` for all clusters, not those in the Secret, which the command doesn't know.
+- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. The API v1 answers `403`, and so do costs, which OpenCost knows by other names.
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.
+
+### Access rules
+
+An access rule gives an API key in the database another role, without a new key. It counts from the next request on. Rules need a key with the role `admin` for all clusters:
+
+```bash
+curl -H "Authorization: Bearer $SARTOR_API_KEY" http://localhost:8080/api/v2/api-keys
+curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" http://localhost:8080/api/v2/access-rules/shop-operators --data @- <<EOF
+{"role": "operator", "subject": {"type": "apiKey", "id": "abcdefghijkl"}, "clusters": ["prod-*"], "namespaces": ["shop"]}
+EOF
+```
+
+- **Rules only add.** The key keeps the role it was created with, and several rules for it add up. To take rights away, delete the rule or revoke the key.
+- **`/api-keys`** has the ids of the keys, never the keys. Those in the Secret have no id and aren't in it.
+- **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
+- **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
+- **The role `approver`** can be given, but an API key can never approve anything.
+- `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).
