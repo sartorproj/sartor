@@ -171,9 +171,25 @@ func Gaps(ctx context.Context, db *database.DB, q Query, own string, now time.Ti
 		}
 		out = append(out, g)
 	}
+	// away is why nobody knows whether an agent records, or empty when it was heard.
+	away := func(s recorderState) Reason {
+		switch {
+		case s.since == nil || now.Sub(*s.last) <= quiet:
+			return ""
+		case !s.capable:
+			return AgentTooOld
+		}
+		return AgentAway
+	}
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var g Gap
 		err := rows.Scan(&g.Cluster, &g.From, &g.To, &g.Reason, &g.Dropped, &g.Kinds)
+		if g.Reason == pending {
+			s := states[g.Cluster]
+			if g.Reason, g.To = away(s), s.last; g.Reason == "" {
+				return err
+			}
+		}
 		add(g)
 		return err
 	}, `SELECT c.name, g.from_at, g.to_at, g.reason, g.dropped, g.kinds FROM recorder_gaps g JOIN clusters c ON c.id = g.cluster_id
@@ -196,12 +212,8 @@ func Gaps(ctx context.Context, db *database.DB, q Query, own string, now time.Ti
 			add(Gap{Cluster: name, Reason: AgentTooOld})
 			continue
 		}
-		if s.since != nil && now.Sub(*s.last) > quiet {
-			g := Gap{Cluster: name, From: s.last, Reason: AgentAway}
-			if !s.capable {
-				g.Reason = AgentTooOld
-			}
-			add(g)
+		if reason := away(s); reason != "" {
+			add(Gap{Cluster: name, From: s.last, Reason: reason})
 		}
 		if since.Before(expired) {
 			add(Gap{Cluster: name, To: &expired, Reason: Expired})
@@ -214,7 +226,7 @@ func Gaps(ctx context.Context, db *database.DB, q Query, own string, now time.Ti
 			}
 			return *g.From
 		}
-		return cmp.Or(from(a).Compare(from(b)), cmp.Compare(a.Cluster, b.Cluster), cmp.Compare(a.Reason, b.Reason))
+		return cmp.Or(from(a).Compare(from(b)), cmp.Compare(a.Cluster, b.Cluster), cmp.Compare(a.Reason, b.Reason), slices.Compare(a.Kinds, b.Kinds))
 	})
 	return out, nil
 }

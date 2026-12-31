@@ -86,21 +86,21 @@ func JobFor(kept, atOnce int) jobs.Kind {
 }
 
 // deleteOldest deletes the oldest events of Kubernetes, then other changes, and rollouts
-// last. It notes until when something is missing now.
+// last. For each of them, it notes until when something is missing now.
 func deleteOldest(ctx context.Context, tx pgx.Tx, cluster int64, n int) error {
 	_, err := tx.Exec(ctx, `WITH gone AS (
 			DELETE FROM cluster_changes WHERE id IN (
 				SELECT id FROM cluster_changes WHERE cluster_id = $1
 				ORDER BY CASE kind WHEN $3 THEN 0 WHEN $4 THEN 2 ELSE 1 END, at, id LIMIT $2)
-			RETURNING at
+			RETURNING at, kind
 		), missing AS (
-			SELECT max(at) AS until, count(*) AS n FROM gone
+			SELECT ARRAY[kind] AS of, max(at) AS until, count(*) AS n FROM gone GROUP BY kind
 		), longer AS (
 			UPDATE recorder_gaps SET to_at = greatest(to_at, until), dropped = dropped + n FROM missing
-			WHERE cluster_id = $1 AND reason = $5 AND to_at IS NOT NULL AND until IS NOT NULL RETURNING id
+			WHERE cluster_id = $1 AND reason = $5 AND to_at IS NOT NULL AND kinds = of RETURNING kinds
 		)
-		INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason, dropped)
-		SELECT $1, to_timestamp(0), until, $5, n FROM missing WHERE until IS NOT NULL AND NOT EXISTS (SELECT FROM longer)`,
+		INSERT INTO recorder_gaps (cluster_id, from_at, to_at, kinds, reason, dropped)
+		SELECT $1, to_timestamp(0), until, of, $5, n FROM missing WHERE NOT EXISTS (SELECT FROM longer WHERE kinds = of)`,
 		cluster, n, KubernetesEvent, Rollout, Expired)
 	return err
 }

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -121,9 +122,14 @@ func TestHub_ChangesDuringDatabaseOutage(t *testing.T) {
 	for i := range 3 {
 		a.send(batchOf(now.Add(-time.Hour), recorded(fmt.Sprint("web-", i), now.Add(-time.Minute*time.Duration(i+1)))))
 	}
+	time.Sleep(time.Second)
+	restored := time.Now()
 	proxy.Restore()
 	for want := range uint64(3) {
 		require.Equal(t, want+1, a.receive().GetAck().GetNumber())
 	}
 	assert.Equal(t, []string{"web-0", "web-1", "web-2"}, f.changes())
+	var heard time.Time
+	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&heard) }, "SELECT last_batch_at FROM recorders"))
+	assert.Less(t, heard, restored, "they came before the database was there again")
 }

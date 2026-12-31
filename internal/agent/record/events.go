@@ -67,8 +67,10 @@ func (w events) seen(o *unstructured.Unstructured, live bool) {
 			at = t
 		}
 	}
+	const kubeletName = "kubelet"
+	kubelet := text("source", "component") == kubeletName || text("reportingComponent") == kubeletName
 	c := changeOf(kubernetes, w.timeOf(at), about, workload)
-	c.Reason, c.Message = cut(text("reason"), 128), textOf(text("message"))
+	c.Reason, c.Message = cut(text("reason"), 128), warningOf(text("reason"), text("message"), kubelet)
 	of := about
 	if workload != nil {
 		of = *workload // Many pods with one problem are one record.
@@ -89,31 +91,37 @@ func beginning(message string) string {
 
 var (
 	// The names that Kubernetes generates have only these characters.
-	podRE        = regexp.MustCompile(`^(.+)-([bcdfghjklmnpqrstvwxz2456789]{5})$`)
-	hashRE       = regexp.MustCompile(`^(.+)-[bcdfghjklmnpqrstvwxz2456789]{1,10}$`)
-	numberedRE   = regexp.MustCompile(`^(.+)-[0-9]+$`)
-	replicaKinds = map[string]bool{kindDeployment: true, "Rollout": true}
+	podRE = regexp.MustCompile(`^(.+)-([bcdfghjklmnpqrstvwxz2456789]{5})$`)
+	// That of a ReplicaSet is hardly ever shorter. Then no workload is better than a wrong one.
+	hashRE     = regexp.MustCompile(`^(.+)-[bcdfghjklmnpqrstvwxz2456789]{8,10}$`)
+	numberedRE = regexp.MustCompile(`^(.+)-[0-9]+$`)
+	// The Jobs of a CronJob have the minutes since 1970.
+	minutesRE = regexp.MustCompile(`^(.+)-[0-9]{8,9}$`)
 )
 
 // workloadOf returns the workload that an object belongs to, or nil if that isn't known.
 // It goes by the names that Kubernetes generates, because watching all pods for it would
 // be far more work than everything else.
 func (r *Recorder) workloadOf(k agentlink.Key) *agentlink.Key {
-	find := func(name string, replicated bool) *agentlink.Key {
+	find := func(name string, kind func(string) bool) *agentlink.Key {
 		for _, w := range r.watches {
 			of := agentlink.Key{Group: w.collector.Group, Kind: w.collector.Kind, Namespace: k.Namespace, Name: name}
-			if r.workloads[of] != nil && replicaKinds[of.Kind] == replicated {
+			if r.workloads[of] != nil && kind(of.Kind) {
 				return &of
 			}
 		}
 		return nil
 	}
-	parent := func(re *regexp.Regexp, name string, replicated bool) *agentlink.Key {
+	parent := func(re *regexp.Regexp, name string, kind func(string) bool) *agentlink.Key {
 		if m := re.FindStringSubmatch(name); m != nil {
-			return find(m[1], replicated)
+			return find(m[1], kind)
 		}
 		return nil
 	}
+	replicated := func(kind string) bool { return kind == kindDeployment || kind == "Rollout" }
+	cron := func(kind string) bool { return kind == "CronJob" }
+	numbered := func(kind string) bool { return !replicated(kind) && !cron(kind) && kind != kindDaemonSet }
+	named := func(kind string) bool { return !replicated(kind) && !cron(kind) && kind != kindStatefulSet }
 	if r.workloads[k] != nil {
 		return &k
 	}
@@ -122,27 +130,27 @@ func (r *Recorder) workloadOf(k agentlink.Key) *agentlink.Key {
 	}
 	switch k.Kind {
 	case "ReplicaSet":
-		return parent(hashRE, k.Name, true)
+		return parent(hashRE, k.Name, replicated)
 	case "Job":
-		if of := parent(numberedRE, k.Name, false); of != nil {
+		if of := parent(minutesRE, k.Name, cron); of != nil {
 			return of
 		}
 		return &k
 	case "Pod":
-		if of := parent(numberedRE, k.Name, false); of != nil {
+		if of := parent(numberedRE, k.Name, numbered); of != nil {
 			return of
 		}
 		m := podRE.FindStringSubmatch(k.Name)
 		if m == nil {
 			return nil
 		}
-		if of := find(m[1], false); of != nil {
+		if of := find(m[1], named); of != nil {
 			return of
 		}
-		if of := parent(hashRE, m[1], true); of != nil {
+		if of := parent(hashRE, m[1], replicated); of != nil {
 			return of
 		}
-		return parent(numberedRE, m[1], false)
+		return parent(minutesRE, m[1], cron)
 	}
 	return nil
 }

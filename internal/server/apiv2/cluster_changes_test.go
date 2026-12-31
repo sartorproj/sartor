@@ -276,10 +276,18 @@ func TestClusterChanges_Cleanup(t *testing.T) {
 		counts[i.Object.Name]++
 	}
 	assert.Equal(t, map[string]int{"rollout": 4, "spec": 1}, counts)
-	require.Len(t, l.Gaps, 1)
-	assert.Equal(t, "expired", l.Gaps[0].Reason)
-	assert.EqualValues(t, 7, *l.Gaps[0].Dropped)
-	assert.WithinDuration(t, now.Add(-7*time.Hour), *l.Gaps[0].To, time.Second)
+	require.Len(t, l.Gaps, 2, "one for each kind, so that none says that rollouts are missing")
+	for i, want := range []struct {
+		kind    ClusterChangeType
+		dropped int64
+		hours   time.Duration
+	}{{ClusterChangeKubernetesEvent, 4, 7}, {ClusterChangeSpec, 3, 8}} {
+		g := l.Gaps[i]
+		assert.Equal(t, "expired", g.Reason)
+		assert.Equal(t, []ClusterChangeType{want.kind}, *g.Types)
+		assert.Equal(t, want.dropped, *g.Dropped)
+		assert.WithinDuration(t, now.Add(-want.hours*time.Hour), *g.To, time.Second)
+	}
 }
 
 func TestClusterChanges_Unwatched(t *testing.T) {
@@ -319,4 +327,37 @@ func TestClusterChanges_Unwatched(t *testing.T) {
 	c.get("/cluster-changes?cluster=east&type=spec&since="+ago(400).Format(time.RFC3339), &l)
 	assert.Equal(t, []ClusterChangeType{ClusterChangeRollout, ClusterChangeSpec}, *l.Gaps[0].Types)
 	assert.Nil(t, l.Gaps[1].Types)
+}
+
+// Changes that an agent still had to send are missing when it doesn't come back, and only
+// then.
+func TestClusterChanges_StillToCome(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ago := func(minutes int) *time.Time { at := now.Add(-time.Duration(minutes) * time.Minute); return &at }
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	gaps := func() []string {
+		t.Helper()
+		var l ClusterChangeList
+		c.get("/cluster-changes?cluster=east&since="+ago(400).Format(time.RFC3339), &l)
+		return gapsOf(l, now)
+	}
+	held := clusterchanges.Unwatched{From: *ago(60), Kinds: []clusterchanges.Kind{clusterchanges.Config}, Reason: "pending"}
+	batch := func(since, received *time.Time, gaps ...clusterchanges.Unwatched) {
+		t.Helper()
+		save(t, db, id, clusterchanges.Batch{Since: since, Received: *received, Gaps: gaps})
+	}
+	batch(ago(500), ago(50), held)
+	assert.Equal(t, []string{"east agentAway 60-50", "east agentAway 50-"}, gaps())
+	_, err := db.Exec(t.Context(), "UPDATE agents SET capabilities = '{}'")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"east agentTooOld 60-50", "east agentTooOld 50-"}, gaps())
+	batch(ago(500), &now, held)
+	assert.Empty(t, gaps(), "it can still come")
+	batch(ago(500), &now)
+	assert.Empty(t, gaps(), "it came")
+	batch(ago(500), &now, held)
+	batch(nil, &now)
+	assert.Equal(t, []string{"east agentAway 60-0", "east off 0-"}, gaps(), "it was turned off before that")
 }

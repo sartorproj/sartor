@@ -49,6 +49,7 @@ func TestBatchOf_WrongTimes(t *testing.T) {
 		Gaps: []*agentv1.RecordingGap{
 			{From: at(-time.Hour), To: at(-2 * time.Hour), Reason: "watchFailed"},
 			{From: at(time.Hour), Reason: "forbidden", Kinds: []agentv1.ChangeKind{agentv1.ChangeKind_CHANGE_KIND_NODE, agentv1.ChangeKind_CHANGE_KIND_NODE}},
+			{From: at(0), To: at(-time.Hour), Reason: "forbidden", Kinds: []agentv1.ChangeKind{agentv1.ChangeKind_CHANGE_KIND_SPEC}},
 			{From: at(0), Reason: "later", Kinds: []agentv1.ChangeKind{99}},
 		},
 	}, received)
@@ -60,12 +61,13 @@ func TestBatchOf_WrongTimes(t *testing.T) {
 	assert.Equal(t, []time.Duration{0, 0, 0, -time.Hour, maxAhead}, times)
 	assert.EqualValues(t, 1<<62, b.Dropped)
 	assert.Equal(t, b.From, b.To, "it can't end before it began")
-	require.Len(t, b.Gaps, 2, "one of a kind that only newer agents have is left out")
+	require.Len(t, b.Gaps, 3, "one of a kind that only newer agents have is left out")
 	assert.Len(t, b.Gaps[0].Kinds, len(kinds), "none stands for all")
-	assert.Equal(t, b.Gaps[0].From, *b.Gaps[0].To)
+	assert.Equal(t, received, *b.Gaps[0].To, "one that ended before it began isn't empty")
 	assert.Equal(t, []Kind{Node}, b.Gaps[1].Kinds)
 	assert.Equal(t, received.Add(time.Hour), b.Gaps[1].From, "it stays the same, because the server knows the gap by it")
 	assert.Nil(t, b.Gaps[1].To)
+	assert.Equal(t, received.Add(time.Millisecond), *b.Gaps[2].To)
 
 	assert.Equal(t, Batch{Received: received}, BatchOf(&agentv1.ChangeBatch{}, received), "it says that nothing is recorded")
 }

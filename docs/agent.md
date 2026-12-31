@@ -57,12 +57,12 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 |------|--------------|
 | Rollouts | Images, revision, replicas, and whether it was completed or took too long |
 | Settings of workloads, HorizontalPodAutoscalers and ScaledObjects | Values before and after of images, replicas, requests, limits, the numbers of probes, the update strategy, and the bounds and targets of autoscalers. Of everything else only which field changed |
-| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. What looks like a credential, an email address or a card number is removed from messages, and they are cut to 512 bytes |
+| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. Of messages about probes, hooks, failed starts and mounts, only the known parts are sent: what failed, the exit code, the time limit, and common causes such as `connection refused`. They end with `(details left out)`. From all others, what looks like a credential, an email address or a card number is removed. They are cut to 512 bytes |
 | Memory that the agent raised after an OOM kill | Before and after |
 | Nodes | When one came, went, was cordoned, or has a problem |
 | ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
 
-Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
 To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
 
@@ -75,19 +75,29 @@ Kubernetes has no permission for only the names of keys, so with `config_role.ya
 
 **Memory.** With 5,000 workloads and 5,000 ConfigMaps, the agent needed 150 MiB when idle and up to 185 MiB after a start with both switches, and 84 and 90 MiB without. For clusters with clearly more workloads, raise its limit from 256 MiB to 512 MiB.
 
+The content of ConfigMaps doesn't stay in memory: the agent reads them 10 at a time, and keeps a hash of each key. Of ConfigMaps with more than 2,000 keys, or above 200,000 keys in the cluster, it only keeps one hash. Then it records that such a ConfigMap changed, but not which key. In a cluster with nothing else, the most that the agent needed was:
+
+| ConfigMaps | Kubernetes 1.33 | Kubernetes 1.37 | Without `--record-config` |
+|------------|-----------------|-----------------|---------------------------|
+| 1,000 of 60 KB | 54 MiB | 60 MiB | 50 MiB |
+| 250 of 500 KB | 85 MiB | 68 MiB | 50 MiB |
+| 300 of 1 MB, the largest that Kubernetes allows | 107 MiB | 78 MiB | 50 MiB |
+
 **Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why. If only some types of changes can be missing, `types` names them.
 
 | Reason | Meaning |
 |--------|---------|
 | `off` | Recording is turned off, or only that of ConfigMaps |
 | `noAgent`, `agentTooOld` | The cluster has no agent, or one that can't record |
-| `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone |
-| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time |
+| `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone. If it stopped before it had sent everything, there is one more from the first change that is missing, with its `types` |
+| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time. For warnings, only after 30 minutes, because Kubernetes keeps them for an hour |
 | `forbidden` | The agent lacks the permission |
 | `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
-| `expired` | Too old, or too many |
+| `expired` | Too old, or too many. `types` names what was deleted because there was too much |
 
-After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does going back to an earlier revision.
+After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does a workload that is gone.
+
+Somebody who goes back to an earlier revision gives it a new number, but Kubernetes keeps the time when it was made first. Such a rollout has the time of the one before it, and its message says that only the order is known. If the one before it was before the time that the agent looks at, it isn't found. A rollout during a broken watch of which nothing is left has the time when the watch broke, with the same message.
 
 The server keeps changes for 30 days, and at most 200,000 for each cluster. Then it deletes the oldest warnings of Kubernetes first, and rollouts last. Pods that are evicted through the API, for example by `kubectl drain`, aren't recorded, because Kubernetes doesn't warn about them. The cordoned node is.
 

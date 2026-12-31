@@ -944,3 +944,297 @@ func sorted(s []string) []string {
 	slices.Sort(s)
 	return s
 }
+
+func warning(t *testing.T, kind, name, reason, message string) *unstructured.Unstructured {
+	t.Helper()
+	group := map[string]string{"Job": "batch/v1", "ReplicaSet": "apps/v1"}[kind]
+	e := parse(t, fmt.Sprintf(`{apiVersion: v1, kind: Event, metadata: {name: %s.%s, namespace: shop}, source: {component: kubelet},
+		involvedObject: {apiVersion: %q, kind: %s, namespace: shop, name: %s}}`, name, strings.ToLower(reason), group, kind, name))
+	e.Object["reason"], e.Object["message"] = reason, message
+	return e
+}
+
+// The kubelet writes commands with the values of variables, and what they wrote, into its
+// warnings.
+func TestWarningOf(t *testing.T) {
+	const left = " (details left out)"
+	for _, test := range []struct{ reason, message, want string }{
+		{"Unhealthy", `Readiness probe failed: command timed out: "mysqladmin ping -h 127.0.0.1 -u root -phunter2" timed out after 1s`, "Readiness probe failed: timed out after 1s" + left},
+		{"Unhealthy", `Liveness probe failed: command timed out: "redis-cli -a hunter2 ping, timed out after hunter2" timed out after 1m30.5s`, "Liveness probe failed: timed out after 1m30.5s" + left},
+		{"Unhealthy", `Liveness probe failed: command "sh -c mysql -uroot -phunter2 -e 'select 1'" timed out`, "Liveness probe failed" + left},
+		{"Unhealthy", "Startup probe failed: hunter2\nis wrong", "Startup probe failed" + left},
+		{"Unhealthy", `Readiness probe errored: rpc error: code = Unknown desc = failed to exec in container: exec: "hunter2": executable file not found in $PATH: unknown`,
+			"Readiness probe errored: executable file not found in $PATH" + left},
+		{"Unhealthy", `Readiness probe failed: HTTP probe failed with statuscode: 503`, "Readiness probe failed: HTTP probe failed with statuscode: 503"},
+		{"Unhealthy", `Readiness probe failed: Get "http://10.0.0.1:8080/health/hunter2": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`,
+			"Readiness probe failed: context deadline exceeded, Client.Timeout exceeded while awaiting headers" + left},
+		{"Unhealthy", `Liveness probe failed: dial tcp 10.0.0.1:80: connect: connection refused`, "Liveness probe failed: connection refused" + left},
+		{"Unhealthy", `Liveness probe failed: timeout: failed to connect service "hunter2:80" within 1s`, "Liveness probe failed: timed out after 1s" + left},
+		{"ProbeWarning", `Readiness probe warning: hunter2`, "Readiness probe warning" + left},
+		{"FailedPostStartHook", `Exec lifecycle hook ([/bin/sh -c curl -u admin:hunter2 http://x/]) for Container "a" in Pod "b" failed - error: command '/bin/sh -c hunter2' exited with 7: , message: "hunter2"`,
+			"Exec lifecycle hook failed: exit code 7" + left},
+		{"FailedPreStopHook", "PreStopHook failed", "PreStopHook failed"},
+		{"Failed", `Error: failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: exec: "--password=hunter2": executable file not found in $PATH: unknown`,
+			"Error: executable file not found in $PATH" + left},
+		{"Failed", `Error: secret "db-login" not found`, `Error: secret "db-login" not found`},
+		{"Failed", `Error: couldn't find key password in Secret shop/db-login`, `Error: couldn't find key password in Secret shop/db-login`},
+		{"Failed", `Error: secret "db-login" not found hunter2`, "Error" + left},
+		{"Failed", "Error: ImagePullBackOff", "Error: ImagePullBackOff"},
+		{"Failed", `Failed to pull image "web:2": not found`, `Failed to pull image "web:2": not found`},
+		{"BackOff", "Back-off restarting failed container app in pod web-1_shop(u)", "Back-off restarting failed container app in pod web-1_shop(u)"},
+		{"FailedMount", `MountVolume.SetUp failed for volume "login" : secret "db-login" not found`, `MountVolume.SetUp failed for volume "login" : secret "db-login" not found`},
+		{"FailedMount", "MountVolume.SetUp failed for volume \"nfs\" : mount failed: exit status 32\nMounting command: mount\nMounting arguments: -o password=hunter2 a b\nOutput: mount: permission denied hunter2\n",
+			`MountVolume.SetUp failed for volume "nfs": exit code 32, permission denied` + left},
+		{"InvalidEnvironmentVariableNames", "Keys [hunter2] from the EnvFrom secret shop/a were skipped", "(details left out)"},
+		{"Unhealthy", `(combined from similar events): Startup probe errored and resulted in unknown state: rpc error: hunter2: exec: "/bin/hunter2": stat /bin/hunter2: no such file or directory`,
+			"Startup probe errored: no such file or directory" + left},
+		{"SomethingNew", "hunter2", "(details left out)"},
+		{"Unhealthy", "", ""},
+	} {
+		assert.Equal(t, test.want, warningOf(test.reason, test.message, true), test.message)
+	}
+	assert.Equal(t, "0/3 nodes are available: 3 Insufficient cpu.", warningOf("FailedScheduling", "0/3 nodes are available: 3 Insufficient cpu.", false))
+	assert.Equal(t, "Error creating"+left, warningOf("FailedCreate", `Error creating: Pod "a" is invalid: spec.containers[0].env[0].value: Invalid value: "hunter2"`, false))
+	assert.Equal(t, "Liveness probe failed"+left, warningOf("Unhealthy", "Liveness probe failed: hunter2", false), "also when somebody else says it")
+}
+
+func TestRecorder_WarningsHaveNoCommands(t *testing.T) {
+	r := newTester(t, false)
+	r.listed(parse(t, web))
+	r.see(warning(t, "Pod", "web-7d9c5b8f6d-x2x4z", "Unhealthy", `Readiness probe failed: command timed out: "redis-cli -a hunter2 ping" timed out after 1s`))
+	assert.Equal(t, []string{"kubernetesEvent web-7d9c5b8f6d-x2x4z Unhealthy Readiness probe failed: timed out after 1s (details left out)"}, r.lines())
+}
+
+// No workload is better than a wrong one.
+func TestRecorder_WorkloadOfJobs(t *testing.T) {
+	r := newTester(t, false)
+	named := func(kind, name string) *unstructured.Unstructured {
+		o := parse(t, web)
+		o.SetKind(kind)
+		o.SetName(name)
+		if kind == "CronJob" {
+			o.SetAPIVersion("batch/v1")
+		}
+		return o
+	}
+	r.listed(parse(t, web), named("StatefulSet", "db"), named("CronJob", "report"), named("DaemonSet", "logs"))
+	for _, test := range []struct{ kind, name, want string }{
+		{"Pod", "web-db-x2k4f", ""},
+		{"Pod", "web-v2-x2k4f", ""},
+		{"Pod", "db-1-x2k4f", ""},
+		{"Pod", "db-x2k4f", ""},
+		{"Pod", "report-0", ""},
+		{"Pod", "web-7d9c5b8f6d-x2k4f", "Deployment web"},
+		{"Pod", "db-1", "StatefulSet db"},
+		{"Pod", "logs-x2k4f", "DaemonSet logs"},
+		{"Pod", "report-29500000-x2k4f", "CronJob report"},
+		{"Job", "report-29500000", "CronJob report"},
+		{"Job", "db-1", "Job db-1"},
+		{"ReplicaSet", "web-7d9c5b8f6d", "Deployment web"},
+	} {
+		k := agentlink.Key{Kind: test.kind, Namespace: "shop", Name: test.name}
+		of := ""
+		if w := r.workloadOf(k); w != nil {
+			of = w.Kind + " " + w.Name
+		}
+		assert.Equal(t, test.want, of, test.name)
+	}
+}
+
+func replicaSet(t *testing.T, name, revision, history, image, created string) *unstructured.Unstructured {
+	t.Helper()
+	return parse(t, fmt.Sprintf(`{apiVersion: apps/v1, kind: ReplicaSet, metadata: {name: %s, namespace: shop, creationTimestamp: %q,
+		annotations: {deployment.kubernetes.io/revision: %q, deployment.kubernetes.io/revision-history: %q},
+		ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: u, controller: true}]}, spec: {template: {spec: {containers: [{name: app, image: %q}]}}}}`,
+		name, created, revision, history, image))
+}
+
+// backfilled returns what is found of the time since then.
+func (r *tester) backfilled(since time.Time) (out []string) {
+	r.t.Helper()
+	require.True(r.t, r.backfill(r.t.Context(), since))
+	for _, c := range r.take() {
+		if c.GetKind() == rollout {
+			assert.True(r.t, c.GetBackfilled())
+			out = append(out, strings.TrimSpace(fmt.Sprint(c.GetAt().AsTime().Format("01-02 15:04 "), c.GetRevision(), " ", c.GetFields()[0].GetAfter(), " ", c.GetMessage())))
+		}
+	}
+	return out
+}
+
+// Somebody who goes back to an old revision gives it a new number, but not a new time.
+func TestRecorder_BackfillKeepsOrder(t *testing.T) {
+	since := time.Date(2026, 2, 22, 0, 0, 0, 0, time.UTC)
+	recorder := func(left ...runtime.Object) *tester {
+		r := newTester(t, false)
+		r.client = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(), left...)
+		return r
+	}
+	r := recorder(replicaSet(t, "web-1", "3", "1", "web:1", "2026-02-26T00:00:00Z"), replicaSet(t, "web-2", "2", "", "web:2", "2026-03-01T10:00:00Z"))
+	assert.Equal(t, []string{"02-26 00:00 1 web:1", "03-01 10:00 2 web:2", "03-01 10:00 3 web:1 " + timeUnknown}, r.backfilled(since))
+	assert.Equal(t, []string{"03-01 10:00 2 web:2", "03-01 10:00 3 web:1 " + timeUnknown}, r.backfilled(since.Add(6*24*time.Hour)), "those before have an order too")
+
+	r = recorder(replicaSet(t, "web-1", "4", "1", "web:1", "2026-02-26T00:00:00Z"), replicaSet(t, "web-2", "2", "", "web:2", "2026-02-27T00:00:00Z"),
+		replicaSet(t, "web-3", "5", "3", "web:3", "2026-02-28T00:00:00Z"), replicaSet(t, "web-6", "6", "", "web:6", "2026-03-01T00:00:00Z"))
+	assert.Equal(t, []string{"02-26 00:00 1 web:1", "02-27 00:00 2 web:2", "02-28 00:00 3 web:3", "02-28 00:00 4 web:1 " + timeUnknown,
+		"02-28 00:00 5 web:3 " + timeUnknown, "03-01 00:00 6 web:6"}, r.backfilled(since))
+
+	revision := func(name string, number int, image, created string) *unstructured.Unstructured {
+		return parse(t, fmt.Sprintf(`{apiVersion: apps/v1, kind: ControllerRevision, metadata: {name: %s, namespace: shop, creationTimestamp: %q,
+			ownerReferences: [{apiVersion: apps/v1, kind: StatefulSet, name: db, uid: d, controller: true}]}, revision: %d, data: {spec: {template: {spec: {containers: [{name: db, image: %q}]}}}}}`,
+			name, created, number, image))
+	}
+	r = recorder(revision("db-1", 3, "db:1", "2026-02-26T00:00:00Z"), revision("db-2", 2, "db:2", "2026-02-27T00:00:00Z"))
+	assert.Equal(t, []string{"02-27 00:00 2 db:2", "02-27 00:00 3 db:1 " + timeUnknown}, r.backfilled(since))
+}
+
+func listKinds() map[schema.GroupVersionResource]string {
+	return map[schema.GroupVersionResource]string{
+		{Group: "apps", Version: "v1", Resource: "controllerrevisions"}: "ControllerRevisionList", {Group: "apps", Version: "v1", Resource: "replicasets"}: "ReplicaSetList",
+	}
+}
+
+// A rollout that is found after a break has the time when it was, if that is known.
+func TestRecorder_RolloutDuringBreak(t *testing.T) {
+	next := func() *unstructured.Unstructured {
+		return edit(t, web, "web:1", "web:2", "generation: 1", "generation: 2", `revision: "1"`, `revision: "2"`)
+	}
+	for name, test := range map[string]struct {
+		sets []runtime.Object
+		want string
+	}{
+		"known":   {[]runtime.Object{replicaSet(t, "web-2", "2", "", "example.com/web:2", "2026-03-01T12:01:00Z")}, "03-01 12:01 2 example.com/web:2"},
+		"unknown": {[]runtime.Object{replicaSet(t, "web-2", "2", "0", "example.com/web:2", "2026-02-01T00:00:00Z")}, "03-01 12:00 2 example.com/web:2 " + timeUnknown},
+		"gone":    {nil, "03-01 12:00 2 example.com/web:2 " + timeUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTester(t, false)
+			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(), test.sets...)
+			r.client = client
+			r.listed(parse(t, web))
+			r.take()
+			r.of("Deployment").Watching(false)
+			r.clock = r.clock.Add(30 * time.Minute)
+			r.see(next())
+			r.of("Deployment").Listed(map[agentlink.Key]bool{keyOf(next()): true})
+			for _, c := range r.take() {
+				assert.NotEqual(t, rollout, c.GetKind(), "not with the time when it was found")
+			}
+			away := errors.New("away")
+			client.PrependReactor("list", "replicasets", func(k8stesting.Action) (bool, runtime.Object, error) { return away != nil, nil, away })
+			require.False(t, r.backfill(t.Context(), *r.lookSince))
+			away = nil
+			require.True(t, r.backfill(t.Context(), *r.lookSince))
+			require.Len(t, r.buffer.changes, 1)
+			assert.Equal(t, "example.com/web:1", r.buffer.changes[0].change.GetFields()[0].GetBefore())
+			c := r.take()[0]
+			assert.Equal(t, test.want, strings.TrimSpace(fmt.Sprint(c.GetAt().AsTime().Format("01-02 15:04 "), c.GetRevision(), " ", c.GetFields()[0].GetAfter(), " ", c.GetMessage())))
+			assert.Empty(t, r.missed)
+		})
+	}
+}
+
+func TestRecorder_ConfigMapDuringBreak(t *testing.T) {
+	r := newTester(t, true)
+	r.listed(parse(t, settings))
+	r.of("ConfigMap").Watching(false)
+	r.clock = r.clock.Add(30 * time.Minute)
+	r.see(edit(t, settings, "a: x", "a: y", "namespace: shop", `namespace: shop, managedFields: [{manager: kubectl, operation: Update, time: "2026-03-01T12:10:00Z"}]`))
+	changes := r.take()
+	require.Len(t, changes, 1)
+	assert.Equal(t, r.since.Add(10*time.Minute), changes[0].GetAt().AsTime())
+}
+
+// What the server may have stored already is sent again as it was, so that it knows it.
+func TestBuffer_LossIsNotCountedTwice(t *testing.T) {
+	r := newTester(t, false)
+	r.buffer.maxCount = 1
+	add := func() {
+		r.clock = r.clock.Add(time.Second)
+		r.put(changeOf(rollout, r.clock, nodeKey("a"), nil))
+	}
+	lost := func(number uint64) (string, bool) {
+		b, more := r.Next(1<<20, number)
+		if b.GetDropped() == 0 {
+			return "", more
+		}
+		return fmt.Sprint(b.GetDropped(), " ", b.GetDroppedFrom().AsTime().Sub(r.since), " ", b.GetDroppedTo().AsTime().Sub(r.since)), more
+	}
+	add()
+	add()
+	first, more := lost(1)
+	assert.Equal(t, "1 1s 1s", first)
+	assert.False(t, more)
+	r.Connected()
+	add()
+	add()
+	again, more := lost(1)
+	assert.Equal(t, first, again)
+	assert.True(t, more)
+	second, more := lost(2)
+	assert.Equal(t, "2 2s 3s", second)
+	assert.False(t, more)
+	r.Confirmed(1)
+	r.Connected()
+	again, _ = lost(1)
+	assert.Equal(t, second, again)
+	r.Confirmed(1)
+	r.Connected()
+	again, _ = lost(1)
+	assert.Empty(t, again)
+}
+
+func TestRecorder_EventsAreKept(t *testing.T) {
+	r := newTester(t, true)
+	r.listed()
+	events := r.of("Event")
+	events.Watching(false)
+	r.clock = r.clock.Add(2 * time.Minute)
+	assert.Equal(t, []string{"watchFailed 0- kubernetesEvent"}, r.gapsSent(1))
+	events.Listed(nil)
+	assert.Equal(t, []string{"watchFailed 0-0 kubernetesEvent"}, r.gapsSent(2), "the list has all of them, so it is taken back")
+	r.Confirmed(2)
+	events.Watching(false)
+	r.clock = r.clock.Add(eventsKept)
+	events.Listed(nil)
+	assert.Equal(t, []string{"watchFailed 120-1920 kubernetesEvent"}, r.gapsSent(3))
+}
+
+// Of ConfigMaps with too many keys only a hash is kept.
+func TestRecorder_ConfigMapsWithManyKeys(t *testing.T) {
+	r := newTester(t, true)
+	r.maxConfigFields = 3
+	paths := func() (out []string) {
+		for _, c := range r.take() {
+			for _, f := range c.GetFields() {
+				assert.True(t, f.GetValueWithheld())
+				out = append(out, f.GetPath())
+			}
+		}
+		r.repeats = map[string]*repeat{}
+		return out
+	}
+	other := strings.Replace(settings, "name: settings", "name: other", 1)
+	r.listed(parse(t, settings), parse(t, other))
+	require.Empty(t, paths())
+	r.see(edit(t, settings, "a: x", "a: y"))
+	assert.Equal(t, []string{"data.a"}, paths())
+	r.see(edit(t, other, "a: x", "a: y"))
+	assert.Equal(t, []string{"data"}, paths(), "it changed, but which key isn't known")
+	r.see(edit(t, other, "a: x", "a: y", "namespace: shop", "namespace: shop, labels: {a: b}"))
+	assert.Empty(t, paths())
+
+	r.of("ConfigMap").Deleted(keyOf(parse(t, settings)))
+	r.take()
+	r.see(edit(t, other, "a: x", "a: z"))
+	assert.Equal(t, []string{"data"}, paths())
+	r.see(edit(t, other, "a: x", "a: z", "b: x", "b: y"))
+	assert.Equal(t, []string{"data.b"}, paths(), "there is room again")
+	r.maxConfigFields = 1
+	r.see(edit(t, other, "a: x", "a: y", "b: x", "b: y"))
+	assert.Equal(t, []string{"data.a"}, paths(), "known one last time")
+	assert.Equal(t, 1, r.configFields)
+	r.see(edit(t, other, "data: {a: x, b: x}", "data: {}"))
+	assert.Equal(t, []string{"data"}, paths())
+	assert.Zero(t, r.configFields)
+}
