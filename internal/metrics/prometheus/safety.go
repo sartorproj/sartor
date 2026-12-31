@@ -191,7 +191,8 @@ func days(at time.Time, window time.Duration) []period {
 
 // addOOMKills adds the signals of the oom queries. It asks for a day at a time,
 // because Prometheus limits how many samples a query can hold, and all of them
-// together would reach that for a workload with many pods.
+// together would reach that for a workload with many pods. After an error, values
+// has what was found until then.
 func (c *Client) addOOMKills(ctx context.Context, sel podSelector, at time.Time, window time.Duration, values map[string]map[string]float64) error {
 	events := false
 	for _, v := range values {
@@ -200,9 +201,10 @@ func (c *Client) addOOMKills(ctx context.Context, sel podSelector, at time.Time,
 	for _, day := range days(at, window) {
 		_, _, queries := safetyQueries(sel, day.length)
 		found := map[string]map[string]float64{}
+		var err error
 		for i, q := range queries {
-			if err := c.addSignals(ctx, q, day.end, found); err != nil {
-				return err
+			if err = c.addSignals(ctx, q, day.end, found); err != nil {
+				break
 			}
 			// The first one tells whether there is anything to ask on this day.
 			if i == 0 && len(found) == 0 && !events {
@@ -221,6 +223,9 @@ func (c *Client) addOOMKills(ctx context.Context, sel podSelector, at time.Time,
 				}
 			}
 		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -228,7 +233,8 @@ func (c *Client) addOOMKills(ctx context.Context, sel podSelector, at time.Time,
 // GetSafetySignals implements metrics.SafetySignalReader. OOM kills are
 // restarts whose termination reason is OOMKilled, or cAdvisor's OOM events
 // when those report more: they include processes killed inside a container
-// that kept running.
+// that kept running. When one of their queries fails, it returns the others with the
+// error.
 func (c *Client) GetSafetySignals(ctx context.Context, namespace string, workload Workload, window time.Duration) (map[string]metrics.SafetySignals, error) {
 	if window <= 0 {
 		return nil, fmt.Errorf("window must be positive")
@@ -246,19 +252,27 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, workloa
 	if err := c.addSignals(ctx, stateQ, at, values); err != nil {
 		return nil, fmt.Errorf("failed to query OOM kills and restarts: %w", err)
 	}
+	var failed error
 	for _, v := range values {
 		if v[sigOOMPossible] > 0 || v[sigOOMEvents] > 0 {
 			if err := c.addOOMKills(ctx, sel, at, window, values); err != nil {
-				return nil, fmt.Errorf("failed to query the OOM kills: %w", err)
+				failed = fmt.Errorf("failed to query the OOM kills: %w", err)
 			}
 			break
 		}
 	}
 	out := make(map[string]metrics.SafetySignals, len(values))
 	for name, v := range values {
-		out[name] = safetySignals(v)
+		s := safetySignals(v)
+		if failed != nil && s.OOMKills != nil && (v[sigOOMPossible] > 0 || v[sigOOMEvents] > 0) {
+			// Possible isn't certain: an error can follow a kill from before the window.
+			if s.OOMKillsAtLeast = *s.OOMKills > 0; !s.OOMKillsAtLeast {
+				s.OOMKills = nil
+			}
+		}
+		out[name] = s
 	}
-	return out, nil
+	return out, failed
 }
 
 // addSignals adds the sub-results of query to values, by container and signal.

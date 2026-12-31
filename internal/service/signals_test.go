@@ -36,6 +36,8 @@ func TestSummarizeSignals(t *testing.T) {
 	}
 	oomUnknown := signals("b", 0, 0)
 	oomUnknown.OOMKills = nil
+	atLeast := signals("b", 0, 1)
+	atLeast.OOMKillsAtLeast = true
 	tests := []struct {
 		name       string
 		containers []string
@@ -54,6 +56,8 @@ func TestSummarizeSignals(t *testing.T) {
 			want: signalSummary{oomKills: ptr.To[int32](0), maxThrottled: ptr.To[int32](0), unknown: true}},
 		{name: "one signal unknown", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{signals("a", 41, 2), oomUnknown},
 			want: signalSummary{oomKills: ptr.To[int32](2), maxThrottled: ptr.To[int32](41), unknown: true}},
+		{name: "one minimum", containers: []string{"a", "b", "c"}, signals: []autoscalingv1alpha1.ContainerSignals{signals("a", 0, 2), atLeast, signals("c", 0, 0)},
+			want: signalSummary{oomKills: ptr.To[int32](3), oomKillsAtLeast: true, maxThrottled: ptr.To[int32](0)}},
 		{name: "several containers", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{signals("a", 7, 1), signals("b", 41, 2)},
 			want: signalSummary{oomKills: ptr.To[int32](3), maxThrottled: ptr.To[int32](41)}},
 	}

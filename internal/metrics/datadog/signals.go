@@ -136,10 +136,8 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, w metri
 	if err := c.throttling(ctx, scope, window, u, out); err != nil {
 		return nil, err
 	}
-	if err := c.terminations(ctx, scope, window, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	// It has added the OOM kills when only their details are missing.
+	return out, c.terminations(ctx, scope, window, out)
 }
 
 func (c *Client) throttling(ctx context.Context, scope string, window time.Duration, u *usage, out map[string]metrics.SafetySignals) error {

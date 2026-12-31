@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 const (
@@ -78,7 +79,7 @@ func noShrink(ex *autoscalingv1alpha1.RecommendationExplanation) map[string]writ
 			n := out[c.Name]
 			switch g.Guard {
 			case autoscalingv1alpha1.GuardOOMHistory:
-				n.Memory = "the container was OOM-killed"
+				n.Memory = "the container " + strategy.OOMText(maybeKilled(&g))
 			case autoscalingv1alpha1.GuardCPUThrottling:
 				n.CPU = "the container was throttled"
 			default:
@@ -88,6 +89,21 @@ func noShrink(ex *autoscalingv1alpha1.RecommendationExplanation) map[string]writ
 		}
 	}
 	return out
+}
+
+// maybeKilled reports whether g protects a container only because its OOM kills could not be read.
+func maybeKilled(g *autoscalingv1alpha1.AppliedGuard) bool {
+	return g.Guard == autoscalingv1alpha1.GuardOOMHistory && strings.Contains(g.Message, strategy.OOMText(true))
+}
+
+// KillsUnread reports whether the last analysis could not read the OOM kills of a container. Its
+// memory is then only kept, and the next analysis can lower it. Until all can be read, nothing is
+// written that nobody has approved, also when an OOM kill of another container is known.
+func KillsUnread(t *autoscalingv1alpha1.Tailoring) bool {
+	a := t.Status.LastAnalysis
+	return a != nil && a.Explanation != nil && slices.ContainsFunc(a.Explanation.Containers, func(c autoscalingv1alpha1.ContainerExplanation) bool {
+		return slices.ContainsFunc(c.Guards, func(g autoscalingv1alpha1.AppliedGuard) bool { return maybeKilled(&g) })
+	})
 }
 
 // skippedText describes the containers write-back left alone; empty when none.

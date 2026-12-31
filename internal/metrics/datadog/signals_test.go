@@ -17,7 +17,11 @@ limitations under the License.
 package datadog
 
 import (
+	"bytes"
+	"io"
 	"math"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -470,4 +474,34 @@ func TestGetSafetySignals_MixedReasons(t *testing.T) {
 	assert.EqualValues(t, 5, *got["app"].Restarts)
 	assert.EqualValues(t, 1, *got["app"].OOMKills)
 	assert.True(t, got["app"].OOMKillsAtLeast)
+}
+
+func TestGetSafetySignals_KeepsKillsOnError(t *testing.T) {
+	kill := now.Add(-5*hour).Truncate(analysisStep).Unix() + 60
+	f := newFakeDatadog(t)
+	after := func(v float64) func(int64) float64 {
+		return func(at int64) float64 {
+			if at < kill {
+				return 0
+			}
+			return v
+		}
+	}
+	f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)),
+		minutely(metricRestarts, tagged("web-1"), after(1)),
+		minutely(metricTerminated, tagged("web-1", tagReason, oomKilled), after(1)))
+	f.before = func(w http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !strings.Contains(string(body), "kubernetes.memory.limits") {
+			return false
+		}
+		http.Error(w, `{"errors": ["broken"]}`, http.StatusBadRequest)
+		return true
+	}
+	c, _ := f.start(now, "")
+	got, err := c.GetSafetySignals(t.Context(), "apps", web, 24*hour)
+	require.Error(t, err)
+	require.NotNil(t, got["app"].OOMKills)
+	assert.EqualValues(t, 1, *got["app"].OOMKills)
 }

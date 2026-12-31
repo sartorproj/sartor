@@ -460,3 +460,52 @@ func TestReconcile_DoesNotRaiseTheOpenPullRequest(t *testing.T) {
 		})
 	}
 }
+
+// One failed query doesn't tell that the workload needs more, so what the open pull
+// request writes must not change and then change back.
+func TestReconcile_LeavesTheOpenPullRequestWhenOOMKillsAreUnread(t *testing.T) {
+	quiet := map[string]float64{"restarts": 0, "termination_reasons": 900, "throttled_percent": 0, "cpu_limit": 1}
+	possible := map[string]float64{"oom_possible": 1, "restarts": 1, "termination_reasons": 900, "throttled_percent": 0, "cpu_limit": 1}
+	for name, tt := range map[string]struct {
+		signals map[string]float64
+		failing string
+	}{
+		"nothing is known":   {quiet, "sartor_signal"},
+		"a kill is possible": {possible, `"oom_kills"`},
+	} {
+		for when, cooldown := range map[string]bool{"during the cooldown": true, "after the cooldown": false} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				fx := shrinkThenRunShort(t, tt.signals)
+				tl := &autoscalingv1alpha1.Tailoring{}
+				require.NoError(t, fx.client.Get(fx.ctx, types.NamespacedName{Namespace: mmTailoringNS, Name: "web"}, tl))
+				if !cooldown {
+					tl.Status.LastPRUpdateTime = nil
+					require.NoError(t, fx.client.Status().Update(fx.ctx, tl))
+				}
+				commits, file, changes := fx.git.Commits(), fx.openFile(), tl.Status.Changes
+				fx.backend.set(func(b *metricsBackend) { b.failing = tt.failing })
+				_, tl = fx.reconcile(t, "web")
+				require.Equal(t, "1Gi", tl.Status.LastAnalysis.Containers[0].Recommended.Limits.Memory.String(), "the memory isn't lowered")
+				assert.Equal(t, file, fx.openFile())
+				assert.Equal(t, commits, fx.git.Commits())
+				assert.Equal(t, changes[0].Written, tl.Status.Changes[0].Written)
+				assert.Equal(t, ReasonSignalsUnavailable, reason(tl, ConditionTypeReady))
+
+				fx.backend.set(func(b *metricsBackend) { b.failing, b.safety = "", safetySamples(quiet) })
+				fx.now = fx.now.Add(7 * time.Hour)
+				_, tl = fx.reconcile(t, "web")
+				assert.Equal(t, file, fx.openFile())
+				assert.Equal(t, commits, fx.git.Commits())
+				assert.Equal(t, changes[0].Written, tl.Status.Changes[0].Written)
+			})
+		}
+	}
+
+	t.Run("a known kill is corrected", func(t *testing.T) {
+		fx := shrinkThenRunShort(t, oomSignals)
+		fx.backend.set(func(b *metricsBackend) { b.failing = `"oom_memory"` })
+		_, tl := fx.reconcile(t, "web")
+		assert.Contains(t, fx.openFile(), "memory: 1Gi")
+		assert.Equal(t, "CooldownActive", reason(tl, ConditionTypeReady))
+	})
+}
