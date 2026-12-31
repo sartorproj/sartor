@@ -18,6 +18,7 @@ package alerts
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,11 @@ func TestLink(t *testing.T) {
 		"https://me:hunter2@example.com/a":                "https://example.com/a",
 		"https://example.com/graph?g0.expr=up&token=abcd": "https://example.com/graph",
 		"https://example.com/graph":                       "https://example.com/graph",
+		"https://user:12#34hunter2@vm/x":                  "",
+		"https://user:12?34hunter2@vm/x":                  "",
+		"https://user:12?34=hunter2@vm/x":                 "",
+		"https://me:p@12?34hunter2@vm/x":                  "",
+		"https://example.com/a%40b":                       "",
 	} {
 		assert.Equal(t, want, link(address), address)
 	}
@@ -335,4 +341,138 @@ func TestReopen_TooMany(t *testing.T) {
 	assert.Equal(t, []any{"firing", int32(2), 2}, []any{d.State, d.Generation, d.SignalCount}, "there is room again")
 	f.alertmanager(amBody("g", amAlert{"f", about, 0, firing}, amAlert{"f3", about, 0, firing}))
 	assert.Equal(t, 3, f.detail(id).SignalCount, "those that fire go on")
+}
+
+// The labels of the Watchdog are other ones now, and nothing says that of the old one.
+func TestWatchdog_Relabelled(t *testing.T) {
+	for name, ended := range map[string]bool{"without a word": false, "with an end": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			before := amAlert{"before", labels("alertname", watchdog), 1000 * time.Hour, firing}
+			after := amBody("w", amAlert{"after", labels("alertname", watchdog, "cluster", "x"), 1000 * time.Hour, firing})
+			for range 3 {
+				f.alertmanager(amBody("w", before))
+				f.pass(15 * time.Minute)
+			}
+			if ended {
+				before.ended = 0
+				f.alertmanager(amBody("w", before))
+			}
+			for i := range 9 * 12 {
+				f.alertmanager(after)
+				f.maintained()
+				if i == 6*12 {
+					assert.Equal(t, "firing", f.one().State, "for a week somebody can notice")
+				}
+				f.pass(2 * time.Hour)
+			}
+			assert.Equal(t, "lost", f.one().State)
+			assert.Equal(t, []string{"alert.fired", "alert.resolved"}, f.events())
+			f.pass(2 * 24 * time.Hour)
+			f.maintained()
+			assert.Equal(t, 2, f.fired(), "the new one is missed as well")
+		})
+	}
+}
+
+// Without the receiver nobody can miss anything.
+func TestWatchdog_ReceiverTurnedOff(t *testing.T) {
+	db := databasetest.New(t)
+	f := fixtureFor(t, db)
+	f.alertmanager(amBody("w", amAlert{"dog", labels("alertname", watchdog), time.Hour, firing}))
+	f = fixtureFor(t, db, "SARTOR_ALERTMANAGER_TOKEN", "", "SARTOR_ALERTMANAGER_TOKEN_PREVIOUS", "")
+	f.pass(longestInterval)
+	f.maintained()
+	count := func() (n int) {
+		require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&n) }, "SELECT count(*) FROM alert_deliveries WHERE starts_with(delivery_id, $1)", heartbeatPrefix))
+		return n
+	}
+	assert.Equal(t, 1, count())
+	f.pass(2 * 24 * time.Hour)
+	f.maintained()
+	assert.Zero(t, count())
+	assert.Empty(t, f.list())
+}
+
+func TestWatchdog_TooMany(t *testing.T) {
+	f := newFixture(t)
+	many := func(from int, ended time.Duration) string {
+		all := make([]amAlert, 0, maxHeartbeats)
+		for i := range maxHeartbeats {
+			name := fmt.Sprint("dog", from+i)
+			all = append(all, amAlert{name, labels("alertname", watchdog, "n", name), time.Hour, ended})
+		}
+		return amBody("w", all...)
+	}
+	f.alertmanager(many(0, firing))
+	assert.Empty(t, f.log.String())
+	f.alertmanager(many(0, 0))
+	assert.Len(t, f.list(), maxHeartbeats)
+	for _, ended := range []time.Duration{firing, 0} {
+		f.alertmanager(many(maxHeartbeats, ended))
+		assert.Len(t, f.list(), maxHeartbeats)
+	}
+	assert.Contains(t, f.log.String(), fmt.Sprintf(`"leftOut"=%d`, maxHeartbeats))
+	f.pass(time.Minute)
+	f.alertmanager(many(0, firing))
+	for _, a := range f.list() {
+		assert.Equal(t, "resolved", a.State, "those that are known go on")
+	}
+}
+
+// Alertmanager can say that an alert is over and fires again after some seconds, both
+// with the same beginning.
+func TestFiresAgainSoon(t *testing.T) {
+	for _, name := range []string{"A", watchdog} {
+		f := newFixture(t)
+		about := labels("alertname", name)
+		again := func(ended time.Duration) string {
+			return amBody("g", amAlert{"x", about, 15 * time.Minute, ended})
+		}
+		f.alertmanager(again(firing))
+		f.pass(5 * time.Minute)
+		f.alertmanager(again(5 * time.Second))
+		over := f.one().State
+		f.alertmanager(again(firing))
+		assert.Equal(t, over, f.one().State, "%s: it can have been on its way", name)
+		f.pass(lateFor)
+		f.alertmanager(again(firing))
+		assert.NotEqual(t, over, f.one().State, name)
+	}
+}
+
+// How long nothing came once says little about alerts long after that.
+func TestLost_AfterOutage(t *testing.T) {
+	f := newFixture(t)
+	body := func(name string, ended time.Duration) string {
+		return amBody(name, amAlert{name, labels("alertname", name), 1000 * time.Hour, ended})
+	}
+	f.alertmanager(body("a", firing))
+	f.pass(6 * 24 * time.Hour)
+	f.alertmanager(body("a", firing))
+	f.alertmanager(body("a", 0))
+	f.pass(24 * time.Hour)
+	f.alertmanager(body("b", firing))
+	f.pass(5 * 24 * time.Hour)
+	f.maintained()
+	assert.Equal(t, "firing", f.signal(am, "b").State)
+	f.pass(2 * 24 * time.Hour)
+	f.maintained()
+	assert.Equal(t, "lost", f.signal(am, "b").State)
+}
+
+// Alertmanager says how many alerts it left out, but not which.
+func TestTruncated(t *testing.T) {
+	f := newFixture(t)
+	body := func(n string) string {
+		return strings.Replace(amBody("g", amAlert{"a", labels(), time.Hour, firing}), `"version"`, `"truncatedAlerts":`+n+`,"version"`, 1)
+	}
+	f.alertmanager(body("0"))
+	f.alertmanager(body(`"many"`))
+	assert.Empty(t, f.log.String())
+	f.alertmanager(body("7"))
+	f.alertmanager(body("8"))
+	assert.Equal(t, 1, strings.Count(f.log.String(), "max_alerts"))
+	assert.Contains(t, f.log.String(), `"leftOut"=7`)
+	assert.Len(t, f.list(), 1)
 }
