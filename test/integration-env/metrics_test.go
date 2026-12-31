@@ -155,6 +155,13 @@ func TestAlertStory(t *testing.T) {
 		if err == nil && len(found) != 2 {
 			err = fmt.Errorf("%d alerts fire", len(found))
 		}
+		// The agent sends new workloads every 10 seconds. An alert that is faster gets
+		// its workload when it is repeated.
+		for title, a := range found {
+			if err == nil && a.Unmatched != "" {
+				err = fmt.Errorf("%s: %s", title, a.Unmatched)
+			}
+		}
 		fired = found
 		return err
 	})
