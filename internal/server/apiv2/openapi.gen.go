@@ -2390,7 +2390,10 @@ type ContainerGain = service.ContainerGain
 
 // ContainerLogs defines model for ContainerLogs.
 type ContainerLogs struct {
-	Container string `json:"container"`
+	// BeforeStart `true` when there was too much in the log to read up to the start of the alert,
+	// so all lines are from before it. Else absent.
+	BeforeStart *bool  `json:"beforeStart,omitempty"`
+	Container   string `json:"container"`
 
 	// ExpiresAt When they are deleted. Absent when they aren't stored.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`

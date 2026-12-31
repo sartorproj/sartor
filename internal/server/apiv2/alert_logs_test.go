@@ -161,6 +161,13 @@ func evidenceOfLogs(t *testing.T, agent *logAgent) LogEvidence {
 	require.Eventually(t, func() bool { e, _ = read(); return e.Logs.Status != EvidencePending }, 20*time.Second, 50*time.Millisecond)
 	e, body := read()
 	found := e.Logs
+	rec := c.send(http.MethodGet, "/alerts/a/logs", newKey(t, db, access.Operator, "shop")...)
+	var stored AlertLogs
+	c.answer(http.MethodGet, "/alerts/a/logs", rec, http.StatusOK, &stored)
+	require.Len(t, stored.Items, 1)
+	assert.NotNil(t, stored.Items[0].ExpiresAt)
+	assert.Equal(t, agent.early, value(stored.Items[0].BeforeStart, false))
+	assert.Equal(t, agent.early, strings.Contains(rec.Body.String(), "beforeStart"), "it is absent when it isn't true")
 	assert.Equal(t, 1, value(e.Logs.Lines, 0))
 	assert.NotNil(t, e.Logs.CollectedAt)
 	require.NotNil(t, e.Logs.ExpiresAt)
