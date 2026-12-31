@@ -34,9 +34,17 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
+// savedRecord is what the table changes has of a change.
+type savedRecord struct {
+	autoscalingv1alpha1.ChangeRecord
+	// Ignored is that of Change. The status that has it can be missing for a while,
+	// for example until a server takes over from a controller.
+	Ignored bool `json:"ignored,omitempty"`
+}
+
 // saveChange saves c, and records what happened to it since it was saved last.
 func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error {
-	encoded, err := json.Marshal(c.Record)
+	encoded, err := json.Marshal(savedRecord{c.Record, c.Ignored})
 	if err != nil {
 		return err
 	}

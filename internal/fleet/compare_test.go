@@ -28,11 +28,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -42,6 +44,7 @@ import (
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/store"
 )
@@ -418,14 +421,15 @@ func TestRestored(t *testing.T) {
 	}
 }
 
-// secret is a Git provider that can't read one repository.
+// secret is a Git provider that can't read one repository for a while.
 type secret struct {
 	*fakegit.Provider
 	refused *atomic.Int32
+	open    *atomic.Bool
 }
 
 func (p secret) GetPullRequestByBranch(ctx context.Context, repository, branch string) (*provider.PullRequest, error) {
-	if repository == "acme/secret" {
+	if repository == "acme/secret" && !p.open.Load() {
 		p.refused.Add(1)
 		return nil, errors.New("no permission")
 	}
@@ -434,7 +438,7 @@ func (p secret) GetPullRequestByBranch(ctx context.Context, repository, branch s
 
 func TestRestored_Unreadable(t *testing.T) {
 	f := newFixture(t)
-	git := secret{f.git(), &atomic.Int32{}}
+	git := secret{f.git(), &atomic.Int32{}, &atomic.Bool{}}
 	f.gitProvider = git
 	other := written("other", "west.yaml")
 	other.Spec.WriteBack.Repository = "https://github.com/acme/secret"
@@ -448,13 +452,64 @@ func TestRestored_Unreadable(t *testing.T) {
 	assert.Equal(t, 2, f.count("jobs WHERE kind = 'track-pull-request'"), "the others have nothing to compare")
 	f.track(server)
 	f.eventually(func() bool { return f.status(east, "api") != nil && git.refused.Load() > 0 }, "it isn't compared")
-	f.syncAlways(server)
-	f.eventually(func() bool { return !f.restoredProblem() }, "one that can't be read keeps the problem")
+	f.eventually(func() bool { return f.count("jobs WHERE kind = 'track-pull-request' AND failures > 0") == 1 }, "it isn't tried again")
+	f.sync(server)
+	assert.True(t, f.restoredProblem(), "one wasn't compared")
 
+	f.syncAlways(server)
 	f.analyze(server)
 	assert.Contains(t, readyCondition(t, f.waitFor(east, "other")).Message, "no permission")
 	assert.Equal(t, "CooldownActive", readyCondition(t, f.analyzedAfterSwitch(east, func(*autoscalingv1alpha1.TailoringStatus) bool { return true })).Reason)
 	assert.Len(t, git.PullRequests(), 1)
+	assert.True(t, f.restoredProblem())
+
+	git.open.Store(true)
+	f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	f.eventually(func() bool { return !f.restoredProblem() }, "everything is compared")
+}
+
+// outage is a Git provider that is down for a while.
+type outage struct {
+	*fakegit.Provider
+	down *atomic.Bool
+}
+
+func (p outage) GetPullRequestByBranch(ctx context.Context, repository, branch string) (*provider.PullRequest, error) {
+	if p.down.Load() {
+		return nil, errors.New("503 Service Unavailable")
+	}
+	return p.Provider.GetPullRequestByBranch(ctx, repository, branch)
+}
+
+// TestRestored_Outage has a backup from before two pull requests, and Git is down when
+// the server starts with it.
+func TestRestored_Outage(t *testing.T) {
+	f := newFixture(t)
+	git := outage{f.git(), &atomic.Bool{}}
+	f.gitProvider = git
+	git.down.Store(true)
+	east := f.cluster("east", nil, written("api", "east.yaml"))
+	openedOn(t, git.Provider, "sartor/east_payments_deployment_api")
+	east.Restored(t)
+	server := f.server(f.db)
+	f.sync(server)
+	f.track(server)
+	for failures := 1; failures <= 3; failures++ {
+		f.eventually(func() bool {
+			return f.count(fmt.Sprint("jobs WHERE kind = 'track-pull-request' AND leased_until IS NULL AND failures = ", failures)) == 1
+		}, "it isn't tried again")
+		f.sync(server)
+		require.True(t, f.restoredProblem(), "nothing was compared")
+		f.exec("UPDATE jobs SET run_at = now()")
+	}
+
+	git.down.Store(false)
+	f.eventually(func() bool {
+		f.exec("UPDATE jobs SET run_at = now() WHERE failures > 0")
+		return f.count("changes") == 1
+	}, "the pull request isn't found")
+	f.sync(server)
+	assert.False(t, f.restoredProblem())
 }
 
 func TestRestored_RateLimit(t *testing.T) {
@@ -501,6 +556,123 @@ func TestRestored_DuringAnalysis(t *testing.T) {
 	f.analyze(server)
 	f.eventually(func() bool { return f.status(east, "api").Ignored }, "it isn't noticed")
 	assert.Zero(t, git.Commits())
+}
+
+// TestRestored_ComparedMeanwhile has an analysis that is about to write when the job that
+// follows the pull request compares the Tailoring and saves what it has found.
+func TestRestored_ComparedMeanwhile(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	places, err := server.Clusters.Places(t.Context())
+	require.NoError(t, err)
+	key := client.ObjectKeyFromObject(written("api", ""))
+	run, tl, err := server.prepare(t.Context(), &places[0], key, nil)
+	require.NoError(t, err)
+	run.git.pause = server.pauseOf(f.atelier)
+
+	openedOn(t, git, "sartor/east_payments_deployment_api")
+	git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+	east.Restored(t)
+	_, err = server.compareRestored(t.Context(), NewStore(f.db, east.ID, nil, server.Own), &places[0], key, logr.Discard())
+	require.NoError(t, err)
+	require.True(t, f.status(east, "api").Ignored)
+
+	var refused *engine.NotAllowedError
+	require.ErrorAs(t, run.git.compare(t.Context(), tl, writeback.Request{Provider: "github"}, engine.Begun{}), &refused)
+	assert.Contains(t, refused.Message, "has just changed")
+	tl, err = run.results.Tailoring(t.Context(), key)
+	require.NoError(t, err)
+	require.NoError(t, run.git.compare(t.Context(), tl, writeback.Request{Provider: "github"}, engine.Begun{}))
+}
+
+// TestSwitch_BackAndForward has a pull request of the server that a controller goes on
+// with, before the server takes over again. It stays the same change.
+func TestSwitch_BackAndForward(t *testing.T) {
+	for _, state := range []string{provider.StateOpen, provider.StateMerged} {
+		for name, meanwhile := range map[string]string{
+			"":                               "SELECT 1",
+			", without a result":             "DELETE FROM tailoring_status",
+			", analyzed later by the server": "UPDATE tailoring_status SET status = jsonb_set(status::jsonb, '{lastAnalysis,timestamp}', '\"2100-01-01T00:00:00Z\"')::json",
+		} {
+			t.Run(state+name, func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				git := f.git()
+				east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+				server := f.server(f.db)
+				f.sync(server)
+				stop := f.analyze(server)
+				f.waitForPR(east)
+				stop()
+				changes := func() []string { return f.texts("SELECT id || ' ' || state FROM changes") }
+				require.Len(t, changes(), 1)
+				id, _, _ := strings.Cut(changes()[0], " ")
+				require.Contains(t, id, "chg_")
+				opened := f.status(east, "api").Changes[0].CreatedAt
+
+				if state == provider.StateMerged {
+					git.MergePR(1, time.Now(), "abc")
+				}
+				controller := left(&git.PullRequests()[0], f.status(east, "api").BranchName)
+				later := metav1.NewTime(time.Now().Add(time.Minute).UTC().Truncate(time.Second))
+				s := &controller.Status
+				s.LastAnalysis.Timestamp, s.LastPRUpdateTime = later, &later
+				s.PRState, s.Changes[0].State, s.Changes[0].CreatedAt = autoscalingv1alpha1.PRState(state), state, later
+				f.exec(meanwhile)
+				east.Send(t, controller, deployment("api"), namespaceObject())
+
+				results := NewStore(f.db, east.ID, nil, server.Own)
+				results.recordLeft = server.leftRecorder("east")
+				require.NoError(t, results.takeOver(t.Context(), client.ObjectKeyFromObject(controller)))
+				assert.Equal(t, []string{id + " " + state}, changes())
+				got := f.status(east, "api").Changes
+				require.Len(t, got, 1)
+				assert.Equal(t, id, got[0].ID)
+				if meanwhile != "DELETE FROM tailoring_status" {
+					assert.True(t, opened.Equal(&got[0].CreatedAt), "it was opened by the server")
+				}
+			})
+		}
+	}
+}
+
+// TestSwitch_Ignored has a server that knows the changes of the controller in its own
+// cluster. They stay ignored while it doesn't have the status of the Tailoring yet.
+func TestSwitch_Ignored(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	before := left(openedOn(t, git, controllerBranch), controllerBranch)
+	before.UID = "one"
+	before.Status.PRState, before.Status.Changes[0].State, before.Status.Ignored = autoscalingv1alpha1.PRStateClosed, provider.StateClosed, true
+	f.own = append(f.own, before)
+	server := f.server(f.db)
+	list, err := server.Unrecorded(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		return history.RecordTailoring(t.Context(), tx, &list[0], server.Cluster, nil)
+	}))
+
+	f.cluster(server.Cluster, nil, before)
+	list, err = server.Tailorings(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Empty(t, list[0].Status.Changes, "nothing was taken over yet")
+	saved := history.NewReader(f.db)
+	for phase, want := range map[history.Phase]int{history.Ignored: 1, history.Closed: 0} {
+		found, err := saved.Changes(t.Context(), history.ChangeQuery{Phases: []history.Phase{phase}, Limit: 10})
+		require.NoError(t, err)
+		assert.Len(t, found, want, phase)
+	}
+	all, err := saved.Changes(t.Context(), history.ChangeQuery{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, history.Ignored, all[0].Phase())
+	counts, err := saved.CountChanges(t.Context(), history.ChangeQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, map[history.Phase]int{history.Ignored: 1}, counts)
 }
 
 // TestSwitch_AllInOne has a server that shows the changes of the controller in its own

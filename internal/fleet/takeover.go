@@ -17,6 +17,7 @@ limitations under the License.
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,10 +39,10 @@ import (
 // the result in the database, unless that was done already.
 func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		var uid, mark string
+		var cluster, uid, mark string
 		var content, left, saved []byte
 		var revision *int64
-		err := tx.QueryRow(ctx, `SELECT o.content, o.content->'metadata'->>'uid', l.content->>'mark', l.content->'status', s.status, s.revision
+		err := tx.QueryRow(ctx, `SELECT o.content, (SELECT name FROM clusters WHERE id = o.cluster_id), o.content->'metadata'->>'uid', l.content->>'mark', l.content->'status', s.status, s.revision
 			FROM cluster_objects o
 			JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = $5
 				AND l.namespace = o.namespace AND l.name = o.name
@@ -50,7 +51,7 @@ func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 				AND s.uid = o.content->'metadata'->>'uid'
 			WHERE o.cluster_id = $1 AND o.api_group = $2 AND o.kind = 'Tailoring' AND o.namespace = $3 AND o.name = $4
 				AND s.imported IS DISTINCT FROM l.content->>'mark'`,
-			s.cluster, tailoringResource.Group, key.Namespace, key.Name, agentlink.KindTailoringStatus).Scan(&content, &uid, &mark, &left, &saved, &revision)
+			s.cluster, tailoringResource.Group, key.Namespace, key.Name, agentlink.KindTailoringStatus).Scan(&content, &cluster, &uid, &mark, &left, &saved, &revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -73,7 +74,10 @@ func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 			return fmt.Errorf("the Tailoring %s can't be read: %w", key, err)
 		}
 		t.Status = status
-		merged, err := json.Marshal(status)
+		if err := history.Recognize(ctx, tx, t, cluster); err != nil {
+			return err
+		}
+		merged, err := json.Marshal(t.Status)
 		if err != nil {
 			return err
 		}
@@ -109,12 +113,20 @@ func merge(server, controller autoscalingv1alpha1.TailoringStatus) autoscalingv1
 	out.Changes = slices.Clone(last.Changes)
 	for _, c := range other.Changes {
 		at := slices.IndexFunc(out.Changes, func(l autoscalingv1alpha1.ChangeRecord) bool { return l.PRNumber == c.PRNumber && l.PRUrl == c.PRUrl })
-		switch {
-		case at < 0:
+		if at < 0 {
 			out.Changes = append(out.Changes, c)
-		case c.State == provider.StateMerged && out.Changes[at].State != provider.StateMerged:
-			out.Changes[at] = c
+			continue
 		}
+		same := &out.Changes[at]
+		id, createdAt := cmp.Or(same.ID, c.ID), same.CreatedAt
+		if c.CreatedAt.Before(&createdAt) {
+			createdAt = c.CreatedAt
+		}
+		if c.State == provider.StateMerged && same.State != provider.StateMerged {
+			*same = c
+		}
+		// A controller that finds the pull request of a server doesn't know these.
+		same.ID, same.CreatedAt = id, createdAt
 	}
 	slices.SortStableFunc(out.Changes, func(a, b autoscalingv1alpha1.ChangeRecord) int { return b.CreatedAt.Compare(a.CreatedAt.Time) })
 	out.Changes = out.Changes[:min(len(out.Changes), autoscalingv1alpha1.MaxChangeRecords)]

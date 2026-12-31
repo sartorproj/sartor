@@ -182,7 +182,11 @@ func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tail
 			return err
 		}
 	}
-	for _, change := range ChangesOf(t, cluster) {
+	changes := ChangesOf(t, cluster)
+	if err := recognize(ctx, tx, changes); err != nil {
+		return err
+	}
+	for _, change := range changes {
 		change.RequestedBy, change.left = by, left
 		id, err := workloadID(ctx, tx, change.Workload)
 		if err != nil {
@@ -191,6 +195,40 @@ func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tail
 		if err := saveChange(ctx, tx, change, id); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Recognize gives the changes in the status of t the ids that a server has given them. A
+// controller that goes on with a pull request of a server doesn't know its id, and
+// a Tailoring that was created again has lost it.
+func Recognize(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string) error {
+	changes := ChangesOf(t, cluster)
+	err := recognize(ctx, tx, changes)
+	for i := range changes {
+		t.Status.Changes[i].ID = changes[i].Record.ID
+	}
+	return err
+}
+
+func recognize(ctx context.Context, tx pgx.Tx, changes []Change) error {
+	for i := range changes {
+		c := &changes[i]
+		if c.Record.ID != "" || c.Record.PRUrl == "" {
+			continue
+		}
+		w := c.Workload
+		var id string
+		err := tx.QueryRow(ctx, "SELECT h.id FROM changes"+joinWorkloads+`(c.name, w.namespace, w.api_group, w.kind, w.name, w.component) = ($1, $2, $3, $4, $5, $6)
+			AND h.tailoring_cluster = $7 AND h.tailoring_namespace = $8 AND h.tailoring_name = $9 AND `+namedByServer+" AND h.record->>'prUrl' = $10 LIMIT 1",
+			w.Cluster, w.Namespace, w.Group, w.Kind, w.Name, w.Component, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.PRUrl).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		c.ID, c.Record.ID = id, id
 	}
 	return nil
 }

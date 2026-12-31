@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -165,9 +166,8 @@ func (q *ChangeQuery) Selects(c *Change) bool {
 		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
 }
 
-// phaseOf is Change.Phase for a row of changes. Only the status of a Tailoring tells
-// what is ignored.
-const phaseOf = `CASE WHEN h.state = 'closed' THEN 'closed' WHEN h.state <> 'merged' THEN 'opened'
+// phaseOf is Change.Phase for a row of changes.
+const phaseOf = `CASE WHEN h.state = 'closed' THEN CASE WHEN h.record->>'ignored' = 'true' THEN 'ignored' ELSE 'closed' END WHEN h.state <> 'merged' THEN 'opened'
 	ELSE CASE h.record->'verification'->>'phase'
 		WHEN 'Verified' THEN 'verified' WHEN 'Regressed' THEN 'regressed' WHEN 'Inconclusive' THEN 'inconclusive'
 		ELSE CASE WHEN h.record->>'rolledOutAt' IS NULL THEN 'merged' ELSE 'rolledOut' END END END`
@@ -182,6 +182,40 @@ type Position struct {
 func (p Position) Before(c Change) bool {
 	created := c.Record.CreatedAt.Time
 	return created.Before(p.CreatedAt) || created.Equal(p.CreatedAt) && c.ID > p.ID
+}
+
+// namedByServer selects the changes, as h, whose id is from a server.
+const namedByServer = "h.record->>'id' = h.id"
+
+// Recognize gives changes from the status of a controller the ids that a server has given
+// them before.
+func (r *Reader) Recognize(ctx context.Context, changes []Change) error {
+	type pullRequest struct {
+		cluster   string
+		tailoring types.NamespacedName
+		url       string
+	}
+	unknown := map[pullRequest]*Change{}
+	var urls []string
+	for i := range changes {
+		if c := &changes[i]; c.Record.ID == "" && c.Record.PRUrl != "" {
+			unknown[pullRequest{c.TailoringCluster, c.Tailoring, c.Record.PRUrl}] = c
+			urls = append(urls, c.Record.PRUrl)
+		}
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+	return r.db.Query(ctx, func(rows pgx.Rows) error {
+		var key pullRequest
+		var id string
+		err := rows.Scan(&key.cluster, &key.tailoring.Namespace, &key.tailoring.Name, &key.url, &id)
+		if c := unknown[key]; c != nil {
+			c.ID, c.Record.ID = id, id
+		}
+		return err
+	}, `SELECT h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.record->>'prUrl', h.id FROM changes h
+		WHERE `+namedByServer+" AND h.record->>'prUrl' = ANY($1)", urls)
 }
 
 // where returns the conditions that count for every change, as h.
@@ -284,8 +318,11 @@ func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, 
 		if err := rows.Scan(fields...); err != nil {
 			return err
 		}
+		var saved savedRecord
+		err := json.Unmarshal(record, &saved)
+		change.Record, change.Ignored = saved.ChangeRecord, saved.Ignored
 		changes = append(changes, change)
-		return json.Unmarshal(record, &changes[len(changes)-1].Record)
+		return err
 	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.record
 		FROM changes`+joinWorkloads+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
 	slices.SortFunc(changes, CompareChanges)

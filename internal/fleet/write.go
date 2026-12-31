@@ -162,9 +162,13 @@ func (f *Fleet) withEngine(
 			w.Save = run.save
 			err = fn(ctx, w)
 			if found := (foundError{}); errors.As(err, &found) {
-				// The next attempt has to know it.
+				// The next attempt has to know it. After a conflict, it reads what is newer.
 				lease.RunAgainIn(0)
-				return errors.Join(err, client.IgnoreNotFound(run.results.saveOnce(ctx, w.Tailoring, false)))
+				saved := run.results.saveOnce(ctx, w.Tailoring, false)
+				if apierrors.IsConflict(saved) {
+					return err
+				}
+				return errors.Join(err, client.IgnoreNotFound(saved))
 			}
 			if err != nil && run.git.wait != nil {
 				// The next analysis tries it again.

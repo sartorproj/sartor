@@ -52,9 +52,15 @@ func (g *gitLog) compare(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 			return fmt.Errorf("the agent of the cluster %s could not be prepared for a write to Git: %w", g.secure, err)
 		}
 	}
-	checked, err := g.results.compared(ctx, client.ObjectKeyFromObject(t))
-	if err != nil || checked {
+	checked, current, err := g.results.compared(ctx, t)
+	switch {
+	case err != nil:
 		return err
+	case !current:
+		return foundError{&engine.NotAllowedError{Blocked: engine.Blocked{Reason: engine.ReasonPullRequestFound, Message: "Recommendations calculated but nothing " +
+			"written to Git yet: what Sartor knows about the pull requests has just changed. The next analysis takes it into account"}}}
+	case checked:
+		return nil
 	}
 	decisive, err := g.fleet.tracker(g.results, g.pause).Compare(ctx, t, engine.Comparison{
 		Cluster: g.target, Shared: g.shared, Writing: true, Branch: req.Branch, Since: begun.Unfinished,
@@ -71,12 +77,18 @@ func (g *gitLog) compare(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		provider.WordingFor(req.Provider).Numbered(t.Status.PRNumber))}}}
 }
 
-// compared tells whether the result was compared with Git.
-func (s *Store) compared(ctx context.Context, key types.NamespacedName) (checked bool, err error) {
-	err = s.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&checked) },
-		"SELECT s.git_checked_at IS NOT NULL "+tailoringsFrom+" AND o.cluster_id = $1 AND o.namespace = $2 AND o.name = $3",
-		s.cluster, key.Namespace, key.Name)
-	return checked, err
+// compared tells whether the result was compared with Git, and whether t still has the
+// current one. The job that follows its pull request can have saved another, also
+// one that it has compared.
+func (s *Store) compared(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (checked, current bool, err error) {
+	_, read, err := parseVersion(t.ResourceVersion)
+	if err != nil {
+		return false, false, err
+	}
+	err = s.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&checked, &current) },
+		"SELECT s.git_checked_at IS NOT NULL, COALESCE(s.revision, 0) = $4 "+tailoringsFrom+" AND o.cluster_id = $1 AND o.namespace = $2 AND o.name = $3",
+		s.cluster, t.Namespace, t.Name, read)
+	return checked, current, err
 }
 
 // shared tells whether a controller of another cluster can have used the same branch
@@ -125,15 +137,14 @@ const uncompared = `(s.git_checked_at IS NULL AND o.content->'spec'->'writeBack'
 	AND EXISTS (SELECT FROM agent_problems r JOIN clusters c ON c.id = r.cluster_id WHERE r.code = '` + string(clusters.ProblemDatabaseRestored) + `'
 		AND (c.id = o.cluster_id OR c.name = o.content->'spec'->'target'->>'cluster')))`
 
-// endRestored removes the problem of clusters where everything was compared with Git. A
-// Tailoring where that isn't possible doesn't count: it is compared before its next write.
+// endRestored removes the problem of clusters where everything was compared with Git.
+// Until then, the jobs of the others try again.
 func (f *Fleet) endRestored(ctx context.Context) error {
 	_, err := f.DB.Exec(ctx, `DELETE FROM agent_problems p WHERE p.code = $1 AND NOT EXISTS (
-		SELECT FROM (SELECT o.cluster_id, o.namespace, o.name, o.content->'spec'->'target'->>'cluster' AS target `+tailoringsFrom+` AND `+uncompared+`
-				AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $3)) u
-		WHERE (u.cluster_id = p.cluster_id OR u.target = (SELECT name FROM clusters WHERE id = p.cluster_id))
-			AND NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $2 AND j.failures > 0 AND j.key = u.cluster_id || '/' || u.namespace || '/' || u.name))`,
-		clusters.ProblemDatabaseRestored, trackingKind, clusters.ProblemControllerRunning)
+		SELECT FROM (SELECT o.cluster_id, o.content->'spec'->'target'->>'cluster' AS target `+tailoringsFrom+` AND `+uncompared+`
+				AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)) u
+		WHERE u.cluster_id = p.cluster_id OR u.target = (SELECT name FROM clusters WHERE id = p.cluster_id))`,
+		clusters.ProblemDatabaseRestored, clusters.ProblemControllerRunning)
 	return err
 }
 

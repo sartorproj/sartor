@@ -200,7 +200,7 @@ With `--prometheus-url`, the server can read everything that this address and it
 
 This can be interrupted and repeated at any time, also with several servers. The agent needs at least the version of the server for it. With an older agent the server starts without the history.
 
-**Going back:** stop the writes of the server first, by starting it without `--enable-git-writeback`. Then uninstall the agent and start the controller. It goes on with the history and pull requests in the status, and analyzes everything within about 10 minutes, or a tenth of `--analysis-interval` if that is shorter. It removes `status.summary` then. What the server found out in between stays in its database. If you move to the server again, it adds what the controller did in the meantime.
+**Going back:** stop the writes of the server first, by starting it without `--enable-git-writeback`. Then uninstall the agent and start the controller. It goes on with the history and pull requests in the status, and analyzes everything within about 10 minutes, or a tenth of `--analysis-interval` if that is shorter. It removes `status.summary` and `HistoryImported` then. A controller of an older version than the agent leaves both in place: they are out of date from then on, and it doesn't use them. What the server found out in between stays in its database. If you move to the server again, it adds what the controller did in the meantime.
 
 The controller finds open pull requests of the server on the old branches. It doesn't know those on branches that name the cluster: merge or close them before, or it opens another one next to them. What was closed with `sartor-ignore` while the server was in charge isn't ignored any more: set `spec.paused` for these workloads.
 
