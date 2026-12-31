@@ -64,6 +64,7 @@ var nodeLabels = []string{
 	"cloud.google.com/gke-nodepool", "cloud.google.com/gke-spot", "cloud.google.com/gke-preemptible", "cloud.google.com/gke-provisioning",
 	"kubernetes.azure.com/agentpool", "kubernetes.azure.com/scalesetpriority", "kubernetes.azure.com/mode",
 	"nvidia.com/gpu.product", "nvidia.com/gpu.replicas", "nvidia.com/gpu.sharing-strategy",
+	"k8s.amazonaws.com/accelerator", "cloud.google.com/gke-accelerator", "kubernetes.azure.com/accelerator", "accelerator",
 }
 
 var topologyLabels = []string{

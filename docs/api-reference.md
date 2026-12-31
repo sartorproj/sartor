@@ -802,6 +802,10 @@ For nodes with NVIDIA GPUs, Sartor ships the price of the whole machine instead,
 
 A machine type or region that is not in the table has no price. Sartor doesn't use the price of another region or type for it. When the machine type of a node is unknown, the price is that of the machine with the same GPUs whose CPUs and memory are closest. For your own prices, set [`spec.pricing.gpus`](configuration.md#pricingconfig).
 
+#### Node machines
+
+For [nodes that can't be removed](consolidation.md#prices), Sartor ships the price of whole machines of nearly all machine types: on-demand Linux list prices in USD for each region, read on 2026-12-31 from the [EC2 price list](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html), the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) and Google Cloud's [machine type pricing](https://cloud.google.com/products/compute/pricing). Most are stored as one price per family, such as `m7i.*`, times the size of the machine. That is at most 1% off; a type that is further away has its own price. They don't change the CPU and memory prices above.
+
 ## Workload Savings
 
 `GET /api/v1/analytics/savings/workloads` drills the [savings](#savings) down to one row per Tailoring (one workload), with the same inclusion rules and math: the `cpu`, `memory` and `cost` figures of the included rows of a cluster add up to its `byCluster` entry, those of a cluster and workload namespace to its `byNamespace` entry, and all of them to `totals`. Excluded Tailorings are listed too, with the reason, so a UI can show them.
