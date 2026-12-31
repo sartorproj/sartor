@@ -65,12 +65,12 @@ func TestSCIM_DocumentedByEntra(t *testing.T) {
 	s := newProvisioned(t)
 	const flagged = `"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber"`
 	user := idIn(t, s.scim(http.MethodPost, "/Users", `{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User",
-		"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"], "externalId": "object-1", "userName": "test@testuser.com",
-		"active": true, "emails": [{"primary": true, "type": "work", "value": "test@testuser.com"}], "meta": {"resourceType": "User"},
+		"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"], "externalId": "object-1", "userName": "test@example.com",
+		"active": true, "emails": [{"primary": true, "type": "work", "value": "test@example.com"}], "meta": {"resourceType": "User"},
 		"name": {"formatted": "givenName familyName", "familyName": "familyName", "givenName": "givenName"}, "roles": []}`))
 	other := idIn(t, s.scim(http.MethodPost, "/Users", `{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User",
-		"urn:ietf:params:scim:schemas:extension:enterprise:2.0User"], "externalId": "jyoung", "userName": "jyoung@testuser.com",
-		"active": true, "addresses": null, "displayName": "Joy Young", "emails": [{"type": "work", "value": "jyoung@Contoso.com",
+		"urn:ietf:params:scim:schemas:extension:enterprise:2.0User"], "externalId": "jyoung", "userName": "jyoung@example.com",
+		"active": true, "addresses": null, "displayName": "Joy Young", "emails": [{"type": "work", "value": "jyoung@example.com",
 		"primary": true}], "meta": {"resourceType": "User"}, "name": {"familyName": "Young", "givenName": "Joy"},
 		"phoneNumbers": null, "preferredLanguage": null, "title": null, "department": null, "manager": null}`))
 	group := idIn(t, s.scim(http.MethodPost, "/Groups", `{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group",
@@ -79,24 +79,24 @@ func TestSCIM_DocumentedByEntra(t *testing.T) {
 	s.documented(user, other, group, []documented{
 		{"get", http.MethodGet, "/Users/{user}", "", 200, true, `"object-1"`},
 		{"get nobody", http.MethodGet, "/Users/5171a35d82074e068ce2", "", 404, true, ""},
-		{"find", http.MethodGet, "/Users?filter=" + url.QueryEscape(`userName eq "test@testuser.com"`), "", 200, true, "{user}"},
+		{"find", http.MethodGet, "/Users?filter=" + url.QueryEscape(`userName eq "test@example.com"`), "", 200, true, "{user}"},
 		{"find by id", http.MethodGet, "/Users?filter=" + url.QueryEscape(`externalId eq "jyoung"`), "", 200, true, "{other}"},
 		{"find nobody", http.MethodGet, "/Users?filter=" + url.QueryEscape(`userName eq "non-existent user"`), "", 200, true, `"totalResults":0`},
 		{"schemas", http.MethodGet, "/Schemas", "", 200, true, "core:2.0:User"},
-		{"values", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "emails[type eq \"work\"].value", "value": "updated@microsoft.com"},
-			{"op": "Replace", "path": "name.familyName", "value": "updatedFamilyName"}`, 200, true, "updated@microsoft.com"},
-		{"user name", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "userName", "value": "5b50@testuser.com"}`, 200, true, "5b50@"},
+		{"values", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "emails[type eq \"work\"].value", "value": "updated@example.com"},
+			{"op": "Replace", "path": "name.familyName", "value": "updatedFamilyName"}`, 200, true, "updated@example.com"},
+		{"user name", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "userName", "value": "5b50@example.com"}`, 200, true, "5b50@"},
 		{"manager", http.MethodPatch, "/Users/{user}", `{"op": "Add", "path": "manager", "value": [
 			{"$ref": "http://x/scim/Users/{other}", "value": "{other}"}]}`, 200, true, ""},
 		{"nickName", http.MethodPatch, "/Users/{user}", `{"op": "Add", "path": "nickName", "value": "Babs"}`, 200, true, ""},
 		{"nickName, with the flag", http.MethodPatch, "/Users/{user}", `{"op": "add", "path": "nickName", "value": "Babs"}`, 200, true, ""},
 		{"many values", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "displayName", "value": "Pvlo"},
-			{"op": "Replace", "path": "emails[type eq \"work\"].value", "value": "TestBc@test.microsoft.com"},
+			{"op": "Replace", "path": "emails[type eq \"work\"].value", "value": "TestBc@example.com"},
 			{"op": "Replace", "path": "name.givenName", "value": "Gtfd"}, {"op": "Replace", "path": "name.familyName", "value": "Pkqf"},
 			{"op": "Replace", "path": "externalId", "value": "object-1"}, {"op": "Replace", "path": ` + flagged + `, "value": "Eqpj"}`,
 			200, true, "Pvlo"},
 		{"many values, with the flag", http.MethodPatch, "/Users/{user}", `{"op": "replace", "path": "emails[type eq \"work\"].value",
-			"value": "TestMh@test.microsoft.com"}, {"op": "replace", "value": {"displayName": "Bjfe", "name.givenName": "Kkom",
+			"value": "TestMh@example.com"}, {"op": "replace", "value": {"displayName": "Bjfe", "name.givenName": "Kkom",
 			"name.familyName": "Unua", ` + flagged + `: "Aklq"}}`, 200, true, "Bjfe"},
 		{"disable as a text", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "active", "value": "False"}`, 200, false, ""},
 		{"enable as a text", http.MethodPatch, "/Users/{user}", `{"op": "Replace", "path": "active", "value": "True"}`, 200, true, ""},
@@ -120,7 +120,7 @@ func TestSCIM_DocumentedByEntra(t *testing.T) {
 }
 
 // TestSCIM_DocumentedByOkta has the requests from the documentation of Okta.
-// https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20
+// They are in its guide "SCIM 2.0 Protocol Reference".
 func TestSCIM_DocumentedByOkta(t *testing.T) {
 	s := newProvisioned(t)
 	create := func(name string) string {
