@@ -122,6 +122,20 @@ func TestSignIn_Check(t *testing.T) {
 			"clientID is only for oidc"},
 		"SAML without metadataFile": {samlChange(t, "", "{}"), 1,
 			"metadataFile must be"},
+		"SAML with a client secret": {samlChange(t, ", clientSecretFile: x"), 1, "clientSecretFile is only for oidc"},
+		"SAML with scopes":          {samlChange(t, ", scopes: [openid]"), 1, "scopes is only for oidc"},
+		"SAML with the cookie key": {samlChange(t, "", "{metadataFile: cookie-key}"), 1,
+			"metadataFile can't be cookie-key"},
+		"SAML with a wrong attribute": {samlChange(t, "", `{metadataFile: main-saml-metadata.xml, subjectAttribute: "a b"}`), 1,
+			"subjectAttribute has characters"},
+		"MCP with SAML": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			text, err := os.ReadFile(s.File)
+			require.NoError(t, err)
+			s.WriteFile(t, string(text)+signintest.MCPConfig(p))
+		}, 1, "mcp.provider must speak oidc"},
+		"saml of an OIDC provider": {replace("{id: main,", "{saml: {metadataFile: a.xml}, id: main,"), 1,
+			"saml is only for a provider with type saml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p.Set(func(p *signintest.Provider) { p.Down = false })
