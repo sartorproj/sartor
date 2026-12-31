@@ -156,6 +156,24 @@ test-integration-metrics: ## Test with the real Prometheus, Alertmanager and Cli
 test-integration-kargo: ## Test with the real Kargo and Argo CD.
 	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^TestKargo$$' -count=1 -v -timeout 15m
 
+KEDA_VERSION ?= 2.21.2
+KEDA_TEST ?= TestOutages
+
+.PHONY: keda-clusters
+keda-clusters: integration-tools ## Create two test clusters with KEDA_VERSION of KEDA.
+	PATH="$(LOCALBIN)/integration:$$PATH" ./test/keda/up.sh sartor-keda-east $(KEDA_VERSION) "$(LOCALBIN)/keda-east.kubeconfig"
+	PATH="$(LOCALBIN)/integration:$$PATH" ./test/keda/up.sh sartor-keda-west $(KEDA_VERSION) "$(LOCALBIN)/keda-west.kubeconfig"
+
+.PHONY: test-keda
+test-keda: ## Run KEDA_TEST with the real KEDA; it needs SARTOR_TEST_DATABASE_URL.
+	PATH="$(LOCALBIN)/integration:$$PATH" SARTOR_KEDA_KUBECONFIG="$(LOCALBIN)/keda-east.kubeconfig" \
+		SARTOR_KEDA_KUBECONFIG_2="$(LOCALBIN)/keda-west.kubeconfig" SARTOR_KEDA_ARTIFACTS="$(LOCALBIN)/keda-artifacts" \
+		go test ./test/keda/ -run '^$(KEDA_TEST)$$' -count=1 -v -timeout 65m
+
+.PHONY: keda-clusters-down
+keda-clusters-down: integration-tools ## Delete the test clusters with KEDA.
+	PATH="$(LOCALBIN)/integration:$$PATH" kind delete clusters sartor-keda-east sartor-keda-west
+
 .PHONY: integration-cluster-down
 integration-cluster-down: integration-tools ## Delete the test cluster of the real tools.
 	$(INTEGRATION_ENV) kind delete cluster --name $(INTEGRATION_CLUSTER) --kubeconfig "$(INTEGRATION_KUBECONFIG)"

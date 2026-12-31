@@ -41,6 +41,11 @@ networking: {kubeProxyMode: nftables}
 EOF
 kind export kubeconfig --name "$name" --kubeconfig "$KUBECONFIG"
 
+# Pods also search the domains of this machine for each name, which can take longer
+# than KEDA waits when its DNS server isn't reachable from a container.
+docker exec "$name-control-plane" sh -c \
+  'grep -v "^search " /etc/resolv.conf >/tmp/resolv.conf; cat /tmp/resolv.conf >/etc/resolv.conf'
+
 curl -fsSL --retry 3 -o "$tmp/metrics-server.yaml" \
   "https://github.com/kubernetes-sigs/metrics-server/releases/download/$metrics_server/components.yaml"
 echo "$metrics_server_sha256  $tmp/metrics-server.yaml" | sha256sum -c - >/dev/null

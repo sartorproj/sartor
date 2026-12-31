@@ -23,9 +23,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -98,6 +100,7 @@ const peakFor = 20 * time.Minute
 func newWorld(t *testing.T, o options) *world {
 	t.Helper()
 	build(t, o.clusters...)
+	require.NoError(t, os.RemoveAll(artifacts(t)))
 	w := &world{t: t, test: t, dir: t.TempDir(), east: o.clusters[0], port: 18090, program: binaries.server, load: map[string]*load{}}
 	for _, c := range o.clusters {
 		c.t = t
@@ -112,14 +115,14 @@ func newWorld(t *testing.T, o options) *world {
 		w.command("clusters", "create", c.name)
 		w.installAgent(c, w.command("clusters", "token", c.name), 19095+i)
 	}
-	w.east.apply(fmt.Sprintf(`
+	w.east.apply(`
 apiVersion: autoscaling.sartorproj.io/v1alpha1
 kind: Atelier
 metadata: {name: default}
 spec:
   prometheus: {url: "http://127.0.0.1:19095"}
   gitProvider: {type: github, secretRef: {name: none}}
-`))
+`)
 	w.startServer()
 	for _, c := range o.clusters {
 		w.installShop(c)
@@ -176,6 +179,18 @@ func (w *world) startServer() {
 	require.NoError(w.t, w.server.Start())
 	server := w.server
 	w.test.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+	eventually(w.t, "the server takes agents", time.Minute, func() error {
+		// Another program could have the port, so the server says it itself.
+		text, err := os.ReadFile(log.Name())
+		if err == nil && bytes.Contains(text, []byte("unable to")) {
+			w.t.Fatalf("the server doesn't start: %s", text)
+		}
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:18443", time.Second)
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	})
 }
 
 // log appends to a file among the artifacts.
@@ -223,13 +238,13 @@ func (w *world) serveMetrics(c *cluster, port int, peak time.Time) {
 		used := 0.0
 		for at := start; at < end; at += 60 {
 			used += 60 * float64(loadAt(time.Unix(at, 0), peak)) / 1000 * (1 + 0.03*random.NormFloat64())
-			_, _ = fmt.Fprintf(out, "container_cpu_usage_seconds_total{namespace=%q,pod=\"%s-6c9f7d8b5c-aaaaa\",container=\"app\"} %.3f %d\n", shop, name, used, at)
+			_, _ = fmt.Fprintf(out, "container_cpu_usage_seconds_total{namespace=%q,pod=\"%s-6c9f7d8b5c-x7k2p\",container=\"app\"} %.3f %d\n", shop, name, used, at)
 		}
 	}
 	_, _ = fmt.Fprintln(out, "# TYPE container_memory_working_set_bytes gauge")
 	for _, name := range forecasted {
 		for at := start; at < end; at += 60 {
-			_, _ = fmt.Fprintf(out, "container_memory_working_set_bytes{namespace=%q,pod=\"%s-6c9f7d8b5c-aaaaa\",container=\"app\"} 10000000 %d\n", shop, name, at)
+			_, _ = fmt.Fprintf(out, "container_memory_working_set_bytes{namespace=%q,pod=\"%s-6c9f7d8b5c-x7k2p\",container=\"app\"} 10000000 %d\n", shop, name, at)
 		}
 	}
 	_, _ = fmt.Fprintln(out, "# EOF")
@@ -346,7 +361,7 @@ spec:
   selector: {app: %[1]s}
   ports: [{port: 8080, nodePort: %[4]d}]
 `, name, shop, appImage, 30100+i))
-		c.apply(w.scaledObject(c, name))
+		c.apply(w.scaledObject(name))
 		if name != twin {
 			c.apply(tailoring(name, "write"))
 		}
@@ -377,7 +392,7 @@ func (w *world) nodeAddress(c *cluster) string {
 
 // scaledObject returns one to which the code that edits files in Git has added the
 // trigger and the fallback.
-func (w *world) scaledObject(c *cluster, name string) string {
+func (w *world) scaledObject(name string) string {
 	w.t.Helper()
 	more := ""
 	if name == orders {
@@ -467,12 +482,15 @@ type report struct {
 
 func (w *world) wantReady(c *cluster, name string) {
 	w.t.Helper()
-	eventually(w.t, c.name+": the server has a forecast for "+name, 5*time.Minute, func() error {
+	eventually(w.t, c.name+": the server has a forecast for "+name, 10*time.Minute, func() error {
 		r, err := w.report(c, name)
-		if err == nil && r.State != "ready" {
-			err = fmt.Errorf("the state is %s: %+v", r.State, r.Reasons)
+		if err != nil || r.State == "ready" {
+			return err
 		}
-		return err
+		// It needs the cpu usage in the status of the autoscaler, which the agent
+		// sends every 5 minutes, and is only due again later.
+		_, err = w.db.Exec(w.t.Context(), "UPDATE jobs SET run_at = now() WHERE kind = 'forecast' AND run_at < now() + interval '1 hour' AND run_at > now() + interval '20 seconds'")
+		return errors.Join(fmt.Errorf("the state is %s: %+v", r.State, r.Reasons), err)
 	})
 }
 
