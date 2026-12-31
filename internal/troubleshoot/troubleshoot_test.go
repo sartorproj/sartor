@@ -346,6 +346,49 @@ func TestRouter_OldNews(t *testing.T) {
 	assert.True(t, w.evidence("ancient").Complete)
 }
 
+// TestRouter_CriticalStorm has so many critical alerts that they need summaries as well.
+func TestRouter_CriticalStorm(t *testing.T) {
+	for _, chat := range []string{"threads", "plain"} {
+		w := newWorld(t)
+		w.cluster()
+		w.route("r", 1, Content{Destinations: []Destination{{Integration: chat, Channel: "ops"}}})
+		add := func(name string, n int) {
+			for i := range n {
+				w.alert(fmt.Sprintf("%s%02d", name, i), time.Minute)
+			}
+			w.look()
+			w.later()
+			w.look()
+		}
+		summary := func() []string {
+			w.exec("UPDATE alert_storms SET refresh_at = now()")
+			w.look()
+			return w.waiting()
+		}
+		key := "storm/1/" + chat + "/ops"
+		add("a", 25)
+		assert.Len(t, w.waiting(), stormLimit)
+		assert.Equal(t, []string{key + ": 5 more critical alerts"}, summary())
+
+		// More of them are only in the message that is there until some time has passed.
+		add("b", 3)
+		assert.Empty(t, w.waiting())
+		summary()
+		w.exec("UPDATE alert_storms SET told_at = now() - interval '6 minutes'")
+		assert.Equal(t, []string{key + "/2: 8 more critical alerts"}, summary())
+		assert.Contains(t, w.content(key+"/2").Text, "summary.\n\n• b00 is wrong", "the new ones come first")
+		w.exec("UPDATE alert_storms SET told_at = now() - interval '6 minutes'")
+		for _, m := range summary() {
+			assert.NotContains(t, m, "/3", "nothing is new")
+		}
+
+		// The last ones don't have to wait.
+		add("c", 1)
+		w.exec("UPDATE alert_notices SET counted_at = now() - interval '11 minutes'")
+		assert.Equal(t, []string{key + "/3: 9 more critical alerts"}, summary())
+	}
+}
+
 // TestRouter_OtherNamespace has an alert with a signal that ended in another namespace,
 // before it was known what the alert is about.
 func TestRouter_OtherNamespace(t *testing.T) {
@@ -479,14 +522,21 @@ func TestRouter_Storm(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
 	for i := range 60 {
-		w.alert(fmt.Sprintf("a%02d", i), time.Minute, "severity = CASE WHEN id < 'a50' THEN 'warning' ELSE 'critical' END")
+		w.alert(fmt.Sprintf("a%02d", i), time.Minute, "severity = CASE WHEN id < 'a50' THEN 'warning' ELSE 'unknown' END")
 	}
 	w.look()
 	w.later()
 	w.look()
 	all := w.waiting()
 	assert.Len(t, all, stormLimit)
-	assert.Contains(t, all, "alert/a55/threads/: firing a55 is wrong", "the worst come first")
+	assert.Contains(t, all, "alert/a05/threads/: firing a05 is wrong", "the worst come first")
+
+	// Others can't hide a critical one.
+	w.alert("critical", time.Minute)
+	w.look()
+	w.later()
+	w.look()
+	assert.Equal(t, []string{"alert/critical/threads/: firing critical is wrong"}, w.waiting())
 	w.exec("UPDATE alert_storms SET refresh_at = now()")
 	w.look()
 	require.Len(t, w.waiting(), 1)

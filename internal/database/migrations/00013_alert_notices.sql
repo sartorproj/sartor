@@ -27,15 +27,19 @@ CREATE TABLE alert_storms (
     route       text NOT NULL,
     integration text NOT NULL,
     destination text NOT NULL,
+    -- Critical alerts are counted for themselves, so that others can't hide them.
+    critical    boolean NOT NULL,
     fallback    jsonb,
     started_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,
     -- When to say again how many there are.
     refresh_at  timestamptz NOT NULL,
-    -- How many the last message was about.
-    told        integer NOT NULL DEFAULT 0
+    -- When there was a new message about it, and how many there were. People don't hear of a
+    -- message that only changes.
+    told_at     timestamptz,
+    posts       integer NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX alert_storms_open ON alert_storms (route, integration, destination) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX alert_storms_open ON alert_storms (route, integration, destination, critical) WHERE ended_at IS NULL;
 
 -- Who was told about an alert, and what.
 CREATE TABLE alert_notices (
@@ -48,8 +52,11 @@ CREATE TABLE alert_notices (
     told_at     timestamptz,
     -- The one that this alert is counted in instead of having its own message.
     storm_id    bigint REFERENCES alert_storms (id) ON DELETE SET NULL,
-    -- When it last counted for the limit.
+    -- Whether there was a new message about the storm since this alert is in it.
+    in_summary  boolean NOT NULL DEFAULT false,
+    -- When it last counted for the limit, and for which one.
     counted_at  timestamptz NOT NULL DEFAULT now(),
+    critical    boolean NOT NULL,
     -- What people know.
     generation  integer NOT NULL,
     state       text NOT NULL,
@@ -57,7 +64,7 @@ CREATE TABLE alert_notices (
     signals     integer NOT NULL,
     PRIMARY KEY (alert_id, integration, destination)
 );
-CREATE INDEX alert_notices_counted ON alert_notices (route, integration, destination, counted_at);
+CREATE INDEX alert_notices_counted ON alert_notices (route, integration, destination, critical, counted_at);
 CREATE INDEX alert_notices_storm ON alert_notices (storm_id) WHERE storm_id IS NOT NULL;
 
 -- Evidence is also collected for clusters without an agent. The jobs that need one are

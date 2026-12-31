@@ -53,7 +53,7 @@ Sartor collects it right away, again after 2 and 10 minutes, and when the hour a
 - **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
 - **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes.
 - **Microsoft Teams** can't change messages and has no threads. There is one message when it fires and one when it is over.
-- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. When it calms down, new alerts have their own messages again.
+- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again.
 - **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it.
 - **While the database is away**, nothing is sent. Senders such as Alertmanager try again, and Sartor goes on when it is back.
 
