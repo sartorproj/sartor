@@ -140,8 +140,8 @@ type Matcher struct {
 	applications map[kargo.Application][]history.Workload
 	// argoCD is where Argo CD itself runs.
 	argoCD map[place]bool
-	// written are the workloads whose files Sartor changes, by repository.
-	written map[string][]Deployed
+	// written are the workloads whose files Sartor changes, by repository and path.
+	written map[fileKey][]Deployed
 	atelier *autoscalingv1alpha1.Atelier
 	// repositories are the names of those that Kargo writes to, by address.
 	repositories map[string]string
@@ -150,10 +150,12 @@ type Matcher struct {
 // place is a namespace in a cluster.
 type place struct{ cluster, namespace string }
 
+type fileKey struct{ repository, path string }
+
 // NewMatcher returns one for these workloads. atelier can be nil.
 func NewMatcher(workloads []Deployed, atelier *autoscalingv1alpha1.Atelier) *Matcher {
 	m := &Matcher{
-		applications: map[kargo.Application][]history.Workload{}, argoCD: map[place]bool{}, written: map[string][]Deployed{},
+		applications: map[kargo.Application][]history.Workload{}, argoCD: map[place]bool{}, written: map[fileKey][]Deployed{},
 		atelier: atelier, repositories: map[string]string{},
 	}
 	for _, w := range workloads {
@@ -165,7 +167,19 @@ func NewMatcher(workloads []Deployed, atelier *autoscalingv1alpha1.Atelier) *Mat
 		}
 		if w.WriteBack != nil && atelier != nil {
 			if name := repositoryOf(atelier, w.WriteBack.Repository); name != "" {
-				m.written[name] = append(m.written[name], w)
+				seen := map[string]bool{}
+				for _, p := range filesOf(w.WriteBack) {
+					for {
+						if !seen[p] {
+							seen[p] = true
+							m.written[fileKey{name, p}] = append(m.written[fileKey{name, p}], w)
+						}
+						if p == kargo.RootPath {
+							break
+						}
+						p = path.Dir(p)
+					}
+				}
 			}
 		}
 	}
@@ -231,9 +245,9 @@ func (m *Matcher) files(k kargo.Write, needed certainty) []history.Workload {
 		m.repositories[k.Repository] = name
 	}
 	var out []history.Workload
-	for _, w := range m.written[name] {
+	for _, w := range m.written[fileKey{name, k.Path}] {
 		branch, sure := sameBranch(k, w.WriteBack, m.atelier)
-		if !branch || !covers(k.Path, w.WriteBack) || needed >= located && !sure ||
+		if !branch || needed >= located && !sure ||
 			needed == certain && (k.Maybe || k.Merged && !isFile(k.Path, w.WriteBack)) {
 			continue
 		}
@@ -349,7 +363,7 @@ func sameBranch(k kargo.Write, w *autoscalingv1alpha1.WriteBackConfig, atelier *
 	if k.Branch == branch {
 		return true, true
 	}
-	return (k.Branch == "" || branch == "") && isDefault(cmp.Or(k.Branch, branch), base), false
+	return k.Branch == "" || branch == "", false
 }
 
 // covers tells whether p, a file or folder, has a file that Sartor writes to.
@@ -371,12 +385,6 @@ func filesOf(w *autoscalingv1alpha1.WriteBackConfig) []string {
 }
 
 func clean(file string) string { return strings.TrimPrefix(path.Clean("/"+file), "/") }
-
-// isDefault tells whether a branch can be the default one, which has no name in the
-// settings of Kargo.
-func isDefault(branch, base string) bool {
-	return branch == base || branch == "main" || branch == "master"
-}
 
 // effect is what Kargo does to what Sartor changes.
 type effect int

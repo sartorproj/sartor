@@ -313,6 +313,7 @@ func TestShow_Missing(t *testing.T) {
 		"copy into a folder":         {kargo.Findings{Writes: write(kargo.Write{Branch: "main", Path: "envs", Overwrites: true, Merged: true})}, []promotions.Deployed{file("a", "web", "", "envs/v.yaml")}, nil, true},
 		"copy with a condition":      {kargo.Findings{Writes: write(kargo.Write{Branch: "main", Path: "v.yaml", Maybe: true})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, nil, true},
 		"the default branch":         {kargo.Findings{Writes: write(kargo.Write{Path: "v.yaml"})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, nil, true},
+		"another default branch":     {kargo.Findings{Writes: write(kargo.Write{Path: "v.yaml"})}, []promotions.Deployed{file("a", "web", "trunk", "v.yaml")}, nil, true},
 		"a file nobody knows":        {kargo.Findings{Writes: write(kargo.Write{Branch: "main", Path: "x.yaml"})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, nil, false},
 		"a file of the Application":  {kargo.Findings{Applications: app(""), Writes: write(kargo.Write{Branch: "main", Path: "v.yaml"})}, []promotions.Deployed{web, file("a", "web", "main", "v.yaml")}, []string{"web"}, false},
 		"a file of another workload": {kargo.Findings{Applications: app(""), Writes: write(kargo.Write{Branch: "main", Path: "v.yaml"})}, []promotions.Deployed{web, file("a", "other", "", "v.yaml")}, []string{"web"}, true},
