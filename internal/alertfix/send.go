@@ -87,6 +87,8 @@ func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Chang
 		return f.await(ctx, id, version, nil)
 	case fix.State != Ready:
 		return nil, ErrChanged
+	case a.row.proposal.Unread:
+		return nil, errors.Join(&NotPossibleError{engine.UnreadKills}, f.lookNow(ctx, id))
 	}
 
 	operation, err := f.Audit.Begin(ctx, audit.Event{
@@ -157,7 +159,7 @@ func (f *Fixer) claim(ctx context.Context, a *alert, version string, by *asked) 
 		return false, err
 	}
 	n, err := f.DB.Exec(ctx, `UPDATE alert_fixes SET proposal = jsonb_set(proposal - 'ended', '{asked}', $3::jsonb), change_id = ''
-		WHERE alert_id = $1 AND version = $2 AND state = ANY ($4) AND proposal->'asked' IS NOT DISTINCT FROM $5::jsonb`,
+		WHERE alert_id = $1 AND version = $2 AND state = ANY ($4) AND proposal->'asked' IS NOT DISTINCT FROM $5::jsonb AND NOT proposal ? 'unread'`,
 		a.id, version, string(data), []string{string(Ready), string(AlreadyOpen)}, jsonOf(a.row.proposal.Asked))
 	return err == nil && n > 0, err
 }
@@ -286,6 +288,9 @@ func (r *row) unchanged(now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult
 	if version != r.version || newer(p, last) {
 		return fleet.ErrFixChanged
 	}
+	if len(p.Shown) > 0 && now.GitError != nil {
+		return now.GitError // Git can have lower values by now, and then more would be written than was shown.
+	}
 	if len(p.Shown) > 0 && now.Raising != nil && !covers(p.Shown, onlyIn(p.After, *now.Raising)) {
 		return errLowerInGit
 	}
@@ -355,6 +360,13 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 		})
 	case errors.Is(err, agents.ErrNotConnected):
 		err = f.withoutAgent(ctx, id, r, err)
+	case errors.As(err, &refused) && refused.Reason == engine.ReasonSignalsUnavailable:
+		// The fix is still the right one once they can be read. One that waits for Git goes on waiting.
+		err = &NotPossibleError{refused.Message}
+		if p.Asked == nil || p.Asked.Until == nil {
+			keep(func(r *row) { r.proposal.Asked, r.proposal.Unread = nil, true })
+			err = errors.Join(err, f.lookNow(ctx, id))
+		}
 	case errors.As(err, &refused):
 		err = &NotPossibleError{(&row{}).refuse(refused)}
 		keep(func(r *row) { r.refuse(refused) })
@@ -381,12 +393,17 @@ func (f *Fixer) withoutAgent(ctx context.Context, id string, r *row, err error) 
 		}); err != nil {
 			return err
 		}
-		_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = now() WHERE kind = $1 AND key = $2", jobKind, id)
-		return cmp.Or(err, errElsewhere)
+		return cmp.Or(f.lookNow(ctx, id), errElsewhere)
 	case r.proposal.Asked.waits(time.Now()):
 		return err
 	}
 	return errors.Join(err, f.settle(ctx, id, r.version, func(r *row) { r.proposal.Asked = nil }))
+}
+
+// lookNow lets a server work the fix of an alert out again now.
+func (f *Fixer) lookNow(ctx context.Context, id string) error {
+	_, err := f.DB.Exec(ctx, "UPDATE jobs SET run_at = now() WHERE kind = $1 AND key = $2", jobKind, id)
+	return err
 }
 
 // connected tells whether the agent of a cluster is connected to any server.

@@ -203,6 +203,9 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 	if why := asNoRaise(err); why != nil {
 		// What was worked out before is better than nothing.
 		if unavailable && a.current() && (a.row.proposal.Higher || a.row.state != NotPossible && a.row.state != Pending) {
+			if why.Reason == engine.ReasonSignalsUnavailable && !a.row.proposal.Unread {
+				return soon, f.settle(ctx, a.id, a.row.version, func(old *row) { old.proposal.Unread = old.proposal.Asked == nil })
+			}
 			return soon, nil
 		}
 		// The fix can be live before Sartor has seen that it was merged. After a new start, only
@@ -227,13 +230,36 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 		next = soon
 	}
 	if a.current() && a.row.stays(r, open, decision) {
-		return next, nil
+		if kept, err := f.renew(ctx, a, r); kept || err != nil {
+			return next, err
+		}
 	}
 	if open && !a.current() {
 		r.goOnFrom(a.row)
 	}
 	r.proposal.Ended = ended
 	return next, f.keep(ctx, a, r)
+}
+
+// renew keeps the fix of a, which says the same as r, but notes that the OOM kills could be read for r.
+// It returns false when r has to take its place, because the one of a is from before they couldn't be.
+func (f *Fixer) renew(ctx context.Context, a *alert, r *row) (kept bool, err error) {
+	same := r.state == Ready && r.version == a.row.version
+	switch {
+	case same:
+	case !a.row.proposal.Unread:
+		return true, nil
+	case a.row.state == Ready && a.row.change == "":
+		return false, nil
+	}
+	return true, f.settle(ctx, a.id, a.row.version, func(old *row) {
+		if old.proposal.Asked != nil {
+			return
+		}
+		if old.proposal.Unread = false; same {
+			old.proposal.Basis = r.proposal.Basis
+		}
+	})
 }
 
 // stays tells whether r, which was worked out just now, says nothing new. open is whether the fix is

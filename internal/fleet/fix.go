@@ -70,6 +70,8 @@ type Fix struct {
 	PullRequest *autoscalingv1alpha1.ChangeRecord
 	// Raising has the values that Git doesn't have yet. It is nil when Git can't be asked now.
 	Raising *[]autoscalingv1alpha1.ContainerResourcesRecord
+	// GitError is why Raising isn't known.
+	GitError error
 }
 
 // readTimeout is how long a fix waits for what Git has.
@@ -202,7 +204,8 @@ type Written struct {
 
 // WriteFix sends the fix to Git that basis was made for. check sees what would be written
 // now, with what Git doesn't have yet if it can be asked, and the last analysis. It can refuse
-// that, while nobody else writes for the workload.
+// that, while nobody else writes for the workload. When it returns the GitError of the fix, the
+// write waits for Git.
 func (f *Fleet) WriteFix(ctx context.Context, x FixFor, basis *engine.Basis, live, why string, check func(context.Context, *Fix, *autoscalingv1alpha1.AnalysisResult) error) (*Written, error) {
 	for attempt := 1; ; attempt++ {
 		out, err := f.writeFix(ctx, x, basis, live, why, check)
@@ -234,6 +237,10 @@ func (f *Fleet) writeFix(
 				return ErrFixChanged
 			}
 		}
+		// A basis can be from before the kills couldn't be read any more, but not from such an analysis.
+		if a := t.Status.LastAnalysis; engine.KillsUnread(t) && !a.Timestamp.Before(&basis.Analysis.Timestamp) {
+			return &engine.NotAllowedError{Blocked: engine.Blocked{Reason: engine.ReasonSignalsUnavailable, Message: engine.UnreadKills}}
+		}
 		last := t.Status.DeepCopy()
 		// What is found out about pull requests is saved, and the analysis of the fix isn't.
 		restore := func() {
@@ -247,10 +254,12 @@ func (f *Fleet) writeFix(
 		}
 		now := &Fix{Raised: raised, Basis: basis, Live: live}
 		if raised.Blocked == nil && log.gitLog != nil {
-			// Without an answer, the write below says what is wrong with Git.
-			now.Raising, _ = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, raised.Request)
+			now.Raising, now.GitError = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, raised.Request)
 		}
 		if err := check(ctx, now, last.LastAnalysis); err != nil {
+			if now.GitError != nil && errors.Is(err, now.GitError) {
+				out.Wait = log.waitFor(err) // As if the write had failed.
+			}
 			return err
 		}
 		if raised.Blocked != nil {

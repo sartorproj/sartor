@@ -148,6 +148,9 @@ type proposal struct {
 
 	// Ended says what became of an earlier fix that isn't in Git, until somebody asks for one again.
 	Ended string `json:"ended,omitempty"`
+
+	// Unread is set while the OOM kills of a container can't be read, so that nobody can send it.
+	Unread bool `json:"unread,omitempty"`
 }
 
 // seen returns p with only the values that people see.
@@ -344,11 +347,14 @@ func (f *Fixer) ended(ctx context.Context, r *row, c *history.Change) (why strin
 	if r.change == "" {
 		return r.proposal.Ended, nil
 	}
-	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&why) }, `SELECT CASE WHEN state IN ('ended', 'expired') THEN message ELSE '' END
+	used := false
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&why, &used) }, `SELECT CASE WHEN state IN ('ended', 'expired') THEN message ELSE '' END, state = 'used'
 		FROM approvals WHERE change_id = $1 AND (content->>'onlyRaises')::boolean ORDER BY id DESC LIMIT 1`, r.change)
 	switch {
 	case err != nil:
 		return "", err
+	case used && c != nil && c.Phase() == history.Withdrawn && c.Withdrawn.Reason != "":
+		return "An earlier request for a fix was approved, but nothing was written: " + c.Withdrawn.Reason, nil
 	case why != "":
 		return "An earlier request for a fix ended: " + why, nil
 	case c != nil && c.Record.State == provider.StateClosed && c.Record.Fix != nil && c.Record.Fix.ClosedBecause != "":

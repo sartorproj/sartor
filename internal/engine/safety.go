@@ -99,8 +99,9 @@ func maybeKilled(g *autoscalingv1alpha1.AppliedGuard) bool {
 // KillsUnread reports whether the last analysis could not read the OOM kills of a container. Its
 // memory is then only kept, and the next analysis can lower it. Until all can be read, nothing is
 // written that nobody has approved, also when an OOM kill of another container is known.
-func KillsUnread(t *autoscalingv1alpha1.Tailoring) bool {
-	a := t.Status.LastAnalysis
+func KillsUnread(t *autoscalingv1alpha1.Tailoring) bool { return killsUnread(t.Status.LastAnalysis) }
+
+func killsUnread(a *autoscalingv1alpha1.AnalysisResult) bool {
 	return a != nil && a.Explanation != nil && slices.ContainsFunc(a.Explanation.Containers, func(c autoscalingv1alpha1.ContainerExplanation) bool {
 		return slices.ContainsFunc(c.Guards, func(g autoscalingv1alpha1.AppliedGuard) bool { return maybeKilled(&g) })
 	})

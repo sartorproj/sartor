@@ -25,6 +25,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,6 +111,20 @@ func (a *approving) apply() {
 	}, 30*time.Second, 100*time.Millisecond, "it is still approved")
 	cancel()
 	<-done
+}
+
+// until runs the server until done returns true, and lets it try what is approved at once.
+func (a *approving) until(done func() bool) {
+	a.Helper()
+	ctx, cancel := context.WithCancel(a.Context())
+	over := make(chan struct{})
+	go func() { defer close(over); a.Fleet.Run(ctx) }()
+	assert.Eventually(a, func() bool {
+		a.exec("UPDATE approvals SET try_at = now()")
+		return done()
+	}, 20*time.Second, 100*time.Millisecond)
+	cancel()
+	<-over
 }
 
 // changesOf returns every value that r changes in Git.
@@ -825,26 +840,97 @@ func TestFix_FiresAgainAfterApproval(t *testing.T) {
 	links()
 	// The first write fails, and the alert fires once more.
 	git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
-	until := func(done func() bool) {
-		t.Helper()
-		ctx, cancel := context.WithCancel(a.Context())
-		over := make(chan struct{})
-		go func() { defer close(over); a.Fleet.Run(ctx) }()
-		assert.Eventually(t, func() bool {
-			a.exec("UPDATE approvals SET try_at = now()")
-			return done()
-		}, 20*time.Second, 100*time.Millisecond)
-		cancel()
-		<-over
-	}
-	until(func() bool {
+	a.until(func() bool {
 		return a.number("SELECT count(*) FROM approvals a JOIN change_proposals p ON p.id = a.change_id WHERE a.state = 'used' AND p.waiting_for IS NOT NULL") == 1
 	})
 	a.refire()
 	links()
 	git.set(nil)
-	until(func() bool { return a.number("SELECT count(*) FROM change_proposals") == 0 && a.git.Commits() > 0 })
+	a.until(func() bool { return a.number("SELECT count(*) FROM change_proposals") == 0 && a.git.Commits() > 0 })
 	links()
 	assert.Equal(t, 1, a.git.Commits())
 	assert.Equal(t, 1, a.number("SELECT count(*) FROM approvals"))
+}
+
+// unreadable is a Git provider that can't read files a few times.
+type unreadable struct {
+	provider.Provider
+	err  error
+	left atomic.Int32
+}
+
+func (p *unreadable) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if p.left.Add(-1) >= 0 {
+		return nil, p.err
+	}
+	return p.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+// TestFix_UnreadableWhenSent has a fix that doesn't change the limit, because Git has more. Then
+// Git gets less, and can't be read for a moment when somebody asks for the fix.
+func TestFix_UnreadableWhenSent(t *testing.T) {
+	for name, err := range map[string]error{
+		"away":    &net.OpError{Op: "dial", Err: errors.New("connection reset")},
+		"refused": errors.New("no permission"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var git *unreadable
+			w := newWorld(t, func(w *world) { git = &unreadable{Provider: w.git, err: err}; w.provider = git })
+			w.git.SetFile("main", "web.yaml", limitInGit())
+			x := w.ready()
+			w.git.SetFile("main", "web.yaml", manifest)
+			git.left.Store(1)
+			w.wait = time.Second
+			_, err := w.propose(w.Fixer, "somebody", x.Version)
+			require.Error(t, err)
+			assert.Zero(t, w.git.Commits())
+			now := w.fix()
+			if name == "refused" {
+				assert.Equal(t, Blocked, now.State)
+				assert.Equal(t, "GitRefused", now.Reason)
+				assert.Contains(t, now.Message, "no permission")
+				return
+			}
+			require.ErrorIs(t, err, ErrBusy)
+			assert.Equal(t, Pending, now.State, "it is tried again")
+
+			now = w.again()
+			assert.Equal(t, Ready, now.State, "%s: %s", now.Reason, now.Message)
+			assert.Contains(t, now.Message, lowerInGit)
+			assert.NotEqual(t, x.Version, now.Version)
+			assert.Zero(t, w.git.Commits(), "more would change than somebody has seen")
+		})
+	}
+}
+
+// TestFix_LessInGitAfterFailedWrite has an approved fix whose first write fails, and then Git gets less.
+func TestFix_LessInGitAfterFailedWrite(t *testing.T) {
+	for name, unread := range map[string]string{"kills read": "", "kills unread": sideUnread} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var git *noCommits
+			a := newApproving(t, withSide(true), func(w *world) { git = &noCommits{faulty{Provider: w.git}}; w.provider = git })
+			content, _ := a.git.File("main", "web.yaml")
+			i := strings.Index(content, "limits:")
+			a.git.SetFile("main", "web.yaml", content[:i]+strings.Replace(content[i:], "memory: 512Mi", "memory: 2Gi", 1))
+			a.ask(person(ann))
+			a.failing(unread)
+			a.analyze()
+			require.NoError(t, a.decide(bob, true))
+			git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
+			a.until(func() bool {
+				return a.number("SELECT count(*) FROM approvals a JOIN change_proposals p ON p.id = a.change_id WHERE a.state = 'used' AND p.waiting_for IS NOT NULL") == 1
+			})
+			a.git.SetFile("main", "web.yaml", content)
+			git.set(nil)
+			a.until(func() bool { return a.number("SELECT count(*) FROM change_proposals") == 0 })
+			for range 2 {
+				x := a.again()
+				assert.Equal(t, Ready, x.State, "%s: %s", x.Reason, x.Message)
+				assert.Contains(t, x.Message, "was approved, but nothing was written: Git has lower values")
+			}
+			assert.Zero(t, a.git.Commits())
+		})
+	}
 }

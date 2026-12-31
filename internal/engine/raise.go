@@ -98,6 +98,9 @@ const (
 	ReasonInvalidGitPlace = "InvalidWriteBack"
 )
 
+// UnreadKills is why nothing is raised with ReasonSignalsUnavailable.
+const UnreadKills = "The OOM kills of the workload can't be read at the moment, so it isn't known how much memory it needs. Sartor looks again in a few minutes"
+
 // AnalyzeForRaise analyzes t now, without saving anything or writing to Git. It returns
 // the Atelier with what was decided. A *NoRaise says why there is no analysis, and
 // unavailable is true when that can be another time.
@@ -119,6 +122,9 @@ func (e *Engine) AnalyzeForRaise(ctx context.Context, t *autoscalingv1alpha1.Tai
 	a, failed := e.analyze(ctx, t, c, logger)
 	if failed != nil {
 		return nil, nil, true, &NoRaise{failed.reason, failed.message}
+	}
+	if killsUnread(a.Analysis) {
+		return nil, nil, true, &NoRaise{ReasonSignalsUnavailable, UnreadKills}
 	}
 	basis = &Basis{
 		Analysis: a.Analysis, Scaling: a.Scaling, Autoscalers: t.Status.Autoscalers, Live: c.view.Current,

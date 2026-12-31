@@ -104,7 +104,12 @@ type world struct {
 
 	mu sync.Mutex
 	// signals are what the metrics say about the container.
-	signals  map[string]float64
+	signals map[string]float64
+	// side are the ones of a second container, if there is one, and measured the containers with usage.
+	side     map[string]float64
+	measured []string
+	// unread lets the queries for the signals fail that contain it, unless it is empty.
+	unread   string
 	evidence *troubleshoot.Evidence
 	*Fixer
 }
@@ -132,6 +137,7 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 			"restarts": 1, "termination_reasons": 1, "requests": 1, "oom_kills": 1, "oom_events": 1, "cpu_limit": 0.5, "throttled_percent": 0,
 			"oom_last": float64(killed.Unix()), "oom_memory": 512 << 20,
 		},
+		measured: []string{"app"},
 		evidence: outOfMemory(killed),
 	}
 	w.git.ReportCreatedAt = true
@@ -140,7 +146,7 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 		c(w)
 	}
 	w.east = fleettest.NewCluster(t, w.db, "east", w.objects()...)
-	metrics := &fleettest.Prometheus{Containers: []string{"app"}, CPU: 0.1, Memory: 400 << 20, Before: w.answer}
+	metrics := &fleettest.Prometheus{Containers: w.measured, CPU: 0.1, Memory: 400 << 20, Before: w.answer}
 	w.metrics = metrics.Start(t)
 	w.agents.Connect("east", w.metrics)
 	w.exec("INSERT INTO recorders (cluster_id, recording_since) SELECT id, now() - interval '1 day' FROM clusters WHERE name = 'east'")
@@ -191,12 +197,19 @@ func (w *world) answer(rw http.ResponseWriter, query string) bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.unread != "" && strings.Contains(query, w.unread) {
+		rw.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = rw.Write([]byte(`{"status": "error", "errorType": "timeout", "error": "query timed out"}`))
+		return true
+	}
 	result := []any{}
-	for name, v := range w.signals {
-		if strings.Contains(query, `"`+name+`"`) {
-			result = append(result, map[string]any{
-				"metric": map[string]string{"container": "app", "sartor_signal": name}, "value": []any{0, strconv.FormatFloat(v, 'f', -1, 64)},
-			})
+	for container, signals := range map[string]map[string]float64{"app": w.signals, "side": w.side} {
+		for name, v := range signals {
+			if strings.Contains(query, `"`+name+`"`) {
+				result = append(result, map[string]any{
+					"metric": map[string]string{"container": container, "sartor_signal": name}, "value": []any{0, strconv.FormatFloat(v, 'f', -1, 64)},
+				})
+			}
 		}
 	}
 	_ = json.NewEncoder(rw).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
