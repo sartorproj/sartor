@@ -560,6 +560,23 @@ func TestFix_AtOnce(t *testing.T) {
 	assert.Equal(t, 1, w.number("SELECT count(*) FROM changes"))
 }
 
+// TestFix_NoEvent has a database that can't store events.
+func TestFix_NoEvent(t *testing.T) {
+	w := newWorld(t)
+	x := w.ready()
+	w.exec("ALTER TABLE audit_events RENAME TO away")
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.Error(t, err)
+	assert.Zero(t, w.git.Commits())
+	assert.Equal(t, Ready, w.fix().State)
+	w.exec("ALTER TABLE away RENAME TO audit_events")
+	_, err = w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	assert.Len(t, w.git.PullRequests(), 1)
+	assert.Equal(t, []string{"started somebody", "succeeded somebody"},
+		w.texts("SELECT (e.result || ' ' || (e.actor->>'name')) FROM audit_events e WHERE action = 'fix.propose' ORDER BY occurred_at, result"))
+}
+
 // faulty is a Git server that is away.
 type faulty struct {
 	*fakegit.Provider

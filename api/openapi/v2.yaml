@@ -1650,8 +1650,8 @@ paths:
       tags: [alerts]
       summary: Open a pull request with the fix of an alert
       description: |
-        Needs the role `operator` for the workload. It does what `proposedFix` of
-        the alert says, in a pull or merge request that somebody has to merge.
+        Needs the role `operator` for the workload, and always an API key, also while
+        the server has none. It does what `proposedFix` of the alert says, in a pull or merge request that somebody has to merge.
         Policies count as for every other change.
 
         Send the `version` that you have read. If the fix is another one by now, the

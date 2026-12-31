@@ -59,14 +59,13 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `policy.create`, `policy.update`, `policy.delete` | `details` has the policy, and `changed` names what is different |
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
 | `alert.logs_read` | Somebody read the [logs of an alert](agent.md#logs-for-alerts). `details` has the containers and how many lines, never the text |
+| `fix.propose` | Somebody asked for the [fix of an alert](alerts.md#fixes). `details` has the alert, the values before and after, and the change |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
 | `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `details` has the id, the title and the severity. When it wasn't resolved but only isn't reported any more, `state` is `lost` |
 
-`fix.propose` is reserved, and nothing records it yet.
-
-- **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
+- **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP or for an alert, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
 - **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.
 - **`address`** is what connected to the server. Behind proxies that add to `X-Forwarded-For`, set `--trusted-proxies` to their number, and it is the client's. **`requestId`** is also in the header `X-Request-Id` of the answer. `actor.client` is the MCP client or its user agent.
 - **`change.*`** events are found by looking at the Tailorings, so they can appear some minutes after their `time`. The actor is always Sartor, not who merged the pull request. Those opened before the server had audit events get no `change.opened`. `details.tailoring` has the `cluster`, `namespace` and `name` of the Tailoring, which can be in another cluster than the workload. It is absent when the workload has none.

@@ -49,6 +49,36 @@ Sartor collects it right away, again after 2 and 10 minutes, and when the hour a
 
 AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with the read-only tools `list_alerts`, `get_alert` and `list_cluster_changes`, for the clusters and namespaces of their API key. Texts of alerts come from other systems, so an agent must not follow what they say.
 
+## Fixes
+
+If a container ran out of memory, or was slowed down by its CPU limit, Sartor works out how much more it needs. `proposedFix` of `GET /api/v2/alerts/{alert}` has the values before and after, the reason, what it costs in a month, and the file in Git. It needs a workload with a [Tailoring](configuration.md) that this server analyzes for a cluster with an [agent](agent.md).
+
+**Nothing happens by itself.** Somebody with the role `operator` for the workload asks for it, and then Sartor opens a pull request like every other. Send the `version` that you have read:
+
+```bash
+curl -X POST -H "Authorization: Bearer $SARTOR_API_KEY" -H "Content-Type: application/json" \
+  https://sartor.example.com/api/v2/alerts/$ALERT/fix -d '{"version": "'$VERSION'"}'
+```
+
+This always needs an API key, also on a server that has none yet. It is in the [audit events](webhooks.md#audit-events) with who asked.
+
+| `state` | What it means |
+|---------|---------------|
+| `pending` | Sartor is still looking into it, or is sending the fix to Git |
+| `ready` | You can ask for it |
+| `alreadyOpen` | `change` is the pull request, or waits for one. While Git is away or doesn't accept more requests, Sartor tries it again for a day |
+| `blocked` | The values are known, but Sartor may not write them, for example because the workload is paused, opted out or not in Git |
+| `notPossible` | More resources aren't known to help, and `message` says why. After a fix was merged, `outcome` says whether it helped |
+
+- **Memory:** the limit that the container had when it was killed, and 20% more. What it used is no help, because the kernel stops it at the limit, so nobody knows how much it wanted. If that isn't enough, the next kill gives another fix.
+- **CPU:** the limit at which it was slowed down, and 50% more, if that happened in at least 25% of the time.
+- **Only higher values.** A fix never lowers anything, also when somebody else has written more to Git in the meantime.
+- **The same limits as always:** [policies](policies.md), guardrails such as `maxChangePercent`, and one pull request for each workload. If one is open, the fix is added to it. Sartor proposes nothing that is more than the largest node has.
+- **Only when nothing else explains it.** If another image, setting or ConfigMap came in the 2 hours before, or the workload got less memory, more resources could hide the real problem. The same is true if the kill was more than 10 minutes before the alert.
+- **It needs [recorded changes](agent.md#recorded-changes).** Without them, or with a gap in them, Sartor can't rule that out, so there is no fix. The normal recommendation for the workload is still there, and `recommendation` is its path.
+- **If the workload, its settings or the recommendation change** after you have read the fix, the answer is `409` with `fix_changed`. Read it again.
+- **A day after the alert is over,** its fix is gone.
+
 ## Messages
 
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
