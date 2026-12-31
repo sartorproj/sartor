@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,18 @@ func TestCause(t *testing.T) {
 			s.ThrottledPercent = new(60.0)
 			w.signals(s)
 		}, Possible, CPUThrottling, "slowed down in 60%", ""},
+		"throttling of two containers": {func(w *world) {
+			w.signals(quiet())
+			w.source.GetSafetySignalsFunc = func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+				return map[string]metrics.SafetySignals{"app": {ThrottledPercent: new(30.0)}, "proxy": {ThrottledPercent: new(80.0)}}, nil
+			}
+		}, Possible, CPUThrottling, "The container proxy needs more CPU than its limit", "app"},
+		"many failures": {func(w *world) {
+			w.signals(quiet())
+			for i, reason := range []string{"BackOff", "CrashLoopBackOff", "Unhealthy", "FailedMount", "Evicted", "FailedScheduling"} {
+				w.change(clusterchanges.KubernetesEvent, time.Duration(20-i)*time.Minute, reason, "", "[]")
+			}
+		}, Possible, PodsFail, "A volume can't be mounted, first seen 7 minutes before the alert\n• 2 other things went wrong as well", "evicted"},
 		"a gap between the change and the failure": {func(w *world) {
 			w.signals(quiet())
 			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
@@ -373,6 +386,62 @@ func TestSartorChanges(t *testing.T) {
 	assert.Equal(t, 2, e.Sartor.Items[0].Record.PRNumber)
 	assert.Contains(t, e.Cause.Summary, ", from Sartor's pull request #2")
 	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Open pull request", Value: "Sartor's #3"})
+}
+
+// TestLeftOut has more of everything than is shown, which is always said.
+func TestLeftOut(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
+	w.exec(`INSERT INTO changes (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
+		SELECT n::text, w.id, 'shop', 'web', 'merged', now() - interval '3 hours',
+			jsonb_build_object('prNumber', n, 'state', 'merged', 'createdAt', now() - interval '3 hours', 'mergedAt', now() - interval '2 hours')
+		FROM workloads w, generate_series(1, 7) n`)
+	many := func(n int, message string) {
+		w.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name,
+				workload_group, workload_kind, workload_name, reason, message, fields)
+			SELECT id, gen_random_uuid(), now() - interval '15 minutes' - n * interval '1 second', 'kubernetesEvent', '', 'Pod', 'shop', 'web',
+				'apps', 'Deployment', 'web', 'BackOff', $2, '[]' FROM clusters, generate_series(1, $1::int) n`, n, message)
+	}
+	many(60, "")
+	config := func(name, message string) {
+		w.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name, reason, message, fields)
+			SELECT id, gen_random_uuid(), now() - interval '14 minutes', 'config', '', 'ConfigMap', 'shop', $1, '', '', '', '', $2, '[]' FROM clusters`, name, message)
+	}
+	config("mine", "Used by Deployment api, Deployment web and 2 others")
+	config("others", "Used by Deployment api, Deployment cart")
+	config("maybe", "Used by Deployment api, Deployment cart and 2 others")
+	w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '3 hours', 'forbidden', '{node}' FROM clusters")
+	e := w.investigated()
+	assert.Equal(t, Partial, e.Changes.Status)
+	assert.Len(t, e.Changes.Items, maxChanges)
+	for _, says := range []string{
+		"Changes of nodes can be missing", "1 change of ConfigMaps that many workloads use, so it isn't known whether this one does",
+		"Left out: 11 changes that matter less or are further from the start",
+	} {
+		assert.Contains(t, e.Changes.Message, says)
+	}
+	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "More changes", Value: "45, which aren't in this message"})
+	assert.Equal(t, Part{Status: Partial, Message: "Left out: 2 more pull requests"}, Part{Status: e.Sartor.Status, Message: e.Sartor.Message})
+
+	// So many that not all are read. A text can look like an escaped character.
+	many(readChanges, `\u0000 \\u0000`)
+	w.exec("UPDATE jobs SET run_at = now()")
+	w.collect()
+	e = w.evidence("a")
+	assert.Contains(t, e.Changes.Message, "There are more than 1000 changes, and only the last ones were looked at")
+	assert.True(t, slices.ContainsFunc(e.Changes.Items, func(c clusterchanges.Change) bool { return c.Message == `\u0000 \\u0000` }))
+}
+
+func TestWithoutNUL(t *testing.T) {
+	for _, s := range []string{"a\x00b", `a\u0000b`, "\\\x00", "\x00\x00", `\\u0000`} {
+		data, err := json.Marshal(s)
+		require.NoError(t, err)
+		var got string
+		require.NoError(t, json.Unmarshal([]byte(withoutNUL(data)), &got), s)
+		assert.Equal(t, strings.ReplaceAll(s, "\x00", ""), got)
+	}
 }
 
 // TestUntrusted lets every text that others write try to be more than text.

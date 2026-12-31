@@ -48,7 +48,8 @@ const (
 	// batch is how many alerts are looked at before new ones are searched, so that a
 	// critical one doesn't wait for all others.
 	batch = 100
-	// recent is how long an alert that ended is looked at. Later nothing changes any more.
+	// recent is how long an alert that ended is looked at. Later nothing changes any more,
+	// unless people still think that it fires.
 	recent = "1 day"
 	// news is how long ago an alert can have ended for people to hear of it only then.
 	news = 10 * time.Minute
@@ -106,7 +107,8 @@ func (t *Troubleshooter) route(ctx context.Context) (more bool, err error) {
 		return err
 	}, `SELECT a.id FROM alerts a LEFT JOIN alert_watches w ON w.alert_id = a.id
 		WHERE a.generation > 0 AND a.id <> ALL ($1) AND (w.due_at <= now()
-			OR (a.ended_at IS NULL OR a.ended_at > now() - $2::interval) AND (w.alert_id IS NULL OR w.seen <> `+seenSQL+`))
+			OR (a.ended_at IS NULL OR a.ended_at > now() - $2::interval) AND (w.alert_id IS NULL OR w.seen <> `+seenSQL+`)
+			OR a.ended_at IS NOT NULL AND a.id IN (SELECT alert_id FROM alert_notices WHERE state = 'firing'))
 		ORDER BY array_position($3::text[], a.severity), a.opened_at, a.id LIMIT $4`, skip, recent, severities, batch)
 	if err != nil {
 		return false, err
@@ -215,15 +217,20 @@ func (t *Troubleshooter) tell(ctx context.Context, tx pgx.Tx, a *subject, waitUn
 		return nil, err
 	}
 	// This is read after a.seen, so that the router comes back for what changes in between.
-	labels, err := t.signals(ctx, a)
+	labels, err := t.signals(ctx, tx, a)
 	if errors.Is(err, alerts.ErrNotFound) {
 		return nil, nil // It moved or was deleted right now.
 	}
 	if err != nil {
 		return nil, err
 	}
-	// Who was told hears how it goes on, also when the routes are others now.
-	for _, to := range t.targetsOf(routes, a, labels) {
+	// Who was told hears how it goes on, also when the routes are others now. Nobody else
+	// has to hear that it is over.
+	var targets []target
+	if len(notices) == 0 || a.isFiring() {
+		targets = t.targetsOf(routes, a, labels)
+	}
+	for _, to := range targets {
 		if !slices.ContainsFunc(notices, func(n *notice) bool { return n.Destination == to.Destination }) {
 			notices = append(notices, &notice{target: to})
 		}
@@ -260,7 +267,7 @@ func noticesOf(ctx context.Context, tx pgx.Tx, alert string) ([]*notice, error) 
 // signals counts those of an alert and returns their labels. The alert can still have some
 // that ended before it was known what it is about. They can be from another namespace, so
 // messages don't count them and routes don't look at them.
-func (t *Troubleshooter) signals(ctx context.Context, a *subject) ([]map[string]string, error) {
+func (t *Troubleshooter) signals(ctx context.Context, tx pgx.Tx, a *subject) ([]map[string]string, error) {
 	all, err := t.Alerts.Get(ctx, visible.Everything(), a.id)
 	if err != nil {
 		return nil, err
@@ -288,6 +295,19 @@ func (t *Troubleshooter) signals(ctx context.Context, a *subject) ([]map[string]
 		}
 		a.signals++
 		labels = append(labels, s.Labels)
+	}
+	if all.SignalCount > len(all.Signals) {
+		// Only the worst ones are here, but people should know how many there are.
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM alert_signals WHERE alert_id = $1 AND state = 'firing'", a.id).Scan(&a.firing); err != nil {
+			return nil, err
+		}
+		a.signals = max(a.firing, seen.SignalCount)
+	}
+	if len(labels) == 0 {
+		// It isn't known what they were about, for example because the receiver isn't set up any more.
+		for _, s := range all.Signals {
+			labels = append(labels, s.Labels)
+		}
 	}
 	return labels, nil
 }
@@ -322,7 +342,7 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 		signals = a.signals
 	}
 	severity := a.severity
-	if known && !again && !worse(a.severity, n.severity) {
+	if known && !worse(a.severity, n.severity) && (!again || a.generation > flapping) {
 		severity = n.severity // So that nobody hears twice that it became critical.
 	}
 	fallback, err := json.Marshal(n.fallback)
@@ -347,10 +367,22 @@ func (t *Troubleshooter) send(ctx context.Context, tx pgx.Tx, a *subject, n *not
 		m.Fallback = new(messages.Destination(*n.fallback))
 	}
 	canUpdate, held := t.canUpdate(n.Destination), n.toldAt == nil
-	if a.generation == flapping && a.isFiring() && !canUpdate {
-		m.Content.Text += "\n\nIt has fired " + times(flapping) + " now. There are no more messages about it until it was quiet for some time."
+	if a.generation >= flapping && a.isFiring() && !canUpdate {
+		m.Content.Text += "\n\nIt has fired " + times(int(a.generation)) + " now. There are no more messages about it until it was quiet for some time, unless its severity gets higher."
 	}
 	switch {
+	case !inStorm && !held && !canUpdate && gotWorse && (!again || a.generation > flapping):
+		// Where messages can't be changed, another one with the same key would only be sent
+		// for another state. One that still waits can be changed.
+		waits := false
+		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE (key = $1 OR starts_with(key, $1 || '#')) AND state = 'pending')", m.Key).Scan(&waits)
+		if err != nil {
+			return nil, err
+		}
+		if !waits {
+			m.Key = fmt.Sprintf("%s/severity/%d/%s", m.Key, a.generation, a.severity)
+		}
+		return &a.now, t.messages.Put(ctx, tx, m)
 	case !held && !canUpdate && (a.generation > flapping || a.generation == flapping && !a.isFiring()):
 		return n.toldAt, nil // It would be one more message each time.
 	case !inStorm:
@@ -378,13 +410,17 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 		})
 	}
 	ended := !a.isFiring() && (again || n.state == stateFiring)
+	higher := ""
+	if gotWorse {
+		higher = ". Its severity is " + a.severity + " now"
+	}
 	switch {
-	case gotWorse && !again:
+	case gotWorse && (!again || a.generation > flapping):
 		return say("severity-"+a.severity, "The severity is "+a.severity+" now", integration.NoState)
 	case a.generation > flapping || a.generation == flapping && !again:
 		return nil
 	case a.generation == flapping:
-		return say("again", "It has fired "+times(flapping)+" now. From now on only the message itself changes", integration.NoState)
+		return say("again", "It has fired "+times(flapping)+" now"+higher+". From now on only the message itself changes, unless the severity gets higher", integration.NoState)
 	case ended && a.state == stateLost:
 		return say("lost", "Nobody reports this alert any more, so it isn't known whether it is over", integration.UnknownState)
 	case ended:
@@ -392,7 +428,7 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 	case !a.isFiring():
 		return nil
 	case again || n.state != stateFiring:
-		return say("again", "It fires again", integration.Firing)
+		return say("again", "It fires again"+higher, integration.Firing)
 	case n.signals > 0 && a.signals >= 2*n.signals:
 		return say(fmt.Sprintf("signals-%d", a.signals), fmt.Sprintf("There are %d alerts in this group now", a.signals), integration.NoState)
 	}

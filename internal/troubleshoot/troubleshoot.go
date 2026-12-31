@@ -359,7 +359,7 @@ func (p *Promotions) limit(scope visible.Scope) {
 		items = append(items, i)
 	}
 	p.Items = items
-	p.Status, p.Message = Partial, "Only promotions in clusters that you can see are here"
+	p.Status, p.Message = Partial, fmt.Sprintf("Of the last %d promotions, only those in clusters that you can see are here", maxPromotions)
 }
 
 // subject is an alert as it is now.

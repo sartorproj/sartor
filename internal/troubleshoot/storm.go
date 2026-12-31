@@ -17,16 +17,19 @@ limitations under the License.
 package troubleshoot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/messages"
 )
@@ -43,6 +46,7 @@ const (
 	criticalPause    = 5 * time.Minute
 	severityCritical = "critical"
 	keepStorms       = 30 * 24 * time.Hour
+	stillFiring      = "Still firing"
 )
 
 // stormOf returns the storm that another alert for this destination belongs to, or nil if it
@@ -80,7 +84,8 @@ func counted(ctx context.Context, tx pgx.Tx, to target, critical bool) (n int, e
 	return n, err
 }
 
-// storms brings the summaries up to date, and ends the storms that are over.
+// storms brings the summaries up to date, and ends the storms that are over. Their
+// summaries go on until none of the alerts fires.
 func (t *Troubleshooter) storms(ctx context.Context) error {
 	var due []int64
 	err := t.DB.Query(ctx, func(rows pgx.Rows) error {
@@ -88,13 +93,22 @@ func (t *Troubleshooter) storms(ctx context.Context) error {
 		err := rows.Scan(&id)
 		due = append(due, id)
 		return err
-	}, "SELECT id FROM alert_storms WHERE ended_at IS NULL AND refresh_at <= now() ORDER BY id")
+	}, "SELECT id FROM alert_storms WHERE refresh_at <= now() ORDER BY id")
 	if err != nil {
 		return err
 	}
 	for _, id := range due {
-		if err := t.DB.InTx(ctx, func(tx pgx.Tx) error { return t.summarize(ctx, tx, id) }); err != nil {
-			return err
+		key := fmt.Sprintf("storm/%d", id)
+		if _, failed := t.failed[key]; failed {
+			continue
+		}
+		err := t.DB.InTx(ctx, func(tx pgx.Tx) error { return t.summarize(ctx, tx, id) })
+		if ctx.Err() != nil || errors.Is(err, database.ErrUnavailable) {
+			return cmp.Or(ctx.Err(), err)
+		}
+		if err != nil {
+			t.Log.Error(err, "Could not tell about many alerts, trying again later", "storm", id)
+			t.failed[key] = time.Now().Add(retry)
 		}
 	}
 	return nil
@@ -108,10 +122,11 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	var fallback []byte
 	var posts int
 	var started time.Time
-	var critical, paused bool
-	err := tx.QueryRow(ctx, `SELECT route, integration, destination, fallback, started_at, posts, critical, coalesce(told_at > now() - $2::interval, false)
-		FROM alert_storms WHERE id = $1 AND ended_at IS NULL AND refresh_at <= now()`, id, criticalPause).
-		Scan(&to.route, &to.Integration, &to.Channel, &fallback, &started, &posts, &critical, &paused)
+	var critical, paused, ended bool
+	err := tx.QueryRow(ctx, `SELECT route, integration, destination, fallback, started_at, posts, critical, coalesce(told_at > now() - $2::interval, false),
+			ended_at IS NOT NULL
+		FROM alert_storms WHERE id = $1 AND refresh_at <= now()`, id, criticalPause).
+		Scan(&to.route, &to.Integration, &to.Channel, &fallback, &started, &posts, &critical, &paused, &ended)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // Another server was faster.
 	}
@@ -129,29 +144,41 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	if err != nil {
 		return err
 	}
-	over := lately < stormLimit
+	over := ended || lately < stormLimit
+	quiet := over && s.firing == 0
 	// Nobody hears of a message that only changes, so more critical alerts need a new one.
-	post := s.fresh > 0 && (posts == 0 || critical && (over || !paused) || over && !t.canUpdate(to.Destination))
-	if post {
-		posts++
+	post := !ended && s.fresh > 0 && (posts == 0 || critical && (over || !paused) || over && !t.canUpdate(to.Destination))
+	key := func(post int) string {
+		k := messageKey(fmt.Sprintf("storm/%d", id), to.Destination)
+		if post > 1 {
+			k += "/" + strconv.Itoa(post)
+		}
+		return k
 	}
-	m := messages.Message{
-		Key: messageKey(fmt.Sprintf("storm/%d", id), to.Destination), To: messages.Destination(to.Destination),
-		Content: t.stormMessage(s, to.route, started, critical, over),
-	}
-	if posts > 1 {
-		m.Key += "/" + strconv.Itoa(posts)
-	}
+	m := messages.Message{To: messages.Destination(to.Destination), Content: t.stormMessage(s, to.route, started, critical, over)}
 	if to.fallback != nil {
 		m.Fallback = new(messages.Destination(*to.fallback))
 	}
-	if posts > 0 {
+	if post {
+		if err := t.supersede(ctx, tx, m, key(posts)); err != nil {
+			return err
+		}
+		posts++
+	}
+	// Those that fire again have their own messages, so that none can be left here.
+	if m.Key = key(posts); posts > 0 && s.total > 0 {
 		if err := t.messages.Put(ctx, tx, m); err != nil {
 			return err
 		}
+		if quiet && !post {
+			if err := t.messages.Put(ctx, tx, s.end(m)); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err = tx.Exec(ctx, `UPDATE alert_storms SET refresh_at = now() + $2::interval, posts = $3, ended_at = CASE WHEN $4 THEN now() END,
-			told_at = CASE WHEN $5 THEN now() ELSE told_at END WHERE id = $1`, id, t.timing.summary, posts, over, post); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE alert_storms SET refresh_at = CASE WHEN NOT $6 THEN now() + $2::interval END, posts = $3,
+			ended_at = CASE WHEN $4 THEN coalesce(ended_at, now()) END,
+			told_at = CASE WHEN $5 THEN now() ELSE told_at END WHERE id = $1`, id, t.timing.summary, posts, over, post, quiet); err != nil {
 		return err
 	}
 	if post {
@@ -159,18 +186,49 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, "DELETE FROM alert_storms WHERE ended_at < now() - $1::interval", keepStorms)
+	_, err = tx.Exec(ctx, "DELETE FROM alert_storms WHERE ended_at < now() - $1::interval AND refresh_at IS NULL", keepStorms)
 	return err
+}
+
+// supersede lets the message with this key say that there is a newer one, because from now on
+// only that one is brought up to date. The alerts that it names stay in it.
+func (t *Troubleshooter) supersede(ctx context.Context, tx pgx.Tx, m messages.Message, key string) error {
+	if !t.canUpdate(Destination(m.To)) {
+		return nil
+	}
+	m.Key, m.Content = key, integration.Message{}
+	err := tx.QueryRow(ctx, "SELECT content FROM messages WHERE key = $1", key).Scan(&m.Content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m.Content.Facts = slices.DeleteFunc(m.Content.Facts, func(f integration.Fact) bool { return f.Label == stillFiring })
+	m.Content.Text += "\n\nThere is a newer summary, and this one doesn't change any more."
+	return t.messages.Put(ctx, tx, m)
 }
 
 // storm is what a summary says.
 type storm struct {
 	total, firing int
+	// lost is how many nobody reports any more.
+	lost int
 	// fresh is how many no new message was about yet.
 	fresh      int
 	severities map[string]int
 	// worst are the titles of some of them.
 	worst []string
+}
+
+// end is a reply to the summary m, when none of its alerts fires any more.
+func (s *storm) end(m messages.Message) messages.Message {
+	m.ReplyTo, m.Key = m.Key, m.Key+"/reply/over"
+	m.Content = integration.Message{State: m.Content.State, Title: "None of them fires any more"}
+	if s.lost > 0 {
+		m.Content.Title += fmt.Sprintf(". Nobody reports %d of them, so it isn't known whether these are over", s.lost)
+	}
+	return m
 }
 
 func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
@@ -187,8 +245,11 @@ func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 	_, err = pgx.ForEachRow(rows, []any{&severity, &state, &title, &cluster, &namespace, &name, &known}, func() error {
 		s.total++
 		s.severities[severity]++
-		if state == stateFiring {
+		switch state {
+		case stateFiring:
 			s.firing++
+		case stateLost:
+			s.lost++
 		}
 		if !known {
 			s.fresh++
@@ -222,6 +283,13 @@ func (t *Troubleshooter) stormMessage(s *storm, route string, started time.Time,
 		text += fmt.Sprintf("\n• and %d more", more)
 	}
 	m.Text = text
+	switch {
+	case !over || s.firing > 0:
+	case s.lost > 0:
+		m.State = integration.UnknownState
+	default:
+		m.State = integration.Resolved
+	}
 	for _, severity := range severities {
 		if n := s.severities[severity]; n > 0 {
 			if m.Severity == "" {
@@ -230,7 +298,11 @@ func (t *Troubleshooter) stormMessage(s *storm, route string, started time.Time,
 			m.Facts = append(m.Facts, integration.Fact{Label: strings.ToUpper(severity[:1]) + severity[1:], Value: fmt.Sprint(n)})
 		}
 	}
-	m.Facts = append(m.Facts, integration.Fact{Label: "Still firing", Value: fmt.Sprint(s.firing)}, integration.Fact{Label: "Since", Value: clock(started)})
+	m.Facts = append(m.Facts, integration.Fact{Label: stillFiring, Value: fmt.Sprint(s.firing)})
+	if s.lost > 0 {
+		m.Facts = append(m.Facts, integration.Fact{Label: "Not reported any more", Value: fmt.Sprint(s.lost)})
+	}
+	m.Facts = append(m.Facts, integration.Fact{Label: "Since", Value: clock(started)})
 	if route != "" {
 		m.Facts = append(m.Facts, integration.Fact{Label: "Route", Value: route})
 	}

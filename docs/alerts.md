@@ -43,7 +43,7 @@ A change counts if it was at most 30 minutes before the alert. **Not everything 
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
 | `logs` | Only whether there are logs, how many lines and until when, never what is in them. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
 
-Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong, and one that fails doesn't stop the rest.
+Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong or what was left out, and one that fails doesn't stop the rest.
 
 Sartor collects it right away, again after 2 and 10 minutes, and when the hour after the start is over, because changes and samples can come late. An alert without a known workload has no evidence. When its workload becomes known later, Sartor collects it then and changes the message.
 
@@ -53,10 +53,11 @@ AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with th
 
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
 - **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
-- **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes.
-- **Microsoft Teams** can't change messages and has no threads. There is one message when it fires and one when it is over.
-- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again.
-- **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it.
+- **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes. People still hear when its severity gets higher.
+- **Microsoft Teams** can't change messages and has no threads. There is one message when it fires, one when its severity gets higher, and one when it is over.
+- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again, and the last summary changes until none of its alerts fires any more. In the thread, or in Teams with a new message, people hear of that.
+- **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it. Who was told that it fires hears that it is over, however late that is.
+- **An alert whose workload becomes known later** can match another route then. Its message in the first channel goes on as well, so people there see the cluster and the workload.
 - **While the database is away**, nothing is sent. Senders such as Alertmanager try again, and Sartor goes on when it is back.
 
 ## Routes

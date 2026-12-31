@@ -116,6 +116,7 @@ func TestMCP_Alerts(t *testing.T) {
 	get(east, "1")
 	assert.Equal(t, "web", alert.Workload.Name)
 	require.Len(t, alert.Signals, 1)
+	assert.Equal(t, 1, alert.SignalCount)
 	assert.Equal(t, "payments", alert.Signals[0].Labels["team"])
 	assert.False(t, alert.Evidence.Complete)
 	assert.Equal(t, "pending", alert.Evidence.Promotions.Status)

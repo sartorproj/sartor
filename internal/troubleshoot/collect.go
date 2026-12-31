@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +67,9 @@ const (
 	// deployed is how far back changes of Sartor count. Their effect can come late.
 	deployed = 24 * time.Hour
 
+	// readChanges is how many changes are read, and readAtMost how much of what is rarer.
+	readChanges      = 1000
+	readAtMost       = 100
 	maxChanges       = 50
 	maxSartorChanges = 5
 	maxPromotions    = 10
@@ -176,6 +180,12 @@ func (t *Troubleshooter) next(now, first, started time.Time) (time.Duration, boo
 	return 0, false
 }
 
+// nulRE finds an escaped NUL, but not a backslash before u0000, which is escaped itself.
+var nulRE = regexp.MustCompile(`(\\\\)|\\u0000`)
+
+// withoutNUL leaves out of JSON what PostgreSQL can't store.
+func withoutNUL(data []byte) string { return string(nulRE.ReplaceAll(data, []byte("$1"))) }
+
 // one collects and saves one kind. It only fails when the database does.
 func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to kept, way func(context.Context) error) error {
 	err := func() (err error) {
@@ -196,7 +206,7 @@ func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to ke
 		t.Log.Error(err, "Could not collect evidence", "alert", a.id, "kind", kind)
 		p.Status, p.Message = Unavailable, "Sartor couldn't read it"
 	}
-	p.Message = redact.Text(p.Message)
+	p.Message = strings.ToValidUTF8(strings.ReplaceAll(redact.Text(p.Message), "\x00", ""), "")
 	data, err := json.Marshal(to)
 	if err != nil {
 		return err
@@ -215,7 +225,7 @@ func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to ke
 		_, err = tx.Exec(ctx, `INSERT INTO alert_evidence AS e (alert_id, kind, generation, status, message, data) VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (alert_id, kind) DO UPDATE SET generation = $3, status = $4, message = $5, data = $6, collected_at = now()
 			WHERE e.generation <> $3 OR $4 <> $7 OR e.status NOT IN ($8, $9)`,
-			a.id, kind, a.generation, string(p.Status), p.Message, strings.ReplaceAll(string(data), `\u0000`, ""), string(Unavailable), string(Ready), string(Partial))
+			a.id, kind, a.generation, string(p.Status), p.Message, withoutNUL(data), string(Unavailable), string(Ready), string(Partial))
 		return err
 	})
 }
@@ -229,11 +239,16 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	}
 	q := clusterchanges.Query{
 		Scope: visible.Exactly([]string{a.cluster}), Clusters: []string{a.cluster}, Namespace: a.namespace, Kind: a.kind, Name: a.name, Group: &a.group,
-		Since: since, Before: until, Limit: 1000,
+		Since: since, Before: until, Limit: readChanges + 1,
 	}
 	list, err := clusterchanges.List(ctx, t.DB, q)
 	if err != nil {
 		return err
+	}
+	var left []string
+	if len(list) > readChanges {
+		list = list[:readChanges]
+		left = append(left, fmt.Sprintf("There are more than %d changes, and only the last ones were looked at", readChanges))
 	}
 	q.Kind, q.Name, q.Group = "", "", nil
 	if c.Gaps, err = clusterchanges.Gaps(ctx, t.DB, q, "", a.now); err != nil {
@@ -244,18 +259,38 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	if err != nil {
 		return err
 	}
+	if len(shared) > readChanges {
+		shared = shared[:readChanges]
+		left = append(left, fmt.Sprintf("More than %d ConfigMaps in the namespace changed, and only the last ones were looked at", readChanges))
+	}
+	unsure := 0
 	for i := range shared {
-		if shared[i].Workload.Kind == "" && usedBy(shared[i].Message, a.kind+" "+a.name) {
-			list = append(list, shared[i])
+		if shared[i].Workload.Kind != "" {
+			continue
 		}
+		switch used, others := usedBy(shared[i].Message, a.kind+" "+a.name); {
+		case used:
+			list = append(list, shared[i])
+		case others:
+			unsure++
+		}
+	}
+	if unsure > 0 {
+		left = append(left, plural(unsure, "change")+" of ConfigMaps that many workloads use, so it isn't known whether this one does")
 	}
 	slices.SortStableFunc(list, func(x, y clusterchanges.Change) int {
 		return cmp.Compare(x.At.Sub(a.started).Abs(), y.At.Sub(a.started).Abs())
 	})
 	c.Items = important(list, maxChanges)
 	c.Status, c.Message = covered(c.Gaps, len(c.Items) > 0)
-	if len(list) > len(c.Items) && c.Status == Ready {
-		c.Status, c.Message = Partial, "Left out: "+plural(len(list)-len(c.Items), "change")+" further from the start"
+	if more := len(list) - len(c.Items); more > 0 {
+		left = append(left, "Left out: "+plural(more, "change")+" that matter less or are further from the start")
+	}
+	if c.Message != "" {
+		left = append([]string{c.Message}, left...)
+	}
+	if c.Message = strings.Join(left, ". "); c.Status == Ready && c.Message != "" {
+		c.Status = Partial
 	}
 	return nil
 }
@@ -272,11 +307,11 @@ func important(list []clusterchanges.Change, limit int) []clusterchanges.Change 
 }
 
 // usedBy reads the message of a changed ConfigMap, "Used by Deployment a, Deployment b and
-// 2 others".
-func usedBy(message, name string) bool {
+// 2 others", and tells whether there are such others.
+func usedBy(message, name string) (used, others bool) {
 	names, ok := strings.CutPrefix(message, "Used by ")
-	names, _, _ = strings.Cut(names, " and ")
-	return ok && slices.Contains(strings.Split(names, ", "), name)
+	names, _, others = strings.Cut(names, " and ")
+	return ok && slices.Contains(strings.Split(names, ", "), name), ok && others
 }
 
 // covered says how much of the time was recorded.
@@ -547,10 +582,13 @@ func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evide
 	s.Status = Ready
 	all, err := history.NewReader(t.DB).Changes(ctx, history.ChangeQuery{
 		Filter: history.Filter{Scope: access.Exactly([]string{a.cluster}), Namespace: a.namespace, Kind: a.kind, Name: a.name, Group: &a.group},
-		Before: &a.now, Limit: 100,
+		Before: &a.now, Limit: readAtMost,
 	})
 	if err != nil {
 		return err
+	}
+	if n := len(all); n == readAtMost && all[n-1].Record.CreatedAt.After(a.started.Add(-deployed)) {
+		s.Status, s.Message = Partial, fmt.Sprintf("Only the last %d pull requests were looked at", n)
 	}
 	all = slices.DeleteFunc(all, func(c history.Change) bool {
 		if c.Withdrawn != nil {
@@ -564,6 +602,9 @@ func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evide
 		return cmp.Or(liveAt(&y).Compare(liveAt(&x)), y.Record.CreatedAt.Compare(x.Record.CreatedAt.Time))
 	})
 	s.Items = all[:min(len(all), maxSartorChanges)]
+	if more := len(all) - len(s.Items); more > 0 && s.Status == Ready {
+		s.Status, s.Message = Partial, "Left out: "+plural(more, "more pull request")
+	}
 	return nil
 }
 
@@ -619,11 +660,14 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 		return nil
 	}
 	since, until := a.started.Add(-24*time.Hour), a.started.Add(after)
-	list, err := promotions.List(ctx, t.DB, promotions.Query{Stages: keys, Since: &since, Before: &until, Limit: 100})
+	list, err := promotions.List(ctx, t.DB, promotions.Query{Stages: keys, Since: &since, Before: &until, Limit: readAtMost})
 	if err != nil {
 		return err
 	}
 	p.Status = Ready
+	if n := len(list); n == readAtMost && list[n-1].CreatedAt.After(a.started.Add(-before)) {
+		p.Status, p.Message = Partial, fmt.Sprintf("Only the last %d promotions were looked at", n)
+	}
 	for i := range list {
 		x := &list[i]
 		last := x.CreatedAt

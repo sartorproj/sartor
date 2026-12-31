@@ -361,7 +361,7 @@ func TestRouter_CriticalStorm(t *testing.T) {
 			w.look()
 		}
 		summary := func() []string {
-			w.exec("UPDATE alert_storms SET refresh_at = now()")
+			w.exec("UPDATE alert_storms SET refresh_at = now() WHERE refresh_at IS NOT NULL")
 			w.look()
 			return w.waiting()
 		}
@@ -375,7 +375,19 @@ func TestRouter_CriticalStorm(t *testing.T) {
 		assert.Empty(t, w.waiting())
 		summary()
 		w.exec("UPDATE alert_storms SET told_at = now() - interval '6 minutes'")
-		assert.Equal(t, []string{key + "/2: 8 more critical alerts"}, summary())
+		older := func(m string) []string {
+			if chat == "plain" {
+				return nil // It can't be changed.
+			}
+			return []string{m}
+		}
+		assert.Equal(t, append(older(key+": 8 more critical alerts"), key+"/2: 8 more critical alerts"), summary())
+		if chat == "threads" {
+			first := w.content(key)
+			assert.Contains(t, first.Text, "There is a newer summary")
+			assert.Contains(t, first.Text, "• a20 is wrong", "what it said stays")
+			assert.NotContains(t, first.Facts, integration.Fact{Label: "Still firing", Value: "8"})
+		}
 		assert.Contains(t, w.content(key+"/2").Text, "summary.\n\n• b00 is wrong", "the new ones come first")
 		w.exec("UPDATE alert_storms SET told_at = now() - interval '6 minutes'")
 		for _, m := range summary() {
@@ -385,8 +397,160 @@ func TestRouter_CriticalStorm(t *testing.T) {
 		// The last ones don't have to wait.
 		add("c", 1)
 		w.exec("UPDATE alert_notices SET counted_at = now() - interval '11 minutes'")
-		assert.Equal(t, []string{key + "/3: 9 more critical alerts"}, summary())
+		assert.Equal(t, append(older(key+"/2: 8 more critical alerts"), key+"/3: 9 more critical alerts"), summary())
+
+		// It goes on until none of them fires.
+		w.exec("UPDATE alerts SET state = 'resolved', ended_at = now() WHERE id <> 'c00'")
+		w.look()
+		w.waiting()
+		if chat == "threads" {
+			assert.Equal(t, []string{key + "/3: 9 more critical alerts"}, summary())
+			assert.Contains(t, w.content(key+"/3").Facts, integration.Fact{Label: "Still firing", Value: "1"})
+		} else {
+			assert.Empty(t, summary())
+		}
+		w.resolve("c00")
+		w.look()
+		if chat == "threads" {
+			assert.Equal(t, []string{key + "/3: resolved 9 more critical alerts", key + "/3/reply/over: resolved None of them fires any more"}, summary())
+		} else {
+			assert.Equal(t, []string{key + "/3#: resolved 9 more critical alerts"}, summary())
+		}
+		assert.Zero(t, w.number("SELECT count(*) FROM alert_storms WHERE refresh_at IS NOT NULL"))
 	}
+}
+
+// TestRouter_StormFails has a storm that something is wrong with, and another one.
+func TestRouter_StormFails(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.route("a", 1, Content{Match: Match{Severities: []string{"info"}}, Destinations: []Destination{{Integration: "threads", Channel: "a"}}})
+	w.route("b", 2, Content{Destinations: []Destination{{Integration: "threads", Channel: "b"}}})
+	for i := range 21 {
+		w.alert(fmt.Sprintf("a%02d", i), time.Minute, "severity = 'info'")
+	}
+	w.look()
+	w.later()
+	w.look()
+	for i := range 21 {
+		w.alert(fmt.Sprintf("b%02d", i), time.Minute, "severity = 'warning'")
+	}
+	w.look()
+	w.later()
+	w.look()
+	w.waiting()
+	w.exec("UPDATE alert_storms SET refresh_at = now(), fallback = CASE route WHEN 'a' THEN '3'::jsonb END")
+	w.look()
+	assert.Equal(t, []string{"storm/2/threads/b: 1 more alert"}, w.waiting())
+	w.exec("UPDATE alert_storms SET fallback = NULL")
+	w.look()
+	assert.Empty(t, w.waiting(), "it waits before it tries again")
+	clear(w.failed)
+	w.look()
+	assert.Equal(t, []string{"storm/1/threads/a: 1 more alert"}, w.waiting())
+}
+
+// TestRouter_Worse has an alert that becomes critical.
+func TestRouter_Worse(t *testing.T) {
+	for _, chat := range []string{"threads", "plain"} {
+		w := newWorld(t)
+		w.cluster()
+		w.route("r", 1, Content{Destinations: []Destination{{Integration: chat, Channel: "ops"}}})
+		key := "alert/a/" + chat + "/ops"
+		severity := func(s string) []string {
+			w.exec("UPDATE alerts SET severity = $1", s)
+			w.look()
+			return w.waiting()
+		}
+		w.alert("a", time.Minute, "severity = 'warning'")
+		w.look()
+		w.later()
+		w.look()
+		if chat == "plain" {
+			w.exec("UPDATE alerts SET severity = 'critical'")
+			w.look()
+			assert.Equal(t, []string{key + ": firing a is wrong"}, w.waiting(), "the first one wasn't sent yet, so it is enough")
+			assert.Equal(t, integration.Critical, w.content(key).Severity)
+			w.exec("UPDATE alert_notices SET severity = 'warning'")
+			w.exec("UPDATE alerts SET severity = 'warning'")
+			w.look()
+			w.waiting()
+			assert.Equal(t, []string{key + "/severity/1/critical: firing a is wrong"}, severity("critical"))
+			assert.Empty(t, severity("warning"))
+			assert.Empty(t, severity("critical"), "they know")
+		} else {
+			w.waiting()
+			assert.Equal(t, []string{key + ": firing a is wrong", key + "/reply/1/severity-critical: The severity is critical now"}, severity("critical"))
+		}
+
+		// It comes and goes so often that nobody hears of it any more, but of that.
+		w.exec("UPDATE alerts SET severity = 'warning'")
+		for range flapping + 1 {
+			w.resolve("a")
+			w.look()
+			w.fireAgain("a")
+			w.look()
+		}
+		w.waiting()
+		if got := severity("critical"); chat == "plain" {
+			assert.Equal(t, []string{key + "/severity/6/critical: firing a is wrong"}, got)
+			assert.Contains(t, w.content(key+"/severity/6/critical").Text, "It has fired 6 times now")
+		} else {
+			assert.Equal(t, []string{key + ": firing a is wrong", key + "/reply/6/severity-critical: The severity is critical now"}, got)
+		}
+		w.resolve("a")
+		w.look()
+		w.fireAgain("a")
+		w.waiting()
+		for _, m := range append(severity("warning"), severity("critical")...) {
+			assert.NotContains(t, m, "severity", "they know")
+		}
+	}
+}
+
+// TestRouter_LongAgo has an alert of which Sartor only learns now that it ended days ago.
+func TestRouter_LongAgo(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.alert("a", 72*time.Hour)
+	w.look()
+	w.later()
+	w.look()
+	w.waiting()
+	w.exec("UPDATE alert_signals SET state = 'resolved', ends_at = now() - interval '2 days'")
+	w.exec("UPDATE alerts SET state = 'resolved', ended_at = now() - interval '2 days'")
+	w.look()
+	assert.Equal(t, []string{firstMessage + ": resolved a is wrong", firstMessage + "/reply/1/resolved: resolved It is over after 24 hours"}, w.waiting())
+	w.look()
+	assert.Empty(t, w.waiting())
+}
+
+// TestRouter_ManySignals has more signals than Alerts.Get returns.
+func TestRouter_ManySignals(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.alert("a", time.Minute)
+	w.exec(`INSERT INTO alert_signals (alert_id, fingerprint, state, severity, title, labels, starts_at, last_seen_at)
+		SELECT 'a', 's' || n, 'firing', 'critical', 'x', '{}', now(), now() FROM generate_series(1, 249) n`)
+	w.look()
+	w.later()
+	w.look()
+	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Alerts", Value: "250, of which 250 fire"})
+}
+
+// TestRouter_ReceiverGone has a signal that ended, of a receiver that isn't set up, so nobody
+// can say what it was about. Its labels still choose the route.
+func TestRouter_ReceiverGone(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.route("payments", 1, Content{Match: Match{Labels: map[string]string{"team": "payments"}}, Destinations: []Destination{{Integration: "threads", Channel: "payments"}}})
+	w.route("rest", 2, Content{Destinations: []Destination{{Integration: "threads", Channel: "rest"}}})
+	w.alert("a", time.Minute)
+	w.resolve("a")
+	w.look()
+	w.later()
+	w.look()
+	assert.Equal(t, []string{"alert/a/threads/payments: resolved a is wrong"}, w.waiting())
 }
 
 // TestRouter_OtherNamespace has an alert with a signal that ended in another namespace,
@@ -514,8 +678,8 @@ func TestRouter_Routes(t *testing.T) {
 	w.look()
 	w.exec("DELETE FROM messages WHERE key LIKE '%reply%'")
 	assert.ElementsMatch(t, []string{
-		"alert/info/threads/payments: resolved info is wrong", "alert/info/threads/east: resolved info is wrong", "alert/info/threads/never: resolved info is wrong",
-	}, w.waiting())
+		"alert/info/threads/payments: resolved info is wrong", "alert/info/threads/east: resolved info is wrong",
+	}, w.waiting(), "who never heard of it doesn't have to hear that it is over")
 }
 
 func TestRouter_Storm(t *testing.T) {

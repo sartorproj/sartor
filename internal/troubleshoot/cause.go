@@ -80,6 +80,8 @@ const (
 	stale = 10 * time.Minute
 	// throttled is the share of time from which on throttling is worth a mention.
 	throttled = 25.0
+	// maxFailures is how many kinds of failures are reasons for a cause.
+	maxFailures = 3
 )
 
 // completed is the reason of a rollout that came to its end.
@@ -270,15 +272,20 @@ func (r *rules) failed() *Cause {
 	for i := range r.failing {
 		f := &r.failing[i]
 		what := failures[f.Reason]
-		if told[what] || len(told) == 3 {
+		if told[what] {
 			continue
 		}
-		told[what] = true
+		if told[what] = true; len(told) > maxFailures {
+			continue
+		}
 		text := upper(what) + ", first seen " + apart(f.At, r.a.started)
 		if m := firstLine(f.Message); m != "" {
 			text += ": " + m
 		}
 		reasons = append(reasons, text)
+	}
+	if more := len(told) - maxFailures; more > 0 {
+		reasons = append(reasons, plural(more, "other thing")+" went wrong as well")
 	}
 	if restarts > 0 {
 		reasons = append(reasons, "Containers were restarted at least "+times(int(restarts))+" around the alert")
@@ -376,15 +383,19 @@ func (r *rules) bySartor(c *clusterchanges.Change) string {
 }
 
 func (r *rules) throttling() *Cause {
+	most, name := 0.0, ""
 	for _, c := range r.e.Usage.Containers {
-		if c.Throttled != nil && *c.Throttled >= throttled {
-			return &Cause{
-				Confidence: Possible, Kind: CPUThrottling, Summary: "The container " + c.Container + " needs more CPU than its limit",
-				Reasons: []string{fmt.Sprintf("It was slowed down in %.0f%% of the time around the alert", *c.Throttled)},
-			}
+		if c.Throttled != nil && *c.Throttled >= max(throttled, most) {
+			most, name = *c.Throttled, c.Container
 		}
 	}
-	return nil
+	if name == "" {
+		return nil
+	}
+	return &Cause{
+		Confidence: Possible, Kind: CPUThrottling, Summary: "The container " + name + " needs more CPU than its limit",
+		Reasons: []string{fmt.Sprintf("It was slowed down in %.0f%% of the time around the alert", most)},
+	}
 }
 
 func (r *rules) ownChange() *Cause {

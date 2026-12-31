@@ -32,14 +32,16 @@ CREATE TABLE alert_storms (
     fallback    jsonb,
     started_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,
-    -- When to say again how many there are.
-    refresh_at  timestamptz NOT NULL,
+    -- When to say again how many there are. That goes on after the end, until none of them
+    -- fires. Then it is null.
+    refresh_at  timestamptz,
     -- When there was a new message about it, and how many there were. People don't hear of a
     -- message that only changes.
     told_at     timestamptz,
     posts       integer NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX alert_storms_open ON alert_storms (route, integration, destination, critical) WHERE ended_at IS NULL;
+CREATE INDEX alert_storms_refresh_at ON alert_storms (refresh_at) WHERE refresh_at IS NOT NULL;
 
 -- Who was told about an alert, and what.
 CREATE TABLE alert_notices (
@@ -66,6 +68,8 @@ CREATE TABLE alert_notices (
 );
 CREATE INDEX alert_notices_counted ON alert_notices (route, integration, destination, critical, counted_at);
 CREATE INDEX alert_notices_storm ON alert_notices (storm_id) WHERE storm_id IS NOT NULL;
+-- To find those that ended without anybody hearing of it.
+CREATE INDEX alert_notices_firing ON alert_notices (alert_id) WHERE state = 'firing';
 
 -- Evidence is also collected for clusters without an agent. The jobs that need one are
 -- removed by those who made them.
