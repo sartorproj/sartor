@@ -474,6 +474,11 @@ func TestMatch_SignalsFromElsewhere(t *testing.T) {
 			got = append(got, s.Fingerprint)
 		}
 		assert.ElementsMatch(t, c.want, got, name)
+		assert.Equal(t, len(c.want), d.SignalCount, name)
+		list, total, err := f.List(t.Context(), c.scope, Filter{Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, 1, total)
+		assert.Equal(t, len(c.want), list[0].SignalCount, name)
 	}
 	for _, namespaces := range [][]string{{"bank"}, {}} {
 		_, err := f.Get(t.Context(), access.In(access.Place{Namespaces: namespaces}), id)
