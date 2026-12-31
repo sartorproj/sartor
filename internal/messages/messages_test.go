@@ -34,6 +34,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 )
 
@@ -469,6 +470,43 @@ func TestChangedWhileSending(t *testing.T) {
 	w.put(to("a", "wrong", key("r")))
 	w.run()
 	assert.Equal(t, Pending, w.list()[3].State)
+}
+
+func TestResultForTheIntegration(t *testing.T) {
+	w := newWorld(t)
+	known := func(id string) checks.Result {
+		results, err := checks.New(w.set, w.db, logr.Discard()).Results(t.Context())
+		require.NoError(t, err)
+		return results[id]
+	}
+	inSettings := func(m *Message) { m.To.Channel = "" }
+	post := func(id, k string, problem error, change ...func(*Message)) checks.Result {
+		w.a.fail(problem)
+		w.b.fail(problem)
+		w.sender = NewSender(w.store, logr.Discard()) // Nothing is paused.
+		w.put(to(id, k, append(change, key(k))...))
+		w.run()
+		return known(id)
+	}
+	assert.Nil(t, known("b").CheckedAt)
+	assert.Nil(t, post("b", "limited", &integration.RateLimited{After: time.Hour}, inSettings).CheckedAt, "that says nothing")
+	w.exec("DELETE FROM messages")
+
+	r := post("b", "1", nil, inSettings)
+	assert.NotNil(t, r.CheckedAt)
+	assert.Empty(t, r.Code)
+	r = post("b", "2", fmt.Errorf("%w: ask https://me:hunter2@chat.example.com", integration.ErrGone), inSettings)
+	assert.Equal(t, integration.CodeRejected, r.Code)
+	assert.NotContains(t, r.Message, "hunter2")
+	assert.Empty(t, post("b", "3", nil, inSettings).Code)
+	assert.Nil(t, known("a").CheckedAt)
+
+	assert.Empty(t, post("a", "4", nil).Code)
+	assert.Empty(t, post("a", "5", integration.ErrRejected).Code, "others can still work than the channel that was named")
+	assert.Equal(t, integration.CodeUnauthorized, post("a", "6", integration.ErrUnauthorized).Code)
+	assert.Empty(t, post("a", "7", nil, inSettings).Code)
+	assert.Empty(t, post("a", "7", integration.ErrRejected, inSettings, resolved).Code, "somebody deleted the message")
+	assert.Equal(t, integration.CodeRejected, post("a", "8", integration.ErrRejected, inSettings).Code)
 }
 
 func TestDeletedAlert(t *testing.T) {

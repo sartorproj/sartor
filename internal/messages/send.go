@@ -28,6 +28,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/redact"
 )
@@ -247,6 +248,12 @@ type attempt struct {
 	created time.Time
 }
 
+// onlyThis tells whether a problem says nothing about the integration as a whole: somebody
+// can delete a message that was to be changed, or name a channel that doesn't exist.
+func (a attempt) onlyThis(problem error) bool {
+	return errors.Is(problem, integration.ErrRejected) && (a.sent || a.To.Channel != "")
+}
+
 // sendNext sends one message. It returns false when there is none or when it couldn't be
 // sent, so that the others wait for the next time.
 //
@@ -288,6 +295,11 @@ func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, m integration.
 		return false, ctx.Err() // The server stops. That isn't the fault of the service.
 	}
 	return problem == nil, lease.InTx(ctx, func(tx pgx.Tx) error {
+		if !a.onlyThis(problem) {
+			if err := checks.Delivered(ctx, tx, to.Integration, problem); err != nil {
+				return err
+			}
+		}
 		if err := lock(ctx, tx, a.Key); err != nil {
 			return err
 		}

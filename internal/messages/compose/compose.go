@@ -179,6 +179,8 @@ func Heading(m integration.Message) string {
 		parts = append(parts, "Firing")
 	case integration.Resolved:
 		parts = append(parts, "Resolved")
+	case integration.UnknownState:
+		parts = append(parts, "State unknown")
 	}
 	switch m.Severity {
 	case integration.Critical:
