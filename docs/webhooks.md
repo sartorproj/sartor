@@ -49,6 +49,8 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `session.create`, `session.end`, `session.refused` | Somebody [signed in](sign-in.md) or out, or was refused. Refused attempts are counted for each address |
 | `session.recover`, `session.end_all` | Somebody used the recovery key, or all sessions and personal tokens were ended |
 | `personal_token.create`, `personal_token.revoke`, `user.end_sessions` | A personal token was made or revoked, or an admin ended the sessions of a person |
+| `user.create`, `user.update`, `user.disable`, `user.enable`, `user.delete`, `group.create`, `group.update`, `group.delete` | An identity provider sent this [over SCIM](sign-in.md#people-and-groups-over-scim) |
+| `scim.confirm_sync` | An admin confirmed after a restore that the identity provider has sent everything again |
 | `access.refused` | Somebody with an API key tried to change something without the right to. `object.name` is the operation. The same again is recorded once a minute, and `details.attempts` counts what was left out |
 | `audit_log.export`, `audit_log.prune` | Events were downloaded, or deleted because of their age |
 | `settings.update` | The server was started with other options than the last time |

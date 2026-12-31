@@ -1726,8 +1726,9 @@ components:
       type: http
       scheme: bearer
       description: |
-        An API key, or the personal token of somebody who signed in. Nothing is needed as long
-        as the server has no API keys and no sign-in.
+        An API key, the personal token of somebody who signed in, or an access token that an MCP
+        client got from the identity provider for this server. Nothing is needed as long as the
+        server has no API keys and no sign-in.
     header:
       type: apiKey
       in: header
@@ -5130,7 +5131,7 @@ components:
           description: The id of the API key, session, personal token or bootstrap token. Keys in the Secret have none.
         origin:
           type: string
-          description: "`ui` for a session, `api`, `mcp`, `command`, `controller` or `agent`."
+          description: "`ui` for a session, `api`, `mcp`, `scim`, `command`, `controller` or `agent`."
         client:
           type: string
           description: |

@@ -60,6 +60,29 @@ func TestSignIn_Check(t *testing.T) {
 			"fewer than 32 characters"},
 		"short recovery key": {func(s signintest.Settings) { s.Write(t, "recovery-key", secret[:20]) }, 1,
 			"fewer than 32 characters"},
+		"SCIM": {func(s signintest.Settings) { s.UseSCIM(t, p) }, 0,
+			`Warning: the identity provider "main" has scim`},
+		"SCIM is off":          {replace("{id: main,", "{scim: {enabled: false}, id: main,"), 0, "The server can start"},
+		"SCIM without a token": {replace("{id: main,", "{scim: {enabled: true}, id: main,"), 1, "tokenFiles is empty"},
+		"SCIM with three tokens": {replace("{id: main,", "{scim: {enabled: true, tokenFiles: [a, b, c]}, id: main,"), 1,
+			"tokenFiles has more than two"},
+		"SCIM token from elsewhere": {replace("{id: main,", "{scim: {enabled: true, tokenFiles: [../a]}, id: main,"), 1,
+			"must have names of files"},
+		"no SCIM token": {func(s signintest.Settings) { s.UseSCIM(t, p); s.Remove(t, "main-scim-token") }, 1,
+			"main-scim-token"},
+		"short SCIM token": {func(s signintest.Settings) { s.UseSCIM(t, p); s.Write(t, "main-scim-token", secret[:20]) }, 1,
+			"fewer than 32 characters"},
+		"SCIM token is the cookie key": {func(s signintest.Settings) {
+			s.UseSCIM(t, p)
+			s.Write(t, "main-scim-token", signintest.CookieKey)
+		}, 1, "has the same content as cookie-key"},
+		"MCP":                 {replace("providers:", signintest.MCPConfig(p)+"providers:"), 0, "The server can start"},
+		"MCP without a scope": {replace("providers:", "mcp: {provider: main}\nproviders:"), 1, "mcp.scope must be one scope"},
+		"MCP with openid":     {replace("providers:", "mcp: {provider: main, scope: openid}\nproviders:"), 1, "mcp.scope"},
+		"MCP of nobody": {replace("providers:", "mcp: {provider: other, scope: sartor}\nproviders:"), 1,
+			`mcp.provider: there is no provider "other"`},
+		"MCP without HTTPS": {replace("providers:",
+			"mcp: {provider: main, scope: sartor, resource: 'http://sartor.example.com/mcp'}\nproviders:"), 1, "mcp.resource"},
 		"empty client secret": {func(s signintest.Settings) { s.Write(t, "main-client-secret", "\n") }, 1, "is empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -73,7 +96,8 @@ func TestSignIn_Check(t *testing.T) {
 			if code != 0 {
 				assert.NotContains(t, said.String(), "can start")
 			}
-			for _, hidden := range []string{secret[:20], signintest.CookieKey, "client-secret-for-tests"} {
+			for _, hidden := range []string{secret[:20], signintest.CookieKey, "client-secret-for-tests",
+				signintest.SCIMToken("main")} {
 				assert.NotContains(t, said.String(), hidden)
 			}
 		})

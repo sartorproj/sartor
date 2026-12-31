@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -582,6 +583,41 @@ func TestSCIM_TurnedOn(t *testing.T) {
 	b := s.as(bobClaims)
 	assert.Equal(t, "operator", s.role(b))
 	assert.NotEqual(t, bobID, *s.session(b).Caller.Subject.ID)
+}
+
+// TestSCIM_Warnings has everything that doesn't count because of SCIM. A server says so in its log
+// when it starts, and not again as long as nothing changes.
+func TestSCIM_Warnings(t *testing.T) {
+	s := newProvisioned(t)
+	alice, _, _ := s.admin()
+	s.rule(alice, "shop", groupRule("operator", "scimGroup", s.group("Shop", "shop-id")))
+	started := func() string {
+		t.Helper()
+		server := newGuardedOn(t, s.db, &s.settings, testKeys)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		server.signIn.Run(ctx, func(context.Context) {})
+		assert.Empty(t, server.logs.String(), "nothing could be read")
+		ctx, cancel = context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		server.signIn.Run(ctx, func(context.Context) {})
+		return server.logs.String()
+	}
+	assert.NotContains(t, started(), "Warning")
+
+	s.exec(`INSERT INTO access_rules (name, subject_type, subject_provider, subject_id, role, created_by,
+			updated_by, description)
+		SELECT 'old-' || i, 'group', 'main', 'shop', 'operator', created_by, updated_by, ''
+		FROM access_rules, generate_series(1, 3) i`)
+	s.exec("UPDATE scim_groups SET deleted_at = now() WHERE external_id = $1", signintest.AdminGroup)
+	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
+	require.NoError(t, err)
+	said := started()
+	assert.Contains(t, said, `these access rules for a group from the sign-in have no effect`)
+	assert.Contains(t, said, `"provider"="main" "rules"=3`)
+	assert.Contains(t, said, "the admin group in the settings of the sign-in doesn't count")
+	assert.Contains(t, said, `"code"="`+signin.AdminGroupDeleted+`"`)
+	assert.Contains(t, said, "groups from SCIM give at most the role viewer")
 }
 
 // TestAttack_SCIMRestored restores a database in which somebody who has left is still a member.

@@ -333,7 +333,8 @@ func (c *Config) checkMCP() error {
 			return fmt.Errorf("mcp.%s can't have a query or a fragment", name)
 		}
 	}
-	if !scopeRE.MatchString(m.Scope) {
+	// Tokens for every app can have these.
+	if !scopeRE.MatchString(m.Scope) || slices.Contains(strings.Fields("openid profile email offline_access"), m.Scope) {
 		return errors.New("mcp.scope must be one scope that the identity provider only gives to tokens for Sartor")
 	}
 	return nil

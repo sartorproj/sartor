@@ -42,12 +42,29 @@ const (
 // newRights returns a server that knows bob, who is in the group shop and has no rules yet.
 func newRights(t *testing.T) (*signin.Service, *database.DB, *signintest.Provider) {
 	t.Helper()
+	return newRightsWith(t, func(signintest.Settings, *signintest.Provider) {})
+}
+
+func newRightsWith(t *testing.T, change func(signintest.Settings, *signintest.Provider)) (*signin.Service, *database.DB, *signintest.Provider) {
+	t.Helper()
 	db, p := databasetest.New(t), signintest.NewProvider(t, "main")
 	settings := signintest.NewSettings(t, p)
+	change(settings, p)
 	s, err := signin.New(signin.Options{File: settings.File, Dir: settings.Dir, DB: db, Audit: audit.NewLog(db, "home", logr.Discard()), Log: logr.Discard()})
 	require.NoError(t, err)
 	exec(t, db, "INSERT INTO users (id, provider, issuer, subject, name, groups) VALUES ($1, 'main', $2, 'bob', 'Bob', '{shop}')", bob, p.URL)
 	return s, db, p
+}
+
+// newSCIMRights is newRights with an identity provider that has sent bob and his group over SCIM.
+func newSCIMRights(t *testing.T) (*signin.Service, *database.DB) {
+	t.Helper()
+	s, db, p := newRightsWith(t, func(s signintest.Settings, p *signintest.Provider) { s.UseSCIM(t, p) })
+	exec(t, db, "UPDATE users SET scim_profile = '{}'")
+	exec(t, db, "INSERT INTO scim_groups (id, provider, issuer, name) VALUES ('grp_shop', 'main', $1, 'Shop'), ('grp_others', 'main', $1, 'Others')", p.URL)
+	exec(t, db, "INSERT INTO scim_group_members (group_id, user_id) VALUES ('grp_shop', $1)", bob)
+	exec(t, db, "INSERT INTO scim_providers (provider) VALUES ('main')")
+	return s, db
 }
 
 func exec(t *testing.T, db *database.DB, sql string, args ...any) {
@@ -106,13 +123,42 @@ var removals = map[string]string{
 	"bob is deleted":                "DELETE FROM users",
 }
 
+// scimRemovals are more of them when the identity provider uses SCIM.
+var scimRemovals = map[string]string{
+	"the rule is deleted":              "DELETE FROM access_rules",
+	"the rule is for another group":    "UPDATE access_rules SET subject_id = 'grp_others'",
+	"bob leaves the group":             "DELETE FROM scim_group_members",
+	"the group is deleted":             "WITH g AS (UPDATE scim_groups SET deleted_at = now() WHERE id = 'grp_shop') DELETE FROM scim_group_members",
+	"bob is disabled":                  "UPDATE users SET active = false",
+	"bob is deleted":                   "UPDATE users SET deleted_at = now()",
+	"the database was restored":        "UPDATE sign_in SET restored_at = clock_timestamp()",
+	"bob and his groups are gone":      "DELETE FROM users",
+	"the group is one of another kind": "UPDATE access_rules SET subject_type = 'group'",
+}
+
+// eachRemoval runs test for each of them, with a server where bob has the right to change things.
+func eachRemoval(t *testing.T, test func(t *testing.T, s *signin.Service, db *database.DB, removal string)) {
+	for name, removal := range removals {
+		t.Run(name, func(t *testing.T) {
+			s, db, _ := newRights(t)
+			exec(t, db, insertRule+"('shop', 'group', 'main', 'shop', 'operator', NULL, NULL, "+system+")")
+			test(t, s, db, removal)
+		})
+	}
+	for name, removal := range scimRemovals {
+		t.Run("SCIM, "+name, func(t *testing.T) {
+			s, db := newSCIMRights(t)
+			exec(t, db, insertRule+"('shop', 'scimGroup', 'main', 'grp_shop', 'operator', NULL, NULL, "+system+")")
+			test(t, s, db, removal)
+		})
+	}
+}
+
 // TestAttack_May_RemovedFirst asks while a removal isn't committed yet.
 func TestAttack_May_RemovedFirst(t *testing.T) {
-	for name, removal := range removals {
-		for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
-			t.Run(name+", "+string(level), func(t *testing.T) {
-				s, db, _ := newRights(t)
-				exec(t, db, insertRule+"('shop', 'group', 'main', 'shop', 'operator', NULL, NULL, "+system+")")
+	for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
+		t.Run(string(level), func(t *testing.T) {
+			eachRemoval(t, func(t *testing.T, s *signin.Service, db *database.DB, removal string) {
 				type answer struct {
 					ok  bool
 					err error
@@ -145,32 +191,28 @@ func TestAttack_May_RemovedFirst(t *testing.T) {
 					require.Error(t, a.err, "its snapshot is older than the removal")
 				}
 			})
-		}
+		})
 	}
 }
 
 // TestAttack_May_RemovedLater removes the right while the transaction that asked isn't done.
 func TestAttack_May_RemovedLater(t *testing.T) {
-	for name, removal := range removals {
-		t.Run(name, func(t *testing.T) {
-			s, db, _ := newRights(t)
-			exec(t, db, insertRule+"('shop', 'group', 'main', 'shop', 'operator', NULL, NULL, "+system+")")
-			removed := make(chan error, 1)
-			require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
-				ok, err := s.May(t.Context(), tx, bob, access.Write, "east", "shop")
-				assert.True(t, ok)
-				go func() {
-					_, err := db.Exec(t.Context(), removal)
-					removed <- err
-				}()
-				waitForLock(t, db, tx)
-				assert.Empty(t, removed, "it waits")
-				return err
-			}))
-			require.NoError(t, <-removed)
-			assert.False(t, may(t, s, db, bob, access.Write, "east", "shop"))
-		})
-	}
+	eachRemoval(t, func(t *testing.T, s *signin.Service, db *database.DB, removal string) {
+		removed := make(chan error, 1)
+		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
+			ok, err := s.May(t.Context(), tx, bob, access.Write, "east", "shop")
+			assert.True(t, ok)
+			go func() {
+				_, err := db.Exec(t.Context(), removal)
+				removed <- err
+			}()
+			waitForLock(t, db, tx)
+			assert.Empty(t, removed, "it waits")
+			return err
+		}))
+		require.NoError(t, <-removed)
+		assert.False(t, may(t, s, db, bob, access.Write, "east", "shop"))
+	})
 }
 
 // waitForLock returns when somebody waits for what tx has locked.
