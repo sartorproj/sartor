@@ -597,6 +597,11 @@ spec:
                         before records were kept it is the last known write or merge time.
                       format: date-time
                       type: string
+                    id:
+                      description: |-
+                        ID is what a Sartor server calls the change, already before there is a PR or
+                        MR. The controller doesn't set it.
+                      type: string
                     mergeCommitSHA:
                       description: MergeCommitSHA is the commit the merge left on
                         the base branch.

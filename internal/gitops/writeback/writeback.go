@@ -142,6 +142,8 @@ type Result struct {
 	// Shortfall is what the open pull request took from containers in
 	// Request.NoShrink; nil without an open pull request.
 	Shortfall *Shortfall
+	// ChangeID is the id for the record of the change if it is new, or "".
+	ChangeID string
 }
 
 // rendered is the outcome of rendering the request at one ref.

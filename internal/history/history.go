@@ -115,6 +115,9 @@ func observedTarget(t *autoscalingv1alpha1.Tailoring) autoscalingv1alpha1.Target
 
 // changeID is the same wherever the record is read from.
 func changeID(tailoring types.NamespacedName, record *autoscalingv1alpha1.ChangeRecord, cluster string) string {
+	if record.ID != "" {
+		return record.ID
+	}
 	pullRequest := record.PRUrl
 	if pullRequest == "" {
 		pullRequest = cluster + "#" + strconv.Itoa(record.PRNumber)

@@ -63,7 +63,8 @@ func (f *agentFlags) bind(fs *flag.FlagSet) {
 	fs.DurationVar(&f.interval, "analysis-interval", engine.DefaultAnalysisInterval,
 		"The minimum time between two analyses of a Tailoring. Only used with --enable-analysis.")
 	fs.BoolVar(&f.writeToGit, "enable-git-writeback", false,
-		"Open pull requests with the recommendations for the clusters with an agent. It needs --enable-analysis.")
+		"Open pull requests with the recommendations for the clusters with an agent. It needs --enable-analysis. "+
+			"Nothing is written for a workload while a pull request that a controller opened for it is open.")
 	fs.DurationVar(&f.checkInterval, "pr-check-interval", engine.PRCheckInterval,
 		"How often the state of an open pull request is checked. At least 1m. Only used with --enable-analysis.")
 }

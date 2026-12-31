@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -38,12 +39,19 @@ import (
 type GitLog interface {
 	// Begin is called before Git is asked for anything, with correction when only an
 	// open pull request is corrected. After an error nothing is written; a
-	// *NotAllowedError says that this is how it should be. unfinished is
-	// when a write began of which nobody saw the end, or the zero time.
-	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool) (unfinished time.Time, err error)
+	// *NotAllowedError says that this is how it should be.
+	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool) (Begun, error)
 	// End is called with the error of Begin or of the write. It returns when to try again, or the zero time
 	// for the next analysis.
 	End(ctx context.Context, err error) time.Time
+}
+
+// Begun is what a GitLog knows about a write.
+type Begun struct {
+	// ChangeID is for the record of a pull request that is new.
+	ChangeID string
+	// Unfinished is when a write began of which nobody saw the end, or the zero time.
+	Unfinished time.Time
 }
 
 // NotAllowedError means that nothing may be written to Git any more.
@@ -56,6 +64,9 @@ func (e *Engine) ApplyToGit(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
 ) (*writeback.Result, error) {
 	return e.writeToGit(ctx, t, atelier, req, false, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
+		if err := e.checkController(ctx, p, t, atelier, req); err != nil {
+			return nil, err
+		}
 		if !unfinished.IsZero() {
 			if lost, err := lostPullRequest(ctx, p, t, req, unfinished); lost != nil || err != nil {
 				return lost, err
@@ -63,6 +74,43 @@ func (e *Engine) ApplyToGit(
 		}
 		return writeback.Apply(ctx, p, req)
 	})
+}
+
+// ReasonControllerPullRequest is the reason of the Ready condition while a pull
+// request of a controller is open.
+const ReasonControllerPullRequest = "ControllerPullRequest"
+
+// checkController returns a *NotAllowedError when a controller has opened a pull
+// request for the workload before a server took over. Controllers use another
+// branch, so a second one would be opened next to it.
+func (e *Engine) checkController(
+	ctx context.Context, p provider.Provider, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
+) error {
+	if e.ClusterName == "" {
+		return nil
+	}
+	pr, err := p.FindOpenPullRequest(ctx, req.Repository, controllerBranch(t, atelier), req.BaseBranch)
+	if errors.Is(err, provider.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pr == nil || !writer.SameTarget(writer.DescribedTarget(pr.Body), req.TargetName()) {
+		return nil
+	}
+	return &NotAllowedError{Blocked{Reason: ReasonControllerPullRequest, Message: fmt.Sprintf(
+		"Recommendations calculated but nothing written to Git: %s (%s) on the branch %s, which a Sartor controller opened, is still open. "+
+			"Merge or close it", provider.WordingFor(req.Provider).Numbered(pr.Number), pr.URL, controllerBranch(t, atelier))}}
+}
+
+// controllerBranch is the branch that a controller uses for t.
+func controllerBranch(t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) string {
+	prefix := ""
+	if ps := atelier.Spec.PRSettings; ps != nil {
+		prefix = ps.BranchPrefix
+	}
+	return prefix + t.Namespace + "/" + t.Name
 }
 
 // clockSkew is how much the clocks of Git and of Sartor can differ.
@@ -102,9 +150,12 @@ func (e *Engine) writeToGit(
 		return attempt(time.Time{})
 	}
 	var result *writeback.Result
-	unfinished, err := e.GitLog.Begin(ctx, t, req, correction)
+	begun, err := e.GitLog.Begin(ctx, t, req, correction)
 	if err == nil {
-		result, err = attempt(unfinished)
+		result, err = attempt(begun.Unfinished)
+	}
+	if err == nil {
+		result.ChangeID = begun.ChangeID
 	}
 	if again := e.GitLog.End(ctx, err); !again.IsZero() {
 		if next := t.Status.NextAnalysisTime; next == nil || again.Before(next.Time) {

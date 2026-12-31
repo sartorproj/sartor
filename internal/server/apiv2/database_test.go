@@ -17,10 +17,12 @@ limitations under the License.
 package apiv2
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +33,7 @@ import (
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
@@ -83,6 +86,7 @@ func TestHistoryInTheDatabase(t *testing.T) {
 		c.get("/changes"+query, &changes)
 		got := numbers(changes.Items)
 		assert.ElementsMatch(t, want, got, query)
+		assert.Equal(t, len(want), changes.Total, query)
 		for i := 1; i < len(changes.Items); i++ {
 			assert.False(t, changes.Items[i].CreatedAt.After(changes.Items[i-1].CreatedAt), query)
 		}
@@ -97,10 +101,50 @@ func TestHistoryInTheDatabase(t *testing.T) {
 				token = "&pageToken=" + *next
 			}
 			c.get("/changes"+query+separator+"pageSize=1"+token, &changes)
+			assert.Equal(t, len(want), changes.Total, "%s, whatever page it is", query)
 			paged = append(paged, numbers(changes.Items)...)
 		}
 		assert.Equal(t, got, paged, query)
 	}
+}
+
+func TestProposedChanges(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db}, full())
+	job := history.JobRef{Kind: "analyze", Key: "1/apps/web"}
+	_, err := db.Exec(t.Context(), "INSERT INTO jobs (kind, key) VALUES ($1, $2)", job.Kind, job.Key)
+	require.NoError(t, err)
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	var id string
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
+		by := actor.Actor{Kind: actor.APIKey, ID: "key_1", Name: "ci"}
+		id, _, err = history.Propose(t.Context(), tx, job, history.Change{
+			Workload:    history.Workload{Cluster: "east", Namespace: "apps", Group: "apps", Kind: "Deployment", Name: "web"},
+			RequestedBy: &by, TailoringCluster: "east",
+		}, "acme/apps", "sartor/x")
+		return errors.Join(err, history.Settle(t.Context(), tx, job, &history.Wait{Code: history.WaitRateLimit, Message: "later", Until: &until}))
+	}))
+	var before, list ChangeList
+	c.get("/changes", &before)
+	c.get("/changes?phase=all", &list)
+	assert.Equal(t, before.Total+1, list.Total)
+	assert.Equal(t, 1, list.Phases["proposed"])
+	c.get("/changes?phase=proposed&cluster=east", &list)
+	require.Len(t, list.Items, 1)
+	change := list.Items[0]
+	assert.Equal(t, id, change.ID)
+	assert.Equal(t, &ChangeWait{Code: history.WaitRateLimit, Message: "later", Until: &until}, change.WaitingFor)
+	assert.Equal(t, "ci", change.RequestedBy.Name)
+	assert.Nil(t, change.URL)
+	assert.Nil(t, change.Number)
+	assert.Nil(t, change.State)
+	var one ChangeDetail
+	c.get("/changes/"+id, &one)
+	require.Len(t, one.Events, 1)
+	assert.Equal(t, ChangePhase("proposed"), one.Events[0].Phase)
+	c.get("/changes?phase=proposed&since="+time.Now().Add(time.Hour).UTC().Format(time.RFC3339), &list)
+	assert.Zero(t, list.Total)
+	assert.Empty(t, list.Items)
 }
 
 func TestDatabaseAway(t *testing.T) {
