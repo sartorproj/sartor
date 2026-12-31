@@ -55,6 +55,10 @@ const (
 	// maxTag is how long a tag can be, with its name. Longer ones are cut off.
 	maxTag = 200
 
+	// nowhere can't be the name of a cluster, because of its dots. It finds nothing, where
+	// no filter would find everything.
+	nowhere = "no..cluster"
+
 	day = 24 * time.Hour
 	// retention is more than the 15 months for which Datadog keeps metrics.
 	retention = 460 * day
@@ -154,9 +158,11 @@ func (c *Client) only(ctx context.Context, window, step time.Duration) (string, 
 	to := c.now().Truncate(step).Add(step)
 	by := []string{tag}
 	// Each of them can be excluded in Datadog.
-	got, err := c.ask(ctx, []query{
-		{metric: metricPods, scope: "*", by: by, space: aggMax, time: aggMax}, {metric: metricMemory, scope: "*", by: by, space: aggMax, time: aggMax},
-	}, to.Add(-window), to, step)
+	var queries []query
+	for _, metric := range []string{metricPods, metricMemory, metricCPU} {
+		queries = append(queries, query{metric: metric, scope: "*", by: by, space: aggMax, time: aggMax})
+	}
+	got, err := c.ask(ctx, queries, to.Add(-window), to, step)
 	if err != nil {
 		return "", err
 	}
@@ -203,7 +209,7 @@ func (c *Client) scope(ctx context.Context, cluster string) (string, error) {
 			return "", err
 		}
 		if name == "" {
-			return "*", nil // there is nothing that could be mixed up
+			return tagCluster + ":" + nowhere, nil
 		}
 		if err := ValidateCluster(tagCluster, name); err != nil {
 			return "", err
@@ -244,12 +250,9 @@ func (c *Client) workloadScope(ctx context.Context, namespace string, w metrics.
 	if err != nil {
 		return "", err
 	}
-	filter := []string{tagNamespace + ":" + namespace, owner + ":" + names[0]}
+	filter := []string{tagNamespace + ":" + namespace, owner + ":" + names[0], cluster}
 	if len(names) > 1 {
 		filter[1] = owner + " IN (" + strings.Join(names, ",") + ")"
-	}
-	if cluster != "*" {
-		filter = append(filter, cluster)
 	}
 	if container != "" {
 		filter = append(filter, tagContainer+":"+container)

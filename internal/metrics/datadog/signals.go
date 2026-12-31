@@ -309,17 +309,18 @@ func (r *restarts) each(key podContainer, f func(step int, n float64)) {
 }
 
 // killed tells whether a restart was because of memory. The reason stays until the next
-// restart, so the step of the restart can also have the reason of the one before. The
-// step that follows only has the new one.
+// restart, so the step of the restart can also have the reason of the one before. If that
+// one was because of memory too, then the step that follows decides, which only has the
+// new one. Otherwise it would hide a kill that another error follows at once.
 func (r *restarts) killed(key podContainer, step int) bool {
 	points := r.counts[key].points
 	oom := ends(r.reasons[key][oomKilled])
+	end := points[step].end
+	if oom[end] && (step == 0 || !oom[points[step-1].end]) {
+		return true
+	}
 	if step+1 < len(points) {
 		return oom[points[step+1].end]
-	}
-	end := points[step].end
-	if step == 0 || !oom[points[step-1].end] {
-		return oom[end]
 	}
 	for reason, s := range r.reasons[key] {
 		if reason != oomKilled && ends(s)[end] {

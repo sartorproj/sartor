@@ -330,24 +330,66 @@ func TestGetSafetySignals_Restarts(t *testing.T) {
 	}
 }
 
-// The reason of a restart stays until the next one, which can be at any time in a step.
-func TestGetSafetySignals_ErrorAfterOOMKill(t *testing.T) {
-	for minutes := range 5 {
-		ago := 5*hour + time.Duration(minutes)*time.Minute
-		f := newFakeDatadog(t)
-		f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)),
-			minutely(metricRestarts, tagged("web-1"), step(ago, 1, 2)),
-			minutely(metricTerminated, tagged("web-1", tagReason, oomKilled), until(ago, constant(1))),
-			minutely(metricTerminated, tagged("web-1", tagReason, "error"), from(ago, constant(1))),
-			minutely("kubernetes.memory.limits", tagged("web-1"), constant(256)))
-		c, _ := f.start(now, "")
-		got, err := c.GetSafetySignals(t.Context(), "apps", web, 24*hour)
-		require.NoError(t, err)
-		app := got["app"]
-		assert.Equal(t, int32(1), *app.Restarts, ago)
-		assert.Equal(t, int32(0), *app.OOMKills, ago)
-		assert.Nil(t, app.LastOOMKill, ago)
-		assert.Nil(t, app.OOMKillMemory, ago)
+// The reason of a restart stays until the next one, which can be at any time in a step. No
+// OOM kill may be lost, and none may be found that is only the reason of an old one.
+func TestGetSafetySignals_Sequences(t *testing.T) {
+	type restart struct {
+		after  time.Duration
+		reason string
+	}
+	const minute = time.Minute
+	for name, tt := range map[string]struct {
+		before   string // the reason of a restart before the window
+		restarts []restart
+		// kills are at least and at most so many, because those within a step count as one.
+		least, most int32
+	}{
+		"error after an old kill":       {oomKilled, []restart{{0, "error"}}, 0, 0},
+		"errors after an old kill":      {oomKilled, []restart{{0, "error"}, {2 * minute, "error"}, {7 * minute, "error"}}, 0, 0},
+		"no reason after an old kill":   {oomKilled, []restart{{0, ""}}, 0, 0},
+		"kill after an old kill":        {oomKilled, []restart{{0, oomKilled}}, 1, 1},
+		"kill":                          {"", []restart{{0, oomKilled}}, 1, 1},
+		"kill after an error":           {"error", []restart{{0, oomKilled}}, 1, 1},
+		"kill, then an error at once":   {"", []restart{{0, oomKilled}, {minute, "error"}}, 1, 2},
+		"kill, then an error":           {"", []restart{{0, oomKilled}, {2 * minute, "error"}}, 1, 2},
+		"kill, then an error later":     {"error", []restart{{0, oomKilled}, {4 * minute, "error"}}, 1, 2},
+		"kill, then an error in 6":      {"", []restart{{0, oomKilled}, {6 * minute, "error"}}, 1, 1},
+		"kill, then errors for an hour": {"", []restart{{0, oomKilled}, {2 * minute, "error"}, {20 * minute, "error"}, {60 * minute, "error"}}, 1, 2},
+		"old kill, error, kill, error":  {oomKilled, []restart{{0, "error"}, {30 * minute, oomKilled}, {32 * minute, "error"}}, 1, 2},
+	} {
+		for offset := range 5 {
+			first := now.Add(-5*hour + time.Duration(offset)*minute)
+			state := func(at int64) (count float64, reason string) {
+				count, reason = 1, tt.before
+				for _, r := range tt.restarts {
+					if at >= first.Add(r.after).Unix() {
+						count, reason = count+1, r.reason
+					}
+				}
+				return count, reason
+			}
+			f := newFakeDatadog(t)
+			f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)), minutely("kubernetes.memory.limits", tagged("web-1"), constant(256)),
+				minutely(metricRestarts, tagged("web-1"), func(at int64) float64 { count, _ := state(at); return count }))
+			for _, reason := range []string{oomKilled, "error"} {
+				f.raw = append(f.raw, minutely(metricTerminated, tagged("web-1", tagReason, reason), func(at int64) float64 {
+					if _, current := state(at); current != reason {
+						return math.NaN()
+					}
+					return 1
+				}))
+			}
+			c, _ := f.start(now, "")
+			got, err := c.GetSafetySignals(t.Context(), "apps", web, 24*hour)
+			require.NoError(t, err)
+			app := got["app"]
+			require.NotNil(t, app.OOMKills, "%s, minute %d", name, offset)
+			assert.Equal(t, int32(len(tt.restarts)), *app.Restarts, "%s, minute %d", name, offset)
+			assert.GreaterOrEqual(t, *app.OOMKills, tt.least, "%s, minute %d", name, offset)
+			assert.LessOrEqual(t, *app.OOMKills, tt.most, "%s, minute %d", name, offset)
+			assert.Equal(t, tt.least > 0, app.LastOOMKill != nil, "%s, minute %d", name, offset)
+			assert.Equal(t, tt.least > 0, app.OOMKillMemory != nil, "%s, minute %d", name, offset)
+		}
 	}
 }
 

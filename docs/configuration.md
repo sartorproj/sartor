@@ -264,10 +264,10 @@ metricsSource:
     site: datadoghq.eu
     secretRef:                       # Optional: api-key and app-key; without it, from the environment of Sartor
       name: datadog
-    clusterTag: kube_cluster_name    # Required when the organization has the metrics of several clusters
+    clusterTag: kube_cluster_name    # Recommended; required when the organization has the metrics of several clusters
 ```
 
-All metrics need the tag `kube_cluster_name`, also if there is only one cluster, so set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent if it is missing. Workloads with short bursts of CPU get higher CPU requests than with Prometheus. Kinds other than Deployments, StatefulSets, DaemonSets and Argo Rollouts, `--workload-source=metrics`, Discovery and GPU metrics don't work with it. [Datadog](datadog.md) has the fields, the rights of the keys, and what is unknown.
+All metrics need the tag `kube_cluster_name`, also if there is only one cluster, so set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent if it is missing. Set `clusterTag` also for a single cluster: without it, Sartor stops reading while any metrics lack the name, such as the first ones of a new node, or when a second cluster appears. Workloads with short bursts of CPU get higher CPU requests than with Prometheus. Kinds other than Deployments, StatefulSets, DaemonSets and Argo Rollouts, `--workload-source=metrics`, Discovery and GPU metrics don't work with it. [Datadog](datadog.md) has the fields, the rights of the keys, and what is unknown.
 
 ### GPU metrics
 

@@ -37,16 +37,21 @@ spec:
       site: datadoghq.eu
       secretRef:
         name: datadog
-      clusterTag: kube_cluster_name   # If the organization has several clusters
+      clusterTag: kube_cluster_name   # Recommended, and required for several clusters
 ```
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `site` | Yes | `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com`, `uk1.datadoghq.com`, `ddog-gov.com` or `us2.ddog-gov.com` |
 | `secretRef` | No | A Secret with the keys `api-key` and `app-key`. Without it, the [settings of the process](#logs) are used, if they are for the same site. The controller and the server both need them then |
-| `clusterTag` | If there are several clusters | The tag with the name of the cluster. Every Tailoring then needs `spec.target.cluster` |
+| `clusterTag` | If there are several clusters | The tag with the name of the cluster. `kube_cluster_name` is recommended for everyone. Every Tailoring then needs `spec.target.cluster` |
 
-**Several clusters.** Workloads can have the same name in different clusters. Without `clusterTag`, Sartor therefore reads nothing if the last day has metrics of more than one cluster, or of one that has no name. If there is one, it only reads the metrics with its name. After you give a cluster its name, metrics without one are still found for a day. With `clusterTag: kube_cluster_name` you don't have to wait. Older metrics without the name are not used.
+**Set `clusterTag: kube_cluster_name`, also if there is only one cluster.** Every Tailoring then says which cluster it is for, and Sartor only reads the metrics with that name. Without it, Sartor has to be sure that there is only one cluster, and reads nothing when it isn't:
+
+- when a second cluster begins to send metrics to the organization, until you set `clusterTag`,
+- when some metrics have no name, for a day. That can happen for the first minutes of a new node, and with autoscaled nodes again and again.
+
+**Without `clusterTag`.** Workloads can have the same name in different clusters. Sartor therefore reads nothing if the last day has metrics of more than one cluster, or of one that has no name. If there is one, it only reads the metrics with its name. After you give a cluster its name, metrics without one are still found for a day. Older metrics without the name are never used.
 
 ### What Sartor can tell
 
@@ -118,7 +123,7 @@ Requests go to `https://api.<site>`. That address has to be public: a private li
 | Message | What to do |
 |---------|------------|
 | `the credential was refused` | The keys are wrong or from another site, or the application key lacks the scope in the message |
-| `the metrics in Datadog don't say from which cluster they are` | Set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent, or add the tag that `clusterTag` names |
+| `the metrics in Datadog don't say from which cluster they are` | Set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent, or add the tag that `clusterTag` names. If only some metrics have no name, set `clusterTag: kube_cluster_name` |
 | `this Datadog organization has the metrics of several clusters` | Set `clusterTag`, and `spec.target.cluster` in the Tailorings |
 | `the metrics in Datadog have no tag kube_container_name` | The tag is excluded, for example with Metrics without Limits. Bring it back for the metrics that begin with `kubernetes.` |
 | `Datadog could only answer a part` | Datadog had a problem. Sartor uses nothing from such an answer |

@@ -240,8 +240,8 @@ func TestClient_Clusters(t *testing.T) {
 		require.NoError(t, second(c.GetReplicas(t.Context(), "apps", web)))
 	}
 	asked := f.asked()
-	require.Len(t, asked, 4)
-	assert.Contains(t, asked[3], "kube_cluster_name:one")
+	require.Len(t, asked, 5)
+	assert.Contains(t, asked[4], "kube_cluster_name:one")
 }
 
 // Any number of clusters without a name look like one.
@@ -253,6 +253,7 @@ func TestClient_ClusterWithoutName(t *testing.T) {
 		"both metrics":   {unnamed(metricPods, 3), unnamed(metricMemory, 900)},
 		"only of pods":   {unnamed(metricPods, 3)},
 		"only of memory": {unnamed(metricMemory, 900)},
+		"only of CPU":    {unnamed(metricCPU, 900)},
 	} {
 		f := newFakeDatadog(t)
 		f.raw = only
@@ -269,6 +270,47 @@ func TestClient_ClusterWithoutName(t *testing.T) {
 		require.ErrorIs(t, err, ErrNoCluster, name)
 		require.ErrorContains(t, err, "no tag cluster: add it to the Agents", name)
 	}
+}
+
+// Metrics can be excluded in Datadog, and those that are left still have several clusters.
+func TestClient_ExcludedMetrics(t *testing.T) {
+	for _, metric := range []string{metricPods, metricMemory, metricCPU} {
+		f := newFakeDatadog(t)
+		f.raw = []raw{minutely(metric, tagged("web-1"), constant(1)), minutely(metric, tagged("web-1", tagCluster, "two"), constant(9))}
+		c, _ := f.start(now, "")
+		require.ErrorIs(t, second(c.GetContainerMetrics(t.Context(), "apps", web, hour)), ErrSeveralClusters, metric)
+	}
+
+	f := newFakeDatadog(t)
+	replicas := replicaMetrics[metrics.KindDeployment]
+	f.raw = []raw{
+		minutely(replicas, tagged("", tagCluster, "two"), constant(9)), minutely("kubernetes_state.node.memory_allocatable", map[string]string{tagCluster: "two"}, constant(64<<30)),
+	}
+	c, _ := f.start(now, "")
+	got, err := c.GetReplicas(t.Context(), "apps", web)
+	require.NoError(t, err)
+	assert.Nil(t, got, "nobody knows from which cluster they are")
+	memory, err := c.GetLargestNodeMemory(t.Context(), "")
+	require.NoError(t, err)
+	assert.Nil(t, memory)
+}
+
+// The first metrics of a new node can lack the name of the cluster.
+func TestClient_NewNode(t *testing.T) {
+	f := newFakeDatadog(t)
+	f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(100)),
+		minutely(metricMemory, tagged("web-2", tagCluster, ""), from(hour, until(hour-2*time.Minute, constant(900)))))
+	c, _ := f.start(now, "")
+	require.ErrorIs(t, second(c.GetContainerMetrics(t.Context(), "apps", web, 2*hour)), ErrNoCluster)
+
+	c, _ = f.start(now, tagCluster)
+	require.NoError(t, c.CheckConnection(t.Context()))
+	in := web
+	in.Cluster = "one"
+	got, err := c.GetContainerMetrics(t.Context(), "apps", in, 2*hour)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, int64(100), got[0].P99Memory.Value())
 }
 
 // Metrics of a cluster that is gone are not those of the one that is there.
@@ -297,6 +339,7 @@ func TestClient_FormerClusters(t *testing.T) {
 
 func TestClient_Workloads(t *testing.T) {
 	f := newFakeDatadog(t)
+	f.raw = pods("one")
 	c, _ := f.start(now, "")
 	for kind, tag := range map[string]string{
 		metrics.KindDeployment: "kube_deployment", metrics.KindStatefulSet: "kube_stateful_set", metrics.KindDaemonSet: "kube_daemon_set",
@@ -304,12 +347,12 @@ func TestClient_Workloads(t *testing.T) {
 		_, err := c.GetContainerMetrics(t.Context(), "apps", metrics.Workload{Kind: kind, Name: "web"}, time.Hour)
 		require.NoError(t, err)
 		asked := f.asked()
-		assert.Contains(t, asked[len(asked)-1], "{kube_namespace:apps AND "+tag+":web}")
+		assert.Contains(t, asked[len(asked)-1], "{kube_namespace:apps AND "+tag+":web AND kube_cluster_name:one}")
 	}
 	_, err := c.GetContainerMetrics(t.Context(), "apps", metrics.WorkloadOf("Rollout", metrics.PodsByReplicaSet, "", "web", "api"), time.Hour)
 	require.NoError(t, err)
 	asked := f.asked()
-	assert.Contains(t, asked[len(asked)-1], "{kube_namespace:apps AND kube_argo_rollout IN (api,web)}")
+	assert.Contains(t, asked[len(asked)-1], "{kube_namespace:apps AND kube_argo_rollout IN (api,web) AND kube_cluster_name:one}")
 	for name, w := range map[string]metrics.Workload{
 		"cron job":     {Kind: "CronJob", Name: "web", Pods: metrics.PodsByJob},
 		"another kind": {Kind: "Web", Name: "web", Pods: metrics.PodsByItself},
