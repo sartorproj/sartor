@@ -18,6 +18,7 @@ package apiv2
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,8 +38,10 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -384,4 +387,67 @@ func limitedKey(t *testing.T, db *database.DB, cluster string) string {
 	}, time.Hour)
 	require.NoError(t, err)
 	return token
+}
+
+// TestFleetDiscovery has a scan of the own cluster and of one with an agent, and
+// clusters without one.
+func TestFleetDiscovery(t *testing.T) {
+	c := newFleetTester(t, atelier(prometheus(t)), deployment("apps", "web"), tailoring("elsewhere", "apps", "web"))
+	state := func(cluster string) ClusterDiscovery {
+		t.Helper()
+		var got Discovery
+		c.get("/discovery?cluster="+cluster, &got)
+		require.Len(t, got.Items, 1)
+		return got.Items[0]
+	}
+	c.cluster("east", []*autoscalingv1alpha1.Tailoring{analyzed("", "apps", "web", "2")})
+	c.cluster("west", nil)
+	assert.Equal(t, DiscoveryOff, state("east").State)
+	assert.Contains(t, *state("east").Message, "--auto-discover")
+
+	c.scan()
+	c.fleet.Discovery = &service.DiscoveryOptions{Interval: time.Hour}
+	assert.Equal(t, DiscoveryPending, state("east").State)
+	assert.Equal(t, DiscoveryReady, state(home).State)
+	assert.Equal(t, DiscoveryOff, state("elsewhere").State)
+	assert.Contains(t, *state("elsewhere").Message, "clusters with an agent")
+
+	own, err := c.service.Discovery()
+	require.NoError(t, err)
+	report := *own.Report
+	report.Skipped = []scan.Skipped{{Namespace: "apps", Kind: "Deployment", Name: "idle", Reason: "ScaledToZero"}}
+	content, err := json.Marshal(report)
+	require.NoError(t, err)
+	_, err = c.db.Exec(t.Context(), `INSERT INTO discovery_reports (cluster_id, report, generated_at, error, failed_at)
+		SELECT id, CASE name WHEN 'east' THEN $1::json END, CASE name WHEN 'east' THEN now() END, 'no route', now()
+		FROM clusters WHERE name IN ('east', 'west')`, string(content))
+	require.NoError(t, err)
+	assert.Equal(t, DiscoveryReady, state("east").State)
+	assert.Equal(t, "no route", *state("east").Message)
+	assert.Equal(t, DiscoveryFailed, state("west").State)
+
+	for query, want := range map[string][]string{
+		"":                {"east apps/web true", "home apps/web false"},
+		"?cluster=east":   {"east apps/web true"},
+		"?cluster=west":   {},
+		"?managed=false":  {"home apps/web false"},
+		"?namespace=shop": {},
+	} {
+		var list DiscoveredWorkloadList
+		c.get("/discovery/workloads"+query, &list)
+		got := make([]string, 0, len(list.Items))
+		for _, w := range list.Items {
+			got = append(got, fmt.Sprintf("%s %s/%s %t", w.Cluster, w.Namespace, w.Name, w.Tailoring != nil))
+		}
+		assert.Equal(t, want, got, query)
+	}
+	var skipped SkippedWorkloadList
+	c.get("/discovery/skipped", &skipped)
+	require.Len(t, skipped.Items, 1)
+	assert.Equal(t, "east", skipped.Items[0].Workload.Cluster)
+	assert.Equal(t, "ScaledToZero", skipped.Items[0].Reason)
+
+	c.handler.Fleet = nil
+	c.handler.Agents = clusters.NewStore(c.db)
+	assert.Contains(t, *state("east").Message, "--enable-analysis")
 }

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -44,11 +45,11 @@ const (
 	MinDiscoveryInterval = 5 * time.Minute
 
 	// A background scan has time, so it leaves most of the backend to others.
-	discoveryConcurrency = 2
+	DiscoveryConcurrency = 2
 	discoveryTimeout     = time.Hour
-	// discoveryRetry is the time to the next scan after a failed one, unless
+	// DiscoveryRetry is the time to the next scan after a failed one, unless
 	// the interval is shorter.
-	discoveryRetry = MinDiscoveryInterval
+	DiscoveryRetry = MinDiscoveryInterval
 )
 
 // DiscoveryOptions configure StartDiscovery.
@@ -65,6 +66,9 @@ type DiscoveryOptions struct {
 	// Kubernetes API when the metrics don't have them.
 	ReadNodes bool
 }
+
+// Timeout is how long a scan can take.
+func (o DiscoveryOptions) Timeout() time.Duration { return min(discoveryTimeout, o.Interval) }
 
 // discovery keeps the last report in memory.
 type discovery struct {
@@ -86,7 +90,7 @@ func (s *Service) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
 		for {
 			wait := opts.Interval
 			if err := s.discover(ctx); err != nil {
-				wait = min(discoveryRetry, opts.Interval)
+				wait = min(DiscoveryRetry, opts.Interval)
 			}
 			select {
 			case <-ctx.Done():
@@ -101,7 +105,7 @@ func (s *Service) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
 func (s *Service) discover(ctx context.Context) error {
 	log := ctrl.Log.WithName("discovery")
 	d := s.discovery
-	scanCtx, cancel := context.WithTimeout(ctx, min(discoveryTimeout, d.opts.Interval))
+	scanCtx, cancel := context.WithTimeout(ctx, d.opts.Timeout())
 	defer cancel()
 	start := time.Now()
 	report, err := s.scanCluster(scanCtx, d.opts)
@@ -129,7 +133,7 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		Cluster:        opts.Cluster,
 		MetricsCluster: opts.Cluster,
 		Namespaces:     opts.Namespaces,
-		Concurrency:    discoveryConcurrency,
+		Concurrency:    DiscoveryConcurrency,
 		TargetKinds:    s.TargetKinds,
 		GPU:            &scan.GPUOptions{ReadNodes: opts.ReadNodes},
 	}
@@ -140,13 +144,13 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 	var notFound *NotFoundError
 	switch {
 	case errors.As(err, &notFound):
-		client, svc, err := scan.FindSource(ctx, s.Cluster, opts.Namespaces, func(s scan.Service) (*prometheus.Client, error) {
+		found, svc, err := scan.FindSource(ctx, s.Cluster, opts.Namespaces, func(s scan.Service) (*prometheus.Client, error) {
 			return prometheus.NewClient(prometheus.Config{URL: s.ClusterURL(), GETOnly: true})
 		})
 		if err != nil {
 			return nil, fmt.Errorf("there is no Atelier and %w", err)
 		}
-		src = client
+		src = found
 		scanOpts.MetricsCluster = ""
 		scanOpts.MetricsSource = "service " + svc.String()
 		prices.Note = "there is no Atelier with spec.pricing to get cost figures from"
@@ -159,19 +163,29 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		if src, err = s.MetricsSource(ctx, atelier); err != nil {
 			return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
 		}
-		if err := src.CheckConnection(ctx); err != nil {
-			return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
-		}
 		scanOpts.MetricsSource = "Atelier " + atelier.Name
-		scanOpts.Policy = atelier.Spec.RecommendationPolicy
-		scanOpts.SafetyRails = engine.SafetyRails(atelier)
-		scanOpts.MinChangePercent = engine.MinChangePercent(atelier)
-		openCost := s.discoveryOpenCost(ctx, atelier)
-		prices = discoveryPrices(atelier, openCost)
 		scanOpts.GPU.ClusterLabel = factory.ClusterLabel(atelier)
-		scanOpts.GPU.Prices, scanOpts.GPU.PriceNotes = discoveryGPUPrices(atelier.Spec.Pricing, openCost)
+		return s.ScanWith(ctx, atelier, s.Cluster, src, scanOpts)
 	}
 	return scan.Run(ctx, s.Cluster, src, prices, scanOpts)
+}
+
+// ScanWith scans what reader and src have with the settings and prices of the
+// Atelier.
+func (s *Service) ScanWith(
+	ctx context.Context, atelier *autoscalingv1alpha1.Atelier, reader client.Reader, src metrics.Source, opts scan.Options,
+) (*scan.Report, error) {
+	if err := src.CheckConnection(ctx); err != nil {
+		return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
+	}
+	opts.Policy = atelier.Spec.RecommendationPolicy
+	opts.SafetyRails = engine.SafetyRails(atelier)
+	opts.MinChangePercent = engine.MinChangePercent(atelier)
+	openCost := s.discoveryOpenCost(ctx, atelier)
+	if opts.GPU != nil {
+		opts.GPU.Prices, opts.GPU.PriceNotes = discoveryGPUPrices(atelier.Spec.Pricing, openCost)
+	}
+	return scan.Run(ctx, reader, src, discoveryPrices(atelier, openCost), opts)
 }
 
 // discoveryOpenCost returns the OpenCost prices of the Atelier and asks for them
@@ -256,7 +270,7 @@ func (s *Service) Discovery() (Discovery, error) {
 	if d.err == nil {
 		return Discovery{Report: d.report}, nil
 	}
-	return Discovery{Report: d.report, Error: withoutCredentials(d.err.Error()), FailedAt: d.failedAt}, nil
+	return Discovery{Report: d.report, Error: WithoutCredentials(d.err.Error()), FailedAt: d.failedAt}, nil
 }
 
 // last returns the last report, with a warning when a later scan failed.

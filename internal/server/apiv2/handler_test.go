@@ -143,7 +143,7 @@ func TestSpecification(t *testing.T) {
 	var discovery Discovery
 	c.get("/discovery", &discovery)
 	require.Len(t, discovery.Items, 2)
-	assert.Equal(t, ClusterDiscovery{Cluster: "east", State: DiscoveryOff, Message: ptr.To("Only the cluster that Sartor runs in is scanned")}, discovery.Items[0])
+	assert.Equal(t, ClusterDiscovery{Cluster: "east", State: DiscoveryOff, Message: ptr.To("Only the cluster that Sartor runs in and clusters with an agent are scanned")}, discovery.Items[0])
 	assert.Equal(t, DiscoveryReady, discovery.Items[1].State)
 	assert.Equal(t, 2, discovery.Items[1].Totals.Workloads)
 	assert.NotNil(t, discovery.Items[1].Totals.Cost)

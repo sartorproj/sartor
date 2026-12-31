@@ -180,11 +180,17 @@ func main() {
 		setupLog.Error(err, "unable to accept agents")
 		os.Exit(1)
 	}
+	apiHandler := api.NewHandler(k8sClient)
+	apiHandler.SetControllerNamespace(controllerNamespace)
+	apiHandler.SetTargetKinds(targetKinds)
+	apiHandler.SetAudit(auditLog)
 	ownStore := store.Kubernetes{Client: k8sClient}
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
+		Discovery: discovery, Scan: apiHandler.Service().ScanWith,
 	})
+	apiHandler.SetFleet(analyses)
 	if db != nil {
 		recorder := history.NewRecorder(tailoringsOf(ownStore, analyses), clusterName, setupLog)
 		sender := webhook.NewSender(webhookStore, version, setupLog)
@@ -199,11 +205,6 @@ func main() {
 	} else {
 		close(databaseDone)
 	}
-	apiHandler := api.NewHandler(k8sClient)
-	apiHandler.SetControllerNamespace(controllerNamespace)
-	apiHandler.SetTargetKinds(targetKinds)
-	apiHandler.SetAudit(auditLog)
-	apiHandler.SetFleet(analyses)
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
 	if db != nil {

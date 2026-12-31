@@ -89,7 +89,7 @@ func failureMessage(atelier *autoscalingv1alpha1.Atelier, conditionType string) 
 	if c == nil || c.Status != metav1.ConditionFalse {
 		return ""
 	}
-	return withoutCredentials(c.Message)
+	return WithoutCredentials(c.Message)
 }
 
 var (
@@ -100,10 +100,10 @@ var (
 	invalidURLRE     = regexp.MustCompile(`invalid (Prometheus|ClickHouse) URL: `)
 )
 
-// withoutCredentials removes what may be a credential from an error of the
+// WithoutCredentials removes what may be a credential from an error of the
 // metrics backend: users, passwords and query strings of URLs, and the name of
 // the ClickHouse user.
-func withoutCredentials(message string) string {
+func WithoutCredentials(message string) string {
 	// The parser's error may quote any part of the URL, such as a piece of a
 	// password. Only the messages about what a URL must be are ours.
 	if at := invalidURLRE.FindStringIndex(message); at != nil && !strings.HasPrefix(message[at[1]:], "must ") {
