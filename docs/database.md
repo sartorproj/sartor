@@ -132,3 +132,5 @@ It waits for the database, and then:
 The UI has to read the Secret again after a change, for example with a restart. If it never does, it can't reach the API when the old key expires.
 
 The command can be repeated, also at the same time. It never prints the key. Creating and revoking keys is in the [audit log](webhooks.md#audit-events). It needs the environment of the server for the database, and `get` and `update` for this one Secret, or also `create` if the Secret doesn't exist. To replace a key that has leaked, revoke it and run the command again.
+
+Like every key, the first one turns authentication on: other clients then need a key too.

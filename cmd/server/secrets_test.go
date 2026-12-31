@@ -75,7 +75,9 @@ func TestSecrets_Create(t *testing.T) {
 	assert.Len(t, raw, 32)
 
 	// The installation uses them now.
-	for _, o := range []client.Object{&corev1.PersistentVolumeClaim{ObjectMeta: meta("volume")}, &corev1.Secret{ObjectMeta: meta("ca")}} {
+	for _, o := range []client.Object{
+		&corev1.PersistentVolumeClaim{ObjectMeta: meta("volume")}, &corev1.Secret{ObjectMeta: meta("ca")},
+	} {
 		require.NoError(t, c.Create(t.Context(), o))
 	}
 	code, said := createSecrets(t, c)
@@ -98,10 +100,12 @@ func TestSecrets_Lost(t *testing.T) {
 		"password": {[]client.Object{volume, key}, []string{"sartor/db", "the volume sartor/volume", "the old password"}},
 		"key, with its volume": {[]client.Object{volume, password}, []string{
 			"sartor/key", "the volume sartor/volume", "can't be read with a new one"}},
-		"key, with its authority": {[]client.Object{&corev1.Secret{ObjectMeta: meta("ca")}}, []string{"sartor/key", "the Secret sartor/ca"}},
+		"key, with its authority": {[]client.Object{&corev1.Secret{ObjectMeta: meta("ca")}}, []string{
+			"sartor/key", "the Secret sartor/ca"}},
 		"key, with its server": {[]client.Object{serverWith(corev1.EnvVar{Name: webhook.KeyVariable})}, []string{
 			"sartor/key", "the Deployment sartor/server"}},
-		"empty": {[]client.Object{&corev1.Secret{ObjectMeta: meta("key")}}, []string{"sartor/key exists, but its field key is missing"}},
+		"empty": {[]client.Object{&corev1.Secret{ObjectMeta: meta("key")}}, []string{
+			"sartor/key exists, but its field key is missing"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			created := 0
@@ -123,7 +127,9 @@ func TestSecrets_Lost(t *testing.T) {
 
 func TestSecrets_Mistakes(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+		Get: func(
+			ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption,
+		) error {
 			if _, ok := o.(*corev1.PersistentVolumeClaim); ok {
 				return errors.New("no permission")
 			}

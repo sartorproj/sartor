@@ -46,7 +46,8 @@ const secretsUsage = `Create the Secrets that a new installation needs.
                         [--database-volume NAMESPACE/NAME] [--agent-ca NAMESPACE/NAME] [--server NAMESPACE/NAME]
 
 --database-password is a Secret with a random "` + passwordField + `" for a new database, and
---encryption-key one with a random "` + encryptionKeyField + `" for ` + webhook.KeyVariable + `. Only a Secret that is missing is created.
+--encryption-key one with a random "` + encryptionKeyField + `" for ` + webhook.KeyVariable + `.
+Only a Secret that is missing is created.
 
 The others say what an earlier installation leaves behind: the PersistentVolumeClaim of the
 database, the Secret with the certificate authority for agents, and the Deployment of the
