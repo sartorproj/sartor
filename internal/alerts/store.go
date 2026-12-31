@@ -334,13 +334,7 @@ func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx
 // alertFor returns the alert with a key for a signal, or nil if there are too many.
 func (u *update) alertFor(ctx context.Context, key string, s placed, changes *pgx.Batch) (*alert, error) {
 	existing := cmp.Or(u.open[key], u.recent[key])
-	if existing != nil {
-		if s.State == integration.Firing && existing.ended != nil {
-			existing.ended, u.open[key] = nil, existing
-			if u.opened >= 0 {
-				u.opened++
-			}
-		}
+	if existing != nil && (existing.ended == nil || s.State != integration.Firing) {
 		return existing, nil
 	}
 	if u.opened < 0 {
@@ -353,6 +347,10 @@ func (u *update) alertFor(ctx context.Context, key string, s placed, changes *pg
 			return nil, nil
 		}
 		u.opened++
+	}
+	if existing != nil {
+		existing.ended, u.open[key] = nil, existing
+		return existing, nil
 	}
 	a := &alert{id: "alt_" + strings.ToLower(rand.Text()), key: key}
 	opened := u.now

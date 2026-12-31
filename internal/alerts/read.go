@@ -185,16 +185,16 @@ func (a *Alerts) countVisible(ctx context.Context, scope visible.Scope, list []A
 		list[i].SignalCount = 0
 	}
 	return a.DB.Query(ctx, func(rows pgx.Rows) error {
-		var id string
+		var id, fingerprint string
 		var labels map[string]string
-		if err := rows.Scan(&id, &labels); err != nil {
+		if err := rows.Scan(&id, &fingerprint, &labels); err != nil {
 			return err
 		}
-		if a.sees(scope, *of[id], labels) {
+		if a.sees(scope, *of[id], fingerprint, labels) {
 			of[id].SignalCount++
 		}
 		return nil
-	}, "SELECT alert_id, labels FROM alert_signals WHERE alert_id = ANY($1)", ids)
+	}, "SELECT alert_id, fingerprint, labels FROM alert_signals WHERE alert_id = ANY($1)", ids)
 }
 
 // Get returns an alert in scope, or ErrNotFound.
@@ -213,7 +213,7 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var s Signal
 		err := rows.Scan(&s.Fingerprint, &s.State, &s.Severity, &s.Title, &s.Description, &s.SourceURL, &s.Labels, &s.StartsAt, &s.EndsAt, &s.LastSeenAt, &s.SeenCount)
-		if err == nil && len(d.Signals) < maxShown && a.sees(scope, d.Alert, s.Labels) {
+		if err == nil && len(d.Signals) < maxShown && a.sees(scope, d.Alert, s.Fingerprint, s.Labels) {
 			d.Signals = append(d.Signals, s)
 		}
 		return err
@@ -236,10 +236,16 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 
 // sees tells whether a signal with these labels, of an alert in scope, is in scope too. One that ended before
 // it was known what its alert is about can be from another cluster or namespace. If that isn't sure, it isn't
-// in scope.
-func (a *Alerts) sees(scope visible.Scope, of Alert, labels map[string]string) bool {
+// in scope. Without the settings of its receiver, it never is.
+func (a *Alerts) sees(scope visible.Scope, of Alert, fingerprint string, labels map[string]string) bool {
 	if scope.All() {
 		return true
+	}
+	if of.Unmatched == unmatchedWatchdog && strings.HasPrefix(fingerprint, heartbeatPrefix) {
+		return true // Sartor made it, and its cluster is that of the alert.
+	}
+	if a.doors[of.Receiver] == nil {
+		return false
 	}
 	if l := a.locatorOf(of.Receiver); l != nil {
 		if cluster, sure := clusterOf(l, labels); !sure || cluster != of.Cluster {

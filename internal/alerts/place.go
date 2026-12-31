@@ -95,40 +95,59 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		return nil, err
 	}
 
-	changes := &pgx.Batch{}
+	// The alert is about what most of its signals are about.
+	order := map[string][]string{}
+	var renamed []string
 	for _, id := range ids {
-		a := u.alerts[id]
-		// The alert is about what most of its signals are about.
-		order := slices.SortedFunc(maps.Keys(groups[id]), func(x, y string) int {
+		order[id] = slices.SortedFunc(maps.Keys(groups[id]), func(x, y string) int {
 			if d := len(groups[id][y]) - len(groups[id][x]); d != 0 {
 				return d
 			}
 			return bytes.Compare([]byte(x), []byte(y))
 		})
 		if !stays[id] {
-			key := order[0]
-			if other := u.open[key]; other != nil && other != a {
-				if a.ended != nil {
-					for _, s := range better[id] {
-						result[s.Fingerprint] = nil
-					}
-					continue
-				}
-				// Both fire, so neither may end. This one only gets no more signals.
-				own := sha256.Sum256([]byte(id))
-				key = key[:halfKey] + string(own[:halfKey])
-			}
-			u.rename(a, key)
-			p := groups[id][order[0]][0].place
-			changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
-				id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
-			u.touched[id] = true
-			for _, s := range groups[id][order[0]] {
-				result[s.Fingerprint] = a
-			}
-			order = order[1:]
+			renamed = append(renamed, id)
 		}
-		for _, key := range order {
+	}
+
+	// First all that change, and then what goes to others: that depends on their keys. The
+	// ids are random, so nothing may depend on their order.
+	changes := &pgx.Batch{}
+	for len(renamed) > 0 {
+		// One may leave the key that another one needs.
+		next := max(0, slices.IndexFunc(renamed, func(id string) bool {
+			other := u.open[order[id][0]]
+			return other == nil || other == u.alerts[id]
+		}))
+		id := renamed[next]
+		renamed = slices.Delete(renamed, next, next+1)
+		a, about := u.alerts[id], order[id][0]
+		key := about
+		if other := u.open[key]; other != nil && other != a {
+			if a.ended != nil {
+				for _, s := range better[id] {
+					result[s.Fingerprint] = nil
+				}
+				order[id] = nil
+				continue
+			}
+			// Both fire, so neither may end. This one only gets no more signals.
+			own := sha256.Sum256([]byte(id))
+			key = key[:halfKey] + string(own[:halfKey])
+		}
+		u.rename(a, key)
+		p := groups[id][about][0].place
+		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
+			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
+		u.touched[id] = true
+		for _, s := range groups[id][about] {
+			result[s.Fingerprint] = a
+		}
+		order[id] = order[id][1:]
+	}
+	for _, id := range ids {
+		a := u.alerts[id]
+		for _, key := range order[id] {
 			target, err := u.alertFor(ctx, key, groups[id][key][0], changes)
 			if err != nil {
 				return nil, err
@@ -253,7 +272,8 @@ func clusterOf(l Locator, labels map[string]string) (cluster string, sure bool) 
 }
 
 // knowledge changes when alerts can be matched that couldn't be before: with the
-// clusters, what their agents sent, and the settings of this server.
+// clusters, what their agents sent, the workloads with a history in those without an
+// agent, and the settings of this server.
 func (a *Alerts) knowledge(ctx context.Context) (string, error) {
 	hash := sha256.New()
 	for _, receiver := range slices.Sorted(maps.Keys(a.doors)) {
@@ -265,12 +285,15 @@ func (a *Alerts) knowledge(ctx context.Context) (string, error) {
 	err := a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var id int64
 		var sent *time.Time
-		if err := rows.Scan(&id, &sent); err != nil {
+		var workloads, last int64
+		if err := rows.Scan(&id, &sent, &workloads, &last); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintln(hash, id, sent != nil, sent)
+		_, _ = fmt.Fprintln(hash, id, sent != nil, sent, workloads, last)
 		return nil
-	}, "SELECT c.id, a.snapshot_at FROM clusters c LEFT JOIN agents a ON a.cluster_id = c.id ORDER BY c.id")
+	}, `SELECT c.id, a.snapshot_at, count(w.id), coalesce(max(w.id), 0)
+		FROM clusters c LEFT JOIN agents a ON a.cluster_id = c.id LEFT JOIN workloads w ON w.cluster_id = c.id AND a.cluster_id IS NULL
+		GROUP BY c.id, a.snapshot_at ORDER BY c.id`)
 	return string(hash.Sum(nil)), err
 }
 
