@@ -42,11 +42,12 @@ import (
 )
 
 // decide returns what the policies and the override of its workload make of t, a
-// Tailoring in the cluster home.
+// Tailoring in the cluster home, and which they are.
 func (f *Fleet) decide(
 	ctx context.Context, from store.Store, objects client.Reader, home string,
 	t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
-) (*engine.Decided, error) {
+) (*engine.Decided, policies.Rules, error) {
+	var rules policies.Rules
 	in := policies.Input{Workload: workloadOf(t, home), Atelier: atelier}
 	without := store.WithoutTailoring(t)
 	if object != nil {
@@ -55,7 +56,7 @@ func (f *Fleet) decide(
 	var err error
 	known := false
 	if in.NamespaceAnnotations, known, err = annotationsOfNamespace(ctx, objects, in.Workload.Namespace); err != nil {
-		return nil, err
+		return nil, rules, err
 	}
 	if !without {
 		in.Tailoring, in.TailoringCluster = t, home
@@ -65,22 +66,24 @@ func (f *Fleet) decide(
 		case err == nil:
 			in.FitProfile = profile
 		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
-			return nil, fmt.Errorf("reading the Fit Profile: %w", err)
+			return nil, rules, fmt.Errorf("reading the Fit Profile: %w", err)
 		}
 	}
 	if in.Policies, err = f.policies.All(ctx); err != nil {
-		return nil, err
+		return nil, rules, err
 	}
 	override, err := f.policies.Override(ctx, in.Workload)
 	switch {
 	case err == nil:
 		in.Override = &override
 	case !errors.Is(err, policies.ErrOverrideNotFound):
-		return nil, err
+		return nil, rules, err
 	}
 
+	matching := policies.Matching(in.Policies, in.Workload)
+	rules = policies.RulesOf(matching, in.Override)
 	resolved := policies.Resolve(in)
-	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy()}
+	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), NeedsApproval: policies.ApprovalFor(matching) != nil}
 	decided := resolved.Decided()
 	settle(d, decided)
 	if without {
@@ -111,7 +114,7 @@ func (f *Fleet) decide(
 	if d.SupersededBy, err = f.supersededBy(ctx, home, t); d.SupersededBy != "" && d.Blocked == nil {
 		d.Blocked = &engine.Blocked{Reason: engine.ReasonSuperseded, Message: d.SupersededBy}
 	}
-	return d, err
+	return d, rules, err
 }
 
 // annotationsOfNamespace also returns whether they are known. An old agent, or one

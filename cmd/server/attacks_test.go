@@ -44,6 +44,7 @@ import (
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -56,12 +57,25 @@ type guarded struct {
 	log  *audit.Log
 }
 
-func newGuarded(t *testing.T) *guarded {
-	db := databasetest.New(t)
+func newGuarded(t *testing.T) *guarded { return newGuardedWith(t, nil) }
+
+// newGuardedWith also lets people sign in, if there are settings for that.
+func newGuardedWith(t *testing.T, settings *signintest.Settings) *guarded {
+	return newGuardedOn(t, databasetest.New(t), settings, testKeys)
+}
+
+// newGuardedOn returns one more server with the same database, and with these keys in its Secret.
+func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool) *guarded {
 	log := audit.NewLog(db, "home", logr.Discard())
-	options := handlerOptions{apiKeys: testKeys, clusterName: "home", enableMCP: true,
+	options := handlerOptions{apiKeys: keys, clusterName: "home", enableMCP: true,
 		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1}
 	options.useDatabase(db, log, webhook.NewStore(db, nil, webhook.Networks{}))
+	if settings != nil {
+		var err error
+		flags := signInFlags{config: settings.File, secrets: settings.Dir}
+		options.signIn, err = flags.start(db, log, logr.Discard())
+		require.NoError(t, err)
+	}
 	h := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}).Build())
 	h.SetAudit(log)
@@ -108,8 +122,19 @@ func allRoutes(t *testing.T) []route {
 }
 
 func TestAttack_NoCredential(t *testing.T) {
-	g := newGuarded(t)
-	routes := allRoutes(t)
+	t.Run("keys", func(t *testing.T) { attackWithoutCredential(t, newGuarded(t)) })
+	t.Run("sign-in", func(t *testing.T) {
+		attackWithoutCredential(t, newGuardedWith(t, new(signintest.NewSettings(t, signintest.NewProvider(t, "main")))))
+	})
+	t.Run("sign-in without any keys", func(t *testing.T) {
+		settings := signintest.NewSettings(t, signintest.NewProvider(t, "main"))
+		attackWithoutCredential(t, newGuardedOn(t, databasetest.New(t), &settings, nil))
+	})
+}
+
+func attackWithoutCredential(t *testing.T, g *guarded) {
+	// These are for who hasn't signed in yet. TestSignIn_Public has them.
+	routes := slices.DeleteFunc(allRoutes(t), func(r route) bool { return publicOperations[r.path] != "" })
 	require.Greater(t, len(routes), 80)
 	for _, r := range routes {
 		_, rest, _ := strings.Cut(r.path[1:], "/")
@@ -123,6 +148,7 @@ func TestAttack_NoCredential(t *testing.T) {
 				http.MethodPut, http.MethodDelete, http.MethodTrace} {
 				for _, headers := range []map[string]string{
 					nil, {"X-HTTP-Method-Override": "GET", "X-Original-URL": "/healthz", "X-Rewrite-URL": "/healthz"},
+					{"X-Sartor-Max-Role": "admin"},
 				} {
 					rec := do(g, method, path, headers, "{}")
 					assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", method, path, rec.Body)
@@ -131,6 +157,12 @@ func TestAttack_NoCredential(t *testing.T) {
 		}
 	}
 	assert.Empty(t, g.events(audit.Query{}), "nothing was done, and those without a key don't fill the audit log")
+}
+
+// publicOperations are what needs no credentials, by path.
+var publicOperations = map[string]string{
+	"/api/v2/auth/session": "GetSession", "/api/v2/auth/logout": "Logout", "/api/v2/auth/recovery": "Recover",
+	"/api/v2/auth/login/provider": "StartLogin", "/api/v2/auth/callback/provider": "FinishLogin",
 }
 
 // TestAttack_Credentials sends valid, invalid and unusable keys in every combination of places.

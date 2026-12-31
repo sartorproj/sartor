@@ -288,6 +288,12 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 	if goesBack(t, openChange(&t.Status)) {
 		return decision{git: gitWritten}
 	}
+	if e.decided != nil && e.decided.NeedsApproval {
+		// The open one is closed instead of corrected, so somebody should see the new values now.
+		if _, lowers, err := e.openLowers(ctx, t, c.atelier, c.view.Current, logger); err == nil && lowers {
+			return decision{git: gitWritten}
+		}
+	}
 	if !e.checkCooldownPeriod(t, c.atelier) {
 		return decision{
 			git: gitCorrected, reason: "CooldownActive", message: "Cooldown period has not elapsed",

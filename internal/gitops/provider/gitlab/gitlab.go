@@ -385,6 +385,24 @@ func (p *Provider) UpdatePullRequest(ctx context.Context, repository string, num
 	return mr.convert(repository), nil
 }
 
+// ClosePullRequest closes a merge request and then comments on it.
+func (p *Provider) ClosePullRequest(ctx context.Context, repository string, number int, comment string) (*provider.PullRequest, error) {
+	path, err := p.writable(ctx, repository)
+	if err != nil {
+		return nil, err
+	}
+	mr := &mergeRequest{}
+	if err := p.client.send(ctx, http.MethodPut, path+mergeRequestPath(number), map[string]string{"state_event": "close"}, mr); err != nil {
+		return nil, fmt.Errorf("failed to close merge request !%d: %w", number, err)
+	}
+	closed := mr.convert(repository)
+	in := map[string]string{"body": escapeQuickActions(comment)}
+	if err := p.client.send(ctx, http.MethodPost, path+mergeRequestPath(number)+"/notes", in, &struct{}{}); err != nil {
+		closed.Warning = fmt.Sprintf("could not comment on it: %v", err)
+	}
+	return closed, nil
+}
+
 func mergeRequestPath(number int) string { return "/merge_requests/" + strconv.Itoa(number) }
 
 // GetPullRequest retrieves a merge request by number.

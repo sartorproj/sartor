@@ -58,6 +58,14 @@ const (
 	AccessRuleCreate    Action = "access_rule.create"
 	AccessRuleUpdate    Action = "access_rule.update"
 	AccessRuleDelete    Action = "access_rule.delete"
+	SessionCreate       Action = "session.create"
+	SessionRecover      Action = "session.recover"
+	SessionRefused      Action = "session.refused"
+	SessionEnd          Action = "session.end"
+	SessionEndAll       Action = "session.end_all"
+	PersonalTokenCreate Action = "personal_token.create"
+	PersonalTokenRevoke Action = "personal_token.revoke"
+	UserEndSessions     Action = "user.end_sessions"
 	ClusterCreate       Action = "cluster.create"
 	ClusterUpdate       Action = "cluster.update"
 	ClusterRevoke       Action = "cluster.revoke"
@@ -100,6 +108,7 @@ const (
 var Actions = []Action{
 	AccessRefused, LogExport, LogPrune, SettingsUpdate,
 	APIKeyCreate, APIKeyRevoke, AccessRuleCreate, AccessRuleUpdate, AccessRuleDelete,
+	SessionCreate, SessionRecover, SessionRefused, SessionEnd, SessionEndAll, PersonalTokenCreate, PersonalTokenRevoke, UserEndSessions,
 	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
@@ -139,8 +148,11 @@ const (
 	TypeChange            = "change"
 	TypeCluster           = "cluster"
 	TypeOperation         = "operation"
+	TypePersonalToken     = "personalToken"
 	TypePolicy            = "policy"
+	TypeSession           = "session"
 	TypeSettings          = "settings"
+	TypeUser              = "user"
 	TypeWebhook           = "webhook"
 	TypeWorkload          = "workload"
 )
@@ -242,8 +254,8 @@ const (
 
 func newID(prefix string) string { return prefix + strings.ToLower(rand.Text()) }
 
-// ownSecretRE matches API keys and webhook secrets of Sartor.
-var ownSecretRE = regexp.MustCompile(`\bsartor_[a-z2-7]{12}_[a-z2-7]+|\bwhsec_[\w+/=-]+`)
+// ownSecretRE matches API keys, sessions, personal tokens and webhook secrets of Sartor.
+var ownSecretRE = regexp.MustCompile(`\bsartor_(?:pat_|session_)?[a-z2-7]{12}_[a-z2-7]+|\bwhsec_[\w+/=-]+`)
 
 func withoutSecrets(s string) string { return ownSecretRE.ReplaceAllString(redact.Text(s), "REDACTED") }
 

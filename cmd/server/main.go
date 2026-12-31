@@ -50,6 +50,7 @@ import (
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/webhook"
@@ -65,18 +66,35 @@ func init() {
 	utilruntime.Must(autoscalingv1alpha1.AddToScheme(scheme))
 }
 
+// runCommand runs the command that args begin with, and returns the exit code of the process. ok is
+// false when they are the flags of the server.
+func runCommand(args []string) (code int, ok bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	url := os.Getenv(database.URLVariable)
+	switch name, args := args[0], args[1:]; name {
+	case keysCommand:
+		return runKeys(ctx, args, url, newKubeClient, os.Stdout, os.Stderr), true
+	case secretsCommand:
+		return runSecrets(ctx, args, newKubeClient, os.Stderr), true
+	case clustersCommand:
+		return runClusters(ctx, args, url, newKubeClient, os.Stdout, os.Stderr), true
+	case signInCommand:
+		return runSignIn(ctx, args, os.Stderr), true
+	case sessionsCommand:
+		return runSessions(ctx, args, url, os.Stderr), true
+	case agentCACommand:
+		return runAgentCA(ctx, args, newKubeClient, os.Stdout, os.Stderr), true
+	}
+	return 0, false
+}
+
 func main() {
-	if len(os.Args) > 1 {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		switch os.Args[1] {
-		case keysCommand:
-			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
-		case clustersCommand:
-			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
-		case agentCACommand:
-			os.Exit(runAgentCA(ctx, os.Args[2:], newKubeClient, os.Stdout, os.Stderr))
-		}
-		stop()
+	if code, ok := runCommand(os.Args[1:]); ok {
+		os.Exit(code)
 	}
 	var addr string
 	var enableCORS bool
@@ -108,6 +126,8 @@ func main() {
 	webhooks.bind(flag.CommandLine)
 	var auditing auditFlags
 	auditing.bind(flag.CommandLine)
+	var signingIn signInFlags
+	signingIn.bind(flag.CommandLine)
 
 	opts := zap.Options{
 		Development: true,
@@ -146,10 +166,7 @@ func main() {
 	}
 	controllerNamespace := secretref.ResolveControllerNamespace()
 
-	origins := api.ParseOrigins(corsAllowedOrigins)
-	if enableCORS && len(origins) == 0 {
-		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
-	}
+	origins := parseOrigins(corsAllowedOrigins, enableCORS)
 	discovery, err := discover.options()
 	if err != nil {
 		setupLog.Error(err, "invalid discovery flags")
@@ -181,6 +198,11 @@ func main() {
 		auditLog = audit.NewLog(db, clusterName, setupLog)
 		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
+	people, err := signingIn.start(db, auditLog, ctrl.Log)
+	if err != nil {
+		setupLog.Error(err, "unable to let people sign in")
+		os.Exit(1)
+	}
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -194,7 +216,7 @@ func main() {
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
-		Discovery: discovery, Scan: apiHandler.Service().ScanWith,
+		Discovery: discovery, Scan: apiHandler.Service().ScanWith, People: people,
 	})
 	apiHandler.SetFleet(analyses)
 	if db != nil {
@@ -202,10 +224,10 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			atStart := func(ctx context.Context) error {
-				return auditing.start(ctx, db, auditLog, setOptions(flag.CommandLine))
-			}
-			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job())
+			settings := func() map[string]any { return withSignIn(setOptions(flag.CommandLine), people) }
+			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
+			go watchSignIn(background, people, db, settings)
+			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job(), signin.Prune())
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
@@ -222,6 +244,7 @@ func main() {
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
 	}
+	options.signIn = people
 	if agentServer != nil {
 		options.agents, options.agentAccess, options.fleet = agentServer.store, agentServer.access, analyses
 	}
@@ -280,6 +303,14 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
+func parseOrigins(allowed string, enable bool) []string {
+	origins := api.ParseOrigins(allowed)
+	if enable && len(origins) == 0 {
+		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
+	}
+	return origins
+}
+
 // tailoringsOf returns what lists the Tailorings that a controller analyzes. analyses,
 // which keeps the history of the others itself, can be nil.
 func tailoringsOf(own store.Store, analyses *fleet.Fleet) history.Lister {
@@ -330,6 +361,8 @@ type handlerOptions struct {
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
 	agentAccess apiv2.AgentAccess
+	// signIn is nil unless people can sign in.
+	signIn *signin.Service
 	// fleet is nil unless the clusters with an agent are analyzed here.
 	fleet       *fleet.Fleet
 	corsOrigins []string
@@ -407,7 +440,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		SecretKeys: len(opts.apiKeys) > 0,
+		SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -415,7 +448,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.enableMCP {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
-	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil, SignIn: opts.signIn}
 	if opts.audit != nil {
 		keys.Refused = opts.audit.Refused
 	}

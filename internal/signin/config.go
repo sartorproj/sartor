@@ -1,0 +1,323 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package signin
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"sigs.k8s.io/yaml"
+)
+
+const (
+	// CookieKeyFile has the key for the cookie of a sign-in that isn't finished.
+	CookieKeyFile = "cookie-key"
+	// RecoveryKeyFile has the recovery key. It is only there when somebody needs it.
+	RecoveryKeyFile = "recovery-key"
+	// minKey is how long these two are at least.
+	minKey = 32
+
+	defaultSession, maxSession = 8 * time.Hour, 24 * time.Hour
+	defaultAbsence, maxAbsence = 7 * day, 90 * day
+	day                        = 24 * time.Hour
+)
+
+// Config is the settings file of the sign-in.
+type Config struct {
+	// PublicURL is where people open Sartor. Everything else about the address is made from it.
+	PublicURL string `json:"publicURL"`
+	Session   struct {
+		// MaxAge is how long a session lasts.
+		MaxAge duration `json:"maxAge"`
+	} `json:"session"`
+	PersonalTokens struct {
+		// MaxAbsence is how long they work without their owner signing in.
+		MaxAbsence duration `json:"maxAbsence"`
+	} `json:"personalTokens"`
+	// AdminGroup always has the role admin everywhere.
+	AdminGroup Group            `json:"adminGroup"`
+	Providers  []ProviderConfig `json:"providers"`
+}
+
+// Group is a group of an identity provider.
+type Group struct {
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+}
+
+// ProviderConfig is an identity provider.
+type ProviderConfig struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	// Issuer is the address of the identity provider, as it writes it itself.
+	Issuer   string `json:"issuer"`
+	ClientID string `json:"clientID"`
+	// ClientSecretFile is the name of a file in the directory with the secrets.
+	ClientSecretFile string `json:"clientSecretFile"`
+	// Scopes are asked for besides openid.
+	Scopes []string `json:"scopes"`
+	// SubjectClaim never changes for a person.
+	SubjectClaim string `json:"subjectClaim"`
+	GroupsClaim  string `json:"groupsClaim"`
+
+	clientSecret string
+}
+
+// duration is as in the flags of the server: 8h or 7d.
+type duration time.Duration
+
+func (d *duration) UnmarshalJSON(data []byte) error {
+	// The error doesn't repeat the value, which can be a secret in the wrong place.
+	wrong := errors.New("a time must be a text such as 8h or 7d")
+	text, err := strconv.Unquote(string(data))
+	if err != nil {
+		return wrong
+	}
+	parsed, err := time.ParseDuration(text)
+	if days, ok := strings.CutSuffix(text, "d"); ok {
+		var n uint64
+		n, err = strconv.ParseUint(days, 10, 16)
+		parsed = time.Duration(n) * day
+	}
+	if err != nil {
+		return wrong
+	}
+	*d = duration(parsed)
+	return nil
+}
+
+func (d duration) MarshalJSON() ([]byte, error) {
+	return strconv.AppendQuote(nil, time.Duration(d).String()), nil
+}
+
+// settings are a Config with its secrets.
+type settings struct {
+	Config
+	cookieKey []byte
+}
+
+func (s *settings) equal(other *settings) bool { return reflect.DeepEqual(s, other) }
+
+// same tells whether what the other one knows about the identity provider is still true.
+func (p *provider) same(other *provider) bool {
+	return p.callback == other.callback && reflect.DeepEqual(p.ProviderConfig, other.ProviderConfig)
+}
+
+var (
+	providerRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	fileRE     = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+)
+
+// load reads the settings file, and the secrets that it needs from dir. Nothing in the
+// errors is a secret.
+func load(file, dir string) (*settings, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var s settings
+	if err := yaml.UnmarshalStrict(data, &s.Config); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if err := s.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if s.cookieKey, err = readKey(dir, CookieKeyFile); err != nil {
+		return nil, err
+	}
+	for i := range s.Providers {
+		p := &s.Providers[i]
+		secret, err := readSecret(dir, p.ClientSecretFile)
+		if err != nil {
+			return nil, err
+		}
+		p.clientSecret = string(secret)
+	}
+	if _, err := readRecoveryKey(dir); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// Check reads the settings like a server that starts, and asks each identity provider what it says
+// about itself. warnings are about those that can't be used at the moment, which stops no server.
+// Nothing in the warnings or the error is a secret.
+func Check(ctx context.Context, file, dir string) (warnings []string, err error) {
+	s, err := load(file, dir)
+	if err != nil {
+		return nil, err
+	}
+	client := newClient()
+	for _, c := range s.Providers {
+		_, err := newProvider(c, s.PublicURL, client, time.Now).ask(ctx)
+		var other *oidc.IssuerMismatchError
+		switch {
+		case errors.As(err, &other):
+			return nil, fmt.Errorf("%s: the issuer of the provider %q is %q, but the provider calls itself %q",
+				file, c.ID, c.Issuer, plain(other.Discovered, maxPersonName))
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("the identity provider %q can't be used at the moment: %s", c.ID, plain(err.Error(), 500)))
+		}
+	}
+	return warnings, nil
+}
+
+func readSecret(dir, name string) ([]byte, error) {
+	path := filepath.Join(dir, name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if data = bytes.TrimSpace(data); len(data) == 0 {
+		return nil, fmt.Errorf("%s is empty", path)
+	}
+	return data, nil
+}
+
+func readKey(dir, name string) ([]byte, error) {
+	key, err := readSecret(dir, name)
+	if err == nil && len(key) < minKey {
+		return nil, fmt.Errorf("%s has fewer than %d characters", filepath.Join(dir, name), minKey)
+	}
+	return key, err
+}
+
+// readRecoveryKey returns nil when there is none.
+func readRecoveryKey(dir string) ([]byte, error) {
+	key, err := readKey(dir, RecoveryKeyFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return key, err
+}
+
+func (c *Config) check() error {
+	public, err := secureURL(c.PublicURL)
+	switch {
+	case err != nil:
+		return fmt.Errorf("publicURL: %w", err)
+	case strings.Trim(public.Path, "/") != "":
+		return errors.New("publicURL can't have a path, because Sartor needs its own host name")
+	case len(c.Providers) == 0:
+		return errors.New("providers is empty")
+	}
+	c.PublicURL = public.Scheme + "://" + strings.ToLower(public.Host)
+	if err := c.Session.MaxAge.within("session.maxAge", defaultSession, 5*time.Minute, maxSession); err != nil {
+		return err
+	}
+	if err := c.PersonalTokens.MaxAbsence.within("personalTokens.maxAbsence", defaultAbsence, day, maxAbsence); err != nil {
+		return err
+	}
+	ids := map[string]bool{}
+	for i := range c.Providers {
+		p := &c.Providers[i]
+		if err := p.check(); err != nil {
+			return fmt.Errorf("providers[%d]: %w", i, err)
+		}
+		if ids[p.ID] {
+			return fmt.Errorf("two providers have the id %q", p.ID)
+		}
+		ids[p.ID] = true
+	}
+	switch {
+	case strings.TrimSpace(c.AdminGroup.ID) == "":
+		return errors.New("adminGroup.id is empty: without this group nobody could give rights to others")
+	case !ids[c.AdminGroup.Provider]:
+		return fmt.Errorf("adminGroup.provider: there is no provider %q", c.AdminGroup.Provider)
+	}
+	return nil
+}
+
+// within sets d to normal if it is missing, and checks the limits.
+func (d *duration) within(name string, normal, least, most time.Duration) error {
+	switch v := time.Duration(*d); {
+	case v == 0:
+		*d = duration(normal)
+	case v < least || v > most:
+		return fmt.Errorf("%s must be from %s to %s", name, least, most)
+	}
+	return nil
+}
+
+func (p *ProviderConfig) check() error {
+	issuer, err := secureURL(p.Issuer)
+	switch {
+	case !providerRE.MatchString(p.ID):
+		return errors.New("id has from 1 to 32 lowercase letters, digits and hyphens, and starts and ends with a letter or digit")
+	case p.Type != "oidc":
+		return errors.New("type must be oidc")
+	case err != nil:
+		return fmt.Errorf("issuer: %w", err)
+	case issuer.RawQuery != "" || issuer.Fragment != "":
+		return errors.New("issuer can't have a query or a fragment")
+	case p.ClientID == "":
+		return errors.New("clientID is empty")
+	case !fileRE.MatchString(p.ClientSecretFile):
+		return errors.New("clientSecretFile must be the name of a file in the directory with the secrets")
+	case p.ClientSecretFile == CookieKeyFile || p.ClientSecretFile == RecoveryKeyFile:
+		return fmt.Errorf("clientSecretFile can't be %s", p.ClientSecretFile)
+	case slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }):
+		return errors.New("scopes has one that is empty or has a space")
+	}
+	if p.Name == "" {
+		p.Name = p.ID
+	}
+	if p.Scopes == nil {
+		p.Scopes = []string{"profile", "email"}
+	}
+	if p.SubjectClaim == "" {
+		p.SubjectClaim = "sub"
+	}
+	if p.GroupsClaim == "" {
+		p.GroupsClaim = "groups"
+	}
+	return nil
+}
+
+// secureURL parses an address that needs HTTPS, except on this computer.
+func secureURL(text string) (*url.URL, error) {
+	u, err := url.Parse(text)
+	switch {
+	case err != nil:
+		return nil, errors.New("it isn't an address")
+	case u.Host == "" || u.Opaque != "":
+		return nil, errors.New("it must be an address such as https://sartor.example.com")
+	case u.User != nil:
+		return nil, errors.New("it can't have a user name")
+	case u.Scheme != "https" && (u.Scheme != "http" || !isLocal(u)):
+		return nil, errors.New("it must begin with https://, except for localhost")
+	}
+	return u, nil
+}
+
+func isLocal(u *url.URL) bool {
+	host := u.Hostname()
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}

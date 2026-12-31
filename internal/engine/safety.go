@@ -107,7 +107,7 @@ func (e *Engine) withholdWriteBack(
 	reason, message string,
 	logger logr.Logger,
 ) {
-	result, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
+	result, note, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed,
@@ -115,27 +115,24 @@ func (e *Engine) withholdWriteBack(
 				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), err))
 		return
 	}
-	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
+	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+note+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
 }
 
 // correctOpenPullRequest sets the values the open pull request lowers for
 // containers that ran short back to the live ones. It does not start the
-// cooldown again, which would delay the raise these containers need.
+// cooldown again, which would delay the raise these containers need. When that isn't allowed, it
+// returns what was done instead, to continue a message.
 func (e *Engine) correctOpenPullRequest(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	logger logr.Logger,
-) (*writeback.Result, error) {
+) (*writeback.Result, string, error) {
 	s := &tailoring.Status
-	if !e.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
-		s.LastAnalysis == nil || s.LastAnalysis.Explanation == nil || len(noShrink(s.LastAnalysis.Explanation)) == 0 {
-		return nil, nil
-	}
-	req, _, err := e.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
-	if err != nil || !writeback.OpenLowers(req) {
-		return nil, err
+	req, lowers, err := e.openLowers(ctx, tailoring, atelier, live, logger)
+	if err != nil || !lowers {
+		return nil, "", err
 	}
 	req.Autoscaler = nil
 	req.CommitMessage = fmt.Sprintf("chore(sartor): stop lowering %s %s/%s, which ran short of resources",
@@ -146,24 +143,42 @@ func (e *Engine) correctOpenPullRequest(
 	if req.Cluster != "" {
 		req.CommitMessage += " in " + req.Cluster
 	}
-	result, err := e.writeToGit(ctx, tailoring, atelier, req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
+	result, err := e.writeToGit(ctx, tailoring, atelier, &req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
 		return writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
 			return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
 		})
 	})
 	var refused *NotAllowedError
 	if errors.As(err, &refused) {
-		return nil, nil
+		if refused.Reason == ReasonWaitingForApproval {
+			return nil, ". " + refused.Message, nil
+		}
+		return nil, "", nil
 	}
 	if errors.Is(err, writeback.ErrOtherTarget) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL, "corrected", result.Shortfall.Corrected)
 		req.Updates = nil
 		recordWrittenChange(s, req, result, e.Clock())
 	}
-	return result, err
+	return result, "", err
+}
+
+// openLowers tells whether the open pull request lowers values of containers that ran short, and
+// returns the request that corrects it.
+func (e *Engine) openLowers(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger,
+) (req writeback.Request, lowers bool, err error) {
+	s := &t.Status
+	if !e.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
+		s.LastAnalysis == nil || s.LastAnalysis.Explanation == nil || len(noShrink(s.LastAnalysis.Explanation)) == 0 {
+		return req, false, nil
+	}
+	req, _, err = e.PrepareWriteBack(ctx, t, atelier, live, logger)
+	return req, err == nil && writeback.OpenLowers(req), err
 }
 
 // ShortfallText continues a message with what was done about an open pull

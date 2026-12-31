@@ -567,8 +567,9 @@ paths:
       tags: [changes]
       summary: Reject a change that waits for an approval
       description: |
-        The change is over then, and an open pull request stays as it is. The same values
-        aren't proposed again until the cooldown is over. The rest is as for `approve`, but
+        The change is over then. An open pull request stays as it is, unless its values are too
+        low by now, because Sartor has closed it then. The same values aren't proposed again
+        until the cooldown is over. The rest is as for `approve`, but
         everybody who can approve there can also reject their own request.
       parameters:
         - $ref: "#/components/parameters/ChangePath"
@@ -1573,7 +1574,9 @@ components:
       description: |
         The session of a browser. On `localhost` without HTTPS its name is `sartor-session`.
         Requests that aren't a GET are refused with `403` and `cross_origin` when a page of
-        another address sends them.
+        another address sends them. That also counts for signing out and for the recovery
+        key without a session. A request with a session and another credential is refused with
+        `400` and `several_credentials`.
 
   headers:
     ETag:
@@ -1780,7 +1783,7 @@ components:
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`, `too_many_exports`,
-            `sign_in_required`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
+            `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`, `change_differs`,
             `already_decided`, `approval_ended`, `own_request` or `approvals_unavailable`. There can be others.
         detail: {type: string}
@@ -1943,7 +1946,8 @@ components:
           type: string
           description: |
             Where to go to end the session at the identity provider too. Absent when it
-            doesn't offer that.
+            doesn't offer that or doesn't answer. It can contain an ID token with personal data, so only
+            open it, and never log it.
     RecoveryInput:
       type: object
       additionalProperties: false
@@ -3260,7 +3264,7 @@ components:
       description: |
         The approval that a policy requires, or the last one there was. Absent when none was
         ever required. New values make a new request, with another digest.
-      required: [state, digest, applyWith, requesters, allowSelf, policies, requestedAt]
+      required: [state, digest, applyWith, requesters, requesterUnknown, allowSelf, policies, requestedAt]
       properties:
         state: {$ref: "#/components/schemas/ApprovalState"}
         digest:
@@ -3287,6 +3291,12 @@ components:
             API key that did. None of them can approve, unless `allowSelf` is true. Empty when
             Sartor proposed it on its own.
           items: {$ref: "#/components/schemas/AuditActor"}
+        requesterUnknown:
+          type: boolean
+          description: |
+            Whether somebody asked for the change with an API key, or another credential, of which Sartor
+            doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
+            approving it. Show this before the decision. It is in the audit log too.
         allowSelf: {type: boolean, description: Whether those in `requesters` can approve.}
         policies:
           type: array
@@ -4701,7 +4711,15 @@ components:
 
             - `api_key.create` and `api_key.revoke`
             - `access_rule.create`, `access_rule.update` and `access_rule.delete`
-            - `access.refused`: Somebody with an API key tried to change something without the
+            - `session.create`, `session.end` and `session.refused`: Somebody signed in or out, or
+              tried to. `reason` says why it was refused. Only the first one from an
+              address in a minute is recorded, and `details.attempts` counts the others.
+            - `session.recover`: Somebody signed in with the recovery key.
+            - `session.end_all`: All sessions and personal tokens were ended, with
+              `server sessions end-all` or after the database was restored.
+            - `personal_token.create` and `personal_token.revoke`
+            - `user.end_sessions`: The sessions and personal tokens of a person were ended.
+            - `access.refused`: Somebody tried to change something without the
               right to. `object.name` is the operation. The same one is
               recorded once a minute, and `details.attempts` counts the others.
             - `audit_log.export`, and `audit_log.prune` for old events that were deleted.

@@ -227,6 +227,9 @@ func (s *swapHandler) use(
 ) {
 	inDatabase := opts.databaseKeys != nil
 	switch {
+	case opts.signIn != nil:
+		log.Info("People can sign in. Every request needs a session, a personal token or an API key",
+			"address", opts.signIn.PublicURL(), "secretKeys", len(keys))
 	case len(keys) == 0 && opts.agents != nil:
 		log.Info("The Secret has no API keys. Requests need one from the database: \"server keys create\" makes one")
 	case len(keys) == 0 && inDatabase:

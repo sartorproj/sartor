@@ -34,7 +34,8 @@ const (
 	// Approve is to decide about changes that wait for an approval. Only a person who is
 	// signed in with a browser can, whatever the role is.
 	Approve Action = "approve"
-	// SignIn is for signing in and out, which nobody needs a right for.
+	// SignIn is for signing in and out, and for what somebody without any right can know about
+	// the server.
 	SignIn Action = "signIn"
 	// Own is for what belongs to the person who is signed in, whatever their role is.
 	Own Action = "own"
@@ -90,8 +91,8 @@ func (p Permission) Within(s Scope) Scope {
 // V2 has every operation of the API v2, by its name in the generated code. One that isn't
 // here is refused, and fails a test.
 var V2 = map[string]Permission{
-	"GetServerInfo":    {Read, Anywhere},
-	"GetSpecification": {Read, Anywhere},
+	"GetServerInfo":    {SignIn, Anywhere},
+	"GetSpecification": {SignIn, Anywhere},
 	"GetSettings":      {Read, Anywhere},
 	"ListStrategies":   {Read, Anywhere},
 	"GetStrategy":      {Read, Anywhere},
