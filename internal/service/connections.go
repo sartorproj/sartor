@@ -19,6 +19,7 @@ package service
 import (
 	"regexp"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,35 +34,95 @@ type MetricsSourceSummary struct {
 	// Type is that of the Atelier, such as prometheus or clickhouse.
 	Type string `json:"type"`
 	// URL is empty for a backend that has none in the Atelier.
-	URL       string `json:"url"`
-	Connected bool   `json:"connected"`
+	URL string `json:"url"`
+	// Connected is always there when a controller checks it, and false before its first
+	// check. Otherwise it is nil as long as nobody knows.
+	Connected *bool `json:"connected,omitempty"`
 	// Message tells why the last connection check failed, without
 	// credentials. It is absent when connected and before the first check.
 	Message string `json:"message,omitempty"`
 	// Preset is the set of built-in queries of a clickhouse backend.
 	Preset string `json:"preset,omitempty"`
+
+	// The rest is only there when the server analyzes, and not a controller.
+
+	// CheckedBy is CheckedByServer or CheckedByAgents.
+	CheckedBy string     `json:"checkedBy,omitempty"`
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+	// Clusters are those with an agent.
+	Clusters []ClusterMetrics `json:"clusters,omitempty"`
 }
 
-// MetricsSourceSummaryOf summarizes the metrics backend of an Atelier.
+// Who found out whether the metrics can be read.
+const (
+	CheckedByServer = "server"
+	CheckedByAgents = "agents"
+)
+
+// ClusterMetrics tells whether the usage of the workloads in a cluster can be read.
+type ClusterMetrics struct {
+	Cluster string `json:"cluster"`
+	// Source is agent for the backend that the agent asks, or central for that of the Atelier.
+	Source string `json:"source"`
+	// Type is that of the backend, or empty if the agent has none.
+	Type string `json:"type,omitempty"`
+	// Connected is nil as long as nobody knows.
+	Connected *bool      `json:"connected,omitempty"`
+	Message   string     `json:"message,omitempty"`
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+}
+
+// MetricsSourceSummaryOf summarizes the metrics backend of an Atelier, with what the
+// controller found out about it.
 func MetricsSourceSummaryOf(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSummary {
 	t := atelier.Spec.MetricsSourceType()
 	// Until its first check the status describes the previous backend.
 	checked := atelier.Status.MetricsSourceType == t
-	out := MetricsSourceSummary{Type: string(t), Connected: checked && atelier.Status.MetricsSourceConnected}
+	out := MetricsBackendOf(atelier)
+	connected := checked && atelier.Status.MetricsSourceConnected
+	out.Connected = &connected
 	if t != autoscalingv1alpha1.MetricsSourcePrometheus {
-		if checked && !out.Connected {
+		if checked && !connected {
 			out.Message = failureMessage(atelier, engine.ConditionTypeMetricsSourceConnected)
-		}
-		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil && t == autoscalingv1alpha1.MetricsSourceClickHouse {
-			out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
 		}
 		return out
 	}
-	out.URL, out.Connected = redact.URL(atelier.Spec.Prometheus.URL), atelier.Status.PrometheusConnected
-	if !out.Connected {
+	if connected = atelier.Status.PrometheusConnected; !connected {
 		// Controllers that do not know metricsSource set it too.
 		out.Message = failureMessage(atelier, engine.ConditionTypePrometheusConnected)
 	}
+	return out
+}
+
+// MetricsBackendOf says what the metrics backend of an Atelier is, and not whether it
+// is connected.
+func MetricsBackendOf(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSummary {
+	t := atelier.Spec.MetricsSourceType()
+	out := MetricsSourceSummary{Type: string(t)}
+	if t == autoscalingv1alpha1.MetricsSourcePrometheus {
+		out.URL = redact.URL(atelier.Spec.Prometheus.URL)
+	} else if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil && t == autoscalingv1alpha1.MetricsSourceClickHouse {
+		out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
+	}
+	return out
+}
+
+// GitConnection tells whether pull requests can be opened.
+type GitConnection struct {
+	// Connected is always there when a controller checks it, and otherwise nil as long as
+	// nobody knows.
+	Connected *bool
+	// Reason and Message tell why it isn't connected, or what needs attention although it is.
+	// They have no credentials.
+	Reason, Message string
+	// CheckedAt is nil when a controller checks it, and before the first check.
+	CheckedAt *time.Time
+}
+
+// GitConnectionOf returns what the controller found out.
+func GitConnectionOf(atelier *autoscalingv1alpha1.Atelier) GitConnection {
+	out := GitConnection{Connected: &atelier.Status.GitProviderConnected}
+	out.Reason, out.Message = GitProviderNotice(atelier)
 	return out
 }
 

@@ -5,6 +5,33 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "readOnlyHint": true,
+    "title": "Get consolidation blockers"
+   },
+   "description": "Get what keeps Karpenter or the Cluster Autoscaler from removing nodes whose pods would fit elsewhere, per cluster with an agent: the object to change (such as a PodDisruptionBudget or a NodePool), the workloads, the number of nodes, a fix with its warning, and the monthly price of the nodes that could go. alone is what fixing only this blocker brings, and totals.removable what fixing all of them brings, with each node counted once: never add up the blockers. reason says why there is no amount, for example because the pods fit nowhere else or it has lasted less than a day. Do not add the amounts to CPU, memory or GPU savings, because they can be about the same nodes. A state other than ready means that nothing new is known, not that nothing blocks. Nothing is ever changed in a cluster.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cluster": {
+      "description": "only this cluster; all clusters with an agent when omitted",
+      "type": "string"
+     },
+     "limit": {
+      "description": "how many blockers of each cluster to return, the largest saving first (default 20, at most 100)",
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_consolidation_blockers",
+   "title": "Get consolidation blockers"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
     "title": "Get GPU report"
    },
    "description": "Get how the GPUs of every cluster in the metrics are used, from the last discovery scan: per workload the usage, a recommendation (idle, mostlyIdle, fewerGPUs, smallerGPU, mig, timeSlicing, fits, neverRan or notMeasured) with its confidence, message and notes, and per node whether it is freed, replaced by a smaller machine or stays, with what blocks it. savings are amounts of money for whole nodes that are removed or replaced. efficiency is GPU hours that become free on nodes that stay, which doesn't lower the bill: never report it as money. Do not add the amounts to CPU and memory savings, because they overlap. Nothing is applied. Needs a server with --auto-discover.",
@@ -53,7 +80,7 @@
     "readOnlyHint": true,
     "title": "Get Tailoring"
    },
-   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
+   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource, and scalingForecast, whether the cpu load of a workload that KEDA scales can be forecast (only when that is turned on). status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -219,7 +246,7 @@
    "title": "List Tailorings"
   }
  ],
- "read-only instructions": "Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.\nA Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the\ncurrent and recommended requests/limits of each container and how they were calculated.\nStart with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),\nuse get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured\nusage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used.\nAll tools are read-only.",
+ "read-only instructions": "Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.\nA Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the\ncurrent and recommended requests/limits of each container and how they were calculated.\nStart with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),\nuse get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured\nusage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used, and\nget_consolidation_blockers what keeps Karpenter or the Cluster Autoscaler from removing nodes.\nAll tools are read-only.",
  "with writes": [
   {
    "annotations": {
@@ -275,6 +302,33 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "readOnlyHint": true,
+    "title": "Get consolidation blockers"
+   },
+   "description": "Get what keeps Karpenter or the Cluster Autoscaler from removing nodes whose pods would fit elsewhere, per cluster with an agent: the object to change (such as a PodDisruptionBudget or a NodePool), the workloads, the number of nodes, a fix with its warning, and the monthly price of the nodes that could go. alone is what fixing only this blocker brings, and totals.removable what fixing all of them brings, with each node counted once: never add up the blockers. reason says why there is no amount, for example because the pods fit nowhere else or it has lasted less than a day. Do not add the amounts to CPU, memory or GPU savings, because they can be about the same nodes. A state other than ready means that nothing new is known, not that nothing blocks. Nothing is ever changed in a cluster.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cluster": {
+      "description": "only this cluster; all clusters with an agent when omitted",
+      "type": "string"
+     },
+     "limit": {
+      "description": "how many blockers of each cluster to return, the largest saving first (default 20, at most 100)",
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_consolidation_blockers",
+   "title": "Get consolidation blockers"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
     "title": "Get GPU report"
    },
    "description": "Get how the GPUs of every cluster in the metrics are used, from the last discovery scan: per workload the usage, a recommendation (idle, mostlyIdle, fewerGPUs, smallerGPU, mig, timeSlicing, fits, neverRan or notMeasured) with its confidence, message and notes, and per node whether it is freed, replaced by a smaller machine or stays, with what blocks it. savings are amounts of money for whole nodes that are removed or replaced. efficiency is GPU hours that become free on nodes that stay, which doesn't lower the bill: never report it as money. Do not add the amounts to CPU and memory savings, because they overlap. Nothing is applied. Needs a server with --auto-discover.",
@@ -323,7 +377,7 @@
     "readOnlyHint": true,
     "title": "Get Tailoring"
    },
-   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
+   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource, and scalingForecast, whether the cpu load of a workload that KEDA scales can be forecast (only when that is turned on). status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -489,5 +543,5 @@
    "title": "List Tailorings"
   }
  ],
- "with writes instructions": "Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.\nA Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the\ncurrent and recommended requests/limits of each container and how they were calculated.\nStart with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),\nuse get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured\nusage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used.\napply_recommendations writes recommendations to Git as pull requests. Always call it first with dryRun=true\n(the default), show the plan to the user, and only call it with dryRun=false and confirm=true once the user\nhas approved that exact plan."
+ "with writes instructions": "Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.\nA Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the\ncurrent and recommended requests/limits of each container and how they were calculated.\nStart with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),\nuse get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured\nusage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used, and\nget_consolidation_blockers what keeps Karpenter or the Cluster Autoscaler from removing nodes.\napply_recommendations writes recommendations to Git as pull requests. Always call it first with dryRun=true\n(the default), show the plan to the user, and only call it with dryRun=false and confirm=true once the user\nhas approved that exact plan."
 }

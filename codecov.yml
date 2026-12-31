@@ -3,6 +3,7 @@
 ignore:
   - api/agent/v1/*.pb.go
   - internal/database/databasetest
+  - internal/fleet/fleettest
   - internal/gitops/provider/fake
   - internal/gitops/provider/gitlab/gitlabtest
   - internal/gitops/provider/providertest

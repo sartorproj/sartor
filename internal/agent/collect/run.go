@@ -117,7 +117,11 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 			return resource.Watch(ctx, o)
 		},
 	}, r.Client)
-	reflector := cache.NewReflectorWithOptions(source, &unstructured.Unstructured{}, store{c}, cache.ReflectorOptions{
+	var sink cache.TransformingStore = store{c}
+	if c.sink != nil {
+		sink = c.sink
+	}
+	reflector := cache.NewReflectorWithOptions(source, &unstructured.Unstructured{}, sink, cache.ReflectorOptions{
 		Name: resourceName(c), TypeDescription: resourceName(c),
 	})
 	for wait := r.Retry; ; {

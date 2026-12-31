@@ -55,12 +55,13 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 |-------|-------------|
 | `metricsSource.type` | `prometheus`, `clickhouse` or `datadog` |
 | `metricsSource.url` | Address of the backend |
-| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
+| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed. When the server analyzes and not a controller, the server or the agents check it, and it's absent as long as nobody knows |
+| `metricsSource.checkedBy`, `metricsSource.checkedAt`, `metricsSource.clusters` | Only when the server analyzes: `server` or `agents`, when, and the same for each cluster with an agent, as in the [API v2](api-v2.md) |
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
-| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
-| `gitProviderType`, `gitProviderConnected` | `spec.gitProvider.type`, and whether the last connection check succeeded; `false` until the first check |
-| `gitProviderReason`, `gitProviderMessage` | Why Git is not connected, or what needs attention although it is, such as `TokenExpiresSoon`: the reason and the message of the `GitProviderConnected` condition, without credentials and URL query strings. Absent when connected without anything to report, until the first check, and after a change of the spec until the next check |
+| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend, and absent when `metricsSource.connected` is |
+| `gitProviderType`, `gitProviderConnected` | `spec.gitProvider.type`, and whether the last connection check succeeded; `false` until the first check. When the server analyzes and not a controller, the server checks it, and it's absent as long as nobody knows |
+| `gitProviderReason`, `gitProviderMessage` | Why Git is not connected, or what needs attention although it is, such as `TokenExpiresSoon`: the reason and the message of the `GitProviderConnected` condition, without credentials and URL query strings. Absent when connected without anything to report, until the first check, and after a change of the spec until the next check. When the server analyzes, there are [more reasons](configuration.md#without-a-controller) |
 | `fluxEnabled` | `spec.flux.enabled` |
 
 `targetKinds` lists the [target kinds](target-kinds.md#configuration) besides Deployment, StatefulSet and DaemonSet, from `status.targetKinds` of the Atelier.
@@ -121,6 +122,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.prState`, `status.mergedAt`, `status.ignored` | What became of the last pull or merge request: `open`, `merged` or `closed`, the provider's merge time, and whether it was closed with the `sartor-ignore` label. Kept current by the controller with `--track-pull-requests`; see [Pull request fields](configuration.md#pull-request-fields). |
 | `PRMerged` condition | `True` (reason `PullRequestMerged`) once the last pull or merge request is merged. Otherwise `False` with reason `PullRequestOpen`, `PullRequestClosed` or `Ignored`. When a check fails the status keeps its last known value, or is `Unknown`, with reason `PullRequestNotFound`, `RateLimited` or `PullRequestCheckFailed`. Absent before the first check of a pull request. |
+| `PRNeedsCheck` condition | `True` (reason `ValuesTooLow`) while the open pull or merge request has values that are or may be too low and that Sartor leaves as they are. The message says what to check and why. [Otherwise](configuration.md#open-pull-requests) there is no such condition. |
 | `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
 | `status.recommendationHistory` | One recommendation total per UTC day, at most 35; see [Recommendation history](#recommendation-history). |
 | `status.changes` | The last 10 pull or merge requests Sartor opened, with the values before and after and what happened after the merge; see [Change records](#change-records). |
@@ -800,6 +802,10 @@ For nodes with NVIDIA GPUs, Sartor ships the price of the whole machine instead,
 | Google Cloud | `a2`, `a3`, `g2`, `g4`; `a2` and `a3` in `us-central1` only, because the price page has no on-demand price for them elsewhere |
 
 A machine type or region that is not in the table has no price. Sartor doesn't use the price of another region or type for it. When the machine type of a node is unknown, the price is that of the machine with the same GPUs whose CPUs and memory are closest. For your own prices, set [`spec.pricing.gpus`](configuration.md#pricingconfig).
+
+#### Node machines
+
+For [nodes that can't be removed](consolidation.md#prices), Sartor ships the price of whole machines of nearly all machine types: on-demand Linux list prices in USD for each region, read on 2026-12-31 from the [EC2 price list](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html), the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) and Google Cloud's [machine type pricing](https://cloud.google.com/products/compute/pricing). Most are stored as one price per family, such as `m7i.*`, times the size of the machine. That is at most 1% off; a type that is further away has its own price. They don't change the CPU and memory prices above.
 
 ## Workload Savings
 
