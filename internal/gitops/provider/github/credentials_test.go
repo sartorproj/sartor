@@ -86,6 +86,10 @@ var providerCalls = map[string]func(context.Context, *Provider) error{
 		_, err := p.FindOpenPullRequest(ctx, "acme/gitops", "sartor/api", "main")
 		return err
 	},
+	"ClosePullRequest": func(ctx context.Context, p *Provider) error {
+		_, err := p.ClosePullRequest(ctx, "acme/gitops", 7, "too low")
+		return err
+	},
 	"GetPullRequest": func(ctx context.Context, p *Provider) error {
 		_, err := p.GetPullRequest(ctx, "acme/gitops", 7)
 		return err

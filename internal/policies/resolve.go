@@ -93,6 +93,7 @@ const (
 	BlockClusterUnavailable = "clusterUnavailable"
 	BlockControllerRunning  = "controllerRunning"
 	BlockNoTailoring        = "noTailoring"
+	BlockSignInRequired     = "signInRequired"
 )
 
 // IgnoredMessage explains BlockIgnored.

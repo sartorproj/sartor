@@ -121,7 +121,7 @@ func (h *handler) PutPolicy(ctx context.Context, r PutPolicyRequestObject) (PutP
 	if err != nil {
 		return nil, policyProblem(err)
 	}
-	if rule := r.Body.Guardrails.Approval; rule != nil && rule.Required && !h.canApprove() {
+	if rule := r.Body.Guardrails.Approval; rule != nil && rule.Required && r.Body.Enabled && !h.canApprove() {
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeNoApprovals,
 			Detail: "Nobody could approve, because nobody can sign in to this server"}
 	}

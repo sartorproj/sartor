@@ -111,6 +111,7 @@ type MergeRequest struct {
 	References      map[string]any `json:"references"`
 	// Commands are the quick actions that were run from its description.
 	Commands []string `json:"-"`
+	Notes    []string `json:"-"`
 }
 
 // New starts a fake GitLab below a path prefix, such as "/gitlab" or "", with
@@ -494,6 +495,23 @@ func (s *Server) serveMergeRequest(w http.ResponseWriter, r *http.Request, p *Pr
 		if !mr.edit(w, r) {
 			return
 		}
+	case r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "notes":
+		notes := []map[string]any{}
+		for _, n := range mr.Notes {
+			notes = append(notes, map[string]any{"body": n, "system": false})
+		}
+		reply(w, http.StatusOK, notes)
+		return
+	case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "notes":
+		var in struct {
+			Body string `json:"body"`
+		}
+		if decode(w, r, &in) {
+			mr.Commands = append(mr.Commands, command.FindAllString(in.Body, -1)...)
+			mr.Notes = append(mr.Notes, in.Body)
+			reply(w, http.StatusCreated, map[string]any{"id": len(mr.Notes), "body": in.Body})
+		}
+		return
 	case r.Method == http.MethodPut && len(parts) == 2 && parts[1] == "merge":
 		if !p.merge(w, r, mr) {
 			return

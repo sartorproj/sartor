@@ -40,8 +40,9 @@ import (
 type GitLog interface {
 	// Begin is called before Git is asked for anything, with correction when only an
 	// open pull request is corrected. After an error nothing is written; a
-	// *NotAllowedError says that this is how it should be.
-	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool) (Begun, error)
+	// *NotAllowedError says that this is how it should be. Begin can put other values into
+	// req, which are written then.
+	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool) (Begun, error)
 	// End is called with the error of Begin or of the write. It returns when to try again, or the zero time
 	// for the next analysis.
 	End(ctx context.Context, err error) time.Time
@@ -58,24 +59,30 @@ type Begun struct {
 }
 
 // NotAllowedError means that nothing may be written to Git any more.
-type NotAllowedError struct{ Blocked }
+type NotAllowedError struct {
+	Blocked
+	// CloseLow is more than 0 when the open pull request has to be closed if it raises values by
+	// this percentage too little, or lowers those of containers that ran short.
+	CloseLow int32
+}
 
 func (e *NotAllowedError) Error() string { return e.Message }
 
-// ApplyToGit is writeback.Apply for the Git provider of the Atelier.
+// ApplyToGit is writeback.Apply for the Git provider of the Atelier. req has what was written
+// afterwards.
 func (e *Engine) ApplyToGit(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req *writeback.Request,
 ) (*writeback.Result, error) {
 	return e.writeToGit(ctx, t, atelier, req, false, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
-		if err := e.checkController(ctx, p, t, atelier, req); err != nil {
+		if err := e.checkController(ctx, p, t, atelier, *req); err != nil {
 			return nil, err
 		}
 		if !unfinished.IsZero() {
-			if lost, err := lostPullRequest(ctx, p, t, req, unfinished); lost != nil || err != nil {
+			if lost, err := lostPullRequest(ctx, p, t, *req, unfinished); lost != nil || err != nil {
 				return lost, err
 			}
 		}
-		return writeback.Apply(ctx, p, req)
+		return writeback.Apply(ctx, p, *req)
 	})
 }
 
@@ -102,7 +109,7 @@ func (e *Engine) checkController(
 	if pr == nil || !writer.SameTarget(writer.DescribedTarget(pr.Body), req.TargetName()) {
 		return nil
 	}
-	return &NotAllowedError{Blocked{Reason: ReasonControllerPullRequest, Message: fmt.Sprintf(
+	return &NotAllowedError{Blocked: Blocked{Reason: ReasonControllerPullRequest, Message: fmt.Sprintf(
 		"Recommendations calculated but nothing written to Git: %s (%s) on the branch %s, which a Sartor controller opened, is still open. "+
 			"Merge or close it", provider.WordingFor(req.Provider).Numbered(pr.Number), pr.URL, controllerBranch(t, atelier))}}
 }
@@ -139,7 +146,7 @@ func lostPullRequest(
 
 // writeToGit calls write, unless the GitLog refuses that.
 func (e *Engine) writeToGit(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, correction bool,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req *writeback.Request, correction bool,
 	write func(p provider.Provider, unfinished time.Time) (*writeback.Result, error),
 ) (*writeback.Result, error) {
 	attempt := func(unfinished time.Time) (*writeback.Result, error) {
@@ -160,12 +167,43 @@ func (e *Engine) writeToGit(
 	if err == nil {
 		result.ChangeID = begun.ChangeID
 	}
+	if refused := (*NotAllowedError)(nil); errors.As(err, &refused) && refused.CloseLow > 0 {
+		e.closeLow(ctx, t, atelier, *req, refused)
+	}
 	if again := e.GitLog.End(ctx, err); !again.IsZero() {
 		if next := t.Status.NextAnalysisTime; next == nil || again.Before(next.Time) {
 			t.Status.NextAnalysisTime = &metav1.Time{Time: again}
 		}
 	}
 	return result, err
+}
+
+// closeLow closes the open pull request if merging it would leave the workload with too little,
+// and adds what became of it to the message of refused.
+func (e *Engine) closeLow(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, refused *NotAllowedError,
+) {
+	number := provider.WordingFor(req.Provider).Numbered(t.Status.PRNumber)
+	var closed *provider.PullRequest
+	err := e.GitLog.Read(ctx, func() error {
+		p, err := e.GitProvider(ctx, atelier)
+		if err != nil {
+			return err
+		}
+		closed, err = writeback.CloseLow(ctx, p, req, refused.CloseLow)
+		return err
+	})
+	switch {
+	case err != nil:
+		refused.Message += fmt.Sprintf(". Don't merge %s: its values are too low by now, and it could not be closed: %v", number, err)
+	case closed != nil:
+		RecordPullRequestState(&t.Status, closed, req.Provider)
+		t.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		refused.Message += fmt.Sprintf(". Sartor closed %s, whose values are too low by now", number)
+		if closed.Warning != "" {
+			refused.Message += ", but " + closed.Warning
+		}
+	}
 }
 
 func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) bool {

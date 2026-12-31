@@ -39,6 +39,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -96,7 +97,9 @@ type Options struct {
 	WriteToGit      bool
 	NewGitProvider  engine.GitProviderFactory
 	PRCheckInterval time.Duration
-	Log             logr.Logger
+	// People can approve changes, and are nil without a database.
+	People approval.People
+	Log    logr.Logger
 
 	// Now and Jitter are those of the engine.
 	Now    func() time.Time
@@ -120,6 +123,8 @@ type Fleet struct {
 	discoveries discoveries
 	// late is whether the last checkLate found something.
 	late bool
+	// renewed is what renewRequests knows.
+	renewed renewed
 }
 
 const (
@@ -160,6 +165,13 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
+	running.Go(func() {
+		f.repeat(ctx, "end the requests for approvals that are over", syncEvery, func(ctx context.Context) error { return approval.Sweep(ctx, f.DB) })
+	})
+	if f.WriteToGit {
+		running.Go(func() { f.repeat(ctx, "apply the approved changes", syncEvery, f.applyApproved) })
+		running.Go(func() { f.repeat(ctx, "find requests for approvals with former policies", syncEvery, f.renewRequests) })
+	}
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })
@@ -359,7 +371,7 @@ type watchedLog struct {
 }
 
 func (w watchedLog) Begin(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool,
 ) (engine.Begun, error) {
 	begun, err := w.gitLog.Begin(ctx, t, req, correction)
 	return begun, w.interrupted.note(ctx, err)
@@ -463,10 +475,14 @@ func (f *Fleet) prepare(
 			before := t.DeepCopy()
 			git.pause = f.pauseOf(atelier)
 			git.again = func(ctx context.Context) (*engine.Decided, error) {
-				return f.decide(ctx, results, run.objects(), home.Name, before, atelier, object)
+				decided, _, err := f.decide(ctx, results, run.objects(), home.Name, before, atelier, object)
+				return decided, err
 			}
 		}
-		decided, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object)
+		decided, rules, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object)
+		if git != nil {
+			git.rules = rules
+		}
 		return decided, run.interrupted.note(ctx, err)
 	}
 	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {

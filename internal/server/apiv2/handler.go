@@ -248,6 +248,9 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	} else if h.Webhooks == nil || !h.Webhooks.HasKey() {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "webhooks", Reason: "Webhooks need a key to encrypt their secrets, in " + webhook.KeyVariable})
 	}
+	if !h.canApprove() {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "approvals", Reason: "Nobody can approve changes, because people can't sign in"})
+	}
 	if h.Agents == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
 	}

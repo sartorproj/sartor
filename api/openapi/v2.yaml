@@ -3262,7 +3262,7 @@ components:
       description: |
         The approval that a policy requires, or the last one there was. Absent when none was
         ever required. New values make a new request, with another digest.
-      required: [state, digest, applyWith, requesters, allowSelf, policies, requestedAt]
+      required: [state, digest, applyWith, requesters, requesterUnknown, allowSelf, policies, requestedAt]
       properties:
         state: {$ref: "#/components/schemas/ApprovalState"}
         digest:
@@ -3289,6 +3289,12 @@ components:
             API key that did. None of them can approve, unless `allowSelf` is true. Empty when
             Sartor proposed it on its own.
           items: {$ref: "#/components/schemas/AuditActor"}
+        requesterUnknown:
+          type: boolean
+          description: |
+            Whether somebody asked for the change with an API key, or another credential, of which Sartor
+            doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
+            approving it. Show this before the decision. It is in the audit log too.
         allowSelf: {type: boolean, description: Whether those in `requesters` can approve.}
         policies:
           type: array

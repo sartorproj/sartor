@@ -1259,6 +1259,11 @@ type ChangeApproval struct {
 	Repository  *string   `json:"repository,omitempty"`
 	RequestedAt time.Time `json:"requestedAt"`
 
+	// RequesterUnknown Whether somebody asked for the change with an API key, or another credential, of which Sartor
+	// doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
+	// approving it. Show this before the decision. It is in the audit log too.
+	RequesterUnknown bool `json:"requesterUnknown"`
+
 	// Requesters Who asked for the change or last edited the override of the workload, and who created the
 	// API key that did. None of them can approve, unless `allowSelf` is true. Empty when
 	// Sartor proposed it on its own.
