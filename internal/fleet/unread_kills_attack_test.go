@@ -389,9 +389,15 @@ func TestAttack_UnreadFileChangedNoClose(t *testing.T) {
 	a.server = a.another()
 	a.kills(false, unread)
 	a.unreadNow(1)
-	content, _ := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
-	a.git.SetFile(a.status(a.east, "api").BranchName, "east.yaml", strings.Replace(content, "cpu: 120m", "cpu: 125m", 1))
+	content, _ := a.git.File("main", "east.yaml")
+	a.git.SetFile("main", "east.yaml", strings.Replace(content, "cpu: 200m", "cpu: 250m", 1))
 	a.apply()
+	assert.Equal(t, approval.Pending, a.request().State, "it would write something else")
 	assert.Equal(t, 1, a.git.Commits())
-	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State, "open pull request stays open while kills can't be read")
+	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State)
+	assert.Empty(t, a.git.Comments(1))
+
+	a.kills(false, "")
+	a.analyzeNow()
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State, "it is too low, which counts again")
 }
