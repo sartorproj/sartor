@@ -780,7 +780,10 @@ type Change struct {
 	ID          string           `json:"id"`
 	MergeCommit *string          `json:"mergeCommit,omitempty"`
 	MergedAt    *time.Time       `json:"mergedAt,omitempty"`
-	Number      *int             `json:"number,omitempty"`
+
+	// Message Why the change was withdrawn; absent otherwise.
+	Message *string `json:"message,omitempty"`
+	Number  *int    `json:"number,omitempty"`
 
 	// Phase How far a change is.
 	//
@@ -844,7 +847,10 @@ type ChangeDetail struct {
 	ID          string        `json:"id"`
 	MergeCommit *string       `json:"mergeCommit,omitempty"`
 	MergedAt    *time.Time    `json:"mergedAt,omitempty"`
-	Number      *int          `json:"number,omitempty"`
+
+	// Message Why the change was withdrawn; absent otherwise.
+	Message *string `json:"message,omitempty"`
+	Number  *int    `json:"number,omitempty"`
 
 	// Phase How far a change is.
 	//

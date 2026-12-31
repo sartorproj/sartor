@@ -65,10 +65,14 @@ func MetricsOf(source MetricsSource, capabilities []string) MetricsSource {
 	if source != MetricsAuto {
 		return source
 	}
-	if slices.Contains(capabilities, agentlink.CapabilityPromQL) {
+	if canQuery(capabilities) {
 		return MetricsAgent
 	}
 	return MetricsCentral
+}
+
+func canQuery(capabilities []string) bool {
+	return slices.Contains(capabilities, agentlink.CapabilityPromQL) || slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 }
 
 // Place is what an analysis has to know about a cluster with an agent.
@@ -81,6 +85,8 @@ type Place struct {
 	Source MetricsSource
 	// CanQuery tells whether the agent can ask a metrics backend.
 	CanQuery bool
+	// ClickHouse is true when that backend is a ClickHouse, and not a Prometheus.
+	ClickHouse bool
 	// Complete is true when everything there is in the cluster was sent once, and
 	// Connected when the agent keeps it up to date now.
 	Complete, Connected bool
@@ -103,7 +109,7 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected, &p.Controller,
 			&p.Leftover, &p.LeftoverUnread, &p.HadController)
 		p.CanMark = slices.Contains(capabilities, agentlink.CapabilityMark)
-		p.CanQuery = slices.Contains(capabilities, agentlink.CapabilityPromQL)
+		p.CanQuery, p.ClickHouse = canQuery(capabilities), slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)
 		return err

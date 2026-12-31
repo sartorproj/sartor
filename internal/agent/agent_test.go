@@ -61,6 +61,8 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -763,6 +765,54 @@ func TestAgent_Queries(t *testing.T) {
 	}
 	wg.Wait()
 	assert.NotContains(t, c.logs.String()+s.logs.String(), "swordfish")
+}
+
+// TestAgent_ClickHouse reads the metrics like the server, and the other side has no
+// ClickHouse but what it is asked.
+func TestAgent_ClickHouse(t *testing.T) {
+	s := newServer(t)
+	ca, _ := newAuthority(t)
+	r := s.start(ca, "1.4.0", "127.0.0.1:0")
+	c := newCluster(t, "uid-1")
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := r.BasicAuth(); user != "me" || password != "swordfish" {
+			http.Error(w, "who?", http.StatusUnauthorized)
+			return
+		}
+		if r.FormValue("param_cluster") == "shop-production" && r.FormValue("param_workload") == "web" {
+			_, _ = io.WriteString(w, `{"container":"app","cpu_p95":0.25,"cpu_p99":0.5,"mem_p95":1,"mem_p99":2,"oldest_sample":3}`)
+		}
+	}))
+	defer backend.Close()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"username": "me", "password": "swordfish\n",
+		"config.yaml": "url: " + backend.URL + "\nclusterAttribute: k8s.cluster.name\ncluster: shop-production\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	c.putToken(s.token("shop", false))
+	o := c.options(r, r.grpc)
+	var err error
+	o.Queries, err = query.NewClickHouse(filepath.Join(dir, "config.yaml"), dir, o.Log)
+	require.NoError(t, err)
+	c.run(o, testTiming)
+	eventually(t, func() bool { return s.connected("shop") }, "a connection")
+	assert.Contains(t, s.cluster("shop").Capabilities, agentlink.CapabilityClickHouse)
+	assert.NotContains(t, s.cluster("shop").Capabilities, agentlink.CapabilityPromQL)
+
+	source := clickhouse.NewRemoteClient(r.hub.ClickHouse("shop", false))
+	eventually(t, func() bool { return !errors.Is(source.CheckConnection(t.Context()), agents.ErrNotConnected) }, "ready for queries")
+	require.NoError(t, source.CheckConnection(t.Context()))
+	usage, err := source.GetContainerMetrics(t.Context(), "shop", metrics.Workload{Kind: "Deployment", Name: "web"}, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, usage, 1)
+	assert.Equal(t, "250m", usage[0].P95CPU.String())
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "password"), []byte("salmon"), 0o600))
+	require.ErrorContains(t, source.CheckConnection(t.Context()), "HTTP 401: who?")
+	assert.NotContains(t, c.logs.String()+s.logs.String(), "swordfish")
+	assert.NotContains(t, c.logs.String()+s.logs.String(), "salmon")
 }
 
 func TestAgent_Status(t *testing.T) {

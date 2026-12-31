@@ -200,8 +200,17 @@ func TestChanges_EarlierEvents(t *testing.T) {
 	gone, phases := events("?phase=withdrawn")
 	assert.Equal(t, []string{"proposed", "withdrawn"}, phases)
 	assert.Equal(t, "It was paused", *gone.Events[1].Message)
+	assert.Equal(t, "It was paused", *gone.Message)
+	var withdrawnList ChangeList
+	c.get("/changes?phase=withdrawn", &withdrawnList)
+	require.Len(t, withdrawnList.Items, 1)
+	assert.Equal(t, "It was paused", *withdrawnList.Items[0].Message)
 	assert.Nil(t, gone.URL)
 	assert.Nil(t, gone.State)
+	var openedList ChangeList
+	c.get("/changes?phase=opened", &openedList)
+	require.Len(t, openedList.Items, 1)
+	assert.Nil(t, openedList.Items[0].Message)
 	var all ChangeList
 	c.get("/changes?phase=all", &all)
 	assert.Len(t, all.Items, 2)
