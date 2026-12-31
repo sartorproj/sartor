@@ -195,9 +195,9 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			Title: "Apply recommendations",
 			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
 				"write-back as the controller: one pull request (merge request on GitLab) per Tailoring on its own branch, an open one " +
-				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
+				"is updated instead of duplicated, and values are bounded by the safety rails and " +
 				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
-				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
+				"or above its runtime memory cap floor (notes lists what that and a default maxChangePercent changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
 				"namespace is exactly \"*\", which applies in every namespace. " +
 				"By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value " +
 				"from -> to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload " +

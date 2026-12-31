@@ -1291,7 +1291,9 @@ type EffectiveSetting = policies.Setting
 
 // EffectiveSettings defines model for EffectiveSettings.
 type EffectiveSettings struct {
-	// Guardrails The guardrails that apply, sorted by name. `overrode` has those that are less strict.
+	// Guardrails The guardrails that apply, sorted by name. `overrode` has those that don't
+	// count. `maxChangePercent` always has a value, also one that a strategy, the
+	// Atelier or the default sets. From 100 on it is no limit, neither up nor down.
 	Guardrails []EffectiveSetting `json:"guardrails"`
 
 	// Policies The policies that apply to the workload, the highest priority first.

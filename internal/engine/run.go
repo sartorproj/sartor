@@ -20,15 +20,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
@@ -66,7 +69,7 @@ func (e *Engine) Run(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logg
 	}
 	e.recordAnalysis(ctx, t, c, a, logger)
 
-	d := e.decide(t, c, a)
+	d := e.decide(ctx, t, c, a, logger)
 	if d.git != gitUntouched && e.EnableGitWriteBack {
 		if same, err := e.Store.Unchanged(ctx, read); err != nil || !same {
 			logger.Info("The Tailoring was changed during the analysis, starting over", "name", t.Name, "namespace", t.Namespace)
@@ -255,7 +258,7 @@ type decision struct {
 }
 
 // decide returns what to do with the analysis. It changes nothing.
-func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed) decision {
+func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, logger logr.Logger) decision {
 	if t.Spec.Paused {
 		return decision{
 			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no Cut created",
@@ -291,7 +294,8 @@ func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analy
 			log: "Cooldown period not elapsed, skipping PR creation",
 		}
 	}
-	if !a.NeedsHigherLimit && !recommender.ShouldCreateCut(a.Recommendations, c.view.Current, MinChangePercent(c.atelier)) {
+	if !a.NeedsHigherLimit && !recommender.ShouldCreateCut(a.Recommendations, c.view.Current, MinChangePercent(c.atelier)) &&
+		!e.continues(ctx, t, c, a, logger) {
 		return decision{
 			git: gitCorrected, reason: "BelowThreshold", message: "Resource changes below threshold",
 			log: "Changes do not exceed threshold, skipping PR creation",
@@ -299,6 +303,45 @@ func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analy
 	}
 	return decision{git: gitWritten}
 }
+
+// continues reports whether the last change raised a memory request only to the
+// default limit for changes, below a memory limit that has to come down further.
+// Requests alone wouldn't start the next change then, and both would stay too high.
+func (e *Engine) continues(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, logger logr.Logger) bool {
+	if len(t.Status.Changes) == 0 || t.Status.Changes[0].State != string(autoscalingv1alpha1.PRStateMerged) {
+		return false
+	}
+	profile := e.resolveFitProfile(ctx, t, recommender.NewCalculator().GetRegistry(), logger)
+	limit := analysis.LimitChange(profile.params, nil, c.atelier)
+	if limit.Chosen() {
+		return false
+	}
+	guard := writeback.Guard{MaxChangePercent: limit.Percent}
+	last := &t.Status.Changes[0]
+	for i := range a.Recommendations {
+		rec := &a.Recommendations[i]
+		before, written := recordOf(last.Before, rec.ContainerName), recordOf(last.Written, rec.ContainerName)
+		live := c.view.Current[rec.ContainerName]
+		if before == nil || written == nil || written.Limits == nil || live.Limits == nil ||
+			!guard.StoppedRaise(before.Requests, written.Requests) || !below(written.Requests.Memory, written.Limits.Memory) {
+			continue
+		}
+		if now, want := live.Limits.Memory, rec.Limits.Memory; now != nil && want != nil && !now.IsZero() &&
+			100*(1-want.AsApproximateFloat64()/now.AsApproximateFloat64()) >= float64(MinChangePercent(c.atelier)) {
+			return true
+		}
+	}
+	return false
+}
+
+func recordOf(records []autoscalingv1alpha1.ContainerResourcesRecord, name string) *autoscalingv1alpha1.ContainerResourcesRecord {
+	if i := slices.IndexFunc(records, func(r autoscalingv1alpha1.ContainerResourcesRecord) bool { return r.Name == name }); i >= 0 {
+		return &records[i]
+	}
+	return nil
+}
+
+func below(a, b *resource.Quantity) bool { return a != nil && b != nil && a.Cmp(*b) < 0 }
 
 // carryOut does what was decided and says so in the status.
 func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, d decision, logger logr.Logger) {

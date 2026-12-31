@@ -388,6 +388,7 @@ safetyRails:
 prSettings:
   cooldownPeriod: 168h  # Minimum time between PRs
   minChangePercent: 20  # Minimum change to create PR
+  maxChangePercent: 50  # Maximum change of a value per PR, see below
   baseBranch: "main"
   branchPrefix: "sartor/"
   labels:
@@ -396,6 +397,32 @@ prSettings:
 ```
 
 `labels` are added when Sartor opens a pull request. Pull requests that are already open are left alone, so a label you remove stays removed. When the labels cannot be added, for example because the token may not edit them, the pull request is still opened and the reason is in the Tailoring's `status.prMessage`.
+
+#### How far one change goes
+
+`maxChangePercent` limits how far a value moves from the live one, **in both directions**. With `50`, a request of `200m` becomes at least `100m` and at most `300m`. **From `100` on there is no limit, neither down nor up**: `200m` can become `1000m` at once. It doesn't mean "at most double".
+
+There are two steps, and both use the same value when somebody chose one for the workload:
+
+| Step | What it limits | When nobody chose one |
+|---|---|---|
+| Analysis | Values that are sized from usage | 50% |
+| Pull request | Every value that is written | `prSettings.maxChangePercent` of the Atelier, or else 50% |
+
+**Which value counts:**
+
+1. With a Tailoring, `maxChangePercent` in the `parameters` of its FitProfile. `strategyParameters` of policies and overrides don't count then, also when the FitProfile has none. Without a Tailoring, `settings.strategyParameters.maxChangePercent` of the override, or else of the policy that decides the strategy. It can be 0 to 1000.
+2. `guardrails.maxChangePercent` of all matching policies, also from a preset. It can be 1 to 99, so a guardrail can't turn the limit off.
+3. **The strictest of these wins.** A guardrail of `25` therefore also wins over `100` in a FitProfile or in `strategyParameters`.
+4. Only without any of them, `prSettings.maxChangePercent` of the Atelier (1 to 100) counts, and then the default.
+
+The [effective settings](policies.md) of a workload show the value under `guardrails` with its source. `0` keeps values that are sized from usage as they are. It doesn't limit what is written for other reasons, such as an OOM kill, and any guardrail replaces it.
+
+**Containers that run short.** When nobody chose a limit for the workload, it doesn't slow down raises of what a container is short of: the memory request and limit after an OOM kill, and the cpu request and limit while a container is throttled in at least 25% of its cpu periods. The pull request then has the whole raise. A limit that somebody chose, also `50`, does slow them down. Below 25%, throttling is only a warning, and the default limit applies.
+
+**The next pull request continues** after the cooldown, until the change that is left is smaller than `minChangePercent`. A request of `1` that should be `120m` goes to `500m`, `250m` and `125m`, and stays there. When the default limit, or that of the Atelier, keeps a value from the recommendation, the pull request and `apply_recommendations` say so.
+
+**Upgrading.** Before, a pull request had no limit of its own when nobody chose one; only the analysis limited what it sized from usage. **To keep exactly that, set `prSettings.maxChangePercent: 100` in the Atelier.** `100` in a FitProfile does more: it also turns the limit of the analysis off. A pull request that is open during the upgrade keeps its values until the cooldown is over, and gets the limited ones with its next update.
 
 ### ArgoCDConfig
 
@@ -563,7 +590,7 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Autoscalers.** HPAs (`autoscaling/v2`) and KEDA ScaledObjects that target the workload are considered; HPAs that target another workload are not. Only cpu and memory `Utilization` targets (Resource and ContainerResource metrics, and KEDA `cpu`/`memory` triggers with `metricType: Utilization`) depend on the request; `AverageValue` targets and other metrics do not. For those targets, `status.scaling.containers[].{cpu,memory}.impact` reports the target, the per-pod usage, the current and recommended utilization, the typical replica count and the replica count the HPA algorithm is estimated to settle at (10% tolerance, within `minReplicas`/`maxReplicas`). When a request is sized per pod (no replica history, competing autoscalers) and the estimated utilization would exceed the target, the request is raised to `usage / target` (`utilizationGuard` step), so a smaller request does not scale the workload out. What a fixed value instead of a percentage would allow is shown in [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets); [`spec.autoscaling`](#autoscalingpolicy) has the settings.
 
-**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. Write-back limits every written value to `maxChangePercent` of the live value — defaulting to `50` (50%) when neither the FitProfile nor a policy sets it; set `maxChangePercent: 100` (or higher, up to `1000`) in the FitProfile's `parameters` or a policy's `settings.strategyParameters` to disable the limit. After a pull request is merged and the cooldown passes, the next pull request continues towards the recommendation. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
+**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. Every written value is limited to [`maxChangePercent`](#how-far-one-change-goes) of the live one, 50% by default. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
 **Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
 

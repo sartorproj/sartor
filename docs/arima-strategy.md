@@ -77,7 +77,7 @@ All parameters are optional. Unknown parameters are rejected.
 | `maxSamples` | integer | `1000` | Maximum samples a model is fitted to (100 to 5000) |
 | `requestsBufferPercent` | number | `20` | Buffer added to the requests upper bound (0 to 1000) |
 | `limitsBufferPercent` | number | `30` | Buffer added to the limits upper bound (0 to 1000) |
-| `maxChangePercent` | number | `50` | Maximum change per recommendation (0 to 1000) |
+| `maxChangePercent` | number | `50` | Maximum change per recommendation, up and down (0 to 1000); [100 or more is no limit](configuration.md#how-far-one-change-goes) |
 
 The default horizon of one day covers a full daily cycle, so the recommendation also covers the next daily peak.
 

@@ -1393,6 +1393,11 @@ func (in *PRSettingsConfig) DeepCopyInto(out *PRSettingsConfig) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.MaxChangePercent != nil {
+		in, out := &in.MaxChangePercent, &out.MaxChangePercent
+		*out = new(int32)
+		**out = **in
+	}
 	if in.Labels != nil {
 		in, out := &in.Labels, &out.Labels
 		*out = make([]string, len(*in))

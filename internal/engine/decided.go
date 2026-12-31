@@ -117,8 +117,10 @@ func (e *Engine) rails(atelier *autoscalingv1alpha1.Atelier, profile resolvedFit
 
 // limitChange lets the decided maxChangePercent replace that of the FitProfile.
 func (e *Engine) limitChange(p *resolvedFitProfile) {
-	if e.decided == nil || e.decided.Rails == nil || e.decided.Rails.MaxChangePercent == nil {
+	if e.decided == nil || e.decided.Rails == nil {
 		return
 	}
-	p.params[analysis.ParamMaxChangePercent] = float64(*e.decided.Rails.MaxChangePercent)
+	if limit := analysis.LimitChange(p.params, e.decided.Rails.MaxChangePercent, nil); limit.From == analysis.LimitFromGuardrail {
+		p.params[analysis.ParamMaxChangePercent] = limit.Percent
+	}
 }

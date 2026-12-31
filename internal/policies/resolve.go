@@ -128,6 +128,8 @@ type Result struct {
 	Policies []Policy
 	// Settings and Guardrails have a value for each name that has one, by name.
 	Settings, Guardrails []Setting
+	// changeGuardrail is the strictest maxChangePercent of the guardrails of policies.
+	changeGuardrail *int32
 	// Blocks are everything that stops pull requests.
 	Blocks []Block
 	// WriteBack is nil when nobody says where the resources are in Git.
@@ -377,23 +379,18 @@ var rails = []rail{
 // base returns the limits that applied before there were policies: those of the
 // Fit Profile, and then those of the Atelier.
 func (in *Input) base() (out []Guardrails, sources []Source) {
-	add := func(source Source, r *autoscalingv1alpha1.SafetyRailsConfig, maxChange *int32) {
-		g := Guardrails{MaxChangePercent: maxChange}
+	add := func(source Source, r *autoscalingv1alpha1.SafetyRailsConfig) {
+		var g Guardrails
 		if r != nil {
 			g.MinCPU, g.MinMemory, g.MaxCPU, g.MaxMemory = r.MinCPU, r.MinMemory, r.MaxCPU, r.MaxMemory
 		}
 		out, sources = append(out, g), append(sources, source)
 	}
 	if in.FitProfile != nil {
-		var maxChange *int32
-		// From 100 on it limits nothing.
-		if v, ok := parametersOf(in.FitProfile)[railMaxChange].(float64); ok && v >= 1 && v < 100 {
-			maxChange = new(int32(v))
-		}
-		add(in.fitProfileSource(), in.FitProfile.Spec.SafetyRailsOverride, maxChange)
+		add(in.fitProfileSource(), in.FitProfile.Spec.SafetyRailsOverride)
 	}
 	if in.Atelier != nil {
-		add(in.atelierSource(), in.Atelier.Spec.SafetyRails, nil)
+		add(in.atelierSource(), in.Atelier.Spec.SafetyRails)
 	}
 	return out, sources
 }
@@ -428,8 +425,8 @@ func (r *Result) resolveGuardrails(in Input) (conflicts []string) {
 			}
 		}
 		slices.SortStableFunc(values, func(a, b Value) int { return rail.stricter(b.Value, a.Value) })
-		if len(values) == 0 && rail.name == railMaxChange && !maxChangeUnlimited(r, in) {
-			values = append(values, Value{int32(analysis.DefaultMaxChangePercent), Source{Type: FromDefault}})
+		if rail.name == railMaxChange {
+			values = r.maxChange(&in, values)
 		}
 		if len(values) > 0 {
 			winners[rail.name] = values[0]
@@ -451,25 +448,50 @@ func (r *Result) resolveGuardrails(in Input) (conflicts []string) {
 	return conflicts
 }
 
-// maxChangeUnlimited reports whether the FitProfile or a policy's strategy
-// parameters explicitly disabled maxChangePercent (>= 100).
-func maxChangeUnlimited(r *Result, in Input) bool {
+// maxChange returns the limits for changes, the one that applies first. guardrails
+// are those of the policies, the strictest first.
+func (r *Result) maxChange(in *Input, guardrails []Value) []Value {
+	parameters, source := r.strategyParameters(in)
+	if len(guardrails) > 0 {
+		r.changeGuardrail = new(guardrails[0].Value.(int32))
+	}
+	value := func(l analysis.ChangeLimit, source Source) Value {
+		if whole := int32(l.Percent); float64(whole) == l.Percent {
+			return Value{whole, source}
+		}
+		return Value{l.Percent, source}
+	}
+	var out []Value
+	limit := analysis.LimitChange(parameters, r.changeGuardrail, in.Atelier)
+	own := analysis.LimitChange(parameters, nil, nil)
+	if limit.From == analysis.LimitFromParameters {
+		out = append(out, value(limit, source))
+	}
+	out = append(out, guardrails...)
+	if limit.From == analysis.LimitFromGuardrail && own.Chosen() {
+		out = append(out, value(own, source))
+	}
+	if l := analysis.LimitChange(nil, nil, in.Atelier); l.From == analysis.LimitFromAtelier {
+		return append(out, value(l, in.atelierSource()))
+	}
+	if len(out) == 0 {
+		out = append(out, value(limit, Source{Type: FromDefault}))
+	}
+	return out
+}
+
+// strategyParameters returns the parameters that the engine sizes the workload with:
+// those of the Fit Profile, or without a Tailoring those of the override or a policy.
+func (r *Result) strategyParameters(in *Input) (map[string]any, Source) {
 	if in.FitProfile != nil {
-		if v, ok := parametersOf(in.FitProfile)[railMaxChange].(float64); ok && v >= 100 {
-			return true
-		}
+		return parametersOf(in.FitProfile), in.fitProfileSource()
 	}
-	for _, s := range r.Settings {
-		if s.Name != settingStrategyParameters {
-			continue
-		}
-		if params, ok := s.Value.Value.(map[string]any); ok {
-			if v, ok := params[railMaxChange].(float64); ok && v >= 100 {
-				return true
-			}
-		}
+	i := slices.IndexFunc(r.Settings, func(s Setting) bool { return s.Name == settingStrategyParameters })
+	if in.Tailoring != nil || i < 0 {
+		return nil, Source{}
 	}
-	return false
+	parameters, _ := r.Settings[i].Value.Value.(map[string]any)
+	return parameters, r.Settings[i].Source
 }
 
 // String names the source in a sentence.

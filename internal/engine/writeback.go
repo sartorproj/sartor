@@ -416,18 +416,15 @@ func (e *Engine) WriteBackGuard(
 	if d, err := e.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
 		rails.RequireCPU()
 	}
-	params := profile.params
 
 	guard := writeback.Guard{
-		MinCPU:           rails.MinCPU,
-		MaxCPU:           rails.MaxCPU,
-		MinMemory:        rails.MinMemory,
-		MaxMemory:        rails.MaxMemory,
-		MaxChangePercent: analysis.DefaultMaxChangePercent,
+		MinCPU:    rails.MinCPU,
+		MaxCPU:    rails.MaxCPU,
+		MinMemory: rails.MinMemory,
+		MaxMemory: rails.MaxMemory,
 	}
-	if v, ok := params[analysis.ParamMaxChangePercent].(float64); ok && v >= 0 {
-		guard.MaxChangePercent = v
-	}
+	limit := analysis.LimitChange(profile.params, nil, atelier)
+	guard.MaxChangePercent, guard.DefaultLimit = limit.Percent, !limit.Chosen()
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		guard.LimitRange = ex.LimitRange
 		guard.NoShrink = noShrink(ex)

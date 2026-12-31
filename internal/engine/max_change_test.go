@@ -164,3 +164,46 @@ func TestWriteBack_OpenPRDuringUpgradeAndConvertedTargetLimit(t *testing.T) {
 	assert.Equal(t, "1536Mi", raisePlan.Updates[0].Requests.Memory.String())
 	assert.Equal(t, "1680Mi", raisePlan.Updates[0].Limits.Memory.String())
 }
+
+// TestWriteBackGuard_ShortContainers doesn't let the default hold back what a
+// container is short of, unlike a limit that somebody chose.
+func TestWriteBackGuard_ShortContainers(t *testing.T) {
+	recommended := []autoscalingv1alpha1.ContainerRecommendation{{
+		Name: "app",
+		Recommended: autoscalingv1alpha1.ResourceRequirements{
+			Requests: &autoscalingv1alpha1.ResourceValues{CPU: q("500m"), Memory: q("1Gi")},
+			Limits:   &autoscalingv1alpha1.ResourceValues{CPU: q("1"), Memory: q("1Gi")},
+		},
+	}}
+	live := map[string]autoscalingv1alpha1.ResourceRequirements{"app": {
+		Requests: &autoscalingv1alpha1.ResourceValues{CPU: q("100m"), Memory: q("128Mi")},
+		Limits:   &autoscalingv1alpha1.ResourceValues{CPU: q("200m"), Memory: q("128Mi")},
+	}}
+	guard := func(kind autoscalingv1alpha1.GuardKind) []autoscalingv1alpha1.ContainerExplanation {
+		return []autoscalingv1alpha1.ContainerExplanation{{Name: "app", Guards: []autoscalingv1alpha1.AppliedGuard{{Guard: kind}}}}
+	}
+	for name, tt := range map[string]struct {
+		containers []autoscalingv1alpha1.ContainerExplanation
+		parameters map[string]any
+		want       [4]string
+		notes      int
+	}{
+		"enough":                  {nil, nil, [4]string{"150m", "300m", "192Mi", "192Mi"}, 4},
+		"throttled":               {guard(autoscalingv1alpha1.GuardCPUThrottling), nil, [4]string{"500m", "1", "192Mi", "192Mi"}, 2},
+		"OOM-killed":              {guard(autoscalingv1alpha1.GuardOOMHistory), nil, [4]string{"150m", "300m", "1Gi", "1Gi"}, 2},
+		"OOM-killed with a limit": {guard(autoscalingv1alpha1.GuardOOMHistory), map[string]any{"maxChangePercent": 50.0}, [4]string{"150m", "300m", "192Mi", "192Mi"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := &Engine{decided: &Decided{Sizing: &Sizing{Strategy: "percentile", Parameters: tt.parameters}}}
+			tl := &autoscalingv1alpha1.Tailoring{Status: autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{
+				Explanation: &autoscalingv1alpha1.RecommendationExplanation{Containers: tt.containers},
+			}}}
+			tl.Spec.Target.Kind = "Deployment"
+			plan := writeback.BuildPlan(recommended, live, e.WriteBackGuard(t.Context(), tl, &autoscalingv1alpha1.Atelier{}, logr.Discard()))
+			require.Len(t, plan.Updates, 1)
+			u := plan.Updates[0]
+			assert.Equal(t, tt.want, [4]string{u.Requests.CPU.String(), u.Limits.CPU.String(), u.Requests.Memory.String(), u.Limits.Memory.String()})
+			assert.Len(t, plan.Notes["app"], tt.notes)
+		})
+	}
+}

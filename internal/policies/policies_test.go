@@ -530,18 +530,20 @@ func TestResolve_MaxChangePercentDefaultAndUnlimited(t *testing.T) {
 	in.Policies = nil
 	in.FitProfile.Spec.Parameters = &runtime.RawExtension{Raw: []byte(`{"maxChangePercent": 100}`)}
 	r = Resolve(in)
-	assert.Empty(t, r.Guardrails)
+	assert.Equal(t, int32(100), find(t, r.Guardrails, "maxChangePercent").Value.Value)
 
 	// A policy guardrail still wins over an unlimited FitProfile.
 	in.Policies = []Policy{policy(t, "cap", `{"priority": 1, "guardrails": {"maxChangePercent": 30}}`)}
 	r = Resolve(in)
 	mc = find(t, r.Guardrails, "maxChangePercent")
 	assert.Equal(t, int32(30), mc.Value.Value)
+	require.Len(t, mc.Overrode, 1)
+	assert.Equal(t, int32(100), mc.Overrode[0].Value)
 	assert.Equal(t, FromPolicy, mc.Source.Type)
 
 	// A policy's strategyParameters.maxChangePercent >= 100 also disables the default.
 	in.FitProfile = nil
 	in.Policies = []Policy{policy(t, "unbounded", `{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": 100}}}`)}
 	r = Resolve(in)
-	assert.Empty(t, r.Guardrails)
+	assert.Equal(t, int32(100), find(t, r.Guardrails, "maxChangePercent").Value.Value)
 }

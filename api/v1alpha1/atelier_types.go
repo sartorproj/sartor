@@ -107,6 +107,16 @@ type PRSettingsConfig struct {
 	// +kubebuilder:validation:Maximum=100
 	MinChangePercent *int32 `json:"minChangePercent,omitempty"`
 
+	// MaxChangePercent is how far one PR moves a value from the live one, in
+	// percent, where neither the FitProfile nor a policy sets maxChangePercent.
+	// 100 is no limit, up or down. It doesn't change what is recommended, and it
+	// never holds back what an OOM-killed or throttled container needs more of.
+	// Unset means 50.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	MaxChangePercent *int32 `json:"maxChangePercent,omitempty"`
+
 	// BaseBranch is the default base branch for PRs.
 	// +optional
 	// +kubebuilder:default="main"
