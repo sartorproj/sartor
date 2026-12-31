@@ -129,19 +129,34 @@ func TestParseURL(t *testing.T) {
 
 func TestClient_ChecksTheNameEveryTime(t *testing.T) {
 	seen := map[string]int{}
-	serve := func(address string) string {
+	start := func(address string) (string, *http.Server, error) {
 		listener, err := net.Listen("tcp", address)
-		require.NoError(t, err)
+		if err != nil {
+			return "", nil, err
+		}
 		server := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			seen[r.Context().Value(http.LocalAddrContextKey).(net.Addr).String()]++
 		})} //nolint:gosec // a test
 		go func() { _ = server.Serve(listener) }()
 		t.Cleanup(func() { _ = server.Close() })
-		return listener.Addr().String()
+		return listener.Addr().String(), server, nil
 	}
-	public := serve("127.0.0.2:0")
-	_, port, _ := net.SplitHostPort(public)
-	internal := serve("127.0.0.1:" + port)
+	// Both servers need the same port at two addresses. Another test binary can
+	// take that port in between, so try again with a fresh port when that happens.
+	var public, internal, port string
+	for range 50 {
+		var server *http.Server
+		var err error
+		public, server, err = start("127.0.0.2:0")
+		require.NoError(t, err)
+		_, port, _ = net.SplitHostPort(public)
+		if internal, _, err = start("127.0.0.1:" + port); err == nil {
+			break
+		}
+		_ = server.Close()
+		internal = ""
+	}
+	require.NotEmpty(t, internal, "the port was taken every time")
 
 	answers := []string{"127.0.0.2", "127.0.0.1", "169.254.169.254"}
 	resolver := fakeDNS(t, func() string {

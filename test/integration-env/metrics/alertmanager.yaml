@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager
+  namespace: integration-env
+data:
+  alertmanager.yml: |
+    route:
+      receiver: sartor
+      group_by: [cluster, namespace, alertname]
+      group_wait: 1s
+      group_interval: 5s
+      repeat_interval: 1h
+    receivers:
+    - name: sartor
+      webhook_configs:
+      # The path that the receiver of the API v2 will have.
+      - url: http://test-host:18080/api/v2/alert-receivers/alertmanager
+        send_resolved: true
+        http_config:
+          authorization: {credentials_file: /etc/credentials/alertmanager-token}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: integration-env
+spec:
+  selector:
+    matchLabels: {app: alertmanager}
+  template:
+    metadata:
+      labels: {app: alertmanager}
+    spec:
+      containers:
+      - name: alertmanager
+        image: ${ALERTMANAGER_IMAGE}
+        args:
+        - --config.file=/etc/alertmanager/alertmanager.yml
+        - --cluster.listen-address=
+        ports:
+        - containerPort: 9093
+        readinessProbe:
+          httpGet: {path: /-/ready, port: 9093}
+          periodSeconds: 2
+        volumeMounts:
+        - {name: config, mountPath: /etc/alertmanager}
+        - {name: credentials, mountPath: /etc/credentials}
+      volumes:
+      - name: config
+        configMap: {name: alertmanager}
+      - name: credentials
+        secret: {secretName: credentials}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: integration-env
+spec:
+  selector: {app: alertmanager}
+  ports:
+  - port: 9093
