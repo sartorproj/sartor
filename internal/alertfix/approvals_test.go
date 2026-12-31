@@ -309,6 +309,25 @@ func TestFix_ApprovalInsteadOfNormal(t *testing.T) {
 	assert.Contains(t, a.git.Body(1), "because of an alert")
 }
 
+// TestFix_ApprovalOfOtherWorkload has other values in the cluster since somebody asked for the fix.
+func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
+	a := newApproving(t)
+	c := a.ask(person(ann))
+	r := a.request()
+	require.Equal(t, AlreadyOpen, a.fix().State)
+	a.mu.Lock()
+	a.signals["oom_kills"], a.signals["oom_events"] = 0, 0
+	a.mu.Unlock()
+	a.workload.Spec.Template.Spec.Containers[0].Resources = deployment("600Mi").Spec.Template.Spec.Containers[0].Resources
+	a.east.Send(t, a.objects()...)
+	a.analyze()
+	assert.NotEqual(t, r.ID, a.request().ID, "the fix was for less memory than it has now")
+	assert.False(t, a.request().Content.OnlyRaises)
+	assert.Equal(t, c.ID, a.request().ChangeID)
+	assert.NotEqual(t, AlreadyOpen, a.fix().State, "nobody has asked for what waits now")
+	assert.Zero(t, a.git.Commits())
+}
+
 func TestFix_Rejected(t *testing.T) {
 	a := newApproving(t)
 	a.ask(person(ann))
