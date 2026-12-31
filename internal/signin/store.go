@@ -69,6 +69,10 @@ const detailProvider = "provider"
 // NoMatchingRule is why somebody with groups has no rights.
 const NoMatchingRule = "no_matching_rule"
 
+// SyncUnconfirmed is why somebody's rights from SCIM groups are reduced to viewer:
+// the database was restored, and nobody has confirmed since that the provider sent everybody again.
+const SyncUnconfirmed = "scim_sync_unconfirmed"
+
 // Errors of a sign-in, a session or a token that can't be used.
 var (
 	ErrSession     = errors.New("the session has ended")
@@ -96,6 +100,8 @@ type Identity struct {
 	Grants       []access.Grant
 	// NoAccess is why Grants is empty.
 	NoAccess string
+	// Limited is why Grants are reduced, or empty.
+	Limited string
 }
 
 // FromBrowser tells whether it is a session, which a browser sends on its own.
@@ -113,11 +119,14 @@ func (i *Identity) Actor() actor.Actor {
 
 // identity returns who p is with this credential, or false like grants.
 func (s *settings) identity(p *person, credential, id string, expires time.Time) (*Identity, bool) {
-	grants, ok := s.grants(p)
+	grants, limited, ok := s.grants(p)
 	if !ok {
 		return nil, false
 	}
 	i := &Identity{User: &p.User, Credential: credential, CredentialID: id, ExpiresAt: expires, Grants: grants}
+	if limited {
+		i.Limited = SyncUnconfirmed
+	}
 	if len(i.Grants) == 0 {
 		i.NoAccess = NoMatchingRule
 		if p.groupsProblem != "" {

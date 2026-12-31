@@ -149,12 +149,13 @@ func (c *Config) isAdmin(provider string, g *member) bool {
 	return provider == c.AdminGroup.Provider && (g.ID == c.AdminGroup.ID || g.ExternalID == c.AdminGroup.ID && !g.Recreated)
 }
 
-// grants returns what p may do, or false when p can't use Sartor: the settings don't have the identity
-// provider any more, or it uses SCIM and hasn't sent p, or has disabled or deleted them.
-func (c *Config) grants(p *person) (grants []access.Grant, ok bool) {
+// grants returns what p may do, whether a grant from a SCIM group was reduced because the database
+// was restored and the sync isn't confirmed, or false when p can't use Sartor: the settings don't have
+// the identity provider any more, or it uses SCIM and hasn't sent p, or has disabled or deleted them.
+func (c *Config) grants(p *person) (grants []access.Grant, limited, ok bool) {
 	of := c.configOf(p.Provider, p.issuer)
 	if of == nil || p.deleted || of.SCIM.Enabled && (!p.Provisioned || p.Disabled) {
-		return nil, false
+		return nil, false, false
 	}
 	c.settle(p)
 	admin, ignored, most := false, ruleSCIMGroup, access.Admin
@@ -168,6 +169,7 @@ func (c *Config) grants(p *person) (grants []access.Grant, ok bool) {
 		admin = p.Provider == c.AdminGroup.Provider && slices.Contains(p.Groups, c.AdminGroup.ID)
 	}
 	if admin {
+		limited = limited || of.SCIM.Enabled && p.limited
 		grants = append(grants, access.Grant{Role: access.Admin.Capped(most)})
 	}
 	for _, r := range p.rules {
@@ -175,11 +177,12 @@ func (c *Config) grants(p *person) (grants []access.Grant, ok bool) {
 		case ignored:
 			continue
 		case ruleSCIMGroup:
+			limited = limited || p.limited && r.Role.Capped(most) != r.Role
 			r.Role = r.Role.Capped(most)
 		}
 		grants = append(grants, r.Grant)
 	}
-	return grants, true
+	return grants, limited, true
 }
 
 func newUserID() string { return "usr_" + strings.ToLower(rand.Text()) }

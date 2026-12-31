@@ -627,6 +627,8 @@ func TestAttack_SCIMRestored(t *testing.T) {
 	shop := s.group("Shop", "shop-id", s.user("bob"))
 	s.rule(alice, "shop", groupRule("operator", "scimGroup", shop))
 	s.rule(alice, "alice", fmt.Sprintf(`{"role": "operator", "subject": {"type": "person", "id": %q}}`, aliceID))
+	// Carol is admin by a rule for her alone, not by a SCIM group.
+	s.rule(alice, "carol", fmt.Sprintf(`{"role": "admin", "subject": {"type": "person", "id": %q}}`, s.user("carol")))
 	require.Less(t, alice.Send(http.MethodPost, "/api/v2/scim-providers/main/confirm-sync", "").Code, 300,
 		"there is nothing to confirm")
 	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
@@ -636,18 +638,52 @@ func TestAttack_SCIMRestored(t *testing.T) {
 	alice, bob := s.as(map[string]any{"sub": "alice"}), s.as(map[string]any{"sub": "bob"})
 	assert.Equal(t, "operator", s.role(alice), "only from the rule for her")
 	assert.Equal(t, "viewer", s.role(bob))
+	for name, b := range map[string]*signintest.Browser{"alice": alice, "bob": bob} {
+		limited := s.session(b).Caller.Limited
+		require.NotNil(t, limited, name)
+		assert.Equal(t, "scim_sync_unconfirmed", string(limited.Code), name)
+		assert.NotContains(t, limited.Message, "recovery key", name+" has no recovery key to be told about")
+		assert.Contains(t, limited.Message, "don't come from a SCIM group", name)
+	}
+	carol := s.as(map[string]any{"sub": "carol"})
+	assert.Equal(t, "admin", s.role(carol), "only from the rule for her")
+	assert.Nil(t, s.session(carol).Caller.Limited)
 	assert.Equal(t, http.StatusForbidden, alice.Send(http.MethodPost, "/api/v2/scim-providers/main/confirm-sync", "").Code)
 	key := bearer(s.key(apikey.Key{Role: access.Admin}))
 	assert.NotNil(t, into[apiv2.ScimProviderList](t, do(s, http.MethodGet, "/api/v2/scim-providers", key,
 		"")).Items[0].LimitedSince)
-	require.Equal(t, http.StatusNoContent, do(s, http.MethodPost, "/api/v2/scim-providers/main/confirm-sync", key,
-		"").Code)
+	require.Equal(t, http.StatusNoContent, carol.Send(http.MethodPost,
+		"/api/v2/scim-providers/main/confirm-sync", "").Code,
+		"an admin by a rule for her alone can confirm")
 	assert.Equal(t, "admin", s.role(alice))
 	assert.Equal(t, "operator", s.role(bob))
+	assert.Nil(t, s.session(alice).Caller.Limited)
+	assert.Nil(t, s.session(bob).Caller.Limited)
 	list := into[apiv2.ScimProviderList](t, do(s, http.MethodGet, "/api/v2/scim-providers", key, "")).Items
 	assert.Nil(t, list[0].LimitedSince)
 	assert.NotNil(t, list[1].LimitedSince, "that is about one provider")
 	assert.Len(t, s.events(audit.Query{Action: string(audit.SCIMConfirmSync)}), 1)
+
+	// Restored again, with a recovery key this time: it can confirm, also when
+	// every admin of Sartor comes from a SCIM group.
+	recovery := strings.Repeat("r", 40)
+	s.settings.Write(t, "recovery-key", recovery+"\n")
+	_, _, err = signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
+	require.NoError(t, err)
+	alice, bob = s.as(map[string]any{"sub": "alice"}), s.as(map[string]any{"sub": "bob"})
+	assert.Equal(t, "viewer", s.role(bob))
+	limited := s.session(bob).Caller.Limited
+	require.NotNil(t, limited)
+	assert.Contains(t, limited.Message, "recovery key")
+	byRecovery := signintest.NewBrowser(s)
+	require.Equal(t, http.StatusNoContent, byRecovery.Send(http.MethodPost, "/api/v2/auth/recovery",
+		fmt.Sprintf(`{"key": %q}`, recovery)).Code)
+	require.Equal(t, http.StatusNoContent, byRecovery.Send(http.MethodPost,
+		"/api/v2/scim-providers/main/confirm-sync", "").Code, "the recovery key can confirm")
+	assert.Equal(t, "admin", s.role(alice))
+	assert.Equal(t, "operator", s.role(bob))
+	assert.Nil(t, s.session(bob).Caller.Limited)
+	assert.Len(t, s.events(audit.Query{Action: string(audit.SCIMConfirmSync)}), 2)
 }
 
 // TestAttack_SCIMRemovedMeanwhile removes somebody at one replica while the other one has a request.

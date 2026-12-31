@@ -35,7 +35,7 @@ func (h *handler) GetSession(ctx context.Context, _ GetSessionRequestObject) (Ge
 		}
 	}
 	if auth.CallerOf(ctx).Authenticated {
-		out.Caller = new(callerOf(ctx))
+		out.Caller = new(h.callerOf(ctx))
 	}
 	return out, nil
 }

@@ -182,6 +182,8 @@ The log of the server and `details.noticedBy` of the event `session.end_all` hav
 
 The same happens when the server notices the restore itself.
 
+While rights are reduced, `caller.limited` of `GET /auth/session` says so, with the code `scim_sync_unconfirmed` and a message that names who can confirm: the recovery key, or an admin whose rights don't come from a SCIM group (for example by a rule for them alone). An admin API key can confirm with the call above, too.
+
 ## Try it with Keycloak
 
 The tests use [Keycloak](https://www.keycloak.org) with the realm in `internal/signin/testdata/keycloak-realm.json`. It is only for tests.
