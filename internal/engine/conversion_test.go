@@ -23,12 +23,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
@@ -310,4 +313,125 @@ func TestSharesTargets(t *testing.T) {
 	}}
 	_, err = e.sharesTargets(t.Context(), &web, atelier, req, "web")
 	assert.ErrorIs(t, err, assert.AnError)
+}
+
+func TestCheckTargets_OpenPRBranch(t *testing.T) {
+	hpaDoc := func(name string) string {
+		return "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: " + name + "\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: web\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 70\n"
+	}
+	deployOnly := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+	withHPA := func(name string) string { return deployOnly + "---\n" + hpaDoc(name) }
+
+	atelier := &autoscalingv1alpha1.Atelier{Spec: autoscalingv1alpha1.AtelierSpec{
+		GitProvider: autoscalingv1alpha1.GitProviderConfig{
+			Type:      autoscalingv1alpha1.GitProviderGitLab,
+			SecretRef: corev1.SecretReference{Name: "gitlab-token"},
+		},
+		PRSettings: &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main"},
+	}}
+	makeTailoring := func(autoscalerPath string) *autoscalingv1alpha1.Tailoring {
+		tl := &autoscalingv1alpha1.Tailoring{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "web"},
+			Spec: autoscalingv1alpha1.TailoringSpec{
+				Target: autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"},
+				WriteBack: autoscalingv1alpha1.WriteBackConfig{
+					Type:       autoscalingv1alpha1.WriteBackTypeRaw,
+					Repository: "org/repo",
+					Path:       "apps/web.yaml",
+				},
+			},
+			Status: autoscalingv1alpha1.TailoringStatus{
+				PRNumber:   18,
+				PRState:    autoscalingv1alpha1.PRStateOpen,
+				BranchName: "sartor/apps/web",
+				Changes: []autoscalingv1alpha1.ChangeRecord{{
+					PRNumber: 18,
+					Provider: provider.TypeGitLab,
+				}},
+			},
+		}
+		if autoscalerPath != "" {
+			tl.Spec.WriteBack.Autoscaler = &autoscalingv1alpha1.AutoscalerWriteBack{Path: autoscalerPath}
+		}
+		return tl
+	}
+
+	for name, tt := range map[string]struct {
+		autoscalerPath string
+		hpaName        string
+		mainFiles      map[string]string
+		branchFiles    map[string]string
+		wantState      autoscalingv1alpha1.TargetConversionState
+		wantReason     string
+		wantInMessage  string
+	}{
+		"HPA added on main, missing on open MR branch": {
+			hpaName:       "web",
+			mainFiles:     map[string]string{"apps/web.yaml": withHPA("web")},
+			branchFiles:   map[string]string{"apps/web.yaml": deployOnly},
+			wantState:     autoscalingv1alpha1.TargetNotConvertible,
+			wantReason:    writer.ReasonAutoscalerNotInGit,
+			wantInMessage: "merge request !18",
+		},
+		"changed file path missing on open MR branch": {
+			autoscalerPath: "apps/web-hpa.yaml",
+			hpaName:        "web",
+			mainFiles:      map[string]string{"apps/web.yaml": deployOnly, "apps/web-hpa.yaml": hpaDoc("web")},
+			branchFiles:    map[string]string{"apps/web.yaml": deployOnly},
+			wantState:      autoscalingv1alpha1.TargetNotConvertible,
+			wantReason:     writer.ReasonAutoscalerNotInGit,
+			wantInMessage:  "merge request !18",
+		},
+		"HPA removed on open MR branch": {
+			hpaName:       "web",
+			mainFiles:     map[string]string{"apps/web.yaml": withHPA("web")},
+			branchFiles:   map[string]string{"apps/web.yaml": deployOnly},
+			wantState:     autoscalingv1alpha1.TargetNotConvertible,
+			wantReason:    writer.ReasonAutoscalerNotInGit,
+			wantInMessage: "Update or close merge request !18",
+		},
+		"HPA renamed on main, old name on open MR branch": {
+			hpaName:       "web-v2",
+			mainFiles:     map[string]string{"apps/web.yaml": withHPA("web-v2")},
+			branchFiles:   map[string]string{"apps/web.yaml": "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: web\nspec:\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 70\n"},
+			wantState:     autoscalingv1alpha1.TargetNotConvertible,
+			wantReason:    writer.ReasonAutoscalerNotInGit,
+			wantInMessage: "merge request !18",
+		},
+		"open MR branch has the HPA": {
+			hpaName:     "web",
+			mainFiles:   map[string]string{"apps/web.yaml": withHPA("web")},
+			branchFiles: map[string]string{"apps/web.yaml": withHPA("web")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			git := fakegit.New("main", nil)
+			for p, c := range tt.mainFiles {
+				git.SetFile("main", p, c)
+			}
+			for p, c := range tt.branchFiles {
+				git.SetFile("sartor/apps/web", p, c)
+			}
+			secrets := fake.NewClientBuilder().WithObjects(&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "gitlab-token", Namespace: wbControllerNS},
+				Data:       map[string][]byte{"token": []byte("x")},
+			}).Build()
+			e := &Engine{
+				Secrets:             secrets,
+				ControllerNamespace: wbControllerNS,
+				NewGitProvider:      func(provider.Config) (provider.Provider, error) { return git, nil },
+				Others: func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+					return nil, nil
+				},
+			}
+			live := cpuTarget(autoscalingv1alpha1.TargetConverted, "350m")
+			live.Name = tt.hpaName
+			got := e.checkTargets(t.Context(), makeTailoring(tt.autoscalerPath), atelier, []autoscalingv1alpha1.ConversionTarget{live})
+			assert.Equal(t, tt.wantState, got.State)
+			assert.Equal(t, tt.wantReason, got.Reason)
+			if tt.wantInMessage != "" {
+				assert.Contains(t, got.Message, tt.wantInMessage)
+			}
+		})
+	}
 }

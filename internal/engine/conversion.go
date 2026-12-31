@@ -111,18 +111,24 @@ func (e *Engine) checkTargets(
 		return refused(writer.ReasonNotEditable, err.Error())
 	}
 	var inGit []writer.ScalingTarget
-	read := func() error {
-		p, err := e.GitProvider(ctx, atelier)
-		if err == nil {
-			inGit, err = writeback.ReadTargets(ctx, p, req, live[0].Kind, live[0].Name)
+	readWith := func(fn func(provider.Provider) error) error {
+		run := func() error {
+			p, err := e.GitProvider(ctx, atelier)
+			if err != nil {
+				return err
+			}
+			return fn(p)
 		}
-		return err
+		if e.GitLog != nil {
+			return e.GitLog.Read(ctx, run)
+		}
+		return run()
 	}
-	if e.GitLog != nil {
-		err = e.GitLog.Read(ctx, read)
-	} else {
-		err = read()
-	}
+	err = readWith(func(p provider.Provider) error {
+		var rerr error
+		inGit, rerr = writeback.ReadTargets(ctx, p, req, live[0].Kind, live[0].Name)
+		return rerr
+	})
 	var why *writer.TargetsError
 	switch {
 	case errors.As(err, &why):
@@ -133,6 +139,24 @@ func (e *Engine) checkTargets(
 	if message := differs(inGit, live); message != "" {
 		return waiting(analysis.ReasonGitDiffersFromCluster, fmt.Sprintf(
 			"%s, so a change isn't applied yet or somebody has edited the autoscaler in the cluster.", message))
+	}
+	if branch := openBranch(t, atelier); branch != "" && branch != req.BaseBranch {
+		openReq := req
+		openReq.BaseBranch = branch
+		err = readWith(func(p provider.Provider) error {
+			_, rerr := writeback.ReadTargets(ctx, p, openReq, live[0].Kind, live[0].Name)
+			return rerr
+		})
+		pr := PullRequestWording(&t.Status).Numbered(t.Status.PRNumber)
+		switch {
+		case errors.As(err, &why):
+			return refused(why.Reason, fmt.Sprintf(
+				"%s on %s's branch %s: %s Update or close %s to convert the scaling target.",
+				req.AutoscalerPath(), pr, branch, why.Message, pr))
+		case err != nil:
+			return waiting(analysis.ReasonGitUnavailable, fmt.Sprintf(
+				"The targets on %s's branch %s can't be checked now: %v", pr, branch, err))
+		}
 	}
 	other, err := e.sharesTargets(ctx, t, atelier, req, live[0].Name)
 	switch {
