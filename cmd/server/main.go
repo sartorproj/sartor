@@ -204,6 +204,7 @@ func main() {
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
 	apiHandler.SetAudit(auditLog)
+	apiHandler.SetAlerts(db, received, clusterName)
 	ownStore := store.Kubernetes{Client: k8sClient}
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,

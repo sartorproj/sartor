@@ -69,6 +69,7 @@ func newMCPFleet(t *testing.T, own *autoscalingv1alpha1.Tailoring, others map[st
 	}
 	h := api.NewHandler(kube)
 	h.SetFleet(analyses)
+	h.SetAlerts(db, receivedAlerts(db, nil, nil), "home")
 	h.StartDiscovery(t.Context(), scans)
 	keys := apikey.NewStore(db)
 	handler = newHandler(h, handlerOptions{

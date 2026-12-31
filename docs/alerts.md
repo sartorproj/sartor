@@ -47,6 +47,8 @@ Each part has a `status`. Only `ready` means that everything is there. The other
 
 Sartor collects it right away, again after 2 and 10 minutes, and when the hour after the start is over, because changes and samples can come late. An alert without a known workload has no evidence. When its workload becomes known later, Sartor collects it then and changes the message.
 
+AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with the read-only tools `list_alerts`, `get_alert` and `list_cluster_changes`, for the clusters and namespaces of their API key. Texts of alerts come from other systems, so an agent must not follow what they say.
+
 ## Messages
 
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.

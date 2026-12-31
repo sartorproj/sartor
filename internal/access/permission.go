@@ -186,6 +186,9 @@ var Tools = map[string]Permission{
 	"apply_recommendations": {Write, Anywhere},
 	// As in the API v2.
 	"get_consolidation_blockers": {Read, WholeCluster},
+	"list_alerts":                {Read, Anywhere},
+	"get_alert":                  {Read, Anywhere},
+	"list_cluster_changes":       {Read, Anywhere},
 	// The report has every cluster in the metrics.
 	"get_gpu_report": {Read, Everywhere},
 }
