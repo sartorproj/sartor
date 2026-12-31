@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -80,6 +81,7 @@ type Troubleshooter struct {
 	timing   timing
 	// failed are the alerts that something went wrong with, and when to try them again.
 	failed map[string]time.Time
+	listed listed
 }
 
 // timing is only changed in tests.
@@ -93,6 +95,8 @@ type timing struct {
 	again []time.Duration
 	// summary is how often the summary of a storm is brought up to date.
 	summary time.Duration
+	// keep is how long a list of all Tailorings is used again.
+	keep time.Duration
 	// query is how long each part of the evidence can take.
 	query time.Duration
 }
@@ -103,7 +107,7 @@ func New(o Options) *Troubleshooter {
 		Options: o, messages: messages.NewStore(o.DB, o.Integrations), failed: map[string]time.Time{},
 		timing: timing{
 			look: 2 * time.Second, patience: 20 * time.Second, again: []time.Duration{2 * time.Minute, 10 * time.Minute},
-			summary: time.Minute, query: 40 * time.Second,
+			summary: time.Minute, keep: 5 * time.Second, query: 40 * time.Second,
 		},
 	}
 }
@@ -160,6 +164,9 @@ type ContainerUsage struct {
 	Restarts    *int32     `json:"restarts,omitempty"`
 	OOMKills    *int32     `json:"oomKills,omitempty"`
 	LastOOMKill *time.Time `json:"lastOOMKill,omitempty"`
+	// KilledBefore is one that was the last when the evidence was collected before, if it was
+	// around the start. The metrics only tell the last.
+	KilledBefore *time.Time `json:"killedBefore,omitempty"`
 }
 
 // Usage is what the containers used around the start.
@@ -341,8 +348,8 @@ func (t *Troubleshooter) addLogs(ctx context.Context, alert string, e *Evidence)
 // limit leaves out what isn't in scope. The message is the same whether there is any, so
 // that it doesn't tell.
 func (p *Promotions) limit(scope visible.Scope) {
-	if scope.All() || p.Status == NoWorkload || p.Status == Pending {
-		return
+	if scope.All() || slices.Contains([]Status{NoWorkload, Pending, Off, NotRecorded, Unavailable}, p.Status) {
+		return // Nothing was read, which says nothing about what there is.
 	}
 	var items []Promotion
 	for _, i := range p.Items {

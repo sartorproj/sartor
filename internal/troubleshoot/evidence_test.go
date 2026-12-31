@@ -105,6 +105,27 @@ func TestCause(t *testing.T) {
 			w.signals(quiet())
 			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "Unhealthy", "Readiness probe failed", "[]")
+		}, Possible, Settings, "(data.timeout) 5 minutes before the alert", "Likely"},
+		"a probe of which only parts are known": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "Unhealthy", "Readiness probe failed: timed out after 1s (details left out)", "[]")
+		}, Likely, Rollout, "Readiness probe failed: timed out after 1s (details left out)", ""},
+		"a probe of which nothing is known": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "Unhealthy", "(details left out)", "[]")
+		}, Likely, Rollout, "Probes fail", "details"},
+		"ConfigMaps that were deleted": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off", "[]")
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, to_at, kinds, reason, dropped) SELECT id, to_timestamp(0), now() - interval '13 minutes', '{config}', 'expired', 5 FROM clusters")
+		}, Possible, Rollout, "wasn't recorded", "Likely"},
+		"a setting and a restart": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off restarting failed container", "[]")
 		}, Likely, Settings, "(data.timeout) 5 minutes before the alert", ""},
 		"what fixed it": {func(w *world) {
 			w.signals(quiet())

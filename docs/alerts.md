@@ -24,8 +24,8 @@ A cause is never certain:
 
 | | When |
 |-|------|
-| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit at most 10 minutes before the alert |
-| **Possible** | A change is only near in time, or something is wrong but nothing says why |
+| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit, from 10 minutes before the alert to a minute after its start |
+| **Possible** | A change is only near in time, something is wrong but nothing says why, or something speaks against it: containers already failed before the change, failed only after the alert began, or didn't start again after a ConfigMap was changed |
 | Nothing found | Nothing that Sartor knows explains it. That doesn't mean that all is well |
 
 A change counts if it was at most 30 minutes before the alert. **Not everything is known** lists what is missing, such as recording that is turned off, a gap in it, or metrics that didn't answer. A cause can be hidden there.
@@ -54,10 +54,12 @@ AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with th
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
 - **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
 - **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes. People still hear when its severity gets higher.
+- **An alert that becomes critical** is always told, in every chat, whatever limits apply. If it was less in between, it is told again.
 - **Microsoft Teams** can't change messages and has no threads. There is one message when it fires, one when its severity gets higher, and one when it is over.
-- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again, and the last summary changes until none of its alerts fires any more. In the thread, or in Teams with a new message, people hear of that.
-- **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it. Who was told that it fires hears that it is over, however late that is.
-- **An alert whose workload becomes known later** can match another route then. Its message in the first channel goes on as well, so people there see the cluster and the workload.
+- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again, and the last summary goes on until none of its alerts fires any more. Then people hear, in the thread or in Teams as a message, how each of them ended: all critical ones by name, and at least 20 in all. The rest is counted.
+- **Summaries in Teams** can't change. When there are more alerts, or some are over after it calmed down, there is a new summary: at most every 5 minutes for critical alerts, and every 30 minutes for others.
+- **Alerts that are already over:** nobody hears of an alert that ended before there was a message about it, for example within the first 20 seconds. It still has its evidence. Who was told that it fires hears that it is over, however late that is.
+- **An alert whose workload becomes known later** can match another route then. If the first channel isn't in that route, its message still says whether the alert fires and how severe it is, but gets no more details, such as the workload or the cause. What was already sent there can't be taken back, so send alerts without a known cluster only to channels that may see all of them.
 - **While the database is away**, nothing is sent. Senders such as Alertmanager try again, and Sartor goes on when it is back.
 
 ## Routes
@@ -79,7 +81,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "Content-Type: applica
 - **No destinations:** alerts of this route send nothing. They are still stored.
 - **`fallback`** gets the message if the destination doesn't [within 5 minutes](messages.md#when-a-message-cant-be-sent).
 - **No route matches:** the alert goes to the default channels.
-- **Changing a route** needs its `ETag` as `If-Match`. Who was already told about an alert still hears how it ends.
+- **Changing a route** needs its `ETag` as `If-Match`. Sartor then looks again at all alerts that fire, and channels that they go to now hear of them. Who was already told about an alert still hears how it ends.
 
 `POST /alert-routes/payments/test` sends a test message to each destination. All can see the routes with a key for all clusters, and changes need the role `admin`. They are in the [audit events](webhooks.md#audit-events).
 

@@ -78,6 +78,8 @@ const (
 	// stale is how long before the start an OOM kill is too old to be more than a hint.
 	// Metrics have its time to within five minutes.
 	stale = 10 * time.Minute
+	// startsWithin is how much later than the start something can still belong to it.
+	startsWithin = time.Minute
 	// throttled is the share of time from which on throttling is worth a mention.
 	throttled = 25.0
 	// maxFailures is how many kinds of failures are reasons for a cause.
@@ -101,29 +103,47 @@ var failures = map[string]string{
 type rules struct {
 	a *subject
 	e *Evidence
-	// trigger is the change nearest before the start, and failing what went wrong around it.
+	// trigger is the change that can be the cause, and failing what went wrong after it.
 	trigger *clusterchanges.Change
 	failing []clusterchanges.Change
+	// during is a change that came when pods already failed.
+	during *clusterchanges.Change
+	// twice is true when pods also failed after a later change than trigger.
+	twice bool
+}
+
+// causes tells whether something at that time can have caused the alert, and isn't too old.
+func (a *subject) causes(at time.Time) bool {
+	return !at.Before(a.started.Add(-stale)) && !at.After(a.started.Add(startsWithin))
 }
 
 // assess returns the likely cause of an alert. It never says that all is well.
 func assess(a *subject, e *Evidence) Cause {
 	r := &rules{a: a, e: e}
-	for i := range e.Changes.Items {
-		c := &e.Changes.Items[i]
-		since := c.At.Sub(a.started)
-		switch {
-		case since < -near:
-		case failures[c.Reason] != "" && (c.Kind == clusterchanges.KubernetesEvent || c.Kind == clusterchanges.Rollout):
-			r.failing = append(r.failing, *c)
-		case since <= late && r.triggers(c) && (r.trigger == nil || better(c, r.trigger)):
-			r.trigger = c
+	r.failing = r.failures()
+	// before returns the change nearest before a time.
+	before := func(at time.Time) (t *clusterchanges.Change) {
+		for i := range e.Changes.Items {
+			c := &e.Changes.Items[i]
+			if since := c.At.Sub(a.started); since >= -near && since <= late && !c.At.After(at) && r.triggers(c) && (t == nil || better(c, t)) {
+				t = c
+			}
 		}
+		return t
 	}
-	slices.SortStableFunc(r.failing, func(x, y clusterchanges.Change) int { return x.At.Compare(y.At) })
-	if r.trigger != nil {
+	last := before(a.started.Add(late))
+	r.trigger = last
+	if len(r.failing) > 0 {
+		wentOn := last != nil && r.failing[len(r.failing)-1].At.After(last.At)
 		// What failed before a change doesn't come from it.
-		r.failing = slices.DeleteFunc(r.failing, func(c clusterchanges.Change) bool { return c.At.Before(r.trigger.At) && c.Count <= 1 })
+		switch first := before(r.failing[0].At); {
+		case first != nil:
+			r.trigger, r.twice = first, wentOn && last.At.Sub(first.At) > time.Minute
+		case wentOn:
+			r.trigger, r.during = nil, last
+		case last != nil:
+			r.failing = nil
+		}
 	}
 	var best *Cause
 	for _, rule := range []func() *Cause{r.memory, r.failed, r.near, r.throttling, r.ownChange} {
@@ -143,6 +163,29 @@ func assess(a *subject, e *Evidence) Cause {
 		c.Summary = "Sartor is still looking for a cause"
 	}
 	return c
+}
+
+// failures returns what went wrong, in its order. A rollout that was completed later ended it.
+func (r *rules) failures() (out []clusterchanges.Change) {
+	var well time.Time
+	for i := range r.e.Changes.Items {
+		c := &r.e.Changes.Items[i]
+		if c.Kind == clusterchanges.Rollout && c.Reason == completed && !c.At.After(r.a.started) && c.At.After(well) {
+			well = c.At
+		}
+	}
+	recent := false
+	for i := range r.e.Changes.Items {
+		c := &r.e.Changes.Items[i]
+		if failures[c.Reason] != "" && (c.Kind == clusterchanges.KubernetesEvent || c.Kind == clusterchanges.Rollout) && c.At.After(well) {
+			out, recent = append(out, *c), recent || c.At.Sub(r.a.started) >= -near
+		}
+	}
+	if !recent {
+		return nil
+	}
+	slices.SortStableFunc(out, func(x, y clusterchanges.Change) int { return x.At.Compare(y.At) })
+	return out
 }
 
 // triggers tells whether a change can make a workload behave in another way.
@@ -177,12 +220,13 @@ func (r *rules) memory() *Cause {
 		if when == nil || when.Before(r.a.started.Add(-near)) || when.After(r.a.started.Add(around)) {
 			return
 		}
-		if at.IsZero() || when.Sub(r.a.started).Abs() < at.Sub(r.a.started).Abs() {
+		if can := r.a.causes(*when); at.IsZero() || can && !r.a.causes(at) || can == r.a.causes(at) && when.Sub(r.a.started).Abs() < at.Sub(r.a.started).Abs() {
 			name, at = container, *when
 		}
 	}
 	for _, c := range r.e.Usage.Containers {
 		consider(c.Container, c.LastOOMKill)
+		consider(c.Container, c.KilledBefore)
 	}
 	for _, c := range r.e.Sizing.Containers {
 		if c.Signals != nil && c.Signals.LastOOMKill != nil {
@@ -213,6 +257,9 @@ func (r *rules) memory() *Cause {
 	if old {
 		c.Confidence = Possible
 		c.Reasons = append(c.Reasons, "That is a while before, so the alert can have another cause")
+	} else if !r.a.causes(at) {
+		c.Confidence = Possible
+		c.Reasons = append(c.Reasons, "That is after the start, so the alert can have another cause")
 	}
 	c.Reasons = append(c.Reasons, r.limits(name)...)
 	for i := range r.e.Changes.Items {
@@ -292,6 +339,9 @@ func (r *rules) failed() *Cause {
 	}
 	t := r.trigger
 	if t == nil {
+		if r.during != nil {
+			reasons = append(reasons, describe(r.during)+" "+apart(r.during.At, r.a.started)+", but pods already failed before that")
+		}
 		return &Cause{
 			Confidence: Possible, Kind: PodsFail, Summary: "Pods of the workload don't run as they should: " + failures[r.failing[0].Reason],
 			Reasons: reasons, Change: r.failing[0].ChangeID,
@@ -303,17 +353,28 @@ func (r *rules) failed() *Cause {
 	case len(r.failing) == 0:
 		// Restarts are counted from an hour before, so some can be older than the change.
 		c.Reasons = append(c.Reasons, "It isn't known whether they came after the change")
+	case r.failing[0].At.After(r.a.started.Add(startsWithin)):
+		c.Reasons = append(c.Reasons, "That began only after the alert")
+	case r.twice:
+		c.Reasons = append(c.Reasons, "Something else was changed later, and pods also failed after that")
 	case r.gapAfter(t.At):
 		c.Reasons = append(c.Reasons, "Between the change and the failure something else can have changed, which wasn't recorded")
-	case t.Kind == clusterchanges.Config || t.Object.Kind == "HorizontalPodAutoscaler" || t.Object.Kind == "ScaledObject" || onlyReplicas(t) && len(t.Fields) > 0 && t.Kind == clusterchanges.Spec:
-		// Pods often read a ConfigMap only when they start, and more of them hardly fail.
-		if t.Kind == clusterchanges.Config {
-			c.Confidence = Likely
-		}
+	case t.Kind == clusterchanges.Config && !r.restarted(t):
+		c.Reasons = append(c.Reasons, "Most containers read a ConfigMap only when they start, and nothing shows that one was started in between")
+	case t.Object.Kind == "HorizontalPodAutoscaler" || t.Object.Kind == "ScaledObject" || onlyReplicas(t) && len(t.Fields) > 0 && t.Kind == clusterchanges.Spec:
+		// More pods hardly fail.
 	default:
 		c.Confidence = Likely
 	}
 	return c
+}
+
+// restarted tells whether containers were started between a change and the first failure.
+func (r *rules) restarted(t *clusterchanges.Change) bool {
+	first := &r.failing[0]
+	return first.Reason == "BackOff" || first.Reason == "CrashLoopBackOff" || slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
+		return first.Reason != "FailedScheduling" && c.Kind == clusterchanges.Rollout && c.At.After(t.At) && c.At.Before(first.At)
+	})
 }
 
 // gapAfter tells whether something other than warnings and nodes can be missing between a
@@ -324,7 +385,9 @@ func (r *rules) gapAfter(at time.Time) bool {
 		if g.From != nil && !g.From.Before(until) || g.To != nil && !g.To.After(at) {
 			return false
 		}
-		return len(g.Kinds) == 0 || slices.Contains(g.Kinds, clusterchanges.Spec) || slices.Contains(g.Kinds, clusterchanges.Rollout)
+		return len(g.Kinds) == 0 || slices.ContainsFunc(g.Kinds, func(k clusterchanges.Kind) bool {
+			return k == clusterchanges.Spec || k == clusterchanges.Rollout || k == clusterchanges.Config
+		})
 	})
 }
 
@@ -549,6 +612,9 @@ var podRE = regexp.MustCompile(`_[a-z0-9-]+\([0-9a-f-]{36}\)`)
 
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(redact.Text(s)), "\n")
+	if line == "(details left out)" {
+		return "" // The agent has nothing else of it.
+	}
 	return short(strings.TrimRight(podRE.ReplaceAllString(line, ""), ": "), 160)
 }
 

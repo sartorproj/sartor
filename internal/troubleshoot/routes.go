@@ -306,7 +306,10 @@ func (s *Routes) change(ctx context.Context, fn func(pgx.Tx) error) error {
 		if _, err := tx.Exec(ctx, "LOCK TABLE alert_routes IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 			return err
 		}
-		return fn(tx)
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return lookAgain(ctx, tx)
 	})
 }
 

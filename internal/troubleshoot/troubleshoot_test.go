@@ -207,7 +207,7 @@ func (w *world) waiting() (list []string) {
 		err := rows.Scan(&key, &state, &title)
 		list = append(list, strings.TrimSpace(key+": "+strings.TrimSpace(state+" "+title)))
 		return err
-	}, "SELECT regexp_replace(key, '#.*', '#'), content->>'State', content->>'Title' FROM messages WHERE state = 'pending' ORDER BY id"))
+	}, "SELECT regexp_replace(regexp_replace(key, '#.*', '#'), '[0-9]{16}', 'N'), content->>'State', content->>'Title' FROM messages WHERE state = 'pending' ORDER BY id"))
 	w.send()
 	return list
 }
@@ -269,7 +269,7 @@ func TestRouter(t *testing.T) {
 	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting(), "nobody has to hear that it is less bad")
 	w.exec("UPDATE alerts SET severity = 'critical'")
 	w.look()
-	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting(), "people heard that it is critical")
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong", firstMessage + "/reply/1/severity-critical-N: The severity is critical now"}, w.waiting())
 
 	w.resolve("a")
 	w.look()
@@ -333,7 +333,7 @@ func TestRouter_OldNews(t *testing.T) {
 	w.look()
 	w.later()
 	w.look()
-	assert.Equal(t, []string{"alert/short/threads/: resolved short is wrong"}, w.waiting())
+	assert.Empty(t, w.waiting(), "nobody heard that it fired")
 	w.collect()
 	w.look()
 	w.waiting()
@@ -412,9 +412,9 @@ func TestRouter_CriticalStorm(t *testing.T) {
 		w.resolve("c00")
 		w.look()
 		if chat == "threads" {
-			assert.Equal(t, []string{key + "/3: resolved 9 more critical alerts", key + "/3/reply/over: resolved None of them fires any more"}, summary())
+			assert.Equal(t, []string{key + "/3: resolved 9 more critical alerts", key + "/3/over/1: resolved None of 9 alerts in the summary fires any more"}, summary())
 		} else {
-			assert.Equal(t, []string{key + "/3#: resolved 9 more critical alerts"}, summary())
+			assert.Equal(t, []string{key + "/3/over/1: resolved None of 9 alerts in the summary fires any more"}, summary())
 		}
 		assert.Zero(t, w.number("SELECT count(*) FROM alert_storms WHERE refresh_at IS NOT NULL"))
 	}
@@ -475,12 +475,12 @@ func TestRouter_Worse(t *testing.T) {
 			w.exec("UPDATE alerts SET severity = 'warning'")
 			w.look()
 			w.waiting()
-			assert.Equal(t, []string{key + "/severity/1/critical: firing a is wrong"}, severity("critical"))
+			assert.Equal(t, []string{key + "/severity/N: firing a is wrong"}, severity("critical"))
 			assert.Empty(t, severity("warning"))
-			assert.Empty(t, severity("critical"), "they know")
+			assert.Equal(t, []string{key + "/severity/N: firing a is wrong"}, severity("critical"), "it was less in between")
 		} else {
 			w.waiting()
-			assert.Equal(t, []string{key + ": firing a is wrong", key + "/reply/1/severity-critical: The severity is critical now"}, severity("critical"))
+			assert.Equal(t, []string{key + ": firing a is wrong", key + "/reply/1/severity-critical-N: The severity is critical now"}, severity("critical"))
 		}
 
 		// It comes and goes so often that nobody hears of it any more, but of that.
@@ -493,18 +493,21 @@ func TestRouter_Worse(t *testing.T) {
 		}
 		w.waiting()
 		if got := severity("critical"); chat == "plain" {
-			assert.Equal(t, []string{key + "/severity/6/critical: firing a is wrong"}, got)
-			assert.Contains(t, w.content(key+"/severity/6/critical").Text, "It has fired 6 times now")
+			assert.Equal(t, []string{key + "/severity/N: firing a is wrong"}, got)
+			var newest string
+			require.NoError(t, w.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&newest) }, "SELECT key FROM messages ORDER BY id DESC LIMIT 1"))
+			assert.Contains(t, w.content(newest).Text, "It has fired 6 times now")
 		} else {
-			assert.Equal(t, []string{key + ": firing a is wrong", key + "/reply/6/severity-critical: The severity is critical now"}, got)
+			assert.Equal(t, []string{key + ": firing a is wrong", key + "/reply/6/severity-critical-N: The severity is critical now"}, got)
 		}
 		w.resolve("a")
 		w.look()
 		w.fireAgain("a")
 		w.waiting()
-		for _, m := range append(severity("warning"), severity("critical")...) {
-			assert.NotContains(t, m, "severity", "they know")
+		for _, m := range severity("warning") {
+			assert.NotContains(t, m, "severity", "nobody has to hear that it is less bad")
 		}
+		assert.Contains(t, strings.Join(severity("critical"), " "), "severity")
 	}
 }
 
@@ -546,11 +549,14 @@ func TestRouter_ReceiverGone(t *testing.T) {
 	w.route("payments", 1, Content{Match: Match{Labels: map[string]string{"team": "payments"}}, Destinations: []Destination{{Integration: "threads", Channel: "payments"}}})
 	w.route("rest", 2, Content{Destinations: []Destination{{Integration: "threads", Channel: "rest"}}})
 	w.alert("a", time.Minute)
-	w.resolve("a")
 	w.look()
 	w.later()
 	w.look()
-	assert.Equal(t, []string{"alert/a/threads/payments: resolved a is wrong"}, w.waiting())
+	require.Equal(t, []string{"alert/a/threads/payments: firing a is wrong"}, w.waiting())
+	w.resolve("a")
+	w.look()
+	assert.Contains(t, w.waiting(), "alert/a/threads/payments: resolved a is wrong")
+	assert.NotContains(t, w.content("alert/a/threads/payments").Title, "here before")
 }
 
 // TestRouter_OtherNamespace has an alert with a signal that ended in another namespace,
@@ -679,6 +685,7 @@ func TestRouter_Routes(t *testing.T) {
 	w.exec("DELETE FROM messages WHERE key LIKE '%reply%'")
 	assert.ElementsMatch(t, []string{
 		"alert/info/threads/payments: resolved info is wrong", "alert/info/threads/east: resolved info is wrong",
+		"alert/a/threads/never: firing a is wrong", // It fires, and that is its route now.
 	}, w.waiting(), "who never heard of it doesn't have to hear that it is over")
 }
 

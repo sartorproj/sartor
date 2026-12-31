@@ -27,16 +27,15 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/messages"
-	"github.com/sartorproj/sartor/internal/visible"
 )
 
 // severities begin with the worst.
@@ -51,8 +50,6 @@ const (
 	// recent is how long an alert that ended is looked at. Later nothing changes any more,
 	// unless people still think that it fires.
 	recent = "1 day"
-	// news is how long ago an alert can have ended for people to hear of it only then.
-	news = 10 * time.Minute
 	// flapping is how often an alert fires, with only short breaks, until people don't hear
 	// of each time any more.
 	flapping = 4
@@ -68,9 +65,17 @@ const lockSQL = "SELECT pg_advisory_xact_lock(hashtextextended('sartor alert mes
 // time: everything about an alert is in one transaction, which first looks whether another
 // one was faster.
 func (t *Troubleshooter) Run(ctx context.Context) {
-	failing := false
+	failing, ready := false, false
 	for {
-		more, err := t.route(ctx)
+		var more bool
+		var err error
+		if !ready {
+			err = t.DB.InTx(ctx, func(tx pgx.Tx) error { return lookAgain(ctx, tx) })
+			ready = err == nil
+		}
+		if err == nil {
+			more, err = t.route(ctx)
+		}
 		if err != nil && ctx.Err() == nil && !failing {
 			t.Log.Error(err, "Could not look for alerts, trying again")
 		}
@@ -85,6 +90,17 @@ func (t *Troubleshooter) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// lookAgain lets the router look at all alerts that fire, because they can have other
+// destinations now: a route changed, or the settings of a server that starts.
+func lookAgain(ctx context.Context, tx pgx.Tx) error {
+	// An alert that is looked at right now would else keep what the router knew before.
+	if _, err := tx.Exec(ctx, lockSQL); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "UPDATE alert_watches w SET due_at = now() FROM alerts a WHERE a.id = w.alert_id AND a.ended_at IS NULL")
+	return err
 }
 
 // route looks at the alerts that changed or are due, the worst first. more is true when
@@ -193,6 +209,9 @@ type notice struct {
 	state      string
 	severity   string
 	signals    int
+	// moved is true when no route names the destination any more, for example because the
+	// workload is known now and has a route of its own.
+	moved bool
 }
 
 // tell writes the messages about an alert. It returns when to come back, if a message has
@@ -202,8 +221,8 @@ func (t *Troubleshooter) tell(ctx context.Context, tx pgx.Tx, a *subject, waitUn
 	if err != nil {
 		return nil, err
 	}
-	if len(notices) == 0 && a.ended != nil && a.now.Sub(*a.ended) > news {
-		return nil, nil // It only has evidence, for who looks it up.
+	if len(notices) == 0 && !a.isFiring() {
+		return nil, nil // Nobody heard that it fired. It only has evidence, for who looks it up.
 	}
 	e, err := evidenceOf(ctx, tx, a)
 	if err != nil {
@@ -216,35 +235,38 @@ func (t *Troubleshooter) tell(ctx context.Context, tx pgx.Tx, a *subject, waitUn
 	if err != nil {
 		return nil, err
 	}
-	// This is read after a.seen, so that the router comes back for what changes in between.
-	labels, err := t.signals(ctx, tx, a)
-	if errors.Is(err, alerts.ErrNotFound) {
-		return nil, nil // It moved or was deleted right now.
-	}
+	labels, firing, err := t.Alerts.LabelsOf(ctx, tx, alerts.Alert{
+		ID: a.id, Receiver: a.receiver, Cluster: a.cluster, Namespace: a.namespace, Unmatched: a.unmatched,
+	})
 	if err != nil {
 		return nil, err
 	}
-	// Who was told hears how it goes on, also when the routes are others now. Nobody else
-	// has to hear that it is over.
-	var targets []target
-	if len(notices) == 0 || a.isFiring() {
-		targets = t.targetsOf(routes, a, labels)
+	a.signals, a.firing = len(labels), firing
+	targets := t.targetsOf(routes, a, labels)
+	// Who was told hears how it goes on, but only those whom a route still names get details.
+	for _, n := range notices {
+		n.moved = !slices.ContainsFunc(targets, func(to target) bool { return n.Destination == to.Destination })
 	}
 	for _, to := range targets {
-		if !slices.ContainsFunc(notices, func(n *notice) bool { return n.Destination == to.Destination }) {
+		if a.isFiring() && !slices.ContainsFunc(notices, func(n *notice) bool { return n.Destination == to.Destination }) {
 			notices = append(notices, &notice{target: to})
 		}
 	}
-	var content integration.Message
-	if len(notices) > 0 {
-		content = t.message(a, e)
-	}
+	var next *time.Time
+	content := t.message(a, e)
 	for _, n := range notices {
-		if err := t.notify(ctx, tx, a, n, content); err != nil {
-			return nil, err
+		// One that can't be told doesn't keep the others from it.
+		err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return t.notify(ctx, tx, a, n, content) })
+		if ctx.Err() != nil || errors.Is(err, database.ErrUnavailable) || tx.Conn().IsClosed() {
+			return nil, cmp.Or(ctx.Err(), err)
+		}
+		if err != nil {
+			t.Log.Error(err, "Could not tell a destination about an alert, trying again later", "alert", a.id, "destination", n.String())
+			next = new(a.now.Add(retry))
+			t.failed[a.id] = time.Now().Add(retry)
 		}
 	}
-	return nil, nil
+	return next, nil
 }
 
 func noticesOf(ctx context.Context, tx pgx.Tx, alert string) ([]*notice, error) {
@@ -264,69 +286,24 @@ func noticesOf(ctx context.Context, tx pgx.Tx, alert string) ([]*notice, error) 
 	})
 }
 
-// signals counts those of an alert and returns their labels. The alert can still have some
-// that ended before it was known what it is about. They can be from another namespace, so
-// messages don't count them and routes don't look at them.
-func (t *Troubleshooter) signals(ctx context.Context, tx pgx.Tx, a *subject) ([]map[string]string, error) {
-	all, err := t.Alerts.Get(ctx, visible.Everything(), a.id)
-	if err != nil {
-		return nil, err
-	}
-	own := visible.Everything()
-	if a.cluster != "" {
-		place := access.Place{Clusters: []string{a.cluster}}
-		if a.namespace != "" {
-			place.Namespaces = []string{a.namespace}
-		}
-		own = access.In(place)
-	}
-	seen, err := t.Alerts.Get(ctx, own, a.id)
-	if err != nil {
-		return nil, err
-	}
-	var labels []map[string]string
-	a.signals, a.firing = 0, 0
-	for _, s := range all.Signals {
-		switch {
-		case s.State == stateFiring:
-			a.firing++
-		case !slices.ContainsFunc(seen.Signals, func(o alerts.Signal) bool { return o.Fingerprint == s.Fingerprint }):
-			continue
-		}
-		a.signals++
-		labels = append(labels, s.Labels)
-	}
-	if all.SignalCount > len(all.Signals) {
-		// Only the worst ones are here, but people should know how many there are.
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM alert_signals WHERE alert_id = $1 AND state = 'firing'", a.id).Scan(&a.firing); err != nil {
-			return nil, err
-		}
-		a.signals = max(a.firing, seen.SignalCount)
-	}
-	if len(labels) == 0 {
-		// It isn't known what they were about, for example because the receiver isn't set up any more.
-		for _, s := range all.Signals {
-			labels = append(labels, s.Labels)
-		}
-	}
-	return labels, nil
-}
-
 // notify brings one destination up to date.
 func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *notice, content integration.Message) error {
 	known := n.generation > 0
 	again := known && a.generation > n.generation
 	gotWorse := known && a.isFiring() && worse(a.severity, n.severity)
 	held := n.toldAt == nil
-	// One that is only in a summary stays there until there is news about it.
-	if known && held && !again && !gotWorse {
-		_, err := tx.Exec(ctx, "UPDATE alert_notices SET state = $4 WHERE alert_id = $1 AND integration = $2 AND destination = $3", a.id, n.Integration, n.Channel, a.state)
+	critical := a.severity == severityCritical
+	// One that is only in a summary stays there until there is news about it that belongs here.
+	if known && held && (n.moved || !again && !gotWorse) {
+		_, err := tx.Exec(ctx, "UPDATE alert_notices SET state = $4, generation = $5, moved = $6 WHERE alert_id = $1 AND integration = $2 AND destination = $3",
+			a.id, n.Integration, n.Channel, a.state, a.generation, n.moved)
 		return err
 	}
-	counts := !known || again && a.generation < flapping || held
-	critical := a.severity == severityCritical
+	// No limit counts for one that becomes critical.
+	escalates := gotWorse && critical
+	counts := !known || again && a.generation < flapping || held || escalates
 	var storm *int64
-	if counts {
+	if counts && !escalates {
 		var err error
 		if storm, err = t.stormOf(ctx, tx, n.target, critical); err != nil {
 			return err
@@ -342,8 +319,8 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 		signals = a.signals
 	}
 	severity := a.severity
-	if known && !worse(a.severity, n.severity) && (!again || a.generation > flapping) {
-		severity = n.severity // So that nobody hears twice that it became critical.
+	if known && !again && n.severity != severityCritical && !worse(a.severity, n.severity) {
+		severity = n.severity // So that nobody hears of each change between those that matter less.
 	}
 	fallback, err := json.Marshal(n.fallback)
 	if err != nil {
@@ -352,10 +329,10 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	_, err = tx.Exec(ctx, `INSERT INTO alert_notices AS o (alert_id, integration, destination, route, fallback, told_at, storm_id, generation, state, severity, signals, critical)
 		VALUES ($1, $2, $3, $4, NULLIF($5::jsonb, 'null'), $6, $7, $8, $9, $10, $11, $13)
 		ON CONFLICT (alert_id, integration, destination) DO UPDATE SET told_at = $6, storm_id = CASE WHEN $12 THEN $7 ELSE o.storm_id END,
-			in_summary = o.in_summary AND NOT $12,
+			in_summary = o.in_summary AND NOT $12, moved = $14,
 			counted_at = CASE WHEN $12 THEN now() ELSE o.counted_at END,
 			critical = CASE WHEN $12 THEN $13 ELSE o.critical END, generation = $8, state = $9, severity = $10, signals = $11`,
-		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, severity, signals, counts, critical)
+		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, severity, signals, counts, critical, n.moved)
 	return err
 }
 
@@ -366,35 +343,96 @@ func (t *Troubleshooter) send(ctx context.Context, tx pgx.Tx, a *subject, n *not
 	if n.fallback != nil {
 		m.Fallback = new(messages.Destination(*n.fallback))
 	}
-	canUpdate, held := t.canUpdate(n.Destination), n.toldAt == nil
-	if a.generation >= flapping && a.isFiring() && !canUpdate {
-		m.Content.Text += "\n\nIt has fired " + times(int(a.generation)) + " now. There are no more messages about it until it was quiet for some time, unless its severity gets higher."
+	canUpdate, held := t.limits(n.Destination).CanUpdate, n.toldAt == nil
+	var last *said
+	if !held && (n.moved || !canUpdate) {
+		var err error
+		if last, err = lastOf(ctx, tx, m.Key); err != nil {
+			return nil, err
+		}
+	}
+	if n.moved {
+		m.Content = last.goesOn(content)
+	}
+	const often = "\n\nIt has fired "
+	if a.generation >= flapping && a.isFiring() && !canUpdate && !strings.Contains(m.Content.Text, often) {
+		m.Content.Text += often + times(int(a.generation)) + " now. There are no more messages about it until it was quiet for some time, unless its severity gets higher."
 	}
 	switch {
-	case !inStorm && !held && !canUpdate && gotWorse && (!again || a.generation > flapping):
-		// Where messages can't be changed, another one with the same key would only be sent
-		// for another state. One that still waits can be changed.
-		waits := false
-		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE (key = $1 OR starts_with(key, $1 || '#')) AND state = 'pending')", m.Key).Scan(&waits)
-		if err != nil {
-			return nil, err
+	case inStorm && !held && canUpdate:
+		// Nobody hears of a message that only changes.
+		return n.toldAt, t.put(ctx, tx, m)
+	case inStorm:
+		return n.toldAt, nil
+	case gotWorse && last != nil && !canUpdate && (a.generation > flapping || last.State == integration.Firing):
+		// Another message with the same key would only be sent for another state. One that
+		// still waits can be changed.
+		if !last.waits {
+			m.Key = fmt.Sprintf("%s/severity/%d", m.Key, a.now.UnixMicro())
 		}
-		if !waits {
-			m.Key = fmt.Sprintf("%s/severity/%d/%s", m.Key, a.generation, a.severity)
-		}
-		return &a.now, t.messages.Put(ctx, tx, m)
+		return &a.now, t.put(ctx, tx, m)
 	case !held && !canUpdate && (a.generation > flapping || a.generation == flapping && !a.isFiring()):
 		return n.toldAt, nil // It would be one more message each time.
-	case !inStorm:
-		if err := t.messages.Put(ctx, tx, m); err != nil {
-			return nil, err
-		}
-		return &a.now, t.reply(ctx, tx, a, n, m, again, gotWorse)
-	case !held && canUpdate:
-		// Nobody hears of a message that only changes.
-		return n.toldAt, t.messages.Put(ctx, tx, m)
 	}
-	return n.toldAt, nil
+	if err := t.put(ctx, tx, m); err != nil {
+		return nil, err
+	}
+	return &a.now, t.reply(ctx, tx, a, n, m, again, gotWorse)
+}
+
+// put saves a message. Texts come from others, and one that can't be saved must not keep
+// anything else from being told.
+func (t *Troubleshooter) put(ctx context.Context, tx pgx.Tx, m messages.Message) error {
+	c := &m.Content
+	c.Title, c.Text = storable(c.Title), storable(c.Text)
+	c.Facts, c.Changes, c.Links = slices.Clone(c.Facts), slices.Clone(c.Changes), slices.Clone(c.Links)
+	for i, f := range c.Facts {
+		c.Facts[i].Label, c.Facts[i].Value = storable(f.Label), storable(f.Value)
+	}
+	for i, l := range c.Changes {
+		c.Changes[i].Text = storable(l.Text)
+	}
+	for i, l := range c.Links {
+		c.Links[i].URL = storable(l.URL)
+	}
+	return t.messages.Put(ctx, tx, m)
+}
+
+// storable replaces what PostgreSQL can't have in JSON, also written as an escape.
+func storable(s string) string {
+	return strings.ToValidUTF8(strings.NewReplacer("\x00", "", `\u0000`, "\uFFFD").Replace(s), "\uFFFD")
+}
+
+// said is the last message with a key.
+type said struct {
+	integration.Message
+	waits bool
+}
+
+// lastOf returns nil if there is none any more.
+func lastOf(ctx context.Context, tx pgx.Tx, key string) (*said, error) {
+	s := &said{}
+	err := tx.QueryRow(ctx, "SELECT content, state = $2 FROM messages WHERE key = $1 OR starts_with(key, $1 || '#') ORDER BY id DESC LIMIT 1", key, messages.Pending).
+		Scan(&s.Message, &s.waits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return s, err
+}
+
+// goesOn returns the message for those who get no more details: what they were told already,
+// and how the alert is now.
+func (s *said) goesOn(now integration.Message) integration.Message {
+	m := integration.Message{Title: "An alert that was here before"}
+	if s != nil {
+		m = s.Message
+	}
+	m.State, m.Severity, m.Facts = now.State, now.Severity, slices.Clone(m.Facts)
+	since := func(f integration.Fact) bool { return f.Label == sinceLabel }
+	if i, j := slices.IndexFunc(m.Facts, since), slices.IndexFunc(now.Facts, since); i >= 0 && j >= 0 {
+		m.Facts[i] = now.Facts[j]
+	}
+	return m
 }
 
 // reply says in the thread of a message what people should hear of. A message that only
@@ -404,7 +442,7 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 		return nil
 	}
 	say := func(what, title string, state integration.State) error {
-		return t.messages.Put(ctx, tx, messages.Message{
+		return t.put(ctx, tx, messages.Message{
 			Key: fmt.Sprintf("%s/reply/%d/%s", m.Key, a.generation, what), Alert: a.id, To: m.To, Fallback: m.Fallback, ReplyTo: m.Key,
 			Content: integration.Message{State: state, Title: title},
 		})
@@ -416,7 +454,7 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 	}
 	switch {
 	case gotWorse && (!again || a.generation > flapping):
-		return say("severity-"+a.severity, "The severity is "+a.severity+" now", integration.NoState)
+		return say(fmt.Sprintf("severity-%s-%d", a.severity, a.now.UnixMicro()), "The severity is "+a.severity+" now", integration.NoState)
 	case a.generation > flapping || a.generation == flapping && !again:
 		return nil
 	case a.generation == flapping:
@@ -429,15 +467,18 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 		return nil
 	case again || n.state != stateFiring:
 		return say("again", "It fires again"+higher, integration.Firing)
-	case n.signals > 0 && a.signals >= 2*n.signals:
+	case !n.moved && n.signals > 0 && a.signals >= 2*n.signals:
 		return say(fmt.Sprintf("signals-%d", a.signals), fmt.Sprintf("There are %d alerts in this group now", a.signals), integration.NoState)
 	}
 	return nil
 }
 
-func (t *Troubleshooter) canUpdate(d Destination) bool {
-	m, ok := integration.Find[integration.Messenger](t.Integrations, d.Integration)
-	return ok && m.Limits().CanUpdate
+// limits are zero for a chat that isn't set up here.
+func (t *Troubleshooter) limits(d Destination) (l integration.MessageLimits) {
+	if m, ok := integration.Find[integration.Messenger](t.Integrations, d.Integration); ok {
+		l = m.Limits()
+	}
+	return l
 }
 
 // messageKey stays the same for what a message is about and where it goes.

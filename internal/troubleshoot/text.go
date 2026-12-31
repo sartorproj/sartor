@@ -35,6 +35,12 @@ import (
 // maxShown is how many changes are in a message.
 const maxShown = 5
 
+// maxLines is how many lines of a description are in a message.
+const maxLines = 10
+
+// sinceLabel is above when an alert began.
+const sinceLabel = "Since"
+
 // message is what people read about an alert. Texts of others are only in it as text: the
 // integrations escape everything.
 func (t *Troubleshooter) message(a *subject, e *Evidence) integration.Message {
@@ -50,6 +56,10 @@ func (t *Troubleshooter) message(a *subject, e *Evidence) integration.Message {
 		text = append(text, "Nobody reports this alert any more, so it isn't known whether it is over.")
 	}
 	if d := short(strings.TrimSpace(redact.Text(a.description)), 600); d != "" {
+		// Many short lines would leave no room for the cause.
+		if lines := strings.Split(d, "\n"); len(lines) > maxLines {
+			d = strings.Join(lines[:maxLines], "\n") + "\n…"
+		}
 		text = append(text, d)
 	}
 	m.Text = strings.Join(append(text, causeText(&e.Cause)), "\n\n")
@@ -104,7 +114,7 @@ func facts(a *subject, e *Evidence) []integration.Fact {
 	if a.ended != nil && !a.isFiring() {
 		since += ", for " + length(a.ended.Sub(a.started))
 	}
-	add("Since", since)
+	add(sinceLabel, since)
 	if a.signals > 1 {
 		add("Alerts", fmt.Sprintf("%d, of which %d fire", a.signals, a.firing))
 	}

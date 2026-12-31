@@ -25,9 +25,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
@@ -51,7 +53,7 @@ const (
 	evidenceKind = "collect-evidence"
 
 	workers     = 20
-	perCluster  = 5
+	perCluster  = 2
 	collectTime = 60 * time.Second
 
 	// before is how far back changes count, and after how much later: warnings and the
@@ -295,11 +297,18 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	return nil
 }
 
-// important returns at most limit changes. Many warnings don't push out what changed.
+// important returns at most limit changes. Many warnings don't push out what changed, or
+// when pods began to fail.
 func important(list []clusterchanges.Change, limit int) []clusterchanges.Change {
 	extra := len(list) - limit
+	first := -1
+	for i, c := range list {
+		if c.Kind == clusterchanges.KubernetesEvent && failures[c.Reason] != "" && (first < 0 || c.At.Before(list[first].At)) {
+			first = i
+		}
+	}
 	for i := len(list) - 1; i >= 0 && extra > 0; i-- {
-		if list[i].Kind == clusterchanges.KubernetesEvent {
+		if list[i].Kind == clusterchanges.KubernetesEvent && i != first {
 			list, extra = slices.Delete(slices.Clone(list), i, i+1), extra-1
 		}
 	}
@@ -386,9 +395,51 @@ func gapText(g clusterchanges.Gap) string {
 	return what + when + " can be missing: " + cmp.Or(reason, "the agent didn't record them")
 }
 
+// listed are the Tailorings of all clusters. Many alerts come at once, and each needs them
+// several times.
+type listed struct {
+	group singleflight.Group
+	mu    sync.Mutex
+	at    time.Time
+	items []autoscalingv1alpha1.Tailoring
+}
+
+// tailorings returns those of all clusters as they were some seconds ago at most. Nobody
+// may change them.
+func (t *Troubleshooter) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+	l := &t.listed
+	l.mu.Lock()
+	at, items := l.at, l.items
+	l.mu.Unlock()
+	if time.Since(at) < t.timing.keep {
+		return items, nil
+	}
+	done := l.group.DoChan("", func() (any, error) {
+		// Others wait for it too, so it doesn't end with the first who asked.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.timing.query)
+		defer cancel()
+		items, err := t.Tailorings(ctx)
+		if err == nil {
+			l.mu.Lock()
+			l.at, l.items = time.Now(), items
+			l.mu.Unlock()
+		}
+		return items, err
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.([]autoscalingv1alpha1.Tailoring), nil
+	}
+}
+
 // tailoringsOf returns those of a workload, which has one for each component.
 func (t *Troubleshooter) tailoringsOf(ctx context.Context, a *subject) ([]*autoscalingv1alpha1.Tailoring, error) {
-	all, err := t.Tailorings(ctx)
+	all, err := t.tailorings(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +539,14 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 			missing = append(missing, "Restarts and OOM kills since the alert aren't counted yet")
 		}
 	}
+	kills, err := t.killedBefore(ctx, a)
+	if err != nil {
+		return err
+	}
 	for _, c := range containers {
+		if at := kills[c.Container]; at != nil && c.LastOOMKill != nil && !at.Equal(*c.LastOOMKill) {
+			c.KilledBefore = at
+		}
 		u.Containers = append(u.Containers, *c)
 	}
 	slices.SortFunc(u.Containers, func(x, y ContainerUsage) int { return strings.Compare(x.Container, y.Container) })
@@ -496,6 +554,23 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 		u.Status, u.Message = Partial, strings.Join(missing, ". ")
 	}
 	return nil
+}
+
+// killedBefore returns the OOM kills around the start that were known when the usage was
+// collected before.
+func (t *Troubleshooter) killedBefore(ctx context.Context, a *subject) (map[string]*time.Time, error) {
+	var last Usage
+	err := t.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&last) },
+		"SELECT data FROM alert_evidence WHERE alert_id = $1 AND kind = $2 AND generation = $3 AND data IS NOT NULL", a.id, kindUsage, a.generation)
+	out := map[string]*time.Time{}
+	for _, c := range last.Containers {
+		for _, at := range []*time.Time{c.KilledBefore, c.LastOOMKill} {
+			if at != nil && out[c.Container] == nil && a.causes(*at) {
+				out[c.Container] = at
+			}
+		}
+	}
+	return out, err
 }
 
 // notZero forgets that there was none.
@@ -635,7 +710,7 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 		}
 		return nil
 	}
-	tailorings, err := t.Tailorings(ctx)
+	tailorings, err := t.tailorings(ctx)
 	if err != nil {
 		return err
 	}
