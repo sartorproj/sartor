@@ -19,6 +19,7 @@ package apply
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // The reasons why a change is in its phase.
@@ -43,6 +45,7 @@ const (
 	reasonOtherValues     = "OtherValues"
 	reasonQuota           = "Quota"
 	reasonLimitRange      = "LimitRange"
+	reasonLimits          = "AgentLimits"
 	reasonBusy            = "OtherChanges"
 	reasonPersonUndo      = "UndoneByPerson"
 	reasonServerUndo      = "UndoneByServer"
@@ -121,6 +124,8 @@ type state struct {
 	problem *autoscalingv1alpha1.AppliedNotice
 	// slot is true when another change can begin.
 	slot bool
+	// limits are what the agent allows. They can be other ones than when it got the change.
+	limits podvalues.Limits
 }
 
 // podWrite is a change of one running pod. The record is written before.
@@ -311,6 +316,12 @@ func (s *stepper) checking() {
 		}
 		s.fail(reasonExpired, message)
 		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(e.Containers)) {
+		if err := s.limits.Check(e.Containers[name].From, e.Containers[name].To); err != nil {
+			s.fail(reasonLimits, fmt.Sprintf("The agent doesn't allow this for the container %s any more: %v", name, err))
+			return
+		}
 	}
 	o := s.obstacle()
 	switch {
@@ -968,8 +979,9 @@ func (s *stepper) rejection() *signal {
 	for _, c := range e.Containers {
 		raised = raised || lower(c.Template, newPods(c))
 	}
-	// With less than the workload has, a quota isn't full because of the values.
-	other := !raised && strings.Contains(w.rejectedReason, "exceeded quota") ||
+	// With less than the workload has, a quota isn't full because of the values. When nothing was
+	// refused as far as anybody knows, they are only suspected if they are more.
+	other := !raised && (strings.Contains(w.rejectedReason, "exceeded quota") || w.missing && w.rejectedReason == "") ||
 		slices.ContainsFunc(otherCauses, func(m string) bool { return strings.Contains(w.rejectedReason, m) })
 	since := w.rejected
 	if e.ActiveAt != nil {
@@ -979,13 +991,16 @@ func (s *stepper) rejection() *signal {
 		return &signal{rejected: true, reason: reasonRejected, message: "Kubernetes doesn't create new pods: " + w.rejectedReason}
 	}
 	switch {
-	case !w.missing:
+	case !w.missing || other:
 		s.memory.missing = time.Time{}
 	case s.memory.missing.IsZero():
 		s.memory.missing = s.now
 	case s.now.Sub(s.memory.missing) >= s.missing:
-		return &signal{rejected: true, reason: reasonRejected,
-			message: fmt.Sprintf("There are fewer pods than the %d there should be, and Kubernetes doesn't create new ones.", w.wanted)}
+		message := fmt.Sprintf("There are fewer pods than the %d there should be, and Kubernetes doesn't create new ones", w.wanted)
+		if w.rejectedReason != "" {
+			message += ": " + w.rejectedReason
+		}
+		return &signal{rejected: true, reason: reasonRejected, message: message}
 	}
 	for i := range w.pods {
 		p := &w.pods[i]

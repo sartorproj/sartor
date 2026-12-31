@@ -449,6 +449,40 @@ func TestReal_Later(t *testing.T) {
 	})
 }
 
+// Others fill the quota, so a pod can't come back. That isn't because of less than before, and the
+// values stay.
+func TestReal_QuotaOfOthers(t *testing.T) {
+	for kind, replicas := range map[string]int32{"Deployment": 2, "StatefulSet": 2, "DaemonSet": 1} {
+		t.Run(kind, func(t *testing.T) {
+			r := realCluster(t)
+			r.runAgent()
+			const git, to = "100m//64Mi/64Mi", "50m//64Mi/64Mi"
+			entry := func() autoscalingv1alpha1.AppliedWorkload { return r.record("shop").Workloads[kind+"/cart"] }
+			o := r.start(kind, "cart", replicas, git, says)
+			require.NoError(t, r.agent.Apply(t.Context(), r.change(kind, o, "c1", git, to)))
+			r.reaches(kind+"/cart", done)
+
+			full := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "full"},
+				Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: *resource.NewQuantity(int64(replicas)-1, resource.DecimalSI)}}}
+			require.NoError(t, r.admin.Create(t.Context(), full))
+			require.Eventually(t, func() bool {
+				return r.admin.Get(t.Context(), client.ObjectKeyFromObject(full), full) == nil && len(full.Status.Used) > 0
+			}, time.Minute, 200*time.Millisecond)
+			replace := func() {
+				t.Helper()
+				require.NoError(t, r.admin.Delete(t.Context(), &r.pods("shop", "cart")[0]))
+			}
+			replace()
+			time.Sleep(slower.missing + 45*time.Second)
+			assert.Len(t, r.pods("shop", "cart"), int(replicas)-1)
+			assert.Equal(t, done, entry().Phase, entry().Message)
+			assert.True(t, entry().Active)
+			require.NoError(t, r.admin.Delete(t.Context(), full))
+			r.have("cart", int(replicas), to)
+		})
+	}
+}
+
 // The node has no room for more. No pod may be evicted for it, which Kubernetes does from
 // version 1.38.
 func TestReal_FullNode(t *testing.T) {

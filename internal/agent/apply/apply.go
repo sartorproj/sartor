@@ -326,7 +326,7 @@ func (a *Applier) visitWorkload(ctx context.Context, record *autoscalingv1alpha1
 	}
 	m := a.memory(record.Namespace+"/"+k, entry.Change)
 	d := step(a.timing, state{
-		now: a.now(), entry: entry, workload: w, memory: m, paused: record.Paused, problem: a.problem(record.Namespace), slot: a.slot(record.Namespace),
+		now: a.now(), entry: entry, workload: w, memory: m, paused: record.Paused, problem: a.problem(record.Namespace), slot: a.slot(record.Namespace), limits: a.Limits,
 	})
 	if !equality.Semantic.DeepEqual(entry, d.entry) {
 		if entry.Phase != d.entry.Phase {
@@ -382,6 +382,12 @@ func (a *Applier) load(ctx context.Context, namespace, k string, e *autoscalingv
 	}
 	if err := a.readPods(ctx, w); err != nil {
 		return nil, err
+	}
+	if w.missing {
+		if w.rejectedReason, err = a.readRejected(ctx, w); err != nil {
+			// It must not keep the agent from undoing.
+			w.rejectedReason = "the agent can't find out why: " + err.Error()
+		}
 	}
 	if e.Phase == autoscalingv1alpha1.AppliedChecking {
 		if w.quotas, err = a.readQuotas(ctx, namespace); err != nil {

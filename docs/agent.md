@@ -58,7 +58,7 @@ With `--apply-namespaces`, the server can ask the agent to change the CPU and me
 - **If pods get worse,** the agent undoes the change by itself, without asking again. It looks for this as long as new pods get the values, also long after the change is done and when other changes came later:
   - A container runs out of memory, and the values gave it less than the workload does.
   - Pods restart or aren't ready within 72 hours after a change took something away.
-  - Kubernetes rejects new pods because of the values, for example after somebody added a LimitRange or an admission policy.
+  - Kubernetes rejects new pods because of the values, for example after somebody added a LimitRange or an admission policy. It doesn't undo the change when others are the reason: a webhook that fails, or a full quota although the pods don't ask for more than in the workload.
 - **An undo** first brings back the values from before the change. If those are too small as well, the pods get the values of their workload. Running pods only get CPU and memory back, and never lose any. After 3 changes that had to be undone in 24 hours, the agent pauses all of them.
 - **If the workload gets other values**, for example from Git, those win, and the change ends.
 
@@ -79,6 +79,8 @@ The agent may not change the policy, so it can't give itself more namespaces. It
 | `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
 
 The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+
+If you start the agent again with stricter limits, they also count for changes that haven't begun: those end with the reason `AgentLimits`. A change that has begun goes on until somebody undoes it.
 
 **See what was changed.** Each namespace has one `AppliedResources` with the name `applied`. It has the phase of every change, and under `notices` why pods don't have the values yet:
 

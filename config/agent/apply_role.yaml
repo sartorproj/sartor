@@ -40,6 +40,10 @@ rules:
 - apiGroups: [""]
   resources: [pods]
   verbs: [list]
+# Why a StatefulSet or DaemonSet can't create a pod is only in an event.
+- apiGroups: [""]
+  resources: [events]
+  verbs: [list]
 # Kubernetes accepts nothing but cpu and memory here.
 - apiGroups: [""]
   resources: [pods/resize]
