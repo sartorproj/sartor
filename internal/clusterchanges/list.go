@@ -57,7 +57,7 @@ type Query struct {
 }
 
 // List returns changes, the newest first.
-func List(ctx context.Context, db *database.DB, q Query) ([]Change, error) {
+func List(ctx context.Context, db database.Reader, q Query) ([]Change, error) {
 	var args []any
 	argument := func(v any) string {
 		args = append(args, v)
@@ -133,7 +133,7 @@ type recorderState struct {
 
 // Gaps returns the times in which something that q asks for isn't recorded, in the
 // clusters of which its scope has a part. own is the cluster of the server.
-func Gaps(ctx context.Context, db *database.DB, q Query, own string, now time.Time) ([]Gap, error) {
+func Gaps(ctx context.Context, db database.Reader, q Query, own string, now time.Time) ([]Gap, error) {
 	clusters, since, before := q.Clusters, q.Since, q.Before
 	names := slices.Clone(clusters)
 	if clusters == nil {

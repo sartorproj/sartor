@@ -93,6 +93,7 @@ The content of ConfigMaps doesn't stay in memory: the agent reads them 10 at a t
 | `watchFailed` | The agent ran, but got no changes from Kubernetes for some time. For warnings, only after 30 minutes, because Kubernetes keeps them for an hour |
 | `forbidden` | The agent lacks the permission |
 | `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
+| `refused` | The database couldn't store them, for example because a name is far too long |
 | `expired` | Too old, or too many. `types` names what was deleted because there was too much |
 
 After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does a workload that is gone.

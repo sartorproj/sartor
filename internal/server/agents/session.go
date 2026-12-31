@@ -628,20 +628,20 @@ func (s *session) changes(m *agentv1.ChangeBatch, at time.Time) (last *agentv1.C
 			return err
 		}
 		// The database can't keep something of it, so only that is left out.
-		left := 0
+		var refused []clusterchanges.Change
 		for i := range batch.Changes {
 			one := batch
 			one.Changes = batch.Changes[i : i+1]
 			switch err := save(ctx, &one); {
 			case database.Refused(err):
-				left++
+				refused = append(refused, one.Changes...)
 			case err != nil:
 				return err
 			}
 		}
-		s.log.Error(errors.New("the database can't keep their content"), "Changes were left out", "count", left)
+		s.log.Error(errors.New("the database can't keep their content"), "Changes were left out", "count", len(refused))
 		one := batch
-		one.Changes = nil
+		one.Changes, one.Refused = nil, refused
 		return save(ctx, &one)
 	})
 }

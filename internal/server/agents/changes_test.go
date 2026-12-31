@@ -31,6 +31,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/visible"
 )
@@ -106,6 +107,17 @@ func TestHub_LeavesOutChangesThatAreRefused(t *testing.T) {
 	now := time.Now()
 	a.store(batchOf(now.Add(-time.Hour), recorded("a", now.Add(-time.Minute)), recorded("refused", now.Add(-2*time.Minute)), recorded("b", now.Add(-3*time.Minute))))
 	assert.Equal(t, []string{"a", "b"}, f.changes())
+	var gaps []clusterchanges.Gap
+	require.NoError(t, f.db.InSnapshot(t.Context(), func(db database.Reader) (err error) {
+		q := clusterchanges.Query{Scope: visible.Everything(), Clusters: []string{"shop"}, Since: now.Add(-30 * time.Minute), Before: now.Add(time.Minute)}
+		gaps, err = clusterchanges.Gaps(t.Context(), db, q, "", now)
+		return err
+	}))
+	require.Len(t, gaps, 1, "nobody may think that everything is there")
+	assert.Equal(t, clusterchanges.Refused, gaps[0].Reason)
+	assert.EqualValues(t, 1, gaps[0].Dropped)
+	assert.Equal(t, []clusterchanges.Kind{clusterchanges.Rollout}, gaps[0].Kinds)
+	assert.WithinDuration(t, now.Add(-2*time.Minute), *gaps[0].From, time.Millisecond)
 	a.store(batchOf(now.Add(-time.Hour), recorded("c", now.Add(-4*time.Minute))))
 	assert.Equal(t, []string{"a", "b", "c"}, f.changes())
 }

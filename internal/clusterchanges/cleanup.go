@@ -94,7 +94,7 @@ func deleteOldest(ctx context.Context, tx pgx.Tx, cluster int64, n int) error {
 				ORDER BY CASE kind WHEN $3 THEN 0 WHEN $4 THEN 2 ELSE 1 END, at, id LIMIT $2)
 			RETURNING at, kind
 		), missing AS (
-			SELECT ARRAY[kind] AS of, max(at) AS until, count(*) AS n FROM gone GROUP BY kind
+			SELECT ARRAY[kind] AS of, max(at) + interval '1 microsecond' AS until, count(*) AS n FROM gone GROUP BY kind
 		), longer AS (
 			UPDATE recorder_gaps SET to_at = greatest(to_at, until), dropped = dropped + n FROM missing
 			WHERE cluster_id = $1 AND reason = $5 AND to_at IS NOT NULL AND kinds = of RETURNING kinds

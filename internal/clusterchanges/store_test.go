@@ -60,7 +60,7 @@ func TestBatchOf_WrongTimes(t *testing.T) {
 	}
 	assert.Equal(t, []time.Duration{0, 0, 0, -time.Hour, maxAhead}, times)
 	assert.EqualValues(t, 1<<62, b.Dropped)
-	assert.Equal(t, b.From, b.To, "it can't end before it began")
+	assert.Equal(t, b.From.Add(time.Microsecond), b.To, "it can't end before it began, and has its last moment")
 	require.Len(t, b.Gaps, 3, "one of a kind that only newer agents have is left out")
 	assert.Len(t, b.Gaps[0].Kinds, len(kinds), "none stands for all")
 	assert.Equal(t, received, *b.Gaps[0].To, "one that ended before it began isn't empty")
