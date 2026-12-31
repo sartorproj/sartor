@@ -111,6 +111,10 @@ func TestPlanRaise_Not(t *testing.T) {
 		"only the memory request": {func(_ *autoscalingv1alpha1.Tailoring, b *Basis, _ *Short) {
 			b.Live["app"] = autoscalingv1alpha1.ResourceRequirements{Requests: values("500m", "256Mi"), Limits: values("500m", "615Mi")}
 		}, ReasonEnoughAlready},
+		"the memory it was killed with": {func(_ *autoscalingv1alpha1.Tailoring, b *Basis, _ *Short) {
+			b.Live["app"] = autoscalingv1alpha1.ResourceRequirements{Requests: values("500m", "256Mi"), Limits: values("500m", "256Mi")}
+			b.Analysis.Containers[0].Recommended = autoscalingv1alpha1.ResourceRequirements{Requests: values("250m", "512Mi"), Limits: values("750m", "512Mi")}
+		}, ReasonGuardrailLimit},
 		"only the cpu request": {func(_ *autoscalingv1alpha1.Tailoring, b *Basis, s *Short) {
 			cpu(s)
 			b.Live["app"] = autoscalingv1alpha1.ResourceRequirements{Requests: values("100m", "512Mi"), Limits: values("500m", "512Mi")}

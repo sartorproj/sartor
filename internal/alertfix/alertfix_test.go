@@ -438,6 +438,13 @@ func TestFix_Blocked(t *testing.T) {
 			},
 			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
 		},
+		"the most allowed, which it was killed at": {
+			change: func(w *world) {
+				w.workload.Spec.Template.Spec.Containers[0].Resources = deployment("256Mi").Spec.Template.Spec.Containers[0].Resources
+				w.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 256Mi"))
+			},
+			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
+		},
 		"the most allowed": {
 			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
 		},

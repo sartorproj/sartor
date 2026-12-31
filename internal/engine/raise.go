@@ -171,7 +171,7 @@ func (e *Engine) PlanRaise(
 		}
 	}
 	out := &Raised{Notes: plan.Notes}
-	updates := onlyHigher(plan.Updates, basis.Live, short)
+	updates := onlyHigher(plan.Updates, basis, short)
 	if len(updates) == 0 {
 		return nil, nothingHigher(recommendations, basis, guard, short)
 	}
@@ -188,7 +188,7 @@ func (e *Engine) PlanRaise(
 		out.Blocked = cmp.Or(out.Blocked, &Blocked{Reason: ReasonInvalidGitPlace, Message: "Sartor can't write the values to Git: " + err.Error()})
 		return out, nil
 	}
-	if req.Updates = onlyHigher(req.Updates, basis.Live, short); len(req.Updates) == 0 {
+	if req.Updates = onlyHigher(req.Updates, basis, short); len(req.Updates) == 0 {
 		out.Blocked = cmp.Or(out.Blocked, &Blocked{Reason: ReasonWriteBackSkipped, Message: "Nothing is written until the scaling targets are the same in Git and in the cluster"})
 		return out, nil
 	}
@@ -304,15 +304,16 @@ func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, basis *Basis, short
 }
 
 // onlyHigher returns the values of updates that are above the live ones, or that the agent
-// has raised already. A higher request alone doesn't help a container that ran into its limit.
-func onlyHigher(updates []writer.ResourceUpdate, live map[string]autoscalingv1alpha1.ResourceRequirements, short []Short) []writer.ResourceUpdate {
+// has raised already. A higher request alone doesn't help a container that ran into its limit,
+// and neither does a limit that it was killed at.
+func onlyHigher(updates []writer.ResourceUpdate, basis *Basis, short []Short) []writer.ResourceUpdate {
 	var out []writer.ResourceUpdate
 	for _, u := range updates {
 		s := shortOf(short, u.ContainerName)
 		if s == nil {
 			continue
 		}
-		now := live[u.ContainerName]
+		now, killedAt := basis.Live[u.ContainerName], basis.KilledAt[u.ContainerName]
 		higher := func(v, live *resource.Quantity, patched bool) *resource.Quantity {
 			if v == nil || live != nil && v.Cmp(*live) <= 0 && (!patched || v.Cmp(*live) < 0) {
 				return nil
@@ -326,8 +327,8 @@ func onlyHigher(updates []writer.ResourceUpdate, live map[string]autoscalingv1al
 		if u.Limits != nil {
 			limits = writer.ResourceValues{CPU: higher(u.Limits.CPU, cpuIn(now.Limits), false), Memory: higher(u.Limits.Memory, memoryIn(now.Limits), s.Patched != nil)}
 		}
-		if memoryIn(now.Limits) != nil && limits.Memory == nil {
-			requests.Memory = nil
+		if killedAt != nil && limits.Memory != nil && limits.Memory.Cmp(*killedAt) <= 0 || memoryIn(now.Limits) != nil && limits.Memory == nil {
+			requests.Memory, limits.Memory = nil, nil
 		}
 		if cpuIn(now.Limits) != nil && limits.CPU == nil {
 			requests.CPU = nil
@@ -360,6 +361,9 @@ func nothingHigher(recommendations []autoscalingv1alpha1.ContainerRecommendation
 			if v.ran && v.live != nil && v.max != nil && v.live.Cmp(*v.max) >= 0 {
 				return &NoRaise{ReasonGuardrailLimit, fmt.Sprintf("The container %s has %s of %s already, and the settings allow at most %s", c.Name, v.live, v.what, v.max)}
 			}
+		}
+		if at, limit := basis.KilledAt[c.Name], memoryIn(now.Limits); s.Memory && at != nil && limit != nil && limit.Cmp(*at) <= 0 {
+			return &NoRaise{ReasonGuardrailLimit, fmt.Sprintf("The container %s was killed with %s of memory, and the settings don't allow it more than that", c.Name, at)}
 		}
 		if at, limit := basis.ThrottledAt[c.Name], cpuIn(now.Limits); s.CPU && !s.Memory && at != nil && limit != nil && limit.Cmp(*at) <= 0 {
 			return &NoRaise{ReasonNotOften, "The container " + c.Name + " was slowed down around the alert, but not often enough in the whole time that Sartor looks at to need a higher limit"}
