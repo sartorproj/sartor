@@ -1,6 +1,6 @@
 # API v2
 
-The API v2 reads what Sartor knows about the workloads of one or several clusters, and manages [policies](policies.md) and [webhooks](webhooks.md). It works with and without a [database](database.md). The [API v1](api-reference.md) stays as it is.
+The API v2 reads what Sartor knows about the workloads of one or several clusters, and manages clusters, [policies](policies.md) and [webhooks](webhooks.md). It works with and without a [database](database.md). The [API v1](api-reference.md) stays as it is.
 
 The reference is the OpenAPI document, which every server also serves at `/api/v2/openapi.yaml`: [`api/openapi/v2.yaml`](../api/openapi/v2.yaml).
 
@@ -12,15 +12,17 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 |------|---------|
 | `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
 | `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
+| `POST /clusters` | Adds a cluster, and returns a token and the commands that [connect](agent.md#connect-a-cluster) its agent |
+| `POST /clusters/{cluster}/bootstrap-tokens` | Another token for a cluster |
 | `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
 | `…/workloads/{kind}/{name}` | One workload, with its conditions, autoscalers and where its values are in Git |
-| `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` is false with the reason `recommendOnly` in clusters that the server analyzes, because it doesn't write to Git yet |
+| `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` says whether they can be written to Git, or `notApplicableReason` why not |
 | `…/history` | One recommendation for each day |
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
-| `/changes`, `/changes/{change}` | Pull requests of all workloads, the newest first, and how far each one is |
+| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
 | `/policies`, `/policies/{policy}` | [Policies](policies.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /policies:preview` | What a policy would change |
 | `/policy-presets` | The presets of policies |
@@ -72,7 +74,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not |
 | 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies` |
+| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`. `agents_required`: no agent can connect to this server |
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy or an override exists, and changing it needs `If-Match` |

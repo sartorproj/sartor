@@ -201,6 +201,10 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	if err != nil {
 		return nil, err
 	}
+	if w.tailoring == nil {
+		others = append(others, policies.Block{Code: policies.BlockNoTailoring,
+			Message: "The server only analyzes workloads with a Tailoring, and opens no pull requests for others"})
+	}
 	resolved := policies.Resolve(in)
 	out := GetEffectiveSettings200JSONResponse{
 		Workload: identityOf(w.Workload), Policies: []AppliedPolicy{},

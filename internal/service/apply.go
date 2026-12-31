@@ -21,11 +21,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -33,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -91,30 +94,52 @@ type ApplyOptions struct {
 	Audit *audit.Log
 }
 
-// WriteChecker is a store.Store that can refuse that recommendations for its
-// Tailorings are written to Git, with a *RecommendOnlyError.
-type WriteChecker interface {
+// FleetStore is a store.Store with the Tailorings of several clusters, which are
+// store.InCluster. A server analyzes most of them.
+type FleetStore interface {
+	store.Store
+	// CheckWrites returns a *RecommendOnlyError when nothing can be written for any of them.
 	CheckWrites(ctx context.Context) error
+	// CheckWritesIn is that for the Tailorings in one cluster.
+	CheckWritesIn(ctx context.Context, cluster string) error
+	// Controlled returns the store of a cluster whose Tailorings a controller
+	// analyzes and that can still be written from here, or nil.
+	Controlled(ctx context.Context, cluster string) (store.Store, error)
+	// WithEngine calls fn with what the server knows about a Tailoring in a cluster
+	// now. With write, nobody else writes for it meanwhile.
+	WithEngine(ctx context.Context, cluster string, key types.NamespacedName, write bool, fn func(context.Context, *Writing) error) error
+}
+
+// Writing is a Tailoring whose recommendation can be written to Git.
+type Writing struct {
+	Engine *engine.Engine
+	// Tailoring and Atelier have the settings that count, also those from policies.
+	Tailoring *autoscalingv1alpha1.Tailoring
+	Atelier   *autoscalingv1alpha1.Atelier
+	// Blocked says why nothing may be written, or is nil.
+	Blocked *engine.Blocked
+	// Save keeps what was written in the status.
+	Save func(ctx context.Context, key types.NamespacedName, change func(*autoscalingv1alpha1.Tailoring)) error
 }
 
 // RecommendOnlyError says that the server analyzes a cluster without writing to Git.
 type RecommendOnlyError struct{ Cluster string }
 
 func (e *RecommendOnlyError) Error() string {
-	return fmt.Sprintf("the server analyzes the Tailorings of the cluster %s and can only recommend for now: it doesn't write to Git", e.Cluster)
+	return fmt.Sprintf("the server analyzes the Tailorings of the cluster %s and only recommends: it doesn't write to Git, because it was started without --enable-git-writeback", e.Cluster)
 }
 
 // checkWrites returns a *RecommendOnlyError when nothing can be applied.
 func (s *Service) checkWrites(ctx context.Context) error {
-	if checker, ok := s.Store.(WriteChecker); ok {
-		return checker.CheckWrites(ctx)
+	if fleet, ok := s.Store.(FleetStore); ok {
+		return fleet.CheckWrites(ctx)
 	}
 	return nil
 }
 
-func (o *ApplyOptions) engine(s *Service) *engine.Engine {
+func (o *ApplyOptions) engine(s *Service, tailorings store.Store) *engine.Engine {
 	return &engine.Engine{
-		Store:               s.Store,
+		Store:               tailorings,
 		Cluster:             s.Cluster,
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
@@ -243,6 +268,77 @@ type plannedWrite struct {
 	Tailoring *autoscalingv1alpha1.Tailoring
 	request   writeback.Request
 	item      int
+	// store has the Tailoring when a controller analyzes it. Without one the
+	// server does, and cluster is where the Tailoring is.
+	store   store.Store
+	cluster string
+}
+
+// skipError says why nothing can be written for a workload.
+type skipError struct{ code, message string }
+
+func (e *skipError) Error() string { return e.message }
+
+// policyBlocks are the reasons of the Ready condition for what policies, overrides,
+// annotations and other Tailorings stop.
+var policyBlocks = []string{
+	"OptedOut", "Paused", "RecommendOnly", "GuardrailConflict", "NamespaceUnknown", engine.ReasonSuperseded, engine.ReasonControllerPullRequest,
+}
+
+// lastBlocker returns why the last analysis of t wrote nothing.
+func lastBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
+	c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady)
+	if c == nil || t.Status.ObservedGeneration != t.Generation || !slices.Contains(policyBlocks, c.Reason) {
+		return "", ""
+	}
+	return blockCode(c.Reason), c.Message
+}
+
+// blockCode returns the skip reason for a reason of the Ready condition.
+func blockCode(reason string) string { return strings.ToLower(reason[:1]) + reason[1:] }
+
+// prepare returns what would be written for t.
+func (s *Service) prepare(
+	ctx context.Context, writes *ApplyOptions, atelier *autoscalingv1alpha1.Atelier, t *autoscalingv1alpha1.Tailoring, logger logr.Logger,
+) (w plannedWrite, plan writeback.Plan, err error) {
+	w = plannedWrite{Tailoring: t, store: s.Store}
+	fleet, ok := s.Store.(FleetStore)
+	if ok {
+		w.cluster = store.ClusterOf(t)
+		if w.store, err = fleet.Controlled(ctx, w.cluster); err != nil {
+			return w, plan, err
+		}
+		if w.store != nil {
+			// The pull request is worded for the names in the Tailoring.
+			if w.Tailoring, err = w.store.Tailoring(ctx, client.ObjectKeyFromObject(t)); err != nil {
+				return w, plan, err
+			}
+		}
+	}
+	if w.store != nil {
+		w.request, plan, err = writes.engine(s, w.store).PrepareWriteBack(ctx, w.Tailoring, atelier, liveFromAnalysis(w.Tailoring), logger)
+		return w, plan, err
+	}
+	err = fleet.WithEngine(ctx, w.cluster, client.ObjectKeyFromObject(t), false, func(ctx context.Context, now *Writing) error {
+		w.Tailoring = now.Tailoring
+		w.request, plan, err = now.prepare(ctx, logger)
+		return err
+	})
+	var recommendOnly *RecommendOnlyError
+	if errors.As(err, &recommendOnly) {
+		err = &skipError{SkipRecommendOnly, err.Error()}
+	}
+	return w, plan, err
+}
+
+func (w *Writing) prepare(ctx context.Context, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
+	if w.Blocked != nil {
+		return req, plan, &skipError{blockCode(w.Blocked.Reason), w.Blocked.Message}
+	}
+	if code, message := applyBlocker(w.Tailoring); code != "" {
+		return req, plan, &skipError{code, message}
+	}
+	return w.Engine.PrepareWriteBack(ctx, w.Tailoring, w.Atelier, liveFromAnalysis(w.Tailoring), logger)
 }
 
 func quantityOrEmpty(q *resource.Quantity) string {
@@ -322,7 +418,6 @@ func (s *Service) Apply(
 		return ApplyResult{}, fmt.Errorf("reading the Atelier: %w", err)
 	}
 
-	r := writes.engine(s)
 	out := ApplyResult{
 		Matched: len(items), Offset: offset, SkippedByReason: map[string]int{}, Workloads: []ApplyItem{},
 	}
@@ -349,13 +444,16 @@ func (s *Service) Apply(
 			skip(item, code, msg)
 			continue
 		}
-		live := liveFromAnalysis(t)
-		req, plan, err := r.PrepareWriteBack(ctx, t, atelier, live, logger)
+		w, plan, err := s.prepare(ctx, writes, atelier, t, logger)
 		if err != nil {
-			skip(item, SkipInvalidWriteBack, err.Error())
+			reason := SkipInvalidWriteBack
+			if refused := (*skipError)(nil); errors.As(err, &refused) {
+				reason = refused.code
+			}
+			skip(item, reason, err.Error())
 			continue
 		}
-		item.Changes, item.Confidence = planChanges(plan, live), confidenceOf(t)
+		item.Changes, item.Confidence = planChanges(plan, liveFromAnalysis(w.Tailoring)), confidenceOf(t)
 		if len(plan.Notes) > 0 {
 			item.Notes = plan.Notes
 		}
@@ -374,7 +472,8 @@ func (s *Service) Apply(
 			continue
 		}
 		item.Result = ResultPlanned
-		planned = append(planned, plannedWrite{Tailoring: t, request: req, item: len(out.Workloads)})
+		w.item = len(out.Workloads)
+		planned = append(planned, w)
 		out.Workloads = append(out.Workloads, item)
 	}
 	out.Planned = len(planned)
@@ -383,15 +482,22 @@ func (s *Service) Apply(
 		return out, nil
 	}
 
-	gitProvider, err := r.GitProvider(ctx, atelier)
+	gitProvider, err := writes.engine(s, s.Store).GitProvider(ctx, atelier)
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
 	}
+	apply := func(ctx context.Context, w plannedWrite, item *ApplyItem) {
+		if w.store == nil {
+			s.applyInFleet(ctx, w, item, logger)
+			return
+		}
+		s.applyOne(ctx, writes.engine(s, w.store), gitProvider, w, item)
+	}
 	for _, p := range planned {
 		item := &out.Workloads[p.item]
-		s.applyRecorded(ctx, writes.Audit, r, gitProvider, p, item)
+		applyRecorded(ctx, writes.Audit, apply, p, item)
 		logger.Info("Applied recommendation", "tailoring", p.Tailoring.Namespace+"/"+p.Tailoring.Name,
-			"cluster", p.Tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
+			"cluster", item.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
 		if item.Result == ResultApplied {
 			out.Applied++
 		} else {
@@ -401,10 +507,10 @@ func (s *Service) Apply(
 	return out, nil
 }
 
-// applyRecorded is applyOne with an event before and after it. Without the first
+// applyRecorded calls apply with an event before and after it. Without the first
 // one nothing is written.
-func (s *Service) applyRecorded(
-	ctx context.Context, log *audit.Log, r *engine.Engine, p provider.Provider, w plannedWrite, item *ApplyItem,
+func applyRecorded(
+	ctx context.Context, log *audit.Log, apply func(context.Context, plannedWrite, *ApplyItem), w plannedWrite, item *ApplyItem,
 ) {
 	target := item.Target
 	operation, err := log.Begin(ctx, audit.Event{
@@ -422,7 +528,7 @@ func (s *Service) applyRecorded(
 	failure := "it stopped unexpectedly"
 	details := map[string]any{}
 	defer func() { operation.End(ctx, failure, details) }()
-	s.applyOne(ctx, r, p, w, item)
+	apply(ctx, w, item)
 	failure = ""
 	if item.Result != ResultApplied {
 		failure = cmp.Or(item.Message, "it failed")
@@ -444,13 +550,13 @@ func (s *Service) applyOne(ctx context.Context, r *engine.Engine, p provider.Pro
 		return
 	}
 	key := client.ObjectKeyFromObject(w.Tailoring)
-	current, err := s.Store.Tailoring(ctx, key)
+	current, err := w.store.Tailoring(ctx, key)
 	if err != nil {
 		item.Result, item.Message = ResultFailed, fmt.Sprintf("nothing was written: reading the Tailoring: %v", err)
 		return
 	}
-	if current.UID != w.Tailoring.UID || current.Generation != w.Tailoring.Generation {
-		item.Result, item.Message = ResultFailed, "nothing was written: the Tailoring was edited after the plan was made; call again"
+	if edited(current, w.Tailoring) {
+		item.Result, item.Message = ResultFailed, editedMessage
 		return
 	}
 	result, err := writeback.Apply(ctx, p, w.request)
@@ -458,22 +564,66 @@ func (s *Service) applyOne(ctx context.Context, r *engine.Engine, p provider.Pro
 		item.Result, item.Message = ResultFailed, err.Error()
 		return
 	}
+	item.describe(r, w.request, result, func(change func(*autoscalingv1alpha1.Tailoring)) error {
+		return w.store.UpdateStatus(ctx, key, change)
+	})
+}
+
+const editedMessage = "nothing was written: the Tailoring was edited after the plan was made; call again"
+
+func edited(current, planned *autoscalingv1alpha1.Tailoring) bool {
+	return current.UID != planned.UID || current.Generation != planned.Generation
+}
+
+// applyInFleet is applyOne for a Tailoring that the server analyzes.
+func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyItem, logger logr.Logger) {
+	key := client.ObjectKeyFromObject(w.Tailoring)
+	err := s.Store.(FleetStore).WithEngine(ctx, w.cluster, key, true, func(ctx context.Context, now *Writing) error {
+		if edited(now.Tailoring, w.Tailoring) {
+			return errors.New(editedMessage)
+		}
+		req, plan, err := now.prepare(ctx, logger)
+		if err != nil {
+			return fmt.Errorf("nothing was written: %w", err)
+		}
+		if !slices.Equal(planChanges(plan, liveFromAnalysis(now.Tailoring)), item.Changes) {
+			return errors.New("nothing was written: there is a new analysis or another policy since the plan was made; call again")
+		}
+		result, err := now.Engine.ApplyToGit(ctx, now.Tailoring, now.Atelier, req)
+		if err != nil {
+			return err
+		}
+		item.describe(now.Engine, req, result, func(change func(*autoscalingv1alpha1.Tailoring)) error {
+			return now.Save(ctx, key, change)
+		})
+		return nil
+	})
+	if err != nil {
+		item.Result, item.Message = ResultFailed, err.Error()
+	}
+}
+
+// describe says what was written, and saves it in the status.
+func (item *ApplyItem) describe(
+	r *engine.Engine, req writeback.Request, result *writeback.Result,
+	save func(func(*autoscalingv1alpha1.Tailoring)) error,
+) {
 	item.Result, item.Outcome, item.CommitSHA = ResultApplied, string(result.Outcome), result.CommitSHA
-	item.PullRequest = &PullRequest{Provider: w.request.Provider, Branch: w.request.Branch}
+	item.PullRequest = &PullRequest{Provider: req.Provider, Branch: req.Branch}
 	var warnings []string
 	if result.PR != nil {
 		item.PullRequest.Number, item.PullRequest.URL = result.PR.Number, result.PR.URL
 		item.PullRequest.State = string(autoscalingv1alpha1.PRStateOpen)
 		if result.PR.Warning != "" {
-			warnings = append(warnings, "the "+provider.WordingFor(w.request.Provider).Name+" was opened, but Sartor "+result.PR.Warning)
+			warnings = append(warnings, "the "+provider.WordingFor(req.Provider).Name+" was opened, but Sartor "+result.PR.Warning)
 		}
 	}
-	if text := engine.ShortfallText(result, w.request.Provider); text != "" {
+	if text := engine.ShortfallText(result, req.Provider); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
-	err = s.Store.UpdateStatus(ctx, key, func(current *autoscalingv1alpha1.Tailoring) {
-		r.RecordWriteBack(current, w.request, result)
-		engine.RecordPRMessage(current, w.request, result)
+	err := save(func(current *autoscalingv1alpha1.Tailoring) {
+		r.RecordWriteBack(current, req, result)
+		engine.RecordPRMessage(current, req, result)
 	})
 	if err != nil {
 		warnings = append(warnings, fmt.Sprintf("written to Git, but the Tailoring status could not be updated: %v", err))

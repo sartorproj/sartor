@@ -2,8 +2,7 @@
 
 A policy says how Sartor sizes the workloads it selects, and which limits it must keep to, for one cluster or for hundreds. An override does the same for a single workload. Both are kept in the [database](database.md) of the server and are managed with the [API v2](api-v2.md). Sartor never changes a Tailoring because of them.
 
-> [!NOTE]
-> For now the server stores them, and shows what they result in with `…/effective-settings` and the previews. The analysis doesn't use them yet, and the server opens no pull requests.
+They count from the next analysis of a workload, which can take up to `--analysis-interval` (6 hours). Before the server writes to Git, it always looks at the current ones, so a policy or override that stops pull requests works at once.
 
 They are only for clusters whose [agent](agent.md) has replaced the controller. While a controller analyzes a cluster, it knows neither policies nor overrides, and `…/effective-settings` says so with `controllerRunning`.
 
@@ -60,7 +59,7 @@ These always stop pull requests, whatever the policies say:
 
 - `paused: true` in the Tailoring
 - `"paused": true` in the override
-- The annotation on the workload:
+- The annotation on the workload or its namespace:
 
   ```yaml
   metadata:
@@ -68,11 +67,13 @@ These always stop pull requests, whatever the policies say:
       sartor.sartorproj.io/write-back: disabled
   ```
 
-  Any value but `enabled` counts as `disabled`. `enabled` turns nothing on that something else has turned off.
+  Any value but `enabled` counts as `disabled`. `enabled` turns nothing on that something else has turned off. The server learns of annotations from the agent. It opens no pull request until the agent has sent the namespace of the workload.
+
+In a cluster without an agent, the server can't see annotations. That only matters for a Tailoring that names such a cluster in `spec.target.cluster`: pause it, or use an override or a policy.
 
 ## Overrides
 
-An override is for one workload, with a Tailoring or without. It needs the role `operator`.
+An override is for one workload. It needs the role `operator`.
 
 ```bash
 curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
@@ -80,7 +81,10 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
   -d '{"reason": "Sale until Monday", "paused": true}'
 ```
 
-A workload without a Tailoring also needs `writeBack`, which says where its resources are in Git. For one with a Tailoring, the Tailoring decides about `writeBack` and the strategy, so an override can't have them.
+The Tailoring decides about `writeBack` and the strategy, so an override of a workload with one can't have them.
+
+> [!NOTE]
+> The server only analyzes workloads that have a Tailoring. An override for one without, which also has `writeBack`, is stored and shown in `…/effective-settings`, but nothing is written for it: `noTailoring` says so. The [scans](scan.md) recommend values for such workloads.
 
 `POST …/override:preview` shows what an override would change.
 

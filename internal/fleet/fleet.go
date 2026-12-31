@@ -316,72 +316,15 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	if err != nil || home == nil {
 		return err
 	}
-	run := &analysis{fleet: f}
-	own, err := run.open(ctx, home.ID)
-	if err != nil {
-		return err
-	}
-	results := NewStore(f.DB, home.ID, own, f.Own)
-	results.inTx = lease.InTx
-	results.saving = func(context.Context) (context.Context, error) {
-		// ctx has some time left when that for the analysis is over, and then the
-		// status says so.
-		return ctx, cmp.Or(run.interrupted.err(), ctx.Err())
-	}
-	var git *gitLog
-	if f.WriteToGit {
-		git = &gitLog{fleet: f, results: results, job: history.JobRef{Kind: analysisKind, Key: lease.Key}, home: home.Name}
-	}
-	results.record = f.recorder(home.Name, git)
-	t, err := results.Tailoring(ctx, key)
+	run, t, err := f.prepare(ctx, home, key)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
-
-	run.place = *home
-	run.engine = &engine.Engine{
-		Store: results, Cluster: own, WorkloadSource: engine.WorkloadSourceKubernetes, TargetKinds: f.TargetKinds,
-		Metrics: run.source, MetricsCluster: func(string) string { return run.label },
-		AnalysisInterval: f.interval(), ControllerNamespace: f.Namespace, StartedAt: f.started, Now: f.Now, Jitter: f.Jitter,
-	}
-	run.engine.Decide = func(
-		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
-	) (*engine.Decided, error) {
-		objects := run.engine.Cluster
-		if run.engine.WorkloadSource == engine.WorkloadSourceMetrics {
-			objects = nil
-		}
-		if git != nil {
-			before := t.DeepCopy()
-			git.pause = f.pauseOf(atelier)
-			git.again = func(ctx context.Context) (*engine.Decided, error) {
-				return f.decide(ctx, results, objects, home.Name, before, atelier, object)
-			}
-		}
-		decided, err := f.decide(ctx, results, objects, home.Name, t, atelier, object)
-		return decided, run.interrupted.note(ctx, err)
-	}
-	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {
-		places, err := f.Clusters.Places(ctx)
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(places, func(p clusters.Place) bool { return p.Name == name }); i >= 0 {
-			run.place = places[i]
-			if run.engine.Cluster, err = run.open(ctx, run.place.ID); err != nil {
-				return err
-			}
-		} else {
-			// Without an agent, only the metrics tell about the workload.
-			run.place = clusters.Place{Name: name, Label: name, Source: clusters.MetricsCentral}
-			run.engine.WorkloadSource = engine.WorkloadSourceMetrics
-		}
-	}
-
-	if git != nil {
-		git.target = run.place.Name
-		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
-		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
+	run.results.inTx = lease.InTx
+	run.results.saving = func(context.Context) (context.Context, error) {
+		// ctx has some time left when that for the analysis is over, and then the
+		// status says so.
+		return ctx, cmp.Or(run.interrupted.err(), ctx.Err())
 	}
 
 	limited, cancel := context.WithTimeout(ctx, f.timeout-f.saving)
@@ -399,6 +342,73 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	return nil
 }
 
+// prepare returns an engine for the Tailoring key in the cluster home.
+func (f *Fleet) prepare(ctx context.Context, home *clusters.Place, key types.NamespacedName) (*analysis, *autoscalingv1alpha1.Tailoring, error) {
+	run := &analysis{fleet: f, place: *home}
+	own, err := run.open(ctx, home.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	results := NewStore(f.DB, home.ID, own, f.Own)
+	run.results = results
+	var git *gitLog
+	if f.WriteToGit {
+		git = &gitLog{fleet: f, results: results, job: history.JobRef{Kind: analysisKind, Key: keyOf(home.ID, key)}, home: home.Name}
+		run.git = git
+	}
+	results.record = f.recorder(home.Name, git)
+	t, err := results.Tailoring(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	run.engine = &engine.Engine{
+		Store: results, Cluster: own, WorkloadSource: engine.WorkloadSourceKubernetes, TargetKinds: f.TargetKinds,
+		Metrics: run.source, MetricsCluster: func(string) string { return run.label },
+		AnalysisInterval: f.interval(), ControllerNamespace: f.Namespace, StartedAt: f.started, Now: f.Now, Jitter: f.Jitter,
+	}
+	run.engine.Decide = func(
+		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
+	) (*engine.Decided, error) {
+		if git != nil {
+			before := t.DeepCopy()
+			git.pause = f.pauseOf(atelier)
+			git.again = func(ctx context.Context) (*engine.Decided, error) {
+				return f.decide(ctx, results, run.objects(), home.Name, before, atelier, object)
+			}
+		}
+		decided, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object)
+		return decided, run.interrupted.note(ctx, err)
+	}
+	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {
+		places, err := f.Clusters.Places(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if i := slices.IndexFunc(places, func(p clusters.Place) bool { return p.Name == name }); i >= 0 {
+			run.place = places[i]
+			if run.engine.Cluster, err = run.open(ctx, run.place.ID); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			// Without an agent, only the metrics tell about the workload.
+			run.place = clusters.Place{Name: name, Label: name, Source: clusters.MetricsCentral}
+			run.engine.WorkloadSource = engine.WorkloadSourceMetrics
+		}
+	}
+
+	if git != nil {
+		git.target = run.place.Name
+		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
+		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
+	}
+	return run, t, nil
+}
+
+func keyOf(cluster int64, name types.NamespacedName) string {
+	return fmt.Sprintf("%d/%s/%s", cluster, name.Namespace, name.Name)
+}
+
 func parseKey(key string) (cluster int64, name types.NamespacedName, err error) {
 	parts := strings.Split(key, "/")
 	if len(parts) == 3 {
@@ -414,7 +424,11 @@ func parseKey(key string) (cluster int64, name types.NamespacedName, err error) 
 type analysis struct {
 	fleet  *Fleet
 	engine *engine.Engine
-	place  clusters.Place
+	// results has the Tailoring, and git is nil when nothing is written.
+	results *Store
+	git     *gitLog
+	// place is that of the workload.
+	place clusters.Place
 	// label is the value of the cluster label in the metrics.
 	label       string
 	interrupted interruption
@@ -423,6 +437,14 @@ type analysis struct {
 func (a *analysis) open(ctx context.Context, cluster int64) (objects, error) {
 	r, err := snapshot.Open(ctx, a.fleet.DB, cluster)
 	return objects{r, &a.interrupted}, err
+}
+
+// objects returns those of the cluster of the workload, or nil without an agent there.
+func (a *analysis) objects() client.Reader {
+	if a.engine.WorkloadSource == engine.WorkloadSourceMetrics {
+		return nil
+	}
+	return a.engine.Cluster
 }
 
 func (a *analysis) source(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (src metrics.Source, err error) {

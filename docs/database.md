@@ -93,6 +93,6 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
-- **A key for some clusters** only works with the API v2, which leaves out all other clusters. The API v1 and MCP answer `403`.
+- **A key for some clusters** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out all other clusters. The API v1 answers `403`.
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.

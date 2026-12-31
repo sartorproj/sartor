@@ -386,7 +386,7 @@ func TestGit_NotAllowedAnyMore(t *testing.T) {
 		reason string
 	}{
 		"a policy":    {func(f *fixture, _ *fleettest.Cluster) { f.policy("all", `{"priority": 1, "mode": "recommend"}`) }, "RecommendOnly"},
-		"an override": {func(f *fixture, _ *fleettest.Cluster) { f.override("east", "api", `{"paused": true}`) }, "Paused"},
+		"an override": {func(f *fixture, _ *fleettest.Cluster) { f.override(`{"paused": true}`) }, "Paused"},
 		"an older Tailoring": {func(f *fixture, c *fleettest.Cluster) {
 			older := written("older", "east.yaml")
 			older.Spec.Target.Name = "api"
@@ -506,6 +506,49 @@ func TestGit_OpenPullRequest(t *testing.T) {
 	assert.Zero(t, f.count("jobs"))
 	assert.Equal(t, 1, f.count("changes"), "it is still in the history")
 	assert.Equal(t, provider.StateOpen, git.PullRequests()[0].State)
+}
+
+// TestGit_ByPeople has people who change or close a pull request.
+func TestGit_ByPeople(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	metrics := usage(0.1)
+	east := f.cluster("east", metrics, written("api", "east.yaml"), deployment("api"), namespaceObject())
+	var later atomic.Int64
+	server := f.server(f.db)
+	server.Now = func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
+	f.syncAlways(server)
+	f.analyze(server)
+	f.track(server)
+	again := func() {
+		t.Helper()
+		later.Add(int64(30 * 24 * time.Hour))
+		before := f.status(east, "api").LastAnalysis.Timestamp
+		f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze' AND leased_until IS NULL")
+		f.eventually(func() bool { return f.status(east, "api").LastAnalysis.Timestamp != before }, "no analysis")
+	}
+	branch := f.waitForPR(east).BranchName
+	git.SetFile(branch, "east.yaml", strings.Replace(manifest, "name: api", "name: api\n  labels: {by: a-person}", 1))
+	metrics.CPU = 0.05
+	again()
+	content, _ := git.File(branch, "east.yaml")
+	assert.Contains(t, content, "by: a-person", "what people changed stays")
+	assert.Len(t, git.PullRequests(), 1)
+	assert.Equal(t, 1, f.count("changes"))
+
+	git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+	f.eventually(func() bool {
+		f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+		return f.status(east, "api").Ignored
+	}, "nobody noticed")
+	commits := git.Commits()
+	metrics.CPU = 0.02
+	for range 2 {
+		again()
+		assert.True(t, f.status(east, "api").Ignored)
+	}
+	assert.Len(t, git.PullRequests(), 1, "it was closed for good")
+	assert.Equal(t, commits, git.Commits())
 }
 
 func TestGit_Verified(t *testing.T) {

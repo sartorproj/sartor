@@ -1889,7 +1889,11 @@ components:
           description: Whether it can be written to Git now.
         notApplicableReason:
           type: string
-          description: Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+          description: |
+            Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
+            doesn't write to Git. What stopped the last analysis from writing is also
+            here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
+            `controllerPullRequest`.
         notApplicableMessage: {type: string}
         pullRequest: {$ref: "#/components/schemas/PullRequest"}
         explanation:
@@ -2684,6 +2688,7 @@ components:
                       `paused` by its Tailoring or override, `recommendOnly` by a
                       policy, `guardrailConflict` when no value fits all guardrails,
                       `noFile` when Sartor doesn't know the file in Git,
+                      `noTailoring` because only workloads with one are analyzed,
                       `writesDisabled` for this server, `ignored` by the label
                       of the last pull request, `clusterUnavailable`,
                       or `controllerRunning` while a controller in a cluster does the

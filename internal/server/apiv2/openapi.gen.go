@@ -1460,7 +1460,10 @@ type Recommendation struct {
 	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
 	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
 
-	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
+	// doesn't write to Git. What stopped the last analysis from writing is also
+	// here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
+	// `controllerPullRequest`.
 	NotApplicableReason *string `json:"notApplicableReason,omitempty"`
 
 	// PullRequest The last pull or merge request for the workload.

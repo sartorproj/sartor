@@ -258,7 +258,7 @@ func (h *handler) mayOverride(ctx context.Context, p path) error {
 	case !caller.Authenticated:
 		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
 			Detail: `This always needs an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
-	case !caller.May(auth.Write, auth.Object{Cluster: p.cluster}):
+	case !caller.May(auth.Write, auth.Object{Cluster: p.cluster, Namespace: p.namespace}):
 		return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role operator"}
 	}
 	return nil
