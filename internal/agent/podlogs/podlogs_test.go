@@ -649,6 +649,26 @@ func TestReader_Busy(t *testing.T) {
 	}
 }
 
+func TestReader_ClockSkew(t *testing.T) {
+	for name, skew := range map[string]time.Duration{
+		"behind": -5 * time.Second,
+		"ahead":  5 * time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKube(t)
+			k.says(logOf("one"))
+			serverNow := time.Now().Add(-skew)
+			logs, last := k.ask(t.Context(), question(func(q *agentv1.PodLogsQuery) {
+				q.Since = timestamppb.New(serverNow.Add(-20 * time.Minute))
+				q.Until = timestamppb.New(serverNow.Add(10 * time.Minute))
+				q.Start = timestamppb.New(serverNow)
+			}))
+			assert.Equal(t, agentv1.QueryError_QUERY_ERROR_UNSPECIFIED, last.GetError())
+			assert.Len(t, logs.GetLines(), 1)
+		})
+	}
+}
+
 func TestReader_Failures(t *testing.T) {
 	k := newKube(t)
 	const secret = "password=S3cret-text"
