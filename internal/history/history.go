@@ -66,6 +66,9 @@ type Change struct {
 	// it waits for, if anything.
 	Proposed   bool
 	WaitingFor *Wait
+
+	// left is true when a controller has left it some time ago.
+	left bool
 }
 
 // Phase returns how far c is.

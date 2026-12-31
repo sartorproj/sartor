@@ -49,6 +49,10 @@ const (
 	trackingPerCluster = 2
 	// trackingTimeout is for a pull request and the earlier ones of the same Tailoring.
 	trackingTimeout = 5 * time.Minute
+
+	// resumeSpread is how long after a rate limit the last Tailoring goes on. All at
+	// once could reach it again.
+	resumeSpread = 5 * time.Minute
 )
 
 // gitPause is an engine.GitPause of all servers for one Git provider.
@@ -77,6 +81,35 @@ func (p gitPause) Pause(ctx context.Context, until time.Time, why error) error {
 	return err
 }
 
+// resumeAt returns when t goes on after a pause that ends at until.
+func (f *Fleet) resumeAt(t *autoscalingv1alpha1.Tailoring, until time.Time) time.Time {
+	offset := engine.SpreadOffset
+	if f.Jitter != nil {
+		offset = f.Jitter
+	}
+	return until.Add(time.Duration(offset(t) * float64(resumeSpread)))
+}
+
+// pausedUntil returns when Git can be asked again if err is about its rate limit. When it
+// is an answer of the provider, all servers wait from now on.
+func (f *Fleet) pausedUntil(ctx context.Context, results *Store, pause gitPause, err error) (until time.Time, ok bool) {
+	var paused *engine.PausedError
+	var limited *provider.RateLimitError
+	switch {
+	case errors.As(err, &paused):
+		return paused.Until, true
+	case !errors.As(err, &limited):
+		return time.Time{}, false
+	}
+	until = f.tracker(results, pause).PauseUntil(limited.ResetAt)
+	if err := pause.Pause(ctx, until, limited); err != nil {
+		f.Log.Error(err, "Could not tell the other servers about the rate limit of the Git provider")
+	} else if longer, err := pause.Until(ctx); err == nil && longer.After(until) {
+		until = longer // Another answer asked for more.
+	}
+	return until, true
+}
+
 func (f *Fleet) tracker(results *Store, pause engine.GitPause) *engine.PullRequestTracker {
 	return &engine.PullRequestTracker{
 		Store: results, Secrets: f.Kubernetes, ControllerNamespace: f.Namespace, NewGitProvider: f.NewGitProvider,
@@ -100,15 +133,19 @@ type gitLog struct {
 	// again decides once more, because a policy can change during an analysis.
 	again func(context.Context) (*engine.Decided, error)
 	pause gitPause
+	// tailoring is that of the last Begin.
+	tailoring *autoscalingv1alpha1.Tailoring
 	// wait says why the proposal isn't written, if there is one.
 	wait *history.Wait
+	// resume is when a proposal that waits for a rate limit is tried again.
+	resume time.Time
 }
 
 // Begin implements engine.GitLog.
 func (g *gitLog) Begin(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
 ) (begun engine.Begun, err error) {
-	g.wait = nil
+	g.wait, g.tailoring, g.resume = nil, t, time.Time{}
 	unavailable, err := g.unavailable(ctx)
 	if err != nil {
 		return engine.Begun{}, err
@@ -144,7 +181,7 @@ func (g *gitLog) Begin(
 		return engine.Begun{}, err
 	}
 	if g.fleet.Now().Before(until) {
-		return engine.Begun{}, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
+		return engine.Begun{}, &engine.PausedError{Until: until}
 	}
 	return begun, g.compare(ctx, t, req, begun)
 }
@@ -176,8 +213,12 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	var (
 		found   foundError
 		refused *engine.NotAllowedError
-		limited *provider.RateLimitError
 	)
+	if until, ok := g.fleet.pausedUntil(ctx, g.results, g.pause, err); ok {
+		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(until.UTC())}
+		g.resume = g.fleet.resumeAt(g.tailoring, until)
+		return g.resume
+	}
 	switch {
 	case err == nil:
 	case errors.As(err, &found):
@@ -186,12 +227,6 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 		if refused.Reason == engine.ReasonControllerPullRequest {
 			g.wait = &history.Wait{Code: history.WaitController, Message: refused.Message}
 		}
-	case errors.As(err, &limited):
-		again = g.fleet.tracker(g.results, g.pause).PauseUntil(limited.ResetAt)
-		if err := g.pause.Pause(ctx, again, limited); err != nil {
-			g.fleet.Log.Error(err, "Could not tell the other servers about the rate limit of the Git provider")
-		}
-		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(again.UTC())}
 	case provider.Unavailable(err):
 		g.wait = &history.Wait{Code: history.WaitUnavailable, Message: err.Error()}
 	default:
@@ -204,7 +239,8 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 // saves its status. g can be nil.
 func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx, *autoscalingv1alpha1.Tailoring, bool) error {
 	return func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error {
-		err := f.recordHistory(ctx, tx, t, cluster, new(actor.From(ctx)))
+		by := new(actor.From(ctx))
+		err := f.recordHistory(ctx, tx, t, cluster, func(tx pgx.Tx) error { return history.RecordTailoring(ctx, tx, t, cluster, by) })
 		if err != nil || !analysis || g == nil {
 			return err
 		}
@@ -212,8 +248,10 @@ func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx
 	}
 }
 
-func (f *Fleet) recordHistory(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, by *actor.Actor) error {
-	err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return history.RecordTailoring(ctx, tx, t, cluster, by) })
+func (f *Fleet) recordHistory(
+	ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, record func(pgx.Tx) error,
+) error {
+	err := pgx.BeginFunc(ctx, tx, record)
 	if database.Refused(err) {
 		// The status is worth more than its history.
 		f.Log.Error(err, "Could not record the history of a Tailoring", "cluster", cluster, "namespace", t.Namespace, "name", t.Name)
@@ -226,7 +264,7 @@ func (f *Fleet) recordHistory(ctx context.Context, tx pgx.Tx, t *autoscalingv1al
 // for its changes isn't known.
 func (f *Fleet) leftRecorder(cluster string) func(context.Context, pgx.Tx, *autoscalingv1alpha1.Tailoring) error {
 	return func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error {
-		return f.recordHistory(ctx, tx, t, cluster, nil)
+		return f.recordHistory(ctx, tx, t, cluster, func(tx pgx.Tx) error { return history.RecordLeft(ctx, tx, t, cluster) })
 	}
 }
 
@@ -279,10 +317,9 @@ func (f *Fleet) trackPullRequest(ctx context.Context, lease *jobs.Lease) error {
 		if err := results.takeOver(ctx, key); err != nil {
 			return err
 		}
-		var limited *provider.RateLimitError
-		err := f.compareRestored(ctx, results, home, key, log)
-		if errors.As(err, &limited) {
-			lease.RunAgainIn(cmp.Or(f.PRCheckInterval, engine.PRCheckInterval))
+		again, err := f.compareRestored(ctx, results, home, key, log)
+		if !again.IsZero() {
+			lease.RunAgainIn(again.Sub(f.Now()))
 			return nil
 		}
 		if err != nil {
@@ -297,12 +334,21 @@ func (f *Fleet) trackPullRequest(ctx context.Context, lease *jobs.Lease) error {
 	if err != nil {
 		return err
 	}
-	tracker := f.tracker(results, f.pauseOf(atelier))
+	pause := f.pauseOf(atelier)
+	tracker := f.tracker(results, pause)
 	next, err := tracker.Check(ctx, t, log)
 	if err != nil {
 		return err
 	}
-	lease.RunAgainIn(cmp.Or(next, tracker.SlowInterval()))
+	next = cmp.Or(next, tracker.SlowInterval())
+	until, err := pause.Until(ctx)
+	if err != nil {
+		return err
+	}
+	if now := f.Now(); now.Before(until) && now.Add(next).Before(until.Add(resumeSpread)) {
+		next = f.resumeAt(t, until).Sub(now)
+	}
+	lease.RunAgainIn(next)
 	return nil
 }
 

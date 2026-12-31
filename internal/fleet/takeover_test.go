@@ -18,6 +18,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
@@ -378,4 +380,36 @@ func TestFleet_CheckCentralMetrics(t *testing.T) {
 	message, problems = check()
 	assert.Contains(t, message, `"wrong"`)
 	assert.Contains(t, problems[clusters.ProblemMetrics], "check the metrics label")
+}
+
+// TestStore_TakeOverEvents has pull requests of a controller from the time when there was
+// already an audit log. Only what has a time of its own is an event.
+func TestStore_TakeOverEvents(t *testing.T) {
+	f := newFixture(t)
+	opened := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Hour)
+	merged := metav1.NewTime(opened.Add(time.Hour))
+	f.exec("UPDATE audit_log SET started_at = now() - interval '1 day'")
+	before := left(nil, "")
+	first, second, third := change(1, provider.StateMerged, opened), change(2, provider.StateClosed, opened.Add(2*time.Hour)), change(3, provider.StateMerged, opened)
+	first.MergedAt = &merged
+	before.Status.Changes = []autoscalingv1alpha1.ChangeRecord{second, first, third}
+	east := f.cluster("east", nil, before)
+	server := f.server(f.db)
+	results := NewStore(f.db, east.ID, nil, server.Own)
+	results.recordLeft = server.leftRecorder("east")
+	require.NoError(t, results.takeOver(t.Context(), client.ObjectKeyFromObject(before)))
+
+	events := func() []string {
+		return f.texts(`SELECT action || ' ' || (details->>'number') || ' ' || extract(epoch FROM occurred_at)::bigint
+			FROM audit_events WHERE action LIKE 'change.%' ORDER BY 1`)
+	}
+	want := []string{
+		fmt.Sprint("change.merged 1 ", merged.Unix()),
+		fmt.Sprint("change.opened 1 ", opened.Unix()), fmt.Sprint("change.opened 2 ", opened.Add(2*time.Hour).Unix()),
+		fmt.Sprint("change.opened 3 ", opened.Unix()),
+	}
+	assert.Equal(t, want, events())
+	results.record = server.recorder("east", nil)
+	require.NoError(t, results.UpdateStatus(t.Context(), client.ObjectKeyFromObject(before), func(*autoscalingv1alpha1.Tailoring) {}))
+	assert.Equal(t, want, events(), "nothing is new for the server")
 }

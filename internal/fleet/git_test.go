@@ -248,9 +248,10 @@ func TestGit_Crash(t *testing.T) {
 			require.Len(t, f.proposals(), 1)
 			assert.Nil(t, f.proposals()[0].WaitingFor)
 			// Another server takes over, and the first one can't save anything any more.
-			f.exec("UPDATE jobs SET leased_until = NULL, run_at = now(), attempt = attempt + 1")
+			f.exec("UPDATE jobs SET run_at = now() + interval '1 hour', attempt = attempt + 1")
 			stop()
 			require.Nil(t, f.status(east, "api"))
+			f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
 
 			tt.meanwhile(git)
 			f.gitProvider = git
@@ -280,6 +281,14 @@ func (p faulty) FindOpenPullRequest(ctx context.Context, repository, head, base 
 		return nil, *err
 	}
 	return p.Provider.FindOpenPullRequest(ctx, repository, head, base)
+}
+
+func (p faulty) GetPullRequestByBranch(ctx context.Context, repository, branch string) (*provider.PullRequest, error) {
+	if err := p.err.Load(); err != nil {
+		p.asked.Add(1)
+		return nil, *err
+	}
+	return p.Provider.GetPullRequestByBranch(ctx, repository, branch)
 }
 
 func (p faulty) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {

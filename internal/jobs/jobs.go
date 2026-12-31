@@ -225,8 +225,9 @@ var (
 	ErrMissing = errors.New("there is no such job")
 )
 
-// Now runs fn as the only one who has the job of this kind with key. When the job
-// is due doesn't change. It doesn't wait for another server, which is ErrBusy.
+// Now runs fn as the only one who has the job of this kind with key. Lease.RunAgainIn
+// can make the job due sooner; otherwise, when it is due doesn't change. It doesn't wait
+// for another server, which is ErrBusy.
 func Now(ctx context.Context, db *database.DB, kind, key string, timeout time.Duration, fn func(context.Context, *Lease) error) error {
 	var lease *Lease
 	err := db.Query(ctx, func(rows pgx.Rows) error {
@@ -253,6 +254,7 @@ func Now(ctx context.Context, db *database.DB, kind, key string, timeout time.Du
 	give, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	// If that fails, others wait until the time of the lease is over. What fn did is done.
-	_, _ = db.Exec(give, "UPDATE jobs SET leased_until = NULL WHERE id = $1 AND attempt = $2", lease.id, lease.attempt)
+	_, _ = db.Exec(give, `UPDATE jobs SET leased_until = NULL, run_at = LEAST(run_at, now() + $3::interval)
+		WHERE id = $1 AND attempt = $2`, lease.id, lease.attempt, lease.next)
 	return err
 }

@@ -148,6 +148,15 @@ func keyOf(t *autoscalingv1alpha1.Tailoring) recordedKey {
 // RecordTailoring saves the history in the status of t, a Tailoring in cluster. by is
 // who asked for a pull request that is new, or nil if that isn't known.
 func RecordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, by *actor.Actor) error {
+	return recordTailoring(ctx, tx, t, cluster, by, false)
+}
+
+// RecordLeft is RecordTailoring for what a controller has left some time ago.
+func RecordLeft(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string) error {
+	return recordTailoring(ctx, tx, t, cluster, nil, true)
+}
+
+func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, by *actor.Actor, left bool) error {
 	workload, points := PointsOf(t, cluster)
 	if len(points) > 0 {
 		id, err := workloadID(ctx, tx, workload)
@@ -174,7 +183,7 @@ func RecordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tail
 		}
 	}
 	for _, change := range ChangesOf(t, cluster) {
-		change.RequestedBy = by
+		change.RequestedBy, change.left = by, left
 		id, err := workloadID(ctx, tx, change.Workload)
 		if err != nil {
 			return err

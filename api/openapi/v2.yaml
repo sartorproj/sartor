@@ -2195,7 +2195,11 @@ components:
           properties:
             events:
               type: array
-              description: What happened to it, the oldest first. Without a database only what its times tell.
+              description: |
+                What happened to it, the oldest first. `closed`, `ignored` and an
+                `opened` after them have the time when Sartor noticed it, and are
+                missing without a database, if that was before it had audit events, or if a
+                controller that the server has replaced knew it first.
               items: {$ref: "#/components/schemas/ChangeEvent"}
     ChangeEvent:
       type: object
