@@ -41,6 +41,7 @@ type raisedValue struct {
 
 // lowInOpen returns what the open pull request sets too low, as far as its record tells: values
 // below the live ones of a container in NoShrink, and those that req raises by at least percent.
+// The values of a fix that somebody asked for don't count: they raise what the workload has.
 func (r Request) lowInOpen(percent int32) (low []raisedValue) {
 	if r.Change == nil || r.Change.State != provider.StateOpen {
 		return nil
@@ -48,7 +49,7 @@ func (r Request) lowInOpen(percent int32) (low []raisedValue) {
 	add := func(container string, values ...lowValue) {
 		for _, v := range values {
 			same := func(o raisedValue) bool { return o.container == container && o.res == v.res && o.limit == v.limit }
-			if !slices.ContainsFunc(low, same) {
+			if !slices.ContainsFunc(low, same) && !r.inFix(container, v) {
 				low = append(low, raisedValue{container, v})
 			}
 		}
@@ -89,10 +90,9 @@ func raises(from, to *resource.Quantity, percent int32) bool {
 }
 
 // OpenTooLow tells whether merging the open pull request would leave the workload with too
-// little, as far as its record tells. A fix that somebody asked for never counts: it raises what
-// the workload has, and is closed by people only.
+// little, as far as its record tells. That can also be one with a fix, because of its other values.
 func OpenTooLow(req Request, percent int32) bool {
-	return !req.hasFix() && len(req.lowInOpen(percent)) > 0
+	return len(req.lowInOpen(percent)) > 0
 }
 
 // InOpen tells whether the open pull request has the values of r already, or some that differ by

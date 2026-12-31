@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
@@ -143,7 +144,7 @@ type proposal struct {
 	Higher  bool                                           `json:"higher,omitempty"`
 	Written []autoscalingv1alpha1.ContainerResourcesRecord `json:"written,omitempty"`
 
-	// Ended is why an earlier request for an approval ended, until somebody asks for a fix again.
+	// Ended says what became of an earlier fix that isn't in Git, until somebody asks for one again.
 	Ended string `json:"ended,omitempty"`
 }
 
@@ -268,7 +269,7 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		if err != nil {
 			return nil, nil, err
 		}
-		ended, err := f.ended(ctx, r)
+		ended, err := f.ended(ctx, r, c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -289,19 +290,28 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		return over(), nil, nil
 	}
 	if p.Ended != "" {
-		fix.Message = "An earlier request for a fix ended: " + p.Ended + ". " + fix.Message
+		fix.Message = p.Ended + ". " + fix.Message
 	}
 	return fix, nil, nil
 }
 
-// ended returns why the last request for an approval of the fix in r ended without a decision, or "".
-func (f *Fixer) ended(ctx context.Context, r *row) (why string, err error) {
+// ended says why the last request for an approval of the fix in r ended without a decision, or why
+// Sartor closed its pull request c. Otherwise it returns "".
+func (f *Fixer) ended(ctx context.Context, r *row, c *history.Change) (why string, err error) {
 	if r.change == "" {
 		return r.proposal.Ended, nil
 	}
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&why) }, `SELECT CASE WHEN state IN ('ended', 'expired') THEN message ELSE '' END
 		FROM approvals WHERE change_id = $1 AND (content->>'onlyRaises')::boolean ORDER BY id DESC LIMIT 1`, r.change)
-	return why, err
+	switch {
+	case err != nil:
+		return "", err
+	case why != "":
+		return "An earlier request for a fix ended: " + why, nil
+	case c != nil && c.Record.State == provider.StateClosed && c.Record.Fix != nil && c.Record.Fix.ClosedBecause != "":
+		return "Sartor closed the pull request with an earlier fix, because " + c.Record.Fix.ClosedBecause, nil
+	}
+	return "", nil
 }
 
 // undecided tells whether somebody has to approve c before it is written.

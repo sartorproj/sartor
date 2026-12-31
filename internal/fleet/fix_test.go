@@ -27,12 +27,14 @@ import (
 func TestLiveOf(t *testing.T) {
 	assert.Empty(t, liveOf(&metav1.ObjectMeta{}), "only the metrics know it")
 	assert.Empty(t, liveOf(&unstructured.Unstructured{Object: map[string]any{}}))
-	of := func(replicas int64, restarted, image string) string {
+	of := func(replicas int64, restarted, memory string) string {
 		return liveOf(&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": replicas, "template": map[string]any{
-			"metadata": map[string]any{"annotations": map[string]any{"restartedAt": restarted}}, "spec": map[string]any{"image": image},
+			"metadata": map[string]any{"annotations": map[string]any{"restartedAt": restarted}}, "spec": map[string]any{"containers": []any{
+				map[string]any{"name": "app", "resources": map[string]any{"limits": map[string]any{"memory": memory}}},
+			}},
 		}}}})
 	}
-	assert.NotEmpty(t, of(1, "", "v1"))
-	assert.Equal(t, of(1, "", "v1"), of(3, "today", "v1"))
-	assert.NotEqual(t, of(1, "", "v1"), of(1, "", "v2"))
+	assert.NotEmpty(t, of(1, "", "1Gi"))
+	assert.Equal(t, of(1, "", "1Gi"), of(3, "today", "1Gi"))
+	assert.NotEqual(t, of(1, "", "1Gi"), of(1, "", "2Gi"))
 }

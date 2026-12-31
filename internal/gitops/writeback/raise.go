@@ -146,3 +146,14 @@ func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
 
 // hasFix tells whether somebody asked for values in the open pull request because of an alert.
 func (r Request) hasFix() bool { return r.Change != nil && r.Change.Fix != nil }
+
+// inFix tells whether v is a value of that fix.
+func (r Request) inFix(container string, v lowValue) bool {
+	return r.hasFix() && slices.ContainsFunc(r.Change.Fix.Values, func(f autoscalingv1alpha1.ContainerResourcesRecord) bool {
+		of := f.Requests
+		if v.limit {
+			of = f.Limits
+		}
+		return (f.Name == container || r.SharedValues()) && resourceOf(values(of), v.res) != nil
+	})
+}

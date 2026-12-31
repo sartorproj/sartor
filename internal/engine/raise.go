@@ -304,7 +304,7 @@ func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, basis *Basis, short
 }
 
 // onlyHigher returns the values of updates that are above the live ones, or that the agent
-// has raised already.
+// has raised already. A higher request alone doesn't help a container that ran into its limit.
 func onlyHigher(updates []writer.ResourceUpdate, live map[string]autoscalingv1alpha1.ResourceRequirements, short []Short) []writer.ResourceUpdate {
 	var out []writer.ResourceUpdate
 	for _, u := range updates {
@@ -325,6 +325,12 @@ func onlyHigher(updates []writer.ResourceUpdate, live map[string]autoscalingv1al
 		}
 		if u.Limits != nil {
 			limits = writer.ResourceValues{CPU: higher(u.Limits.CPU, cpuIn(now.Limits), false), Memory: higher(u.Limits.Memory, memoryIn(now.Limits), s.Patched != nil)}
+		}
+		if memoryIn(now.Limits) != nil && limits.Memory == nil {
+			requests.Memory = nil
+		}
+		if cpuIn(now.Limits) != nil && limits.CPU == nil {
+			requests.CPU = nil
 		}
 		u.Requests, u.Limits = nil, nil
 		if requests != (writer.ResourceValues{}) {

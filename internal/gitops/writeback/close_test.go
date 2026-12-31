@@ -255,6 +255,21 @@ func TestCloseLow_Values(t *testing.T) {
 		assert.Contains(t, p.Comments(1)[0], "- the cpu request of container api is 300m and should be 450m")
 		assert.Contains(t, p.Comments(1)[0], "- the cpu limit of container api is 500m and should be 2")
 	})
+	t.Run("beside a fix", func(t *testing.T) {
+		p, req := setup(t)
+		req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: &writer.ResourceValues{CPU: q("400m")}, Limits: &writer.ResourceValues{CPU: q("1")}}}
+		req.Change.Fix = &autoscalingv1alpha1.ChangeFix{Values: []autoscalingv1alpha1.ContainerResourcesRecord{record("300m", "500m")}}
+		assert.False(t, OpenTooLow(req, 10), "both are of the fix")
+		req.Change.Fix.Values[0].Name = "other"
+		assert.False(t, OpenTooLow(req, 10), "the containers share their values")
+		req.Change.Fix.Values[0] = record("", "500m")
+		require.True(t, OpenTooLow(req, 10))
+		pr, err := CloseLow(context.Background(), p, req, 10)
+		require.NoError(t, err)
+		require.NotNil(t, pr)
+		assert.Contains(t, p.Comments(1)[0], "- the cpu request of container api is 300m and should be 400m")
+		assert.NotContains(t, p.Comments(1)[0], "cpu limit")
+	})
 	t.Run("the values are gone", func(t *testing.T) {
 		p, req := setup(t)
 		req.Updates = cpuUpdate("400m")

@@ -228,6 +228,9 @@ func (e *Engine) closeLow(
 		refused.Message += ". " + problem
 		e.setNeedsCheck(t, problem)
 	case closed != nil:
+		if fix := openFix(t); fix != nil {
+			fix.ClosedBecause = "other values in it were too low by then"
+		}
 		RecordPullRequestState(&t.Status, closed, req.Provider)
 		t.Status.PRState = autoscalingv1alpha1.PRStateClosed
 		// Its values were never enough, so nothing waits for their cooldown.

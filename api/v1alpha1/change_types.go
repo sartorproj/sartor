@@ -131,6 +131,10 @@ type ChangeFix struct {
 	// Values are the requests and limits that were asked for.
 	// +listType=atomic
 	Values []ContainerResourcesRecord `json:"values"`
+
+	// ClosedBecause says why Sartor closed the PR or MR.
+	// +optional
+	ClosedBecause string `json:"closedBecause,omitempty"`
 }
 
 // ChangeAutoscaling is what a change does to the scaling targets of a workload.

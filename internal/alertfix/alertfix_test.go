@@ -429,6 +429,15 @@ func TestFix_Blocked(t *testing.T) {
 		"opted out":     {change: func(w *world) { w.workload.Annotations = map[string]string{policies.AnnotationWriteBack: "disabled"} }, state: Blocked},
 		"only a policy": {later: func(w *world) { w.policy(`{"priority": 1, "mode": "recommend"}`) }, state: Blocked},
 		"excluded":      {change: func(w *world) { w.target.Spec.ExcludeContainers = []string{"app"} }, state: NotPossible, reason: engine.ReasonExcluded},
+		"the most allowed, and a lower request": {
+			change: func(w *world) {
+				r := w.workload.Spec.Template.Spec.Containers[0].Resources.DeepCopy() // Its requests and limits are the same map.
+				r.Requests[corev1.ResourceMemory] = resource.MustParse("256Mi")
+				w.workload.Spec.Template.Spec.Containers[0].Resources = *r
+				w.git.SetFile("main", "web.yaml", strings.Replace(manifest, "memory: 512Mi", "memory: 256Mi", 1))
+			},
+			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
+		},
 		"the most allowed": {
 			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
 		},

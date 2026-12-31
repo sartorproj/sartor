@@ -802,6 +802,10 @@ spec:
                         or MR: later updates write nothing lower and keep its reason. The controller
                         doesn't set it.
                       properties:
+                        closedBecause:
+                          description: ClosedBecause says why Sartor closed the PR
+                            or MR.
+                          type: string
                         values:
                           description: Values are the requests and limits that were
                             asked for.

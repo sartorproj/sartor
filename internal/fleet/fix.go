@@ -287,7 +287,8 @@ func (f *Fleet) home(ctx context.Context, name string) (*clusters.Place, error) 
 	return &places[i], nil
 }
 
-// liveOf is a hash of what the pods of a workload are made from.
+// liveOf is a hash of what the pods of a workload are made from, as far as the agent reports it.
+// It leaves out images, commands, args and env.
 func liveOf(o metav1.Object) string {
 	u, ok := o.(*unstructured.Unstructured)
 	if !ok || u == nil {

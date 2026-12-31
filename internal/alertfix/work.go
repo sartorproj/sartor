@@ -143,13 +143,14 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 	}
 	open, decision, ended := false, false, ""
 	if a.current() {
-		if ended, err = f.ended(ctx, a.row); err != nil {
-			return err
-		}
+		ended = a.row.proposal.Ended
 	}
 	if a.current() && a.row.change != "" {
 		c, err := f.change(ctx, a.row.change)
 		if err != nil {
+			return err
+		}
+		if ended, err = f.ended(ctx, a.row, c); err != nil {
 			return err
 		}
 		if c != nil && a.row.goesOn(c, ended != "") {
@@ -181,7 +182,7 @@ func (f *Fixer) forget(ctx context.Context, id string) error {
 
 // workOut works out the fix of an alert and keeps it. It returns when to try again if not
 // everything could be read. open is whether its pull request is, as far as Sartor knows, and
-// ended why an earlier request for an approval is over.
+// ended what became of an earlier fix.
 func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ended string) (time.Duration, error) {
 	e, found, err := f.Evidence(ctx, visible.Everything(), a.id)
 	if err != nil || !found {

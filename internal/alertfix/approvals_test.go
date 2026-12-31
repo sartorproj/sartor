@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -380,6 +381,48 @@ func TestFix_ApprovalInsteadOfNormal(t *testing.T) {
 	a.apply()
 	assert.Equal(t, 2, strings.Count(a.file(), "cpu: 500m"), "it raises only:\n%s", a.file())
 	assert.Contains(t, a.git.Body(1), "because of an alert")
+}
+
+// TestFix_LowerCPUBesides has an open pull request with a fix, in which an approved analysis has
+// lowered cpu, when the container is throttled.
+func TestFix_LowerCPUBesides(t *testing.T) {
+	a := newApproving(t)
+	next := func(signals map[string]float64) {
+		a.mu.Lock()
+		maps.Copy(a.signals, signals)
+		a.mu.Unlock()
+		a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+		a.analyze()
+	}
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	next(map[string]float64{"oom_kills": 0, "oom_events": 0})
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	require.Contains(t, a.file(), "cpu: 250m")
+	require.Len(t, a.git.PullRequests(), 1)
+
+	next(map[string]float64{"throttled_percent": 60})
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+	assert.Contains(t, a.git.Comments(1)[0], "cpu")
+	assert.NotContains(t, a.git.Comments(1)[0], "memory", "that is the fix")
+
+	const says = "Sartor closed the pull request with an earlier fix, because other values in it were too low by then. "
+	assert.Contains(t, a.fix().Message, says)
+	next(map[string]float64{"throttled_percent": 0, "oom_kills": 1, "oom_events": 1})
+	for range 2 {
+		assert.Contains(t, a.ready().Message, says)
+	}
+	a.ask(person(ann))
+	assert.NotContains(t, a.fix().Message, says)
+	assert.Len(t, a.git.PullRequests(), 1, "it waits for an approval again")
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	require.Len(t, a.git.PullRequests(), 2)
+	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[1].State)
+	assert.Contains(t, a.file(), "memory: 615Mi")
+	assert.NotContains(t, a.file(), "cpu: 250m")
 }
 
 // TestFix_ApprovalOfOtherWorkload has other values in the cluster since somebody asked for the fix.
