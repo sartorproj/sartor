@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
@@ -55,6 +57,7 @@ func apiServer(t *testing.T) (*rest.Config, client.Client) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set; envtest binaries unavailable")
 	}
+	t.Parallel()
 	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../../config/crd/bases"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	require.NoError(t, err)
@@ -324,4 +327,16 @@ func TestSamePolicy(t *testing.T) {
 	some = bound.DeepCopy()
 	some.Spec.ParamRef.Name = "other"
 	assert.False(t, sameBinding([]string{"blog", "shop"}, some))
+}
+
+// The file that people install is the one the agent has.
+func TestPolicy_File(t *testing.T) {
+	data, err := os.ReadFile("../../../config/agent/apply_policy.yaml")
+	require.NoError(t, err)
+	policy, binding, ok := strings.Cut(string(data), "\n---\n")
+	require.True(t, ok)
+	assert.Contains(t, policy+"\n", string(admissionYAML))
+	want, got := Binding([]string{"shop"}), &admissionv1.MutatingAdmissionPolicyBinding{}
+	require.NoError(t, yaml.UnmarshalStrict([]byte(binding), got))
+	assert.Equal(t, want, got)
 }

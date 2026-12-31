@@ -261,6 +261,9 @@ func (a *Applier) record(ctx context.Context, namespace string) (*autoscalingv1a
 	err := a.Get(ctx, client.ObjectKeyFromObject(record), record)
 	if apierrors.IsNotFound(err) {
 		err = a.Create(ctx, record, client.FieldOwner(fieldManager))
+		if apierrors.IsAlreadyExists(err) { // The loop and a message can do this at once.
+			err = a.Get(ctx, client.ObjectKeyFromObject(record), record)
+		}
 	}
 	return record, err
 }
