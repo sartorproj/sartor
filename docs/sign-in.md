@@ -71,7 +71,7 @@ EOF
 
 - Changes of the rules count at once. Changes of the groups count from the next sign-in, also for older sessions and personal tokens of the person.
 - People are known by the issuer and the subject, never by a name or an email. `GET /users` lists who has signed in, with the `id` for a rule.
-- `caller.noAccess` in `/server-info` and `/auth/session` says why somebody has no rights: `no_matching_rule`, `no_groups` when the provider sent none, or `too_many_groups` when it left them out or sent more than 1000.
+- `caller.noAccess` in `/server-info` and `/auth/session` says why somebody has no rights: `no_matching_rule`, `no_groups` when the provider sent none, `too_many_groups` when it left them out or sent more than 1000, or `sync_needed` [after a restore](#after-a-restore).
 - Someone with the role `admin` can end all sessions and personal tokens of a person with `DELETE /users/{user}/sessions`. The person can sign in again. To keep them out, remove them at the identity provider first. The same goes for somebody who has left a group and should lose its rights at once: change the group there first, and then end the sessions.
 - A request that is still running when its session or personal token ends can't change anything in Sartor any more, and gets `401`. A write to Git or a cluster that has begun by then is finished.
 
@@ -207,7 +207,7 @@ If a cluster has an [agent](agent.md), the server can also do it itself. Before 
 
 The log of the server and `details.noticedBy` of the event `session.end_all` have the name of the cluster. If its agent shouldn't have been able to do that, disconnect it with `server clusters revoke NAME`.
 
-**With SCIM,** both also remove everybody from all groups that identity providers sent, because the backup can have people who have left since. So nobody has rights from these groups, also not from the admin group, until the provider sends the members again. The event `scim.remove_members` says how many there were.
+**With SCIM,** both also remove everybody from all groups that identity providers sent, because the backup can have people who have left since. So nobody has rights from these groups, also not from the admin group, until the provider sends the members again. The event `scim.remove_members` says how many there were. Until the first member arrives, `caller.syncNeeded` in `/server-info` and `/auth/session` is true for everybody of that provider, also for those who keep a role from a rule of their own.
 
 What still works: the [recovery key](#when-nobody-can-sign-in-as-admin), API keys, and access rules for a single `person`. These come from the backup too, so look through the rules and the API keys: some can have been deleted since. Somebody who was disabled or deleted since is active again until the provider sends that.
 

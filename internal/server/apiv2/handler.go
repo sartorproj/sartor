@@ -314,6 +314,9 @@ func (h *handler) callerOf(ctx context.Context) Caller {
 		return out
 	}
 	out.ExpiresAt = utc(i.ExpiresAt)
+	if i.SyncNeeded {
+		out.SyncNeeded = new(true)
+	}
 	if i.User != nil {
 		out.Subject.Email, out.Subject.Provider = optional(i.User.Email), &i.User.Provider
 		out.Groups, out.GroupDetails = list(append([]string{}, i.User.Groups...)), new(groupDetails(i.User))
@@ -327,6 +330,8 @@ func (h *handler) callerOf(ctx context.Context) Caller {
 var noAccess = map[string]string{
 	signin.NoMatchingRule: "You are signed in, but no access rule is about you or one of your groups. Ask an admin of Sartor for one.",
 	signin.NoGroups:       "You are signed in, but the identity provider sent no groups, and no access rule is about you. An admin has to change that.",
+	signin.SyncNeeded: "You are signed in, but the database of Sartor was restored from a backup, so groups give no rights until the identity provider " +
+		"sends their members again. An admin has to let it send everything.",
 	signin.TooManyGroups: "You are signed in, but you are in so many groups that the identity provider left them out. " +
 		"An admin has to limit the groups that it sends, or add an access rule for you.",
 }

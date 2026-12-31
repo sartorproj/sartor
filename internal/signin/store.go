@@ -71,6 +71,10 @@ const detailProvider = "provider"
 // NoMatchingRule is why somebody with groups has no rights.
 const NoMatchingRule = "no_matching_rule"
 
+// SyncNeeded is why somebody has no rights after a restore, until their identity provider sends the members
+// of its groups again.
+const SyncNeeded = "sync_needed"
+
 // Errors of a sign-in, a session or a token that can't be used.
 var (
 	ErrSession     = errors.New("the session has ended")
@@ -98,6 +102,8 @@ type Identity struct {
 	Grants       []access.Grant
 	// NoAccess is why Grants is empty.
 	NoAccess string
+	// SyncNeeded tells that nobody of their identity provider has rights from groups since a restore.
+	SyncNeeded bool
 	// issued is when the identity provider made its token.
 	issued time.Time
 }
@@ -121,11 +127,14 @@ func (s *settings) identity(p *person, credential, id string, expires time.Time)
 	if !ok {
 		return nil, false
 	}
-	i := &Identity{User: &p.User, Credential: credential, CredentialID: id, ExpiresAt: expires, Grants: grants}
+	i := &Identity{User: &p.User, Credential: credential, CredentialID: id, ExpiresAt: expires, Grants: grants, SyncNeeded: p.syncNeeded}
 	if len(i.Grants) == 0 {
 		i.NoAccess = NoMatchingRule
 		if p.groupsProblem != "" {
 			i.NoAccess = p.groupsProblem
+		}
+		if p.syncNeeded {
+			i.NoAccess = SyncNeeded
 		}
 	}
 	return i, true

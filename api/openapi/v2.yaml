@@ -2682,6 +2682,14 @@ components:
           items: {type: string}
         groupDetails: {$ref: "#/components/schemas/GroupDetails"}
         noAccess: {$ref: "#/components/schemas/NoAccess"}
+        syncNeeded:
+          type: boolean
+          description: |
+            True for everybody of an identity provider that has `syncNeededSince` in
+            `GET /scim-providers`: the database was restored, so groups give no rights until the
+            provider sends their members again. `grants` can have less than usual then. It doesn't
+            say whether the caller has lost anything. Absent otherwise, and as soon as the first member of
+            any group has arrived, so the caller's own groups can still be missing.
     GroupDetails:
       type: array
       description: The same groups as in `groups`, in the same order, with their names.
@@ -2702,7 +2710,8 @@ components:
           description: |
             `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
             and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
-            many. There can be others.
+            many. `sync_needed`: no rule is about them, and groups give no rights, as `syncNeeded` of the
+            caller says. There can be others.
         message: {type: string}
     CallerSubject:
       type: object
