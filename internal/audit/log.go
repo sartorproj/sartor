@@ -21,13 +21,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/database"
 )
@@ -40,6 +43,26 @@ const (
 	maxWaiting = 1000
 )
 
+// Request is what the events of one request have in common.
+type Request struct {
+	ID string
+	// Address is where it came from.
+	Address string
+}
+
+type requestKey struct{}
+
+// WithRequest returns ctx for what is done because of r.
+func WithRequest(ctx context.Context, r Request) context.Context {
+	return context.WithValue(ctx, requestKey{}, r)
+}
+
+// RequestOf returns the request of ctx, or the zero value without one.
+func RequestOf(ctx context.Context) Request {
+	r, _ := ctx.Value(requestKey{}).(Request)
+	return r
+}
+
 // Record saves e as part of tx, and hands it to the webhooks that want it.
 func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 	return insert(ctx, tx, prepare(ctx, e), "w.enabled AND "+wanted)
@@ -49,7 +72,7 @@ func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 // the id of the delivery.
 func RecordTest(ctx context.Context, tx pgx.Tx, e Event, webhookID int64) (delivery int64, err error) {
 	e = prepare(ctx, e)
-	if err := insert(ctx, tx, e, "w.id = $11", webhookID); err != nil {
+	if err := insert(ctx, tx, e, "w.id = $14", webhookID); err != nil {
 		return 0, err
 	}
 	err = tx.QueryRow(ctx, "SELECT id FROM webhook_deliveries WHERE event_id = $1 AND webhook_id = $2", e.ID, webhookID).Scan(&delivery)
@@ -58,9 +81,10 @@ func RecordTest(ctx context.Context, tx pgx.Tx, e Event, webhookID int64) (deliv
 
 // wanted is the condition for a webhook w to get the event e. What was only
 // started isn't sent, because the result follows.
-const wanted = `e.result <> 'started'
+var wanted = `e.result <> 'started'
 	AND (w.clusters IS NULL OR e.cluster = ANY(w.clusters))
-	AND (w.actions IS NULL OR e.action = ANY(w.actions) OR split_part(e.action, '.', 1) || '.*' = ANY(w.actions))`
+	AND (w.actions IS NULL AND split_part(e.action, '.', 1) NOT IN ('` + strings.Join(onlyWhenNamed, "','") + `')
+		OR e.action = ANY(w.actions) OR split_part(e.action, '.', 1) || '.*' = ANY(w.actions))`
 
 func prepare(ctx context.Context, e Event) Event {
 	e.ID = cmp.Or(e.ID, newID("evt_"))
@@ -71,6 +95,8 @@ func prepare(ctx context.Context, e Event) Event {
 	if e.Actor == (actor.Actor{}) {
 		e.Actor = actor.From(ctx)
 	}
+	from := RequestOf(ctx)
+	e.RequestID, e.Address = cmp.Or(e.RequestID, from.ID), cmp.Or(e.Address, from.Address)
 	e.Result = cmp.Or(e.Result, Succeeded)
 	e.clean()
 	return e
@@ -79,20 +105,27 @@ func prepare(ctx context.Context, e Event) Event {
 // insert does nothing when the event exists already, so it can be repeated when
 // nobody knows whether it worked.
 func insert(ctx context.Context, tx pgx.Tx, e Event, receivers string, args ...any) error {
-	var details any // NULL without any
+	var details, changes any // NULL without any
 	if e.Details != nil {
 		details = e.Details
 	}
+	if e.Changes != nil {
+		changes = e.Changes
+	}
 	_, err := tx.Exec(ctx, `WITH e AS (
-			INSERT INTO audit_events (id, occurred_at, actor, action, object, cluster, result, reason, operation_id, details)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			INSERT INTO audit_events (id, occurred_at, actor, action, object, cluster, result, reason, operation_id, details,
+				address, request_id, changes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT DO NOTHING RETURNING id, action, cluster, result
+		), printed AS (
+			INSERT INTO audit_output (event_id) SELECT e.id FROM e, audit_log l WHERE l.to_output
 		)
 		INSERT INTO webhook_deliveries (webhook_id, event_id) SELECT w.id, e.id FROM e JOIN webhooks w ON `+receivers+`
 		-- One that is being deleted is waited for, and then left out.
 		FOR KEY SHARE OF w`,
 		append([]any{
 			e.ID, e.Time, e.Actor, string(e.Action), e.Object, e.Object.Cluster, string(e.Result), e.Reason, e.OperationID, details,
+			e.Address, e.RequestID, changes,
 		}, args...)...)
 	return err
 }
@@ -106,6 +139,9 @@ type Log struct {
 
 	mu      sync.Mutex
 	waiting []Event
+	// refusals are the last ones, by who tried what.
+	refusals map[refusalKey]*refusal
+	exports  atomic.Int32
 }
 
 // NewLog returns the audit log in db. ownCluster is the cluster Sartor runs in.
@@ -197,12 +233,14 @@ func (l *Log) save(ctx context.Context, e Event) error {
 // Run saves the events that wait for the database, until ctx ends, and then
 // tries it once more.
 func (l *Log) Run(ctx context.Context) {
-	for ctx.Err() == nil {
+	for ended := false; !ended; {
 		select {
 		case <-ctx.Done():
+			ended = true
 		case <-time.After(flushEvery):
 		}
 		l.flush(context.WithoutCancel(ctx))
+		l.flushRefusals(context.WithoutCancel(ctx), time.Now(), ended)
 	}
 }
 
@@ -231,13 +269,18 @@ func (l *Log) flush(ctx context.Context) {
 	}
 }
 
-// Query selects events.
+// Query selects events in Scope.
 type Query struct {
-	// Clusters are the only ones the caller may see and wants to, or nil for all
-	// and for what isn't in a cluster.
-	Clusters []string
+	Scope access.Scope
 	// Action is an action, a group such as "change.*", or "" for all.
 	Action string
+	// From is inclusive, and To isn't. Both can be zero.
+	From, To time.Time
+	// Actor and Object are the exact name or id, or "" for all.
+	Actor, Object string
+	// ObjectTypes and Results are the only ones, or empty for all.
+	ObjectTypes, Results []string
+	OperationID          string
 	// After is the last event of the page before.
 	After *Position
 	Limit int
@@ -250,43 +293,72 @@ type Position struct {
 }
 
 // EventColumns are those of audit_events e that EventFields takes.
-const EventColumns = "e.id, e.occurred_at, e.actor, e.action, e.object, e.result, e.reason, e.operation_id, e.details"
+const EventColumns = "e.id, e.occurred_at, e.actor, e.action, e.object, e.result, e.reason, e.operation_id, e.details, e.address, e.request_id, e.changes"
 
 // EventFields returns where to scan EventColumns to.
 func EventFields(e *Event) []any {
-	return []any{&e.ID, &e.Time, &e.Actor, &e.Action, &e.Object, &e.Result, &e.Reason, &e.OperationID, &e.Details}
+	return []any{&e.ID, &e.Time, &e.Actor, &e.Action, &e.Object, &e.Result, &e.Reason, &e.OperationID, &e.Details, &e.Address, &e.RequestID, &e.Changes}
+}
+
+// sql returns the statement for q, except its limit.
+func (q *Query) sql() (statement string, args []any) {
+	where := []string{q.Scope.SQL("e.cluster", "e.object->>'namespace'", func(arg any) string {
+		args = append(args, arg)
+		return fmt.Sprintf("$%d", len(args))
+	})}
+	add := func(condition string, values ...any) {
+		for i, value := range values {
+			args = append(args, value)
+			condition = strings.ReplaceAll(condition, "?"+strconv.Itoa(i+1), fmt.Sprintf("$%d", len(args)))
+		}
+		where = append(where, condition)
+	}
+	if group, ok := strings.CutSuffix(q.Action, anyInGroup); ok {
+		add("split_part(e.action, '.', 1) = ?1", group)
+	} else if q.Action != "" {
+		add("e.action = ?1", q.Action)
+	}
+	if !q.From.IsZero() {
+		add("e.occurred_at >= ?1", q.From)
+	}
+	if !q.To.IsZero() {
+		add("e.occurred_at < ?1", q.To)
+	}
+	if q.Actor != "" {
+		add("(e.actor->>'name' = ?1 OR e.actor->>'id' = ?1)", q.Actor)
+	}
+	if q.Object != "" {
+		add("(e.object->>'name' = ?1 OR e.object->>'id' = ?1)", q.Object)
+	}
+	if len(q.ObjectTypes) > 0 {
+		add("e.object->>'type' = ANY(?1)", q.ObjectTypes)
+	}
+	if len(q.Results) > 0 {
+		add("e.result = ANY(?1)", q.Results)
+	}
+	if q.OperationID != "" {
+		// The second part is for the index, which leaves out the empty ones.
+		add("e.operation_id = ?1 AND e.operation_id <> ''", q.OperationID)
+	}
+	if q.After != nil {
+		add("(e.occurred_at < ?1 OR e.occurred_at = ?1 AND e.id > ?2)", q.After.Time, q.After.ID)
+	}
+	return "SELECT " + EventColumns + " FROM audit_events e WHERE " + strings.Join(where, " AND ") + " ORDER BY e.occurred_at DESC, e.id", args
+}
+
+func scanEvent(rows pgx.Rows) (e Event, err error) {
+	err = rows.Scan(EventFields(&e)...)
+	e.Time = e.Time.UTC()
+	return e, err
 }
 
 // Events returns events, the newest first.
 func (l *Log) Events(ctx context.Context, q Query) (events []Event, err error) {
-	where, args := []string{"true"}, []any{}
-	add := func(condition string, values ...any) {
-		for _, value := range values {
-			args = append(args, value)
-			condition = strings.Replace(condition, "?", fmt.Sprintf("$%d", len(args)), 1)
-		}
-		where = append(where, condition)
-	}
-	if q.Clusters != nil {
-		add("e.cluster <> '' AND e.cluster = ANY(?)", q.Clusters)
-	}
-	if group, ok := strings.CutSuffix(q.Action, anyInGroup); ok {
-		add("split_part(e.action, '.', 1) = ?", group)
-	} else if q.Action != "" {
-		add("e.action = ?", q.Action)
-	}
-	if q.After != nil {
-		add("(e.occurred_at < ? OR e.occurred_at = ? AND e.id > ?)", q.After.Time, q.After.Time, q.After.ID)
-	}
+	statement, args := q.sql()
 	err = l.db.Query(ctx, func(rows pgx.Rows) error {
-		var e Event
-		if err := rows.Scan(EventFields(&e)...); err != nil {
-			return err
-		}
-		e.Time = e.Time.UTC()
+		e, err := scanEvent(rows)
 		events = append(events, e)
-		return nil
-	}, "SELECT "+EventColumns+" FROM audit_events e WHERE "+strings.Join(where, " AND ")+
-		fmt.Sprintf(" ORDER BY e.occurred_at DESC, e.id LIMIT %d", q.Limit), args...)
+		return err
+	}, statement+fmt.Sprintf(" LIMIT %d", q.Limit), args...)
 	return events, err
 }

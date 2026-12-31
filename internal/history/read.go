@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 )
@@ -38,9 +39,9 @@ type Reader struct{ db *database.DB }
 // NewReader returns a reader.
 func NewReader(db *database.DB) *Reader { return &Reader{db: db} }
 
-// Filter selects workloads. An empty field selects all.
+// Filter selects workloads in Scope. Any other empty field selects all.
 type Filter struct {
-	Clusters  []string
+	Scope     access.Scope
 	Namespace string
 	Kind      string
 	Name      string
@@ -50,7 +51,7 @@ type Filter struct {
 
 // Matches tells whether f selects w.
 func (f Filter) Matches(w Workload) bool {
-	return (len(f.Clusters) == 0 || slices.Contains(f.Clusters, w.Cluster)) &&
+	return f.Scope.Includes(w.Cluster, w.Namespace) &&
 		(f.Namespace == "" || f.Namespace == w.Namespace) &&
 		(f.Kind == "" || f.Kind == w.Kind) &&
 		(f.Name == "" || f.Name == w.Name) &&
@@ -68,22 +69,25 @@ type conditions struct {
 func (c *conditions) add(condition string, args ...any) {
 	places := make([]any, len(args))
 	for i, arg := range args {
-		c.args = append(c.args, arg)
-		places[i] = fmt.Sprintf("$%d", len(c.args))
+		places[i] = c.argument(arg)
 	}
 	c.text = append(c.text, fmt.Sprintf(condition, places...))
+}
+
+// argument adds an argument and returns what stands for it.
+func (c *conditions) argument(arg any) string {
+	c.args = append(c.args, arg)
+	return fmt.Sprintf("$%d", len(c.args))
 }
 
 func (c *conditions) String() string { return strings.Join(c.text, " AND ") }
 
 func (f Filter) conditions() *conditions {
-	c := &conditions{text: []string{"true"}}
-	if len(f.Clusters) > 0 {
-		c.add("c.name = ANY(%s)", f.Clusters)
-	}
-	for column, value := range map[string]string{"namespace": f.Namespace, "kind": f.Kind, "name": f.Name} {
+	c := &conditions{}
+	c.text = append(c.text, f.Scope.SQL("c.name", "w.namespace", c.argument))
+	for column, value := range map[string]string{"w.namespace": f.Namespace, "w.kind": f.Kind, "w.name": f.Name} {
 		if value != "" {
-			c.add("w."+column+" = %s", value)
+			c.add(column+" = %s", value)
 		}
 	}
 	for column, value := range map[string]*string{"api_group": f.Group, "component": f.Component} {
@@ -114,9 +118,9 @@ func (r *Reader) Workloads(ctx context.Context, f Filter) (workloads []Workload,
 	return workloads, err
 }
 
-// Points returns the points of one workload, oldest first.
-func (r *Reader) Points(ctx context.Context, w Workload) (points []Point, err error) {
-	where := w.filter().conditions()
+// Points returns the points of one workload, oldest first, or none when it isn't in scope.
+func (r *Reader) Points(ctx context.Context, scope access.Scope, w Workload) (points []Point, err error) {
+	where := w.filter(scope).conditions()
 	err = r.db.Query(ctx, func(rows pgx.Rows) error {
 		var p Point
 		var analyzedAt time.Time
@@ -132,9 +136,9 @@ func (r *Reader) Points(ctx context.Context, w Workload) (points []Point, err er
 	return points, err
 }
 
-func (w Workload) filter() Filter {
+func (w Workload) filter(scope access.Scope) Filter {
 	return Filter{
-		Clusters: []string{w.Cluster}, Namespace: w.Namespace, Kind: w.Kind, Name: w.Name, Group: &w.Group, Component: &w.Component,
+		Scope: scope.Narrow([]string{w.Cluster}, []string{w.Namespace}), Kind: w.Kind, Name: w.Name, Group: &w.Group, Component: &w.Component,
 	}
 }
 

@@ -29,13 +29,17 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // scanner is a server that also scans, but only when discover runs.
@@ -66,7 +70,7 @@ func (f *fixture) discover(server *Fleet, check func() bool, what string) {
 
 func (f *fixture) found(server *Fleet) map[string]service.Discovery {
 	f.t.Helper()
-	all, err := server.Discoveries(f.t.Context())
+	all, err := server.Discoveries(f.t.Context(), access.Everything())
 	require.NoError(f.t, err)
 	return all
 }
@@ -120,6 +124,18 @@ func TestDiscoveries(t *testing.T) {
 	assert.Equal(t, 1, f.count("jobs WHERE kind = 'discover'"))
 }
 
+func TestDiscoveries_NoAtelier(t *testing.T) {
+	f := newFixture(t)
+	f.cluster("east", usage(0.1), deployment("api"))
+	server := f.scanner(f.db)
+	complete := server.Own
+	server.Own = store.Kubernetes{Client: fake.NewClientBuilder().WithScheme(fleettest.Scheme(t)).Build()}
+	f.discover(server, func() bool { return f.found(server)["east"].Error != "" }, "no failure")
+	assert.Equal(t, 1, f.count("jobs WHERE kind = 'discover' AND run_at BETWEEN now() AND now() + interval '15 seconds'"))
+	server.Own = complete
+	f.discover(server, func() bool { return f.found(server)["east"].Report != nil }, "no report")
+}
+
 // TestDiscoveries_AgentLeaves says nothing about the cluster then.
 func TestDiscoveries_AgentLeaves(t *testing.T) {
 	f := newFixture(t)
@@ -149,13 +165,13 @@ func TestDiscoveries_DatabaseAway(t *testing.T) {
 	f.discover(server, func() bool { return len(f.found(server)) == 1 }, "no report")
 	proxy.Cut()
 	assert.Equal(t, "120m", recommendedCPU(t, f.found(server)["east"]))
-	_, err := late.Discoveries(t.Context())
+	_, err := late.Discoveries(t.Context(), access.Everything())
 	require.ErrorIs(t, err, database.ErrUnavailable)
 }
 
 func TestDiscoveries_Off(t *testing.T) {
 	f := newFixture(t)
-	_, err := f.server(f.db).Discoveries(t.Context())
+	_, err := f.server(f.db).Discoveries(t.Context(), access.Everything())
 	require.ErrorIs(t, err, service.ErrDiscoveryOff)
 }
 

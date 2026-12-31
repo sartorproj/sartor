@@ -123,6 +123,11 @@ type Fleet struct {
 
 	discoveries    discoveries
 	consolidations consolidations
+	// atelierMissing is whether the last scan had no Atelier, which is logged once.
+	atelierMissing atomic.Bool
+	// gitNotes are what this server has said about Git a moment ago.
+	gitNotes gitNotes
+	loads    loadCache
 	// late is whether the last checkLate found something.
 	late bool
 }
@@ -162,11 +167,15 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "let Tailorings take over from deleted ones", syncEvery, f.handOver) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
+	running.Go(func() { f.repeat(ctx, "check the metrics backend", checkEvery, f.checkSource) })
+	running.Go(func() { f.repeat(ctx, "check the connection to Git", checkEvery, f.checkGit) })
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
 	running.Go(func() { f.repeat(ctx, "find the clusters with new nodes", syncEvery, f.syncConsolidations) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.checks()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
+	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })
@@ -502,7 +511,8 @@ func (f *Fleet) prepare(
 		if agent.CanMark {
 			git.secure = agent.Name
 		}
-		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
+		run.engine.EnableGitWriteBack, run.engine.Secrets = true, f.Kubernetes
+		run.engine.NewGitProvider = f.watchedGit(func() string { return git.pause.check })
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
 		if lease != nil {
 			if err := git.findUnfinished(ctx, t); err != nil {

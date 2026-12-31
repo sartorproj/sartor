@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/jobs"
@@ -41,6 +42,8 @@ const home = "home"
 type tailorings struct {
 	items []autoscalingv1alpha1.Tailoring
 }
+
+var everything = Filter{Scope: access.Everything()}
 
 func (s *tailorings) list(context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 	return s.items, nil
@@ -103,19 +106,19 @@ func TestRecorder(t *testing.T) {
 	record(t, db, r)
 
 	web, _ := PointsOf(a, home)
-	points, err := reader.Points(t.Context(), web)
+	points, err := reader.Points(t.Context(), access.Everything(), web)
 	require.NoError(t, err)
 	require.Len(t, points, 2)
 	assert.WithinDuration(t, a.Status.RecommendationHistory[0].Time.Time, points[0].Time.Time, 0)
 	points[0].Time, points[1].Time = a.Status.RecommendationHistory[0].Time, a.Status.RecommendationHistory[1].Time
 	assert.Equal(t, a.Status.RecommendationHistory, points)
 	worker, _ := PointsOf(b, home)
-	points, err = reader.Points(t.Context(), worker)
+	points, err = reader.Points(t.Context(), access.Everything(), worker)
 	require.NoError(t, err)
 	require.Len(t, points, 2)
 	assert.Nil(t, points[1].Replicas, "unknown stays unknown")
 	assert.Nil(t, points[1].CPURequestMilli)
-	workloads, err := reader.Workloads(t.Context(), Filter{})
+	workloads, err := reader.Workloads(t.Context(), everything)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []Workload{web, worker}, workloads)
 
@@ -127,13 +130,13 @@ func TestRecorder(t *testing.T) {
 	// Without a new resource version nothing is read again.
 	b.Status.RecommendationHistory = []Point{point(-1, 5, 999)}
 	record(t, db, r)
-	points, err = reader.Points(t.Context(), web)
+	points, err = reader.Points(t.Context(), access.Everything(), web)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{100, 250, 300}, cpus(points))
-	points, err = reader.Points(t.Context(), worker)
+	points, err = reader.Points(t.Context(), access.Everything(), worker)
 	require.NoError(t, err)
 	assert.Equal(t, int64(50), *points[0].CPURequestMilli)
-	changes, err := reader.Changes(t.Context(), ChangeQuery{Limit: 10})
+	changes, err := reader.Changes(t.Context(), ChangeQuery{Filter: everything, Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, changes, 1)
 	assert.Equal(t, "merged", changes[0].Record.State)
@@ -145,10 +148,10 @@ func TestRecorder(t *testing.T) {
 	a.Status.RecommendationHistory = []Point{point(-1, 1, 1)}
 	a.Status.Changes = nil
 	record(t, db, NewRecorder(s.list, home, logr.Discard()))
-	points, err = reader.Points(t.Context(), web)
+	points, err = reader.Points(t.Context(), access.Everything(), web)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{100, 250, 300}, cpus(points))
-	changes, err = reader.Changes(t.Context(), ChangeQuery{Limit: 10})
+	changes, err = reader.Changes(t.Context(), ChangeQuery{Filter: everything, Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, changes, 1, "a pull request the status no longer has is kept")
 }
@@ -164,7 +167,7 @@ func TestRecorder_OneTailoringCanNotBeSaved(t *testing.T) {
 	s.items[0].Status.Changes = []autoscalingv1alpha1.ChangeRecord{bad}
 	logged := 0
 	record(t, db, NewRecorder(s.list, home, funcr.New(func(_, _ string) { logged++ }, funcr.Options{})))
-	workloads, err := NewReader(db).Workloads(t.Context(), Filter{})
+	workloads, err := NewReader(db).Workloads(t.Context(), everything)
 	require.NoError(t, err)
 	require.Len(t, workloads, 1)
 	assert.Equal(t, "good", workloads[0].Name)
@@ -181,13 +184,13 @@ func TestRecorder_RemovesWhatIsTooOld(t *testing.T) {
 	s.items[1].Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(1, "merged", at(-keep-2, 0)), change(2, "merged", at(-keep+1, 0))}
 	record(t, db, NewRecorder(s.list, home, logr.Discard()))
 
-	workloads, err := reader.Workloads(t.Context(), Filter{})
+	workloads, err := reader.Workloads(t.Context(), everything)
 	require.NoError(t, err)
 	require.Len(t, workloads, 1)
-	points, err := reader.Points(t.Context(), workloads[0])
+	points, err := reader.Points(t.Context(), access.Everything(), workloads[0])
 	require.NoError(t, err)
 	assert.Equal(t, []int64{2}, cpus(points))
-	changes, err := reader.Changes(t.Context(), ChangeQuery{Limit: 10})
+	changes, err := reader.Changes(t.Context(), ChangeQuery{Filter: everything, Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, changes, 1)
 	assert.Equal(t, 2, changes[0].Record.PRNumber)
@@ -209,7 +212,7 @@ func TestReader_Changes(t *testing.T) {
 	}
 	record(t, db, NewRecorder(s.list, home, logr.Discard()))
 
-	all, err := reader.Changes(t.Context(), ChangeQuery{Limit: 100})
+	all, err := reader.Changes(t.Context(), ChangeQuery{Filter: everything, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, all, 6)
 	assert.True(t, slices.IsSortedFunc(all, CompareChanges))
@@ -221,7 +224,7 @@ func TestReader_Changes(t *testing.T) {
 	}
 	var paged []string
 	for after := (*Position)(nil); ; {
-		page, err := reader.Changes(t.Context(), ChangeQuery{Limit: 1, After: after})
+		page, err := reader.Changes(t.Context(), ChangeQuery{Filter: everything, Limit: 1, After: after})
 		require.NoError(t, err)
 		if len(page) == 0 {
 			break
@@ -236,16 +239,16 @@ func TestReader_Changes(t *testing.T) {
 		query ChangeQuery
 		want  int
 	}{
-		"cluster":         {ChangeQuery{Filter: Filter{Clusters: []string{"other"}}}, 3},
-		"clusters":        {ChangeQuery{Filter: Filter{Clusters: []string{"other", home}}}, 6},
-		"unknown cluster": {ChangeQuery{Filter: Filter{Clusters: []string{"x"}}}, 0},
-		"workload":        {ChangeQuery{Filter: Filter{Namespace: "apps", Kind: "Deployment", Name: "web", Group: &apps, Component: &none}}, 6},
-		"other group":     {ChangeQuery{Filter: Filter{Group: &none}}, 0},
-		"quotes":          {ChangeQuery{Filter: Filter{Name: "' OR true --"}}, 0},
-		"state":           {ChangeQuery{State: "closed"}, 3},
-		"except":          {ChangeQuery{Except: ids(all)[:4]}, 2},
-		"since":           {ChangeQuery{Since: new(at(-1, 0).Time)}, 4},
-		"before":          {ChangeQuery{Before: new(at(-1, 0).Time)}, 2},
+		"cluster":         {ChangeQuery{Filter: Filter{Scope: access.Exactly([]string{"other"})}}, 3},
+		"clusters":        {ChangeQuery{Filter: Filter{Scope: access.Exactly([]string{"other", home})}}, 6},
+		"unknown cluster": {ChangeQuery{Filter: Filter{Scope: access.Exactly([]string{"x"})}}, 0},
+		"workload":        {ChangeQuery{Filter: Filter{Scope: access.Everything(), Namespace: "apps", Kind: "Deployment", Name: "web", Group: &apps, Component: &none}}, 6},
+		"other group":     {ChangeQuery{Filter: Filter{Scope: access.Everything(), Group: &none}}, 0},
+		"quotes":          {ChangeQuery{Filter: Filter{Scope: access.Everything(), Name: "' OR true --"}}, 0},
+		"state":           {ChangeQuery{Filter: everything, State: "closed"}, 3},
+		"except":          {ChangeQuery{Filter: everything, Except: ids(all)[:4]}, 2},
+		"since":           {ChangeQuery{Filter: everything, Since: new(at(-1, 0).Time)}, 4},
+		"before":          {ChangeQuery{Filter: everything, Before: new(at(-1, 0).Time)}, 2},
 	} {
 		test.query.Limit = 100
 		found, err := reader.Changes(t.Context(), test.query)
@@ -266,11 +269,11 @@ func TestReader_DatabaseAway(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 	reader := NewReader(db)
-	_, err = reader.Points(t.Context(), Workload{})
+	_, err = reader.Points(t.Context(), access.Everything(), Workload{})
 	require.ErrorIs(t, err, database.ErrUnavailable)
-	_, err = reader.Changes(t.Context(), ChangeQuery{})
+	_, err = reader.Changes(t.Context(), ChangeQuery{Filter: everything})
 	require.ErrorIs(t, err, database.ErrUnavailable)
-	_, err = reader.Workloads(t.Context(), Filter{})
+	_, err = reader.Workloads(t.Context(), everything)
 	require.ErrorIs(t, err, database.ErrUnavailable)
 }
 

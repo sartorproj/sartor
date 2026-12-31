@@ -31,6 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/sartorproj/sartor/api/openapi"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -53,8 +54,9 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 8)
-	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
+	assert.Len(t, info.Missing, 9)
+	assert.Equal(t, []string{"accessRules", "agents", "apiKeys", "auditEvents", "consolidation", "discovery", "gitWriteback", "integrations", "longHistory", "policies", "webhooks"}, *info.Features)
+	assert.Equal(t, Caller{Role: "admin", Grants: []Grant{{Role: access.Admin}}}, info.Caller)
 
 	var clusters ClusterList
 	c.get("/clusters", &clusters)
@@ -133,6 +135,9 @@ func TestSpecification(t *testing.T) {
 
 	var forecast Forecast
 	c.get(webPath+"/forecast?container=app&resource=cpu&horizon=6h", &forecast)
+	var scaling ScalingForecastSeries
+	c.get(webPath+"/scaling-forecast", &scaling)
+	assert.Empty(t, scaling.Forecast)
 	assert.NotEmpty(t, forecast.History)
 	assert.InDelta(t, 0.95, forecast.Level, 1e-9)
 
@@ -217,6 +222,11 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, ptr.To(false), settings.OpenCost.Connected)
 	assert.Nil(t, settings.ArgoCD.Connected)
 	require.NotNil(t, settings.TargetKinds)
+	var integrations IntegrationList
+	c.get("/integrations", &integrations)
+	var integration IntegrationStatus
+	c.get("/integrations/prometheus", &integration)
+	assert.Contains(t, integrations.Items, integration)
 
 	var asked url.Values
 	answered := c.answered
@@ -236,7 +246,7 @@ func TestSpecification(t *testing.T) {
 
 	for path, item := range c.spec.Paths.Map() {
 		// The others need a database: see TestWebhooks and TestPolicies.
-		if op := item.Get; op != nil && !slices.Contains([]string{"audit", "webhooks", "policies"}, op.Tags[0]) {
+		if op := item.Get; op != nil && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "alerts", "recorded"}, op.Tags[0]) {
 			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}

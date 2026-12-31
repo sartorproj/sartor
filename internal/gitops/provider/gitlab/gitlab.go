@@ -115,11 +115,16 @@ func (p *Provider) CheckConnection(ctx context.Context) (provider.Connection, er
 		return provider.Connection{}, fmt.Errorf("failed to connect to GitLab: %w", err)
 	}
 	if token.Active != nil && !*token.Active {
-		return provider.Connection{}, errors.New("failed to connect to GitLab: the token is expired or revoked")
+		return provider.Connection{}, &explainedError{
+			text: "failed to connect to GitLab: the token is expired or revoked", errs: []error{provider.ErrTokenRefused},
+		}
 	}
 	// Fine-grained tokens have the scope "granular" and permissions instead.
 	if len(token.Scopes) > 0 && !slices.Contains(token.Scopes, "api") && !slices.Contains(token.Scopes, "granular") {
-		return provider.Connection{}, fmt.Errorf("the GitLab token has the scope %s but needs the scope api", strings.Join(token.Scopes, ", "))
+		return provider.Connection{}, &explainedError{
+			text: fmt.Sprintf("the GitLab token has the scope %s but needs the scope api", strings.Join(token.Scopes, ", ")),
+			errs: []error{provider.ErrTokenNotAllowed},
+		}
 	}
 	return provider.Connection{TokenExpiresAt: parseExpiry(token.ExpiresAt)}, nil
 }
@@ -157,6 +162,14 @@ func (p *Provider) resolve(ctx context.Context, repository string) (*project, er
 	}
 	p.projects[repository] = found
 	return found, nil
+}
+
+// ReadRepository implements provider.RepositoryReader.
+func (p *Provider) ReadRepository(ctx context.Context, repository string) error {
+	if err := p.client.get(ctx, p.projectPath(repository), nil, &project{}); err != nil {
+		return projectError(repository, err)
+	}
+	return nil
 }
 
 // writable returns the API path for writes to the repository.

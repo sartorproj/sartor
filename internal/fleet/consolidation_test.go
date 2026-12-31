@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/consolidation"
@@ -69,7 +70,7 @@ func (f *fixture) check(server *Fleet) {
 
 func (f *fixture) consolidation(server *Fleet, cluster string) Consolidation {
 	f.t.Helper()
-	all, err := server.Consolidations(f.t.Context())
+	all, err := server.Consolidations(f.t.Context(), access.Everything())
 	require.NoError(f.t, err)
 	for _, c := range all {
 		if c.Cluster == cluster {
@@ -82,7 +83,11 @@ func (f *fixture) consolidation(server *Fleet, cluster string) Consolidation {
 
 func (f *fixture) resolved(server *Fleet, names ...string) []Found {
 	f.t.Helper()
-	list, err := server.Resolved(f.t.Context(), names)
+	scope := access.Everything()
+	if len(names) > 0 {
+		scope = access.Exactly(names)
+	}
+	list, err := server.Resolved(f.t.Context(), scope)
 	require.NoError(f.t, err)
 	return list
 }

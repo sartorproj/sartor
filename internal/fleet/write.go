@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
@@ -54,25 +55,25 @@ const (
 // ErrController means that a controller does the work in a cluster.
 var ErrController = errors.New("a controller analyzes this cluster and opens its pull requests, not the server")
 
-// AllStore returns the Tailorings of all clusters that are visible. Each is
-// store.InCluster.
-func (f *Fleet) AllStore(visible func(context.Context, *autoscalingv1alpha1.Tailoring) bool) service.FleetStore {
-	return allStore{ownStore{Store: f.Own, fleet: f}, visible}
+// AllStore returns the Tailorings for the workloads in scope, which depends on who asks.
+// Each is store.InCluster.
+func (f *Fleet) AllStore(scope func(context.Context) access.Scope) service.FleetStore {
+	return allStore{ownStore{Store: f.Own, fleet: f}, scope}
 }
 
 type allStore struct {
 	ownStore
-	visible func(context.Context, *autoscalingv1alpha1.Tailoring) bool
+	scope func(context.Context) access.Scope
 }
 
 // Tailorings implements store.Store.
 func (s allStore) Tailorings(ctx context.Context, filter store.Filter) ([]autoscalingv1alpha1.Tailoring, error) {
-	all, err := s.fleet.Tailorings(ctx)
+	all, err := s.fleet.Tailorings(ctx, s.scope(ctx))
 	if err != nil {
 		return nil, err
 	}
 	all = slices.DeleteFunc(all, func(t autoscalingv1alpha1.Tailoring) bool {
-		return store.WithoutTailoring(&t) || !filter.Matches(&t) || !s.visible(ctx, &t)
+		return store.WithoutTailoring(&t) || !filter.Matches(&t)
 	})
 	service.ForgetOtherTargets(all)
 	return all, nil
@@ -225,6 +226,9 @@ func (f *Fleet) writing(
 	return run, &service.Writing{Engine: run.engine, Tailoring: t, Atelier: decided.Atelier, Blocked: decided.Blocked}, nil
 }
 
+// errNotSeen starts the error for a workload that is gone.
+var errNotSeen = errors.New("the agent sees no")
+
 // target returns the workload of t for its annotations, or nil without an agent in its cluster.
 func (a *analysis) target(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (metav1.Object, error) {
 	objects := a.objects()
@@ -240,7 +244,7 @@ func (a *analysis) target(ctx context.Context, t *autoscalingv1alpha1.Tailoring)
 	u.SetGroupVersionKind(schema.GroupVersionKind{Group: id.Group, Version: version, Kind: id.Kind})
 	err := objects.Get(ctx, client.ObjectKey{Namespace: id.Namespace, Name: id.Name}, u)
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-		return nil, fmt.Errorf("the agent sees no %s", id)
+		return nil, fmt.Errorf("%w %s", errNotSeen, id)
 	}
 	return u, err
 }

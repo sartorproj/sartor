@@ -39,11 +39,7 @@ const (
 
 var costWindow = regexp.MustCompile(`^([1-9][0-9]{0,4}[mhd]|today|yesterday|week|month|lastweek|lastmonth)$`)
 
-// openCost returns the client of OpenCost for callers that may see all clusters.
 func (h *handler) openCost(ctx context.Context) (*opencost.Client, error) {
-	if auth.CallerOf(ctx).Clusters != nil {
-		return nil, notForYou("the costs of OpenCost, which can be of any cluster")
-	}
 	atelier, err := h.Service.Atelier(ctx)
 	if err != nil {
 		return nil, err

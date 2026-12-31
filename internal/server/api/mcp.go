@@ -34,6 +34,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -87,8 +90,13 @@ func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.
 	if writes != nil {
 		writer = h.newMCPServer(version, writes)
 	}
+	reader.AddReceivingMiddleware(h.recordRefused(writes != nil))
+	reader.AddReceivingMiddleware(nameClient)
+	if writer != reader {
+		writer.AddReceivingMiddleware(nameClient)
+	}
 	streamable := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		if c := auth.CallerOf(r.Context()); c.Authenticated && (c.May(auth.Write, auth.Object{}) || h.fleet != nil && c.MayInSome(auth.Write)) {
+		if c := auth.CallerOf(r.Context()); c.Authenticated && (c.Scope(access.Write).All() || h.fleet != nil && !c.Scope(access.Write).Nowhere()) {
 			return writer
 		}
 		return reader
@@ -104,6 +112,39 @@ func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.
 	})
 }
 
+const maxClientName = 200
+
+// nameClient adds to the actor what the client calls itself. Only new clients say that
+// with each request, and all others at least have a user agent.
+func nameClient(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, r mcp.Request) (mcp.Result, error) {
+		by := actor.From(ctx)
+		if named, ok := r.(interface{ ClientInfo() *mcp.Implementation }); ok {
+			if info := named.ClientInfo(); info != nil {
+				by.Client = strings.TrimSpace(info.Name + " " + info.Version)
+			}
+		}
+		if extra := r.GetExtra(); by.Client == "" && extra != nil {
+			by.Client = extra.Header.Get("User-Agent")
+		}
+		by.Client = strings.ToValidUTF8(by.Client[:min(len(by.Client), maxClientName)], "")
+		return next(actor.Into(ctx, by), method, r)
+	}
+}
+
+// recordRefused records calls of the tool that writes by those who don't have it, if others
+// do.
+func (h *Handler) recordRefused(writes bool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, r mcp.Request) (mcp.Result, error) {
+			if call, ok := r.(*mcp.CallToolRequest); ok && writes && call.Params.Name == toolApplyRecommendations && auth.CallerOf(ctx).Authenticated {
+				h.audit.Refused(ctx, toolApplyRecommendations)
+			}
+			return next(ctx, method, r)
+		}
+	}
+}
+
 func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mcp.Server {
 	instructions := mcpInstructions + mcpReadOnlyInstructions
 	if writes != nil {
@@ -112,7 +153,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 	server := mcp.NewServer(&mcp.Implementation{Name: mcpServerName, Title: "Sartor", Version: version},
 		&mcp.ServerOptions{Instructions: instructions})
 
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolListTailorings,
 		Title: "List Tailorings",
 		Description: "List the Tailorings (one per right-sized workload), optionally in one namespace. " +
@@ -124,20 +165,21 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 		Annotations: readOnlyAnnotations("List Tailorings"),
 	}, h.mcpListTailorings)
 
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolGetTailoring,
 		Title: "Get Tailoring",
 		Description: "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected " +
 			"autoscalers, scaling summary, last analysis with the current and recommended values per container, " +
 			"pull request state) and the step-by-step explanation of how each recommended value was calculated, " +
-			"plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. " +
+			"plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource, and scalingForecast, " +
+			"whether the cpu load of a workload that KEDA scales can be forecast (only when that is turned on). " +
 			"status.lastAnalysis.explanation is returned in explanation instead of in status, and " +
 			"status.recommendationHistory is left out.",
 		InputSchema: mustInputSchema[getTailoringInput](h.withoutCluster),
 		Annotations: readOnlyAnnotations("Get Tailoring"),
 	}, h.mcpGetTailoring)
 
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolGetWorkloadMetrics,
 		Title: "Get workload usage metrics",
 		Description: "Query the metrics source for the measured CPU (cores) or memory (MiB) usage of one container of a " +
@@ -159,7 +201,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 		Annotations: readOnlyAnnotations("Get workload usage metrics"),
 	}, h.mcpGetWorkloadMetrics)
 
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolGetSavingsSummary,
 		Title: "Get savings summary",
 		Description: "Summarize the request changes recommended by the last analysis of every Tailoring, " +
@@ -170,7 +212,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 		Annotations: readOnlyAnnotations("Get savings summary"),
 	}, h.mcpGetSavingsSummary)
 
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolListRecommendations,
 		Title: "List recommendations",
 		Description: "List the recommendations of the last analysis per workload, filtered by cluster, namespace, " +
@@ -193,7 +235,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 	h.addConsolidationTool(server)
 
 	if writes != nil {
-		mcp.AddTool(server, &mcp.Tool{
+		addTool(server, &mcp.Tool{
 			Name:  toolApplyRecommendations,
 			Title: "Apply recommendations",
 			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
@@ -214,6 +256,26 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 	}
 
 	return server
+}
+
+// addTool adds a tool that only those can use who may, as access.Tools has it. The handler
+// decides about each workload.
+func addTool[In any](server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, any]) {
+	needed, known := access.Tools[tool.Name]
+	if !known {
+		panic("access.Tools doesn't have the tool " + tool.Name)
+	}
+	mcp.AddTool(server, tool, func(ctx context.Context, r *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		switch can := auth.CallerOf(ctx).Scope(needed.Action); {
+		case can.Nowhere():
+			return nil, nil, errors.New("this needs the role " + string(access.For(needed.Action)))
+		case needed.Reach == access.WholeCluster && needed.Within(can).Nowhere():
+			return nil, nil, errors.New("this needs an API key for whole clusters")
+		case needed.Within(can).Nowhere():
+			return nil, nil, errors.New("this needs an API key for all clusters")
+		}
+		return handler(ctx, r, in)
+	})
 }
 
 func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
@@ -308,7 +370,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	items, err := h.serviceFor(auth.Read).Tailorings(ctx, in.Namespace)
+	items, err := h.serviceFor(access.Read).Tailorings(ctx, in.Namespace)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
@@ -360,6 +422,8 @@ type MCPTailoringDetail struct {
 	// GET /api/v1/tailorings/{namespace}/{name}/explanation.
 	Explanation    service.ExplanationResponse         `json:"explanation"`
 	AutoscalingFit *autoscalingv1alpha1.AutoscalingFit `json:"autoscalingFit,omitempty"`
+	// ScalingForecast is absent while the setting autoscaling.forecast is off.
+	ScalingForecast *forecast.Report `json:"scalingForecast,omitempty"`
 }
 
 func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, in getTailoringInput) (*mcp.CallToolResult, any, error) {
@@ -392,6 +456,10 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	// Chart data: up to 35 points an assistant would only pay tokens for.
 	status.RecommendationHistory = nil
+	scalingForecast, err := h.scalingForecast(ctx, t)
+	if err != nil {
+		return nil, nil, err
+	}
 	return nil, MCPTailoringDetail{
 		Cluster:        store.ClusterOf(t),
 		Name:           t.Name,
@@ -399,7 +467,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 		Spec:           t.Spec,
 		Status:         status,
 		Explanation:    explanation,
-		AutoscalingFit: explanation.AutoscalingFit,
+		AutoscalingFit: explanation.AutoscalingFit, ScalingForecast: scalingForecast,
 	}, nil
 }
 
@@ -495,7 +563,7 @@ func (h *Handler) mcpGetSavingsSummary(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := h.serviceFor(auth.Read).Savings(ctx, pricing)
+	report, err := h.serviceFor(access.Read).Savings(ctx, pricing)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}

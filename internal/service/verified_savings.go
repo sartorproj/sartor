@@ -33,6 +33,8 @@ import (
 
 // VerifiedSavingsReport is the data returned by GetVerifiedSavings.
 type VerifiedSavingsReport struct {
+	// Coverage is only set for callers that don't see everything.
+	Coverage *Coverage `json:"coverage,omitempty"`
 	// Totals sums the verified changes.
 	Totals  VerifiedTotals  `json:"totals"`
 	Pricing *SavingsPricing `json:"pricing,omitempty"`

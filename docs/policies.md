@@ -24,14 +24,14 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 ```
 
 - **`scope`** selects the workloads that match any item of `include` and none of `exclude`. All fields of an item must match: `clusters`, `namespaces`, `kinds` and `names`, where `*` stands for any characters. Without `include` it is about all workloads.
-- **`settings.autoscaling`** says whether the [targets of autoscalers](configuration.md#autoscalingpolicy) become fixed values. By default they stay.
+- **`settings.autoscaling`** says whether the [targets of autoscalers](configuration.md#autoscalingpolicy) become fixed values. By default they stay. `forecast: show` in it [forecasts the load](configuration.md#forecasting-the-load) of workloads that KEDA scales.
 - **`priority`** is a number that no other policy has. The highest one counts first.
 - **`preset`** fills in what `settings` and `guardrails` leave out. `GET /policy-presets` shows the values of `conservative`, `balanced` and `savings`. For `maxChangePercent`, see [which value counts](configuration.md#how-far-one-change-goes): the strictest of the guardrails and the strategy's own one. A guardrail allows only 1 to 99, so `strategyParameters.maxChangePercent: 100` turns the limit off only when no guardrail sets one, and only for workloads without a Tailoring.
 - **`enabled: false`** keeps a policy without using it.
 
 `POST /policies:preview` shows what a policy would change, and what deleting one would, before you save it.
 
-Policies need the role `admin`. An API key for some clusters can only write policies that name these clusters, and no others.
+Policies need the role `admin`. An API key for some clusters can only write policies that name these clusters, and no others. One for some namespaces reads the policies that can apply there, and can change overrides there with the role `operator`.
 
 ## What wins
 
@@ -67,6 +67,8 @@ Then the same rules apply as with a Tailoring.
 ## Guardrails
 
 Guardrails are different: those of **all** policies that select the workload apply, whatever their priority, and the strictest value wins. A Tailoring can't loosen them. If they contradict each other, such as a `minCPU` above the `maxCPU` of another policy, `guardrailConflict` blocks pull requests until someone fixes it.
+
+`maxForecastErrorPercent` and `maxForecastExtraPodHoursPercent` are about the [forecast of the load](configuration.md#forecasting-the-load) and never block pull requests. Without them, 20 and 15 count. A forecast that was `ready` pauses when it is more than 10 percentage points above one of them.
 
 ## Who may write to Git
 

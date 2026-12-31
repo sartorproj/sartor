@@ -35,8 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
-	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -57,7 +57,11 @@ type fleetTester struct {
 
 func newFleetTester(t *testing.T, objs ...client.Object) *fleetTester {
 	t.Helper()
-	db := databasetest.New(t)
+	return newFleetTesterOn(t, databasetest.New(t), objs...)
+}
+
+func newFleetTesterOn(t *testing.T, db *database.DB, objs ...client.Object) *fleetTester {
+	t.Helper()
 	kube, agents := fakeClient(objs...), fleettest.NewAgents()
 	f := fleet.New(fleet.Options{
 		DB: db, Clusters: clusters.NewStore(db), Agents: agents, Kubernetes: kube, Own: store.Kubernetes{Client: kube},
@@ -298,7 +302,7 @@ func TestServerInfoLate(t *testing.T) {
 	db := databasetest.New(t)
 	east := fleettest.NewCluster(t, db, "east", bareDeployment("web", nil))
 	c := newPolicyTester(t, db)
-	key := newKey(t, db, apikey.Viewer)
+	key := newKey(t, db, access.Viewer)
 	problems := func() []ServerProblem {
 		t.Helper()
 		var info ServerInfo

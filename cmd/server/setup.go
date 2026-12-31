@@ -101,20 +101,13 @@ func (f *setupFlags) run(
 	if err != nil {
 		return err
 	}
-	db, err := database.Open(url)
+	ctx, cancel := context.WithTimeout(ctx, f.timeout)
+	defer cancel()
+	db, err := openWhenReady(ctx, url, f.timeout, errOut)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-	log := funcr.New(func(_, args string) { _, _ = fmt.Fprintln(errOut, args) }, funcr.Options{})
-	if err := db.Prepare(ctx, log); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("the database was not ready within %s", f.timeout)
-		}
-		return err
-	}
 	secret := &agentSecret{client: c, name: f.secret, hash: hash}
 	result, err := clusters.NewStore(db).Setup(ctx, name, by, lifetime, secret)
 	if err != nil {
@@ -128,6 +121,23 @@ func (f *setupFlags) run(
 			"Use \"server clusters token\" if its agent should register.\n",
 	}[result], name, f.secret.String())
 	return err
+}
+
+// openWhenReady waits for the database until ctx ends, which is after timeout.
+func openWhenReady(ctx context.Context, url string, timeout time.Duration, errOut io.Writer) (*database.DB, error) {
+	db, err := database.Open(url)
+	if err != nil {
+		return nil, err
+	}
+	log := funcr.New(func(_, args string) { _, _ = fmt.Fprintln(errOut, args) }, funcr.Options{})
+	if err := db.Prepare(ctx, log); err != nil {
+		db.Close()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("the database was not ready within %s", timeout)
+		}
+		return nil, err
+	}
+	return db, nil
 }
 
 // The fields of the Secret for the agent.
