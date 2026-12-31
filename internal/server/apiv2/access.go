@@ -120,8 +120,10 @@ func (h *handler) unavailable(operation string, needed access.Permission) error 
 	case (operation == "ListUsers" || operation == "EndUserSessions") && h.SignIn == nil:
 		return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeSignInNeeded,
 			Detail: "People can't sign in to this server: it was started without --sign-in-config"}
+	case operation == "TestIntegration":
+		return nil // It works without a database.
 	case h.Database == nil:
-		return needsDatabase("Policies, access rules, audit events and webhooks")
+		return needsDatabase("Policies, access rules, audit events, webhooks, alert routes and messages")
 	}
 	return nil
 }

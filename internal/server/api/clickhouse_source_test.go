@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,8 +42,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 func clickHouseAtelier(ch autoscalingv1alpha1.ClickHouseConfig) *autoscalingv1alpha1.Atelier {
@@ -66,6 +73,10 @@ func TestGetAtelier_MetricsSource(t *testing.T) {
 		Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus:9090"}},
 		Status:     autoscalingv1alpha1.AtelierStatus{PrometheusConnected: true},
 	}
+	// A type that isn't known here has nothing to do with Prometheus.
+	other := prometheus.DeepCopy()
+	other.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{Type: "other"}
+	other.Status = autoscalingv1alpha1.AtelierStatus{MetricsSourceType: "other", MetricsSourceConnected: true}
 	for name, tc := range map[string]struct {
 		atelier       *autoscalingv1alpha1.Atelier
 		want          string
@@ -74,6 +85,7 @@ func TestGetAtelier_MetricsSource(t *testing.T) {
 	}{
 		"clickhouse": {clickHouse, `{"type":"clickhouse","url":"http://clickhouse:8123","connected":true,"preset":"otel"}`, "", false},
 		"unchecked":  {switched, `{"type":"clickhouse","url":"http://clickhouse:8123","connected":false,"preset":"otel"}`, "", false},
+		"other":      {other, `{"type":"other","url":"","connected":true}`, "http://prometheus:9090", false},
 		"prometheus": {prometheus, `{"type":"prometheus","url":"http://prometheus:9090","connected":true}`, "http://prometheus:9090", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -158,7 +170,7 @@ func TestGetAtelier_MetricsSourceMessage(t *testing.T) {
 			var atelier autoscalingv1alpha1.Atelier
 			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: "default"}, &atelier))
 			got := service.MetricsSourceSummaryOf(&atelier)
-			assert.False(t, got.Connected)
+			assert.False(t, *got.Connected)
 			assert.Contains(t, got.Message, tc.want)
 			assert.NotContains(t, got.Message, "secret-")
 			assert.NotContains(t, got.Message, "zz")
@@ -333,4 +345,60 @@ func TestFleetFromClickHouse(t *testing.T) {
 	assert.Equal(t, 0.5, *got.CPU.Usage[len(got.Timestamps)-1], "the usage is still shown")
 	require.NotEmpty(t, got.Errors)
 	assert.Contains(t, got.Errors[0].Message, "Unknown table expression identifier")
+}
+
+// TestGetAtelier_ServerChecks has a server that analyzes, and no controller that writes to
+// the status of the Atelier.
+func TestGetAtelier_ServerChecks(t *testing.T) {
+	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1,"1"]}]}}`)
+	}))
+	defer prometheus.Close()
+	atelier := &autoscalingv1alpha1.Atelier{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: prometheus.URL}},
+	}
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	db, kube := databasetest.Connect(t, proxy.URL), newFakeClient(atelier)
+	analyses := fleet.New(fleet.Options{
+		DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(), Kubernetes: kube,
+		Own: store.Kubernetes{Client: kube}, Cluster: "home", Log: logr.Discard(),
+	})
+	h := NewHandler(kube)
+	h.SetFleet(analyses)
+	var git map[string]any
+	get := func() (source map[string]any, connected any, known bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.GetAtelier(rec, httptest.NewRequest(http.MethodGet, "/api/v1/atelier", nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body)
+		var body struct{ Data map[string]any }
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&body))
+		connected, known = body.Data["prometheusConnected"]
+		git = body.Data
+		return body.Data["metricsSource"].(map[string]any), connected, known
+	}
+	source, _, known := get()
+	assert.False(t, known, "nobody checked it yet")
+	assert.NotContains(t, source, "connected")
+	assert.NotContains(t, git, "gitProviderConnected")
+	assert.Equal(t, engine.ReasonWriteBackDisabled, git["gitProviderReason"])
+	analyses.WriteToGit = true
+	get()
+	assert.NotContains(t, git, "gitProviderConnected")
+	assert.NotContains(t, git, "gitProviderReason")
+
+	problem, err := analyses.CheckSource(t.Context(), atelier)
+	require.NoError(t, err)
+	require.Empty(t, problem)
+	source, connected, _ := get()
+	assert.Equal(t, true, connected)
+	assert.Equal(t, true, source["connected"])
+	assert.Equal(t, "server", source["checkedBy"])
+
+	// Without the database, the rest of the settings is still there.
+	proxy.Cut()
+	source, _, known = get()
+	assert.False(t, known)
+	assert.NotContains(t, source, "connected")
 }
