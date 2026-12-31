@@ -30,7 +30,10 @@ import (
 
 var _ metrics.PodRequestReader = (*Client)(nil)
 
-const srcSidecars = "sidecars"
+const (
+	srcSidecars = "sidecars"
+	aggCount    = "count"
+)
 
 // GetPodRequests implements metrics.PodRequestReader with series of
 // kube-state-metrics. Versions without the restart_policy label on
@@ -64,11 +67,11 @@ func (c *Client) GetPodRequests(ctx context.Context, namespace string, w Workloa
 		}
 		r := byContainer[container]
 		switch string(s.Metric[aggLabel]) {
-		case "min":
+		case aggMin:
 			r.Min = quantity
-		case "max":
+		case aggMax:
 			r.Max = quantity
-		case "count":
+		case aggCount:
 			r.Pods = int(v)
 		}
 		byContainer[container] = r
@@ -79,13 +82,14 @@ func (c *Client) GetPodRequests(ctx context.Context, namespace string, w Workloa
 
 func podRequestsQuery(sel podSelector) string {
 	scope, active := sel.scopeMatchers(), sel.activePods()
-	parts := []string{tag(fmt.Sprintf(`count(%s)`, active), sourceLabel, srcPods)}
+	parts := make([]string, 0, 7)
+	parts = append(parts, tag(fmt.Sprintf(`count(%s)`, active), sourceLabel, srcPods))
 	for _, q := range []struct{ source, expr string }{
 		{srcRequests, fmt.Sprintf(`max by (namespace, pod, container, resource) (kube_pod_container_resource_requests{%s, resource=~"cpu|memory"})`, scope)},
 		{srcSidecars, fmt.Sprintf(`max by (namespace, pod, container, resource) (kube_pod_init_container_resource_requests{%s, resource=~"cpu|memory"}) `+
 			`* on (namespace, pod, container) group_left() max by (namespace, pod, container) (kube_pod_init_container_info{%s, restart_policy="Always"})`, scope, scope)},
 	} {
-		for _, agg := range []string{"min", "max", "count"} {
+		for _, agg := range []string{aggMin, aggMax, aggCount} {
 			parts = append(parts, tag(tag(fmt.Sprintf(`%s by (container, resource) ((%s) * on (namespace, pod) group_left() (%s))`, agg, q.expr, active),
 				sourceLabel, q.source), aggLabel, agg))
 		}

@@ -304,9 +304,9 @@ func (p *snapshotParser) addLimitRange(m model.Metric, v float64) {
 	}
 	var target *ResourceValues
 	switch string(m["constraint"]) {
-	case "min":
+	case aggMin:
 		target = &lr.Min
-	case "max":
+	case aggMax:
 		target = &lr.Max
 	case "default":
 		target = &lr.Default
@@ -333,11 +333,11 @@ func (p *snapshotParser) addContainerValue(m model.Metric, source string, v floa
 		return
 	}
 	switch string(m[aggLabel]) {
-	case "max":
+	case aggMax:
 		p.maxV[k] = v
-	case "min":
+	case aggMin:
 		p.minV[k] = v
-	case "count":
+	case aggCount:
 		p.count[k] = v
 	}
 }
