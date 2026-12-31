@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,6 +51,9 @@ type Action string
 const (
 	APIKeyCreate        Action = "api_key.create"
 	APIKeyRevoke        Action = "api_key.revoke"
+	AccessRuleCreate    Action = "access_rule.create"
+	AccessRuleUpdate    Action = "access_rule.update"
+	AccessRuleDelete    Action = "access_rule.delete"
 	ClusterCreate       Action = "cluster.create"
 	ClusterUpdate       Action = "cluster.update"
 	ClusterRevoke       Action = "cluster.revoke"
@@ -82,7 +86,7 @@ const (
 
 // Actions has every action. The OpenAPI document describes them.
 var Actions = []Action{
-	APIKeyCreate, APIKeyRevoke,
+	APIKeyCreate, APIKeyRevoke, AccessRuleCreate, AccessRuleUpdate, AccessRuleDelete,
 	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
@@ -114,6 +118,7 @@ const (
 
 // The types of objects.
 const (
+	TypeAccessRule        = "accessRule"
 	TypeAPIKey            = "apiKey"
 	TypeArgoCDApplication = "argocdApplication"
 	TypeChange            = "change"
@@ -153,15 +158,46 @@ type Event struct {
 	Reason string `json:"reason,omitempty"`
 	// OperationID is the same for the events before and after one change.
 	OperationID string `json:"operationId,omitempty"`
+	// RequestID is the same for the events of one request, and Address is where it came from.
+	// They are those of the context when they are missing.
+	RequestID string `json:"requestId,omitempty"`
+	Address   string `json:"address,omitempty"`
+	// Changes are the fields that got another value. Never put a secret in here.
+	Changes []Change `json:"changes,omitempty"`
 	// Details are more about it, depending on the action. Never put a secret
 	// in here.
 	Details map[string]any `json:"details,omitempty"`
+}
+
+// Change is a field that got another value. From is nil when it had none before, and To
+// when it has none any more.
+type Change struct {
+	Field string `json:"field"`
+	From  any    `json:"from,omitempty"`
+	To    any    `json:"to,omitempty"`
+}
+
+// Compare returns the fields that differ, by name.
+func Compare(before, after map[string]any) (changes []Change) {
+	names := slices.AppendSeq(slices.Collect(maps.Keys(before)), maps.Keys(after))
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		from, _ := json.Marshal(before[name])
+		to, _ := json.Marshal(after[name])
+		if !bytes.Equal(from, to) {
+			changes = append(changes, Change{Field: name, From: before[name], To: after[name]})
+		}
+	}
+	return changes
 }
 
 const (
 	maxName    = 512
 	maxText    = 2000
 	maxDetails = 64 << 10
+	maxChanges = 100
+	// omitted is the name of the detail that says what is missing.
+	omitted = "omitted"
 )
 
 func newID(prefix string) string { return prefix + strings.ToLower(rand.Text()) }
@@ -193,25 +229,54 @@ func (e *Event) clean() {
 		*name = text(*name, maxName)
 	}
 	e.Reason = text(withoutSecrets(e.Reason), maxText)
+	for _, name := range []*string{&e.Address, &e.RequestID, &e.OperationID} {
+		*name = text(*name, maxName)
+	}
 	if len(e.Details) == 0 {
 		e.Details = nil
+	} else {
+		e.Details, _ = plain(e.Details).(map[string]any)
+	}
+	if len(e.Changes) == 0 {
+		e.Changes = nil
 		return
 	}
-	// Going through JSON turns every type into one of a few.
-	var plain map[string]any
-	encoded, err := json.Marshal(e.Details)
-	if err == nil {
-		decoder := json.NewDecoder(bytes.NewReader(encoded))
-		decoder.UseNumber()
-		err = decoder.Decode(&plain)
+	changes := make([]Change, 0, len(e.Changes))
+	for _, c := range e.Changes {
+		changes = append(changes, Change{Field: text(c.Field, maxName), From: plain(c.From), To: plain(c.To)})
 	}
-	switch {
-	case err != nil:
-		plain = map[string]any{"omitted": "they can't be encoded"}
-	case len(encoded) > maxDetails:
-		plain = map[string]any{"omitted": "they are too large"}
+	if encoded, err := json.Marshal(changes); err != nil || len(encoded) > maxDetails {
+		for i := range changes {
+			changes[i].From, changes[i].To = nil, nil
+		}
+		if changes = changes[:min(len(changes), maxChanges)]; e.Details == nil {
+			e.Details = map[string]any{}
+		}
+		e.Details[omitted] = "the values that changed are too large"
 	}
-	e.Details, _ = cleanValue(plain).(map[string]any)
+	e.Changes = changes
+}
+
+// plain turns v into what JSON can have, which turns every type into one of a few, without
+// secrets and long texts.
+func plain(v any) any {
+	if v == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return map[string]any{omitted: "they can't be encoded"}
+	}
+	if len(encoded) > maxDetails {
+		return map[string]any{omitted: "they are too large"}
+	}
+	var out any
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	if err := decoder.Decode(&out); err != nil {
+		return map[string]any{omitted: "they can't be encoded"}
+	}
+	return cleanValue(out)
 }
 
 func cleanValue(v any) any {

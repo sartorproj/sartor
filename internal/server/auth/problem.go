@@ -47,6 +47,8 @@ const (
 	CodeTooManyWebhooks     = "too_many_webhooks"
 	CodePriorityTaken       = "priority_taken"
 	CodeTooManyPolicies     = "too_many_policies"
+	CodeLastAdmin           = "last_admin"
+	CodeTooManyAccessRules  = "too_many_access_rules"
 	CodeRevisionMismatch    = "revision_mismatch"
 	CodeRevisionRequired    = "revision_required"
 	CodeClusterExists       = "cluster_exists"

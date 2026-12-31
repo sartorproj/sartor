@@ -67,8 +67,8 @@ type Condition struct {
 	New bool
 }
 
-// check returns why it isn't true. current is nil if there is nothing.
-func (c Condition) check(current *Revision) error {
+// Check returns why it isn't true. current is nil if there is nothing.
+func (c Condition) Check(current *Revision) error {
 	if c.New && current != nil || c.Revision != nil && (current == nil || current.Number != *c.Revision) {
 		return ErrRevision
 	}
@@ -192,7 +192,7 @@ func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condit
 				return ErrOtherClusters
 			}
 		}
-		if err := condition.check(current); err != nil {
+		if err := condition.Check(current); err != nil {
 			return err
 		}
 		differs := changed(old.Content, c)
@@ -430,7 +430,7 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 		if !created {
 			current = &old.Revision
 		}
-		if err := condition.check(current); err != nil {
+		if err := condition.Check(current); err != nil {
 			return err
 		}
 		differs := changed(old.OverrideContent, c)

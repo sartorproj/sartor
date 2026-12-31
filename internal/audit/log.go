@@ -41,6 +41,20 @@ const (
 	maxWaiting = 1000
 )
 
+// Request is what the events of one request have in common.
+type Request struct {
+	ID string
+	// Address is where it came from.
+	Address string
+}
+
+type requestKey struct{}
+
+// WithRequest returns ctx for what is done because of r.
+func WithRequest(ctx context.Context, r Request) context.Context {
+	return context.WithValue(ctx, requestKey{}, r)
+}
+
 // Record saves e as part of tx, and hands it to the webhooks that want it.
 func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 	return insert(ctx, tx, prepare(ctx, e), "w.enabled AND "+wanted)
@@ -50,7 +64,7 @@ func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 // the id of the delivery.
 func RecordTest(ctx context.Context, tx pgx.Tx, e Event, webhookID int64) (delivery int64, err error) {
 	e = prepare(ctx, e)
-	if err := insert(ctx, tx, e, "w.id = $11", webhookID); err != nil {
+	if err := insert(ctx, tx, e, "w.id = $14", webhookID); err != nil {
 		return 0, err
 	}
 	err = tx.QueryRow(ctx, "SELECT id FROM webhook_deliveries WHERE event_id = $1 AND webhook_id = $2", e.ID, webhookID).Scan(&delivery)
@@ -72,6 +86,8 @@ func prepare(ctx context.Context, e Event) Event {
 	if e.Actor == (actor.Actor{}) {
 		e.Actor = actor.From(ctx)
 	}
+	from, _ := ctx.Value(requestKey{}).(Request)
+	e.RequestID, e.Address = cmp.Or(e.RequestID, from.ID), cmp.Or(e.Address, from.Address)
 	e.Result = cmp.Or(e.Result, Succeeded)
 	e.clean()
 	return e
@@ -80,13 +96,17 @@ func prepare(ctx context.Context, e Event) Event {
 // insert does nothing when the event exists already, so it can be repeated when
 // nobody knows whether it worked.
 func insert(ctx context.Context, tx pgx.Tx, e Event, receivers string, args ...any) error {
-	var details any // NULL without any
+	var details, changes any // NULL without any
 	if e.Details != nil {
 		details = e.Details
 	}
+	if e.Changes != nil {
+		changes = e.Changes
+	}
 	_, err := tx.Exec(ctx, `WITH e AS (
-			INSERT INTO audit_events (id, occurred_at, actor, action, object, cluster, result, reason, operation_id, details)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			INSERT INTO audit_events (id, occurred_at, actor, action, object, cluster, result, reason, operation_id, details,
+				address, request_id, changes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT DO NOTHING RETURNING id, action, cluster, result
 		)
 		INSERT INTO webhook_deliveries (webhook_id, event_id) SELECT w.id, e.id FROM e JOIN webhooks w ON `+receivers+`
@@ -94,6 +114,7 @@ func insert(ctx context.Context, tx pgx.Tx, e Event, receivers string, args ...a
 		FOR KEY SHARE OF w`,
 		append([]any{
 			e.ID, e.Time, e.Actor, string(e.Action), e.Object, e.Object.Cluster, string(e.Result), e.Reason, e.OperationID, details,
+			e.Address, e.RequestID, changes,
 		}, args...)...)
 	return err
 }
@@ -249,11 +270,11 @@ type Position struct {
 }
 
 // EventColumns are those of audit_events e that EventFields takes.
-const EventColumns = "e.id, e.occurred_at, e.actor, e.action, e.object, e.result, e.reason, e.operation_id, e.details"
+const EventColumns = "e.id, e.occurred_at, e.actor, e.action, e.object, e.result, e.reason, e.operation_id, e.details, e.address, e.request_id, e.changes"
 
 // EventFields returns where to scan EventColumns to.
 func EventFields(e *Event) []any {
-	return []any{&e.ID, &e.Time, &e.Actor, &e.Action, &e.Object, &e.Result, &e.Reason, &e.OperationID, &e.Details}
+	return []any{&e.ID, &e.Time, &e.Actor, &e.Action, &e.Object, &e.Result, &e.Reason, &e.OperationID, &e.Details, &e.Address, &e.RequestID, &e.Changes}
 }
 
 // Events returns events, the newest first.

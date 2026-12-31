@@ -33,6 +33,8 @@ import (
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/accessrule"
+	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -71,6 +73,8 @@ type Options struct {
 	Audit    *audit.Log
 	Webhooks *webhook.Store
 	Version  string
+	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
+	SecretKeys bool
 }
 
 type handler struct {
@@ -80,6 +84,9 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// rules and keys are nil without one too.
+	rules *accessrule.Store
+	keys  *apikey.Store
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -95,6 +102,7 @@ func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
 	}
 	return h
 }

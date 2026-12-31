@@ -89,26 +89,6 @@ func needsDatabase(what string) error {
 
 var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
 
-func (h *handler) ListAPIKeys(context.Context, ListAPIKeysRequestObject) (ListAPIKeysResponseObject, error) {
-	return nil, notYet
-}
-
-func (h *handler) ListAccessRules(context.Context, ListAccessRulesRequestObject) (ListAccessRulesResponseObject, error) {
-	return nil, notYet
-}
-
-func (h *handler) GetAccessRule(context.Context, GetAccessRuleRequestObject) (GetAccessRuleResponseObject, error) {
-	return nil, notYet
-}
-
-func (h *handler) PutAccessRule(context.Context, PutAccessRuleRequestObject) (PutAccessRuleResponseObject, error) {
-	return nil, notYet
-}
-
-func (h *handler) DeleteAccessRule(context.Context, DeleteAccessRuleRequestObject) (DeleteAccessRuleResponseObject, error) {
-	return nil, notYet
-}
-
 func (h *handler) ExportAuditEvents(context.Context, ExportAuditEventsRequestObject) (ExportAuditEventsResponseObject, error) {
 	return nil, notYet
 }

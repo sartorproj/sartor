@@ -59,8 +59,8 @@ var (
 	ErrRevoked = errors.New("the API key was revoked")
 )
 
-// ErrLastAdmin means that nobody would have the role admin everywhere any more.
-var ErrLastAdmin = errors.New("nobody else has the role admin for all clusters")
+// ErrLastAdmin means that a change would leave nobody with the role admin everywhere.
+var ErrLastAdmin = errors.New("nobody would have the role admin for all clusters any more")
 
 // Key is an API key without its secret.
 type Key struct {
