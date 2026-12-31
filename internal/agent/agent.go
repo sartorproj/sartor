@@ -417,7 +417,7 @@ func (a *Agent) register(ctx context.Context) error {
 func (a *Agent) describe() *agentv1.Agent {
 	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate}, collect.Capabilities()...)
 	if a.options.Queries != nil {
-		capabilities = append(capabilities, agentlink.CapabilityPromQL)
+		capabilities = append(capabilities, a.options.Queries.Capability())
 	}
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)

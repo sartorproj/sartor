@@ -2130,6 +2130,7 @@ type Query struct {
 	// Types that are valid to be assigned to Query:
 	//
 	//	*Query_Promql
+	//	*Query_Clickhouse
 	Query isQuery_Query `protobuf_oneof:"query"`
 	// timeout is how long the server waits.
 	Timeout       *durationpb.Duration `protobuf:"bytes,3,opt,name=timeout,proto3" json:"timeout,omitempty"`
@@ -2190,6 +2191,15 @@ func (x *Query) GetPromql() *PromQLQuery {
 	return nil
 }
 
+func (x *Query) GetClickhouse() *ClickHouseQuery {
+	if x != nil {
+		if x, ok := x.Query.(*Query_Clickhouse); ok {
+			return x.Clickhouse
+		}
+	}
+	return nil
+}
+
 func (x *Query) GetTimeout() *durationpb.Duration {
 	if x != nil {
 		return x.Timeout
@@ -2205,7 +2215,13 @@ type Query_Promql struct {
 	Promql *PromQLQuery `protobuf:"bytes,2,opt,name=promql,proto3,oneof"`
 }
 
+type Query_Clickhouse struct {
+	Clickhouse *ClickHouseQuery `protobuf:"bytes,4,opt,name=clickhouse,proto3,oneof"`
+}
+
 func (*Query_Promql) isQuery_Query() {}
+
+func (*Query_Clickhouse) isQuery_Query() {}
 
 type PromQLQuery struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2293,6 +2309,141 @@ func (x *PromQLQuery) GetStep() string {
 	return ""
 }
 
+// ClickHouseQuery runs a query that the agent has. It never contains SQL.
+type ClickHouseQuery struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// name is that of a built-in query, or "queries" for a list of all with their
+	// versions, as a JSON object.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// version is that of the parameters and the result. The agent refuses another one.
+	Version int32 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	// parameters are bound by ClickHouse. The agent sets those about the cluster itself.
+	Parameters    map[string]string  `protobuf:"bytes,3,rep,name=parameters,proto3" json:"parameters,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Tables        []*ClickHouseTable `protobuf:"bytes,4,rep,name=tables,proto3" json:"tables,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClickHouseQuery) Reset() {
+	*x = ClickHouseQuery{}
+	mi := &file_v1_agent_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClickHouseQuery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClickHouseQuery) ProtoMessage() {}
+
+func (x *ClickHouseQuery) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_agent_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClickHouseQuery.ProtoReflect.Descriptor instead.
+func (*ClickHouseQuery) Descriptor() ([]byte, []int) {
+	return file_v1_agent_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *ClickHouseQuery) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ClickHouseQuery) GetVersion() int32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *ClickHouseQuery) GetParameters() map[string]string {
+	if x != nil {
+		return x.Parameters
+	}
+	return nil
+}
+
+func (x *ClickHouseQuery) GetTables() []*ClickHouseTable {
+	if x != nil {
+		return x.Tables
+	}
+	return nil
+}
+
+// ClickHouseTable is a table that is sent along with a query.
+type ClickHouseTable struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Name    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Columns []string               `protobuf:"bytes,2,rep,name=columns,proto3" json:"columns,omitempty"`
+	// rows are tab-separated values, as ClickHouse reads them, compressed with gzip.
+	Rows          []byte `protobuf:"bytes,3,opt,name=rows,proto3" json:"rows,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClickHouseTable) Reset() {
+	*x = ClickHouseTable{}
+	mi := &file_v1_agent_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClickHouseTable) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClickHouseTable) ProtoMessage() {}
+
+func (x *ClickHouseTable) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_agent_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClickHouseTable.ProtoReflect.Descriptor instead.
+func (*ClickHouseTable) Descriptor() ([]byte, []int) {
+	return file_v1_agent_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *ClickHouseTable) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ClickHouseTable) GetColumns() []string {
+	if x != nil {
+		return x.Columns
+	}
+	return nil
+}
+
+func (x *ClickHouseTable) GetRows() []byte {
+	if x != nil {
+		return x.Rows
+	}
+	return nil
+}
+
 type CancelQuery struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -2302,7 +2453,7 @@ type CancelQuery struct {
 
 func (x *CancelQuery) Reset() {
 	*x = CancelQuery{}
-	mi := &file_v1_agent_proto_msgTypes[28]
+	mi := &file_v1_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2314,7 +2465,7 @@ func (x *CancelQuery) String() string {
 func (*CancelQuery) ProtoMessage() {}
 
 func (x *CancelQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[28]
+	mi := &file_v1_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2327,7 +2478,7 @@ func (x *CancelQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelQuery.ProtoReflect.Descriptor instead.
 func (*CancelQuery) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{28}
+	return file_v1_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *CancelQuery) GetId() uint64 {
@@ -2355,7 +2506,7 @@ type QueryResult struct {
 
 func (x *QueryResult) Reset() {
 	*x = QueryResult{}
-	mi := &file_v1_agent_proto_msgTypes[29]
+	mi := &file_v1_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2367,7 +2518,7 @@ func (x *QueryResult) String() string {
 func (*QueryResult) ProtoMessage() {}
 
 func (x *QueryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[29]
+	mi := &file_v1_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2380,7 +2531,7 @@ func (x *QueryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryResult.ProtoReflect.Descriptor instead.
 func (*QueryResult) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{29}
+	return file_v1_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *QueryResult) GetId() uint64 {
@@ -2445,7 +2596,7 @@ type TailoringStatus struct {
 
 func (x *TailoringStatus) Reset() {
 	*x = TailoringStatus{}
-	mi := &file_v1_agent_proto_msgTypes[30]
+	mi := &file_v1_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2457,7 +2608,7 @@ func (x *TailoringStatus) String() string {
 func (*TailoringStatus) ProtoMessage() {}
 
 func (x *TailoringStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[30]
+	mi := &file_v1_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2470,7 +2621,7 @@ func (x *TailoringStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TailoringStatus.ProtoReflect.Descriptor instead.
 func (*TailoringStatus) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{30}
+	return file_v1_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *TailoringStatus) GetId() uint64 {
@@ -2544,7 +2695,7 @@ type ContainerSummary struct {
 
 func (x *ContainerSummary) Reset() {
 	*x = ContainerSummary{}
-	mi := &file_v1_agent_proto_msgTypes[31]
+	mi := &file_v1_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2556,7 +2707,7 @@ func (x *ContainerSummary) String() string {
 func (*ContainerSummary) ProtoMessage() {}
 
 func (x *ContainerSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[31]
+	mi := &file_v1_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2569,7 +2720,7 @@ func (x *ContainerSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerSummary.ProtoReflect.Descriptor instead.
 func (*ContainerSummary) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{31}
+	return file_v1_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ContainerSummary) GetName() string {
@@ -2619,7 +2770,7 @@ type CommandResult struct {
 
 func (x *CommandResult) Reset() {
 	*x = CommandResult{}
-	mi := &file_v1_agent_proto_msgTypes[32]
+	mi := &file_v1_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2631,7 +2782,7 @@ func (x *CommandResult) String() string {
 func (*CommandResult) ProtoMessage() {}
 
 func (x *CommandResult) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[32]
+	mi := &file_v1_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2644,7 +2795,7 @@ func (x *CommandResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandResult.ProtoReflect.Descriptor instead.
 func (*CommandResult) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{32}
+	return file_v1_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *CommandResult) GetId() uint64 {
@@ -2784,10 +2935,13 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x13certificate_request\x18\x01 \x01(\fR\x12certificateRequest\"K\n" +
 	"\x11CertificateIssued\x12 \n" +
 	"\vcertificate\x18\x01 \x01(\fR\vcertificate\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\x8d\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xd1\x01\n" +
 	"\x05Query\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x126\n" +
-	"\x06promql\x18\x02 \x01(\v2\x1c.sartor.agent.v1.PromQLQueryH\x00R\x06promql\x123\n" +
+	"\x06promql\x18\x02 \x01(\v2\x1c.sartor.agent.v1.PromQLQueryH\x00R\x06promql\x12B\n" +
+	"\n" +
+	"clickhouse\x18\x04 \x01(\v2 .sartor.agent.v1.ClickHouseQueryH\x00R\n" +
+	"clickhouse\x123\n" +
 	"\atimeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\atimeoutB\a\n" +
 	"\x05query\"\xa3\x01\n" +
 	"\vPromQLQuery\x12.\n" +
@@ -2796,7 +2950,21 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x04time\x18\x03 \x01(\tR\x04time\x12\x14\n" +
 	"\x05start\x18\x04 \x01(\tR\x05start\x12\x10\n" +
 	"\x03end\x18\x05 \x01(\tR\x03end\x12\x12\n" +
-	"\x04step\x18\x06 \x01(\tR\x04step\"\x1d\n" +
+	"\x04step\x18\x06 \x01(\tR\x04step\"\x8a\x02\n" +
+	"\x0fClickHouseQuery\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x05R\aversion\x12P\n" +
+	"\n" +
+	"parameters\x18\x03 \x03(\v20.sartor.agent.v1.ClickHouseQuery.ParametersEntryR\n" +
+	"parameters\x128\n" +
+	"\x06tables\x18\x04 \x03(\v2 .sartor.agent.v1.ClickHouseTableR\x06tables\x1a=\n" +
+	"\x0fParametersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"S\n" +
+	"\x0fClickHouseTable\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\acolumns\x18\x02 \x03(\tR\acolumns\x12\x12\n" +
+	"\x04rows\x18\x03 \x01(\fR\x04rows\"\x1d\n" +
 	"\vCancelQuery\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\"\xaa\x01\n" +
 	"\vQueryResult\x12\x0e\n" +
@@ -2879,7 +3047,7 @@ func file_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
+var file_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_v1_agent_proto_goTypes = []any{
 	(RefusalReason)(0),            // 0: sartor.agent.v1.RefusalReason
 	(CollectorState)(0),           // 1: sartor.agent.v1.CollectorState
@@ -2913,13 +3081,16 @@ var file_v1_agent_proto_goTypes = []any{
 	(*CertificateIssued)(nil),     // 29: sartor.agent.v1.CertificateIssued
 	(*Query)(nil),                 // 30: sartor.agent.v1.Query
 	(*PromQLQuery)(nil),           // 31: sartor.agent.v1.PromQLQuery
-	(*CancelQuery)(nil),           // 32: sartor.agent.v1.CancelQuery
-	(*QueryResult)(nil),           // 33: sartor.agent.v1.QueryResult
-	(*TailoringStatus)(nil),       // 34: sartor.agent.v1.TailoringStatus
-	(*ContainerSummary)(nil),      // 35: sartor.agent.v1.ContainerSummary
-	(*CommandResult)(nil),         // 36: sartor.agent.v1.CommandResult
-	(*durationpb.Duration)(nil),   // 37: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 38: google.protobuf.Timestamp
+	(*ClickHouseQuery)(nil),       // 32: sartor.agent.v1.ClickHouseQuery
+	(*ClickHouseTable)(nil),       // 33: sartor.agent.v1.ClickHouseTable
+	(*CancelQuery)(nil),           // 34: sartor.agent.v1.CancelQuery
+	(*QueryResult)(nil),           // 35: sartor.agent.v1.QueryResult
+	(*TailoringStatus)(nil),       // 36: sartor.agent.v1.TailoringStatus
+	(*ContainerSummary)(nil),      // 37: sartor.agent.v1.ContainerSummary
+	(*CommandResult)(nil),         // 38: sartor.agent.v1.CommandResult
+	nil,                           // 39: sartor.agent.v1.ClickHouseQuery.ParametersEntry
+	(*durationpb.Duration)(nil),   // 40: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 41: google.protobuf.Timestamp
 }
 var file_v1_agent_proto_depIdxs = []int32{
 	6,  // 0: sartor.agent.v1.RegisterRequest.agent:type_name -> sartor.agent.v1.Agent
@@ -2930,8 +3101,8 @@ var file_v1_agent_proto_depIdxs = []int32{
 	25, // 5: sartor.agent.v1.ConnectRequest.objects:type_name -> sartor.agent.v1.Objects
 	27, // 6: sartor.agent.v1.ConnectRequest.snapshot_end:type_name -> sartor.agent.v1.SnapshotEnd
 	28, // 7: sartor.agent.v1.ConnectRequest.certificate_request:type_name -> sartor.agent.v1.CertificateRequest
-	33, // 8: sartor.agent.v1.ConnectRequest.query_result:type_name -> sartor.agent.v1.QueryResult
-	36, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
+	35, // 8: sartor.agent.v1.ConnectRequest.query_result:type_name -> sartor.agent.v1.QueryResult
+	38, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
 	10, // 10: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
 	11, // 11: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
 	12, // 12: sartor.agent.v1.ConnectResponse.ack:type_name -> sartor.agent.v1.Ack
@@ -2940,13 +3111,13 @@ var file_v1_agent_proto_depIdxs = []int32{
 	16, // 15: sartor.agent.v1.ConnectResponse.settings:type_name -> sartor.agent.v1.Settings
 	29, // 16: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
 	30, // 17: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
-	32, // 18: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
-	34, // 19: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
+	34, // 18: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
+	36, // 19: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
 	17, // 20: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
 	6,  // 21: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
-	37, // 22: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
+	40, // 22: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
 	0,  // 23: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
-	37, // 24: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
+	40, // 24: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
 	20, // 25: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
 	19, // 26: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
 	1,  // 27: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
@@ -2957,20 +3128,23 @@ var file_v1_agent_proto_depIdxs = []int32{
 	22, // 32: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
 	21, // 33: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
 	31, // 34: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
-	37, // 35: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
-	2,  // 36: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
-	3,  // 37: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
-	38, // 38: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
-	35, // 39: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
-	4,  // 40: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
-	7,  // 41: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
-	5,  // 42: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
-	8,  // 43: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
-	42, // [42:44] is the sub-list for method output_type
-	40, // [40:42] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	32, // 35: sartor.agent.v1.Query.clickhouse:type_name -> sartor.agent.v1.ClickHouseQuery
+	40, // 36: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
+	2,  // 37: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
+	39, // 38: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
+	33, // 39: sartor.agent.v1.ClickHouseQuery.tables:type_name -> sartor.agent.v1.ClickHouseTable
+	3,  // 40: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
+	41, // 41: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
+	37, // 42: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
+	4,  // 43: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
+	7,  // 44: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
+	5,  // 45: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
+	8,  // 46: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
+	45, // [45:47] is the sub-list for method output_type
+	43, // [43:45] is the sub-list for method input_type
+	43, // [43:43] is the sub-list for extension type_name
+	43, // [43:43] is the sub-list for extension extendee
+	0,  // [0:43] is the sub-list for field type_name
 }
 
 func init() { file_v1_agent_proto_init() }
@@ -3004,6 +3178,7 @@ func file_v1_agent_proto_init() {
 	}
 	file_v1_agent_proto_msgTypes[26].OneofWrappers = []any{
 		(*Query_Promql)(nil),
+		(*Query_Clickhouse)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -3011,7 +3186,7 @@ func file_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_agent_proto_rawDesc), len(file_v1_agent_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   33,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

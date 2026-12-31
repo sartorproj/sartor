@@ -46,6 +46,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/policies"
@@ -62,6 +63,7 @@ type Agents interface {
 	// Connected returns the clusters whose agents have a capability.
 	Connected(capability string) []string
 	Transport(cluster string, background bool) http.RoundTripper
+	ClickHouse(cluster string, background bool) clickhouse.Runner
 	SendStatus(ctx context.Context, cluster string, result *agentv1.TailoringStatus) error
 }
 
@@ -244,7 +246,7 @@ func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	here := f.queryable()
 	var ids []int64
 	for _, p := range places {
 		// An agent that can't answer queries would never be ready, so the analysis
@@ -265,7 +267,7 @@ func (i *interruption) note(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err
 	}
-	if errors.Is(err, agents.ErrNotConnected) || errors.Is(err, database.ErrUnavailable) {
+	if errors.Is(err, agents.ErrNotConnected) || errors.Is(err, agents.ErrNoCapability) || errors.Is(err, database.ErrUnavailable) {
 		i.cause.CompareAndSwap(nil, &err)
 	}
 	return err
@@ -454,11 +456,7 @@ func (a *analysis) source(ctx context.Context, atelier *autoscalingv1alpha1.Atel
 
 // metricsOf is Fleet.metricsOf for the place, and notices when the agent goes away.
 func (a *analysis) metricsOf(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, ownerJoinOnly bool) (metrics.Source, string, error) {
-	var transport http.RoundTripper
-	if a.place.Source == clusters.MetricsAgent {
-		transport = watched{a.fleet.Agents.Transport(a.place.Name, true), &a.interrupted}
-	}
-	return a.fleet.metricsOf(ctx, atelier, a.place, ownerJoinOnly, transport)
+	return a.fleet.metricsOf(ctx, atelier, a.place, ownerJoinOnly, &a.interrupted)
 }
 
 // SourceError means that the metrics of a cluster can't be read the way it is
@@ -469,17 +467,17 @@ func (e *SourceError) Error() string { return e.message }
 
 // metricsOf returns where the usage of the workloads in a cluster comes from, and
 // the value of the cluster label there. There is no other source to fall back to,
-// because results from two of them can't be compared. transport is that to the
-// agent, if they come from there.
+// because results from two of them can't be compared. watching is nil when somebody
+// waits for the answers, and otherwise notices when the agent goes away.
 func (f *Fleet) metricsOf(
-	ctx context.Context, atelier *autoscalingv1alpha1.Atelier, place clusters.Place, ownerJoinOnly bool, transport http.RoundTripper,
+	ctx context.Context, atelier *autoscalingv1alpha1.Atelier, place clusters.Place, ownerJoinOnly bool, watching *interruption,
 ) (src metrics.Source, label string, err error) {
 	if place.Source == clusters.MetricsAgent {
 		if !place.CanQuery {
 			return nil, "", &SourceError{fmt.Sprintf("the metrics of the cluster %s come from its agent, which has no metrics backend: "+
-				"set --prometheus-url of the agent or use the central metrics", place.Name)}
+				"set --prometheus-url or --clickhouse-config of the agent or use the central metrics", place.Name)}
 		}
-		src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: transport, OwnerJoinOnly: ownerJoinOnly})
+		src, err := f.agentMetrics(place, ownerJoinOnly, watching)
 		return src, "", err
 	}
 	if label = place.Label; factory.ClusterLabel(atelier) == "" {
@@ -493,10 +491,46 @@ func (f *Fleet) metricsOf(
 	return src, label, err
 }
 
+// agentMetrics returns the metrics that the agent of a cluster reads.
+func (f *Fleet) agentMetrics(place clusters.Place, ownerJoinOnly bool, watching *interruption) (metrics.Source, error) {
+	background := watching != nil
+	if place.ClickHouse {
+		runner := f.Agents.ClickHouse(place.Name, background)
+		if background {
+			runner = watchedRunner{runner, watching}
+		}
+		return clickhouse.NewRemoteClient(runner), nil
+	}
+	transport := f.Agents.Transport(place.Name, background)
+	if background {
+		transport = watched{transport, watching}
+	}
+	src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: transport, OwnerJoinOnly: ownerJoinOnly})
+	if err != nil {
+		return nil, err
+	}
+	return src, nil
+}
+
+// queryable returns the clusters whose metrics this server reaches through agents.
+func (f *Fleet) queryable() []string {
+	return append(f.Agents.Connected(agentlink.CapabilityPromQL), f.Agents.Connected(agentlink.CapabilityClickHouse)...)
+}
+
 // watched notices when the agent goes away.
 type watched struct {
 	http.RoundTripper
 	interrupted *interruption
+}
+
+type watchedRunner struct {
+	clickhouse.Runner
+	interrupted *interruption
+}
+
+func (w watchedRunner) RunQuery(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+	status, body, err := w.Runner.RunQuery(ctx, q)
+	return status, body, w.interrupted.note(ctx, err)
 }
 
 func (w watched) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -510,7 +544,7 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	here := f.queryable()
 	var checks sync.WaitGroup
 	errs := make([]error, len(places))
 	for i, p := range places {
@@ -520,7 +554,7 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 		checks.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, checkEvery/2)
 			defer cancel()
-			src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: f.Agents.Transport(p.Name, false)})
+			src, err := f.agentMetrics(p, false, nil)
 			if err == nil {
 				err = src.CheckConnection(ctx)
 			}

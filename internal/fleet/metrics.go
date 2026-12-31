@@ -19,7 +19,6 @@ package fleet
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -66,9 +65,5 @@ func (f *Fleet) View(ctx context.Context) (View, error) {
 // *SourceError when the configuration doesn't allow it.
 func (f *Fleet) Metrics(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, v View, cluster string) (metrics.Source, string, error) {
 	place, agent := v.Place(cluster)
-	var transport http.RoundTripper
-	if place.Source == clusters.MetricsAgent {
-		transport = f.Agents.Transport(cluster, false)
-	}
-	return f.metricsOf(ctx, atelier, place, !agent, transport)
+	return f.metricsOf(ctx, atelier, place, !agent, nil)
 }

@@ -105,13 +105,11 @@ With `--enable-analysis`, the server analyzes the Tailorings of all clusters wit
 
 Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. [Policies and overrides](policies.md) can change the settings of many workloads at once. **Without `--enable-git-writeback` the server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
 
-**Metrics** come from the backend of the agent if it has `--prometheus-url`, or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
+**Metrics** come from the backend of the agent if it has `--prometheus-url` or [`--clickhouse-config`](#clickhouse), or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
 
 ```bash
 server clusters metrics shop --source central --label shop-production
 ```
-
-The agent can only query a Prometheus-compatible API. For ClickHouse, the server must reach it itself.
 
 **The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
 
@@ -157,11 +155,31 @@ In a cluster with an agent, `/changes` only has the pull requests of the server 
 | `--prometheus-url` | | A Prometheus-compatible API that the server queries through the agent |
 | `--prometheus-credentials-dir` | | A directory with `username` and `password`, or `token`. They never leave the cluster |
 | `--prometheus-insecure-skip-verify` | `false` | Don't verify the certificate of `--prometheus-url` |
+| `--clickhouse-config` | | A file about a [ClickHouse](#clickhouse) that the server queries through the agent, instead of `--prometheus-url` |
+| `--clickhouse-credentials-dir` | | A directory with `username` and `password`. They never leave the cluster |
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
-With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once.
+With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.
+
+## ClickHouse
+
+An agent can read the metrics from ClickHouse instead. `--clickhouse-config` is a file with the fields of [`metricsSource.clickhouse`](configuration.md#clickhouse) in an Atelier, except `secretRef`:
+
+```yaml
+url: "http://clickhouse.monitoring:8123"
+database: otel
+preset: otel
+clusterAttribute: k8s.cluster.name   # If several clusters write to the same tables
+cluster: shop-production             # The value of clusterAttribute for this cluster
+```
+
+The user needs the same [grants](configuration.md#clickhouse) as for an Atelier. Its name and password are files in `--clickhouse-credentials-dir`, usually a mounted Secret. The agent reads them for every query, so they can be replaced at any time. The other file is only read at the start. With `http://`, they aren't encrypted on the way to ClickHouse: use `https://` if you don't trust the network in between.
+
+**What the server can read.** The server sends no SQL. It sends the name of a query and its parameters, such as a namespace, a workload and a time, and the agent runs its own SQL for that name. With `clusterAttribute`, the agent only returns the data of `cluster`, whatever the server asks for. If you replace queries with `queries`, they have to use the parameters `cluster` and `clusters` for this.
+
+**Versions.** The server and the agent need a version of Sartor with this feature. When they have different versions of a query, the agent refuses it, and the check of the metrics in `server clusters list` and the API v2 names the queries that are missing. Update both to the same version then.
 
 ## Operation
 

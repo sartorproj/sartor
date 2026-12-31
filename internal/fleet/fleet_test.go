@@ -43,6 +43,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -270,6 +271,56 @@ func TestFleet_AgentAway(t *testing.T) {
 	assert.True(t, ready(), "every server reaches the central metrics")
 }
 
+// TestFleet_ClickHouse has agents whose metrics are in a ClickHouse. The connection of one
+// ends during the analysis.
+func TestFleet_ClickHouse(t *testing.T) {
+	f := newFixture(t)
+	add := func(name string, source fleettest.ClickHouse) *fleettest.Cluster {
+		source.Containers = []string{"app"}
+		c := f.cluster(name, nil, tailoring("api"), deployment("api"))
+		c.Set(t, "capabilities = ARRAY['"+agentlink.CapabilitySnapshot+"', '"+agentlink.CapabilityClickHouse+"', '"+agentlink.CapabilityStatus+"']")
+		f.agents.ConnectClickHouse(name, source.Start(t))
+		return c
+	}
+	var left atomic.Bool
+	good := add("good", fleettest.ClickHouse{CPU: 0.1, Memory: 300 << 20})
+	leaving := add("leaving", fleettest.ClickHouse{CPU: 0.2, Memory: 300 << 20, Before: func(http.ResponseWriter, string) bool {
+		if left.CompareAndSwap(false, true) {
+			f.agents.Disconnect("leaving")
+		}
+		return false
+	}})
+	bad := add("bad", fleettest.ClickHouse{Before: func(w http.ResponseWriter, _ string) bool {
+		http.Error(w, "Code: 60. no table", http.StatusNotFound)
+		return true
+	}})
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(good, "api")))
+	c := analyzedCondition(t, f.waitFor(bad, "api"))
+	assert.Equal(t, "MetricsQueryError", c.Reason)
+	assert.Contains(t, c.Message, "no table")
+	f.eventually(func() bool { return f.count("jobs WHERE failures = 1 AND leased_until IS NULL") == 1 }, "the analysis goes on")
+	assert.Nil(t, f.status(leaving, "api"))
+	stop()
+
+	require.NoError(t, server.checkMetrics(t.Context()))
+	list, err := server.Clusters.List(t.Context())
+	require.NoError(t, err)
+	for _, c := range list {
+		switch c.Name {
+		case "good":
+			assert.NotNil(t, c.Metrics.CheckedAt)
+			assert.Empty(t, c.Metrics.Error)
+		case "bad":
+			assert.Contains(t, c.Metrics.Error, "no table")
+		case "leaving":
+			assert.Nil(t, c.Metrics.CheckedAt)
+		}
+	}
+}
+
 // TestFleet_AgentLeavesDuringAnalysis has no result then, not even a failed one.
 func TestFleet_AgentLeavesDuringAnalysis(t *testing.T) {
 	f := newFixture(t)
@@ -289,6 +340,36 @@ func TestFleet_AgentLeavesDuringAnalysis(t *testing.T) {
 	assert.Nil(t, f.status(east, "api"))
 
 	f.agents.Connect("east", metrics.Start(t))
+	f.exec("UPDATE jobs SET run_at = now()")
+	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
+}
+
+// TestFleet_OtherBackendDuringAnalysis has an agent that is started again with another
+// metrics backend, which the next attempt uses.
+func TestFleet_OtherBackendDuringAnalysis(t *testing.T) {
+	f := newFixture(t)
+	prometheus := usage(0.1).Start(t)
+	var changed atomic.Bool
+	east := f.cluster("east", nil, tailoring("api"), deployment("api"))
+	capabilities := func(metrics string) string {
+		return "capabilities = ARRAY['" + agentlink.CapabilitySnapshot + "', '" + metrics + "', '" + agentlink.CapabilityStatus + "']"
+	}
+	east.Set(t, capabilities(agentlink.CapabilityClickHouse))
+	source := fleettest.ClickHouse{CPU: 0.2, Memory: 300 << 20, Containers: []string{"app"}, Before: func(http.ResponseWriter, string) bool {
+		if changed.CompareAndSwap(false, true) {
+			f.agents.Disconnect("east")
+			f.agents.Connect("east", prometheus)
+		}
+		return false
+	}}
+	f.agents.ConnectClickHouse("east", source.Start(t))
+	server := f.server(f.db)
+	f.sync(server)
+	f.analyze(server)
+	f.eventually(func() bool { return f.count("jobs WHERE failures = 1 AND leased_until IS NULL") == 1 }, "the analysis goes on")
+	assert.Nil(t, f.status(east, "api"))
+
+	east.Set(t, capabilities(agentlink.CapabilityPromQL))
 	f.exec("UPDATE jobs SET run_at = now()")
 	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
 }

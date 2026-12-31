@@ -43,6 +43,7 @@ const ControllerLease = "fd3f361c.sartorproj.io"
 const (
 	CapabilitySnapshot    = "snapshot/v1"
 	CapabilityPromQL      = "query.promql/v1"
+	CapabilityClickHouse  = "query.clickhouse/v1"
 	CapabilityStatus      = "tailoring-status/v1"
 	CapabilityCertificate = "certificate-renewal/v1"
 	CapabilityOOMPatching = "oom-patching/v1"
@@ -71,6 +72,9 @@ const (
 	MaxQueryTime = 60 * time.Second
 	// MaxQueryResult is the largest answer to a query.
 	MaxQueryResult = 16 << 20
+	// MaxQueryTable is the largest table that is sent along with a query, before it is
+	// compressed.
+	MaxQueryTable = 16 << 20
 	// QueryChunk is the largest part of an answer in one message.
 	QueryChunk = 256 << 10
 )

@@ -290,6 +290,7 @@ message Query {
   uint64 id = 1;
   oneof query {
     PromQLQuery promql = 2;
+    ClickHouseQuery clickhouse = 4;
   }
   // timeout is how long the server waits.
   google.protobuf.Duration timeout = 3;
@@ -310,6 +311,26 @@ message PromQLQuery {
   string start = 4;
   string end = 5;
   string step = 6;
+}
+
+// ClickHouseQuery runs a query that the agent has. It never contains SQL.
+message ClickHouseQuery {
+  // name is that of a built-in query, or "queries" for a list of all with their
+  // versions, as a JSON object.
+  string name = 1;
+  // version is that of the parameters and the result. The agent refuses another one.
+  int32 version = 2;
+  // parameters are bound by ClickHouse. The agent sets those about the cluster itself.
+  map<string, string> parameters = 3;
+  repeated ClickHouseTable tables = 4;
+}
+
+// ClickHouseTable is a table that is sent along with a query.
+message ClickHouseTable {
+  string name = 1;
+  repeated string columns = 2;
+  // rows are tab-separated values, as ClickHouse reads them, compressed with gzip.
+  bytes rows = 3;
 }
 
 message CancelQuery {
