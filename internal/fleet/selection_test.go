@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
@@ -379,7 +380,7 @@ func TestSelection_Withdrawn(t *testing.T) {
 			assert.Equal(t, waiting[0].ID, got.ID)
 			assert.Contains(t, got.Withdrawn.Reason, tt.reason)
 			assert.WithinDuration(t, time.Now(), got.Withdrawn.Time, time.Minute)
-			counts, err := history.NewReader(f.db).CountChanges(t.Context(), history.ChangeQuery{})
+			counts, err := history.NewReader(f.db).CountChanges(t.Context(), history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}})
 			require.NoError(t, err)
 			assert.Equal(t, map[history.Phase]int{history.Withdrawn: 1}, counts)
 		})
@@ -465,10 +466,10 @@ func TestSelection_Hidden(t *testing.T) {
 	f.cluster("east", usage(0.1), deployment("api"), deployment("own"), tailoring("own"), namespaceObject())
 	server := f.server(f.db)
 	f.sync(server)
-	all, err := server.Tailorings(t.Context())
+	all, err := server.Tailorings(t.Context(), access.Everything())
 	require.NoError(t, err)
 	assert.Len(t, all, 2)
-	shown, err := server.AllStore(func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true }).Tailorings(t.Context(), store.Filter{})
+	shown, err := server.AllStore(func(context.Context) access.Scope { return access.Everything() }).Tailorings(t.Context(), store.Filter{})
 	require.NoError(t, err)
 	require.Len(t, shown, 1, "API v1 and MCP don't know them")
 	assert.Equal(t, "own", shown[0].Name)

@@ -40,6 +40,8 @@ type Actor struct {
 	CredentialID string `json:"credentialId,omitempty"`
 	// Origin is where the request came from.
 	Origin string `json:"origin,omitempty"`
+	// Client is what the program calls itself that sent the request. Anybody can choose it.
+	Client string `json:"client,omitempty"`
 }
 
 // Where requests come from.

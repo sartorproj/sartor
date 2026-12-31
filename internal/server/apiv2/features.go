@@ -21,6 +21,20 @@ import (
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
+// Feature names for integrations and troubleshooting. Each is added to features
+// below only once its operations do something.
+const (
+	FeatureIntegrations   = "integrations"
+	FeatureAlerts         = "alerts"
+	FeatureMessages       = "messages"
+	FeatureAlertEvidence  = "alertEvidence"
+	FeatureAlertLogs      = "alertLogs"
+	FeatureAlertFixes     = "alertFixes"
+	FeatureAlertRoutes    = "alertRoutes"
+	FeatureClusterChanges = "clusterChanges"
+	FeaturePromotions     = "promotions"
+)
+
 // feature is something that not every version or every server has.
 type feature struct {
 	name string
@@ -35,6 +49,7 @@ var features = []feature{
 	{"apiKeys", needsDatabaseFor("API keys with a role and an expiry date need a PostgreSQL database")},
 	{"longHistory", needsDatabaseFor("Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for")},
 	{"auditEvents", needsDatabaseFor("Keeping who did what needs a PostgreSQL database")},
+	{"accessRules", needsDatabaseFor("Access rules need a PostgreSQL database")},
 	{"webhooks", func(h *handler) string {
 		switch {
 		case h.Database == nil:
@@ -63,8 +78,8 @@ var features = []feature{
 		}
 		return ""
 	}},
-	{"integrations", func(*handler) string { return "" }},
-	{"messages", func(h *handler) string {
+	{FeatureIntegrations, func(*handler) string { return "" }},
+	{FeatureMessages, func(h *handler) string {
 		if h.Database == nil {
 			return "Messages need a PostgreSQL database"
 		}

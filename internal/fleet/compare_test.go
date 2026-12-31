@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -656,21 +657,21 @@ func TestSwitch_Ignored(t *testing.T) {
 	}))
 
 	f.cluster(server.Cluster, nil, before)
-	list, err = server.Tailorings(t.Context())
+	list, err = server.Tailorings(t.Context(), access.Everything())
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	require.Empty(t, list[0].Status.Changes, "nothing was taken over yet")
 	saved := history.NewReader(f.db)
 	for phase, want := range map[history.Phase]int{history.Ignored: 1, history.Closed: 0} {
-		found, err := saved.Changes(t.Context(), history.ChangeQuery{Phases: []history.Phase{phase}, Limit: 10})
+		found, err := saved.Changes(t.Context(), history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, Phases: []history.Phase{phase}, Limit: 10})
 		require.NoError(t, err)
 		assert.Len(t, found, want, phase)
 	}
-	all, err := saved.Changes(t.Context(), history.ChangeQuery{Limit: 10})
+	all, err := saved.Changes(t.Context(), history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	assert.Equal(t, history.Ignored, all[0].Phase())
-	counts, err := saved.CountChanges(t.Context(), history.ChangeQuery{})
+	counts, err := saved.CountChanges(t.Context(), history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}})
 	require.NoError(t, err)
 	assert.Equal(t, map[history.Phase]int{history.Ignored: 1}, counts)
 }

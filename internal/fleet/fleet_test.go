@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -307,7 +308,7 @@ func TestFleet_ClickHouse(t *testing.T) {
 	stop()
 
 	require.NoError(t, server.checkMetrics(t.Context()))
-	list, err := server.Clusters.List(t.Context())
+	list, err := server.Clusters.List(t.Context(), access.Everything())
 	require.NoError(t, err)
 	for _, c := range list {
 		switch c.Name {
@@ -642,7 +643,7 @@ func TestFleet_CheckMetrics(t *testing.T) {
 	f.cluster("central", usage(0.1)).Set(t, "metrics_source = 'central'")
 	server := f.server(f.db)
 	require.NoError(t, server.checkMetrics(t.Context()))
-	list, err := server.Clusters.List(t.Context())
+	list, err := server.Clusters.List(t.Context(), access.Everything())
 	require.NoError(t, err)
 	got := map[string]clusters.Metrics{}
 	for _, c := range list {

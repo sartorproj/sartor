@@ -31,8 +31,10 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -252,6 +254,46 @@ func TestStartDiscovery(t *testing.T) {
 	require.Eventually(t, func() bool { return !generated().IsZero() }, 10*time.Second, 10*time.Millisecond)
 	first := generated()
 	require.Eventually(t, func() bool { return generated().After(first) }, 10*time.Second, 50*time.Millisecond, "the scan repeats")
+}
+
+// TestStartDiscovery_AtelierLater is a new installation, where the Atelier comes last.
+func TestStartDiscovery_AtelierLater(t *testing.T) {
+	var down atomic.Bool
+	atelier := atelierFor(usageBackend(t, &down, nil).URL)
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, autoscalingv1alpha1.AddToScheme(scheme))
+	var noCRD atomic.Bool
+	noCRD.Store(true)
+	var services atomic.Int32
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(discoveryDeployment("apps", "example-api")).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			switch list.(type) {
+			case *autoscalingv1alpha1.AtelierList:
+				if noCRD.Load() {
+					return &meta.NoKindMatchError{GroupKind: autoscalingv1alpha1.GroupVersion.WithKind("Atelier").GroupKind()}
+				}
+			case *corev1.ServiceList:
+				services.Add(1)
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}).Build()
+	s := newTestService(c)
+	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
+	s.startDiscovery(t.Context(), 10*time.Millisecond)
+	failed := func() bool {
+		_, err := s.DiscoveryReport()
+		return err != nil && strings.Contains(err.Error(), "there is no Atelier")
+	}
+	require.Eventually(t, failed, 10*time.Second, time.Millisecond)
+	noCRD.Store(false)
+	time.Sleep(100 * time.Millisecond)
+	assert.True(t, failed())
+	assert.Zero(t, services.Load(), "it only looks for the Atelier meanwhile")
+	require.NoError(t, c.Create(t.Context(), atelier))
+	require.Eventually(t, func() bool { report, err := s.DiscoveryReport(); return err == nil && len(report.Workloads) == 1 },
+		10*time.Second, 10*time.Millisecond)
 }
 
 // TestDiscovery_ClickHouse checks a scan with a cluster attribute and a
