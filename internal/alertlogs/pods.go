@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/nodes"
 )
@@ -59,7 +60,8 @@ func (s *Store) targetOf(ctx context.Context, a Alert) (t target, why string, er
 		}
 	}
 	if len(pods) == 0 {
-		return t, "The alert names no pod, and none is known for the workload. The agent knows more with --record-changes or --collect-nodes", nil
+		why, err = s.noPods(ctx, a)
+		return t, why, err
 	}
 	known, all, err := s.containersOf(ctx, a)
 	if err != nil {
@@ -84,6 +86,30 @@ func (s *Store) targetOf(ctx context.Context, a Alert) (t target, why string, er
 	}
 	t.pods, t.containers = pods, containers
 	return t, "", nil
+}
+
+// noPods says that no pod is known, and which flags of the agent that are off would help.
+func (s *Store) noPods(ctx context.Context, a Alert) (string, error) {
+	var records, collects bool
+	err := s.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&records, &collects) },
+		`SELECT EXISTS (SELECT FROM recorders WHERE cluster_id = $1 AND recording_since IS NOT NULL),
+			EXISTS (SELECT FROM agents WHERE cluster_id = $1 AND collectors @> jsonb_build_array(jsonb_build_object('capability', $2::text)))`,
+		a.clusterID, agentlink.CapabilityNodes)
+	if err != nil {
+		return "", err
+	}
+	var off []string
+	if !records {
+		off = append(off, "--record-changes")
+	}
+	if !collects {
+		off = append(off, "--collect-nodes")
+	}
+	why := "The alert names no pod, and none is known for the workload"
+	if len(off) > 0 {
+		why += ". The agent knows more with " + strings.Join(off, " or ")
+	}
+	return why, nil
 }
 
 // inLabels returns the pods and containers that the labels name.

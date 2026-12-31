@@ -600,6 +600,20 @@ func TestTarget(t *testing.T) {
 	f.alert("a", time.Minute, labels("", ""))
 	_, why := target("a")
 	assert.Contains(t, why, "names no pod")
+	assert.Contains(t, why, "knows more with --record-changes or --collect-nodes")
+	f.exec("INSERT INTO recorders (cluster_id) VALUES ($1)", f.id)
+	_, why = target("a")
+	assert.Contains(t, why, "with --record-changes or --collect-nodes", "it was turned off again")
+	f.exec("UPDATE recorders SET recording_since = now()")
+	_, why = target("a")
+	assert.Contains(t, why, "knows more with --collect-nodes")
+	f.exec("UPDATE agents SET collectors = $1", `[{"capability": "`+agentlink.CapabilityNodes+`", "kind": "Pod", "state": "ready"}]`)
+	_, why = target("a")
+	assert.NotContains(t, why, "--")
+	f.exec("DELETE FROM recorders")
+	_, why = target("a")
+	assert.Contains(t, why, "knows more with --record-changes")
+	assert.NotContains(t, why, "--collect-nodes")
 	f.alert("b", time.Minute, labels(pod, ""))
 	_, why = target("b")
 	assert.Contains(t, why, "names no container")
@@ -661,6 +675,71 @@ func TestTarget(t *testing.T) {
 	event("yesterday", 24*time.Hour)
 	got, _ = target("a")
 	assert.Equal(t, []string{"restarted", "waiting", "deleted"}, got.pods)
+}
+
+// Of a workload whose pods all work, those are read, and nodes that can't be read stop nothing.
+func TestTarget_WorkingPods(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels("", ""))
+	a, err := f.Find(t.Context(), visible.Everything(), "a")
+	require.NoError(t, err)
+	w := nodes.NewWriter()
+	require.NoError(t, w.Add(&agentv1.NodeFacts{
+		Owners: []*agentv1.PodOwner{{Group: "apps", Kind: "Deployment", Name: "web"}},
+		Pods:   []*agentv1.NodePod{{Namespace: "default", Name: "fine", Owner: 1, Ready: true}},
+	}))
+	facts, err := w.Finish()
+	require.NoError(t, err)
+	f.exec("INSERT INTO node_snapshots (cluster_id, collected_at, partial, facts) VALUES ($1, now(), false, $2)", f.id, facts)
+	got, _, err := f.targetOf(t.Context(), a)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fine"}, got.pods)
+
+	f.exec("UPDATE node_snapshots SET facts = 'broken'")
+	got, why, err := f.targetOf(t.Context(), a)
+	require.NoError(t, err)
+	assert.Empty(t, got.pods)
+	assert.Contains(t, why, "names no pod")
+	assert.Contains(t, f.output.String(), "Could not read the pods of a cluster")
+}
+
+// A database that fails is an error, and never looks like an alert without logs.
+func TestStore_DatabaseFails(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"one"})
+	a, err := f.Find(t.Context(), visible.Everything(), "a")
+	require.NoError(t, err)
+
+	f.exec("ALTER TABLE alert_logs RENAME TO away")
+	_, err = f.Logs(t.Context(), a)
+	require.Error(t, err)
+	_, err = f.Summarize(t.Context(), "a")
+	require.Error(t, err)
+	require.Error(t, f.job(t.Context(), &jobs.Lease{Key: "a"}))
+	assert.Empty(t, f.cluster.asked(), "nothing is read that can't be stored")
+	f.exec("ALTER TABLE away RENAME TO alert_logs")
+
+	f.exec("ALTER TABLE cluster_objects RENAME TO away")
+	_, _, err = f.targetOf(t.Context(), a)
+	require.Error(t, err)
+	f.Sealer = nil
+	_, err = f.Logs(t.Context(), a)
+	require.Error(t, err)
+}
+
+func TestSummarize_OtherKey(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"one"})
+	f.work()
+	f.Sealer = sealer(t, 2)
+	summary, err := f.Summarize(t.Context(), "a")
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Status: Unavailable, Message: otherKey}, summary)
 }
 
 func TestCreates(t *testing.T) {
