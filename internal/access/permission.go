@@ -33,6 +33,11 @@ const (
 	// Administer is to see and change what is about Sartor itself, such as who
 	// did what and where it is sent. It always needs an API key.
 	Administer Action = "administer"
+	// SignIn is for signing in and out, and for what somebody without any right can know about
+	// the server.
+	SignIn Action = "signIn"
+	// Own is for what belongs to the person who is signed in, whatever their role is.
+	Own Action = "own"
 )
 
 // actions has what each role can do.
@@ -85,8 +90,8 @@ func (p Permission) Within(s Scope) Scope {
 // V2 has every operation of the API v2, by its name in the generated code. One that isn't
 // here is refused, and fails a test.
 var V2 = map[string]Permission{
-	"GetServerInfo":    {Read, Anywhere},
-	"GetSpecification": {Read, Anywhere},
+	"GetServerInfo":    {SignIn, Anywhere},
+	"GetSpecification": {SignIn, Anywhere},
 	"GetSettings":      {Read, Anywhere},
 	"ListStrategies":   {Read, Anywhere},
 	"GetStrategy":      {Read, Anywhere},
@@ -136,6 +141,18 @@ var V2 = map[string]Permission{
 	"DeleteOverride":       {Write, Anywhere},
 	"PreviewOverride":      {Write, Anywhere},
 
+	"GetSession":  {SignIn, Anywhere},
+	"StartLogin":  {SignIn, Anywhere},
+	"FinishLogin": {SignIn, Anywhere},
+	"Logout":      {SignIn, Anywhere},
+	"Recover":     {SignIn, Anywhere},
+
+	"ListPersonalTokens":  {Own, Anywhere},
+	"CreatePersonalToken": {Own, Anywhere},
+	"RevokePersonalToken": {Own, Anywhere},
+
+	"ListUsers":        {Administer, Everywhere},
+	"EndUserSessions":  {Administer, Everywhere},
 	"ListAPIKeys":      {Administer, Everywhere},
 	"ListAccessRules":  {Administer, Everywhere},
 	"GetAccessRule":    {Administer, Everywhere},
