@@ -95,20 +95,24 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 		list.Items = append(list.Items, clusterChangeOf(&changes[i]))
 	}
 	for _, g := range gaps {
-		gap := RecorderGap{Cluster: g.Cluster, From: g.From, To: g.To, Reason: string(g.Reason)}
-		if g.Dropped > 0 {
-			gap.Dropped = &g.Dropped
-		}
-		if len(g.Kinds) > 0 {
-			types := make([]ClusterChangeType, 0, len(g.Kinds))
-			for _, k := range g.Kinds {
-				types = append(types, ClusterChangeType(k))
-			}
-			gap.Types = &types
-		}
-		list.Gaps = append(list.Gaps, gap)
+		list.Gaps = append(list.Gaps, recorderGapOf(g))
 	}
 	return list, nil
+}
+
+func recorderGapOf(g clusterchanges.Gap) RecorderGap {
+	gap := RecorderGap{Cluster: g.Cluster, From: g.From, To: g.To, Reason: string(g.Reason)}
+	if g.Dropped > 0 {
+		gap.Dropped = &g.Dropped
+	}
+	if len(g.Kinds) > 0 {
+		types := make([]ClusterChangeType, 0, len(g.Kinds))
+		for _, k := range g.Kinds {
+			types = append(types, ClusterChangeType(k))
+		}
+		gap.Types = &types
+	}
+	return gap
 }
 
 func clusterChangeOf(c *clusterchanges.Change) ClusterChange {

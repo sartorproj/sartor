@@ -56,6 +56,7 @@ import (
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -107,6 +108,9 @@ func main() {
 	flag.StringVar(&clusterName, "cluster-name", "local",
 		"The name of the cluster the server runs in, for the API v2. A Tailoring whose spec.target.cluster has this name "+
 			"is about a workload in this cluster, as one without a cluster.")
+	var publicURL string
+	flag.StringVar(&publicURL, "public-url", "",
+		"The address of the UI, such as https://sartor.example.com, for links in messages about alerts. Without it they have none.")
 	discover.bind(flag.CommandLine)
 	var webhooks webhookFlags
 	webhooks.bind(flag.CommandLine)
@@ -161,6 +165,10 @@ func main() {
 		setupLog.Error(errors.New("it is empty"), "invalid --cluster-name")
 		os.Exit(1)
 	}
+	if publicURL, err = troubleshoot.ParsePublicURL(publicURL); err != nil {
+		setupLog.Error(err, "invalid --public-url")
+		os.Exit(1)
+	}
 	webhookNetworks, webhookSealer, err := webhooks.options(os.Getenv(webhook.KeyVariable))
 	if err != nil {
 		setupLog.Error(err, "invalid webhook settings")
@@ -207,7 +215,10 @@ func main() {
 			defer close(databaseDone)
 			kinds := messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()
 			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), clusterchanges.Job())
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, kinds...)
+			watcher := troubleshoot.New(troubleshoot.Sources{Service: apiHandler.Service(), Fleet: analyses, Cluster: clusterName}.Options(troubleshoot.Options{
+				DB: db, Integrations: integrations.Set, PublicURL: publicURL, TargetKinds: targetKinds, Log: setupLog.WithName("alerts"),
+			}))
+			err := useDatabase(background, db, auditLog, agentServer, analyses, watcher, setupLog, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -430,8 +441,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 // useDatabase waits until the database is ready, and then does the jobs until ctx
 // ends. None of them waits for another one. Agents can connect from then on.
 func useDatabase(
-	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet, log logr.Logger,
-	kinds ...jobs.Kind,
+	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet,
+	watcher *troubleshoot.Troubleshooter, log logr.Logger, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
@@ -447,6 +458,10 @@ func useDatabase(
 		running.Go(func() { analyses.Run(ctx) })
 	}
 	running.Go(func() { auditLog.Run(ctx) })
+	if watcher != nil {
+		running.Go(func() { watcher.Run(ctx) })
+		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, watcher.Pool()) })
+	}
 	for _, kind := range kinds {
 		running.Go(func() { jobs.NewRunner(db, log).Run(ctx, kind) })
 	}

@@ -1268,9 +1268,13 @@ paths:
       tags: [alerts]
       summary: What happened around the start of an alert
       description: |
-        It is collected once when the alert fires, and again when it fires again.
+        It is collected when the alert fires, and some more times in the hour after,
+        because changes and samples come late. When it fires again or gets another
+        workload, it is collected anew.
+
         Each part has its own `status`, and only `ready` means that everything is
-        there. What is next to an alert in time doesn't have to be its cause.
+        there. `cause` comes from fixed rules and is never certain. What is next to an
+        alert in time doesn't have to be its cause.
       responses:
         "200":
           description: What is known so far
@@ -1386,8 +1390,8 @@ paths:
       summary: Where messages about alerts are sent
       description: |
         The first route that matches an alert counts, and the ones after it only if
-        it has `continue`. An alert without a route goes to the integration that has
-        a default destination in its settings, if there is one.
+        it has `continue`. An alert without a route goes to every integration that has
+        a default destination in its settings.
 
         Only callers who can see everything see the routes.
       responses:
@@ -4632,16 +4636,38 @@ components:
         collectedAt: {type: string, format: date-time}
     AlertEvidence:
       type: object
-      required: [generation, complete, changes, usage, sizing, sartorChanges, promotions, logs]
+      required: [generation, complete, cause, changes, usage, sizing, sartorChanges, promotions, logs]
       properties:
         generation: {type: integer, format: int32, description: Which `generation` of the alert it is about.}
         complete: {type: boolean, description: Whether nothing is `pending` any more.}
+        cause: {$ref: "#/components/schemas/AlertCause"}
         changes: {$ref: "#/components/schemas/ChangeEvidence"}
         usage: {$ref: "#/components/schemas/UsageEvidence"}
         sizing: {$ref: "#/components/schemas/SizingEvidence"}
         sartorChanges: {$ref: "#/components/schemas/SartorChangeEvidence"}
         promotions: {$ref: "#/components/schemas/PromotionEvidence"}
         logs: {$ref: "#/components/schemas/LogEvidence"}
+    AlertCause:
+      type: object
+      required: [confidence, summary, reasons, missing]
+      properties:
+        confidence:
+          type: string
+          description: |
+            - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+            - `possible`: it is only near in time, or a hint.
+            - `unknown`: nothing was found, which doesn't mean that all is well.
+          enum: [likely, possible, unknown]
+          x-enum-varnames: [CauseLikely, CausePossible, CauseUnknown]
+        kind:
+          type: string
+          description: What it is about. Absent when it is `unknown`. There can be more of them later.
+          enum: [outOfMemory, rollout, settings, podsFail, cpuThrottling, sartorChange]
+          x-enum-varnames: [CauseOutOfMemory, CauseRollout, CauseSettings, CausePodsFail, CauseCPUThrottling, CauseSartorChange]
+        summary: {type: string, description: One sentence.}
+        reasons: {type: array, items: {type: string}, description: What speaks for it.}
+        missing: {type: array, items: {type: string}, description: "What couldn't be looked at, so that another cause can be hidden there."}
+        change: {type: string, description: The `id` of the one of `changes` that it is about.}
     ChangeEvidence:
       allOf:
         - $ref: "#/components/schemas/EvidencePart"
@@ -4650,7 +4676,9 @@ components:
           properties:
             items:
               type: array
-              description: What changed in the 2 hours before the alert, the nearest first. At most 50.
+              description: |
+                What changed from 2 hours before the alert to 15 minutes after its start,
+                the nearest first. At most 50.
               items: {$ref: "#/components/schemas/ClusterChange"}
             gaps:
               type: array
@@ -4682,7 +4710,9 @@ components:
           properties:
             items:
               type: array
-              description: The changes of Sartor that went live before the alert, the last first. At most 5.
+              description: |
+                The pull requests of Sartor that went live in the 24 hours before the alert,
+                the last first, and those that are open or wait. At most 5.
               items: {$ref: "#/components/schemas/Change"}
     PromotionEvidence:
       allOf:
@@ -4716,17 +4746,20 @@ components:
           items: {$ref: "#/components/schemas/EvidencePoint"}
         throttledPercent:
           type: array
+          description: In the time since the point before.
           items: {$ref: "#/components/schemas/EvidencePoint"}
         restarts:
           type: array
-          description: How many there were since the point before, in all pods.
+          description: |
+            How many there were since the point before, in all pods. Often there are
+            only two points, the first one without a value.
           items: {$ref: "#/components/schemas/EvidencePoint"}
     EvidencePoint:
       type: object
       required: [at]
       properties:
         at: {type: string, format: date-time}
-        value: {type: number, description: Absent when there is no sample.}
+        value: {type: number, format: double, description: Absent when there is no sample.}
     EvidenceSizing:
       type: object
       required: [container]

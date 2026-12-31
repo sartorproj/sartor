@@ -296,7 +296,7 @@ func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := f.queryable()
+	here := f.Queryable()
 	marking := f.Agents.Connected(agentlink.CapabilityMark)
 	var ids []int64
 	for _, p := range places {
@@ -615,8 +615,8 @@ func (f *Fleet) agentMetrics(place clusters.Place, ownerJoinOnly bool, watching 
 	return src, nil
 }
 
-// queryable returns the clusters whose metrics this server reaches through agents.
-func (f *Fleet) queryable() []string {
+// Queryable returns the clusters whose metrics this server reaches through agents.
+func (f *Fleet) Queryable() []string {
 	return append(f.Agents.Connected(agentlink.CapabilityPromQL), f.Agents.Connected(agentlink.CapabilityClickHouse)...)
 }
 
@@ -648,7 +648,7 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	here := f.queryable()
+	here := f.Queryable()
 	slots := make(chan struct{}, workers)
 	var checks sync.WaitGroup
 	errs := make([]error, len(places))

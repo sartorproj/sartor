@@ -90,6 +90,8 @@ var features = []feature{
 	}},
 	{FeatureClusterChanges, needsDatabaseFor("Recording what changes in the clusters needs a PostgreSQL database")},
 	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
+	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
+	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

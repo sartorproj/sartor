@@ -99,7 +99,7 @@ func TestAgentServer(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- useDatabase(ctx, db, auditLog, a, nil, logr.Discard()) }()
+	go func() { done <- useDatabase(ctx, db, auditLog, a, nil, nil, logr.Discard()) }()
 	proxy.Restore()
 	require.Eventually(t, db.Ready, 10*time.Second, 10*time.Millisecond)
 

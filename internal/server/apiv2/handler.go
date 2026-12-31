@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/visible"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
@@ -103,6 +104,9 @@ type handler struct {
 	policies *policies.Store
 	// messages is nil without a database.
 	messages *messages.Store
+	// troubleshooter and alertRoutes are nil without a database.
+	troubleshooter *troubleshoot.Troubleshooter
+	alertRoutes    *troubleshoot.Routes
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -125,6 +129,8 @@ func newHandler(o Options) *handler {
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
+		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Cluster: o.Cluster, Log: logr.Discard()})
+		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
 	}
 	return h
 }

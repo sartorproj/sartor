@@ -76,6 +76,57 @@ func (e AgentState) Valid() bool {
 	}
 }
 
+// Defines values for AlertCauseConfidence.
+const (
+	CauseLikely   AlertCauseConfidence = "likely"
+	CausePossible AlertCauseConfidence = "possible"
+	CauseUnknown  AlertCauseConfidence = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the AlertCauseConfidence enum.
+func (e AlertCauseConfidence) Valid() bool {
+	switch e {
+	case CauseLikely:
+		return true
+	case CausePossible:
+		return true
+	case CauseUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertCauseKind.
+const (
+	CauseCPUThrottling AlertCauseKind = "cpuThrottling"
+	CauseOutOfMemory   AlertCauseKind = "outOfMemory"
+	CausePodsFail      AlertCauseKind = "podsFail"
+	CauseRollout       AlertCauseKind = "rollout"
+	CauseSartorChange  AlertCauseKind = "sartorChange"
+	CauseSettings      AlertCauseKind = "settings"
+)
+
+// Valid indicates whether the value is a known member of the AlertCauseKind enum.
+func (e AlertCauseKind) Valid() bool {
+	switch e {
+	case CauseCPUThrottling:
+		return true
+	case CauseOutOfMemory:
+		return true
+	case CausePodsFail:
+		return true
+	case CauseRollout:
+		return true
+	case CauseSartorChange:
+		return true
+	case CauseSettings:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AlertFixState.
 const (
 	FixAlreadyOpen AlertFixState = "alreadyOpen"
@@ -877,6 +928,37 @@ type Alert struct {
 	Workload *WorkloadIdentity `json:"workload,omitempty"`
 }
 
+// AlertCause defines model for AlertCause.
+type AlertCause struct {
+	// Change The `id` of the one of `changes` that it is about.
+	Change *string `json:"change,omitempty"`
+
+	// Confidence - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+	// - `possible`: it is only near in time, or a hint.
+	// - `unknown`: nothing was found, which doesn't mean that all is well.
+	Confidence AlertCauseConfidence `json:"confidence"`
+
+	// Kind What it is about. Absent when it is `unknown`. There can be more of them later.
+	Kind *AlertCauseKind `json:"kind,omitempty"`
+
+	// Missing What couldn't be looked at, so that another cause can be hidden there.
+	Missing []string `json:"missing"`
+
+	// Reasons What speaks for it.
+	Reasons []string `json:"reasons"`
+
+	// Summary One sentence.
+	Summary string `json:"summary"`
+}
+
+// AlertCauseConfidence - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+// - `possible`: it is only near in time, or a hint.
+// - `unknown`: nothing was found, which doesn't mean that all is well.
+type AlertCauseConfidence string
+
+// AlertCauseKind What it is about. Absent when it is `unknown`. There can be more of them later.
+type AlertCauseKind string
+
 // AlertDetail defines model for AlertDetail.
 type AlertDetail struct {
 	// Cluster Absent when it isn't known.
@@ -930,6 +1012,7 @@ type AlertDetail struct {
 
 // AlertEvidence defines model for AlertEvidence.
 type AlertEvidence struct {
+	Cause   AlertCause     `json:"cause"`
 	Changes ChangeEvidence `json:"changes"`
 
 	// Complete Whether nothing is `pending` any more.
@@ -1504,7 +1587,8 @@ type ChangeEvidence struct {
 	CollectedAt *time.Time     `json:"collectedAt,omitempty"`
 	Gaps        *[]RecorderGap `json:"gaps,omitempty"`
 
-	// Items What changed in the 2 hours before the alert, the nearest first. At most 50.
+	// Items What changed from 2 hours before the alert to 15 minutes after its start,
+	// the nearest first. At most 50.
 	Items   []ClusterChange `json:"items"`
 	Message *string         `json:"message,omitempty"`
 
@@ -2056,7 +2140,7 @@ type EvidencePoint struct {
 	At time.Time `json:"at"`
 
 	// Value Absent when there is no sample.
-	Value *float32 `json:"value,omitempty"`
+	Value *float64 `json:"value,omitempty"`
 }
 
 // EvidenceSizing defines model for EvidenceSizing.
@@ -2090,8 +2174,11 @@ type EvidenceUsage struct {
 	// Memory In GiB, of the pod that uses most.
 	Memory *[]EvidencePoint `json:"memory,omitempty"`
 
-	// Restarts How many there were since the point before, in all pods.
-	Restarts         *[]EvidencePoint `json:"restarts,omitempty"`
+	// Restarts How many there were since the point before, in all pods. Often there are
+	// only two points, the first one without a value.
+	Restarts *[]EvidencePoint `json:"restarts,omitempty"`
+
+	// ThrottledPercent In the time since the point before.
 	ThrottledPercent *[]EvidencePoint `json:"throttledPercent,omitempty"`
 }
 
@@ -2801,7 +2888,8 @@ type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
 type SartorChangeEvidence struct {
 	CollectedAt *time.Time `json:"collectedAt,omitempty"`
 
-	// Items The changes of Sartor that went live before the alert, the last first. At most 5.
+	// Items The pull requests of Sartor that went live in the 24 hours before the alert,
+	// the last first, and those that are open or wait. At most 5.
 	Items   []Change `json:"items"`
 	Message *string  `json:"message,omitempty"`
 
