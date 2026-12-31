@@ -359,12 +359,13 @@ func conditionOf(o *unstructured.Unstructured, name string) map[string]any {
 // maxText is how long a message can be.
 const maxText = 512
 
-// textOf returns a message without what may be a credential.
+// textOf returns a message without what may be a credential or personal. Names of Secrets
+// stay: a missing one is often why a rollout fails.
 func textOf(message string) string {
 	if len(message) > 8<<10 {
 		message = message[:8<<10]
 	}
-	message = redact.Text(strings.ToValidUTF8(message, "\uFFFD"))
+	message, _ = redact.Log(strings.ToValidUTF8(message, "\uFFFD"))
 	if len(message) <= maxText {
 		return message
 	}

@@ -49,12 +49,12 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 |------|--------------|
 | Rollouts | Images, revision, replicas, and whether it was completed or took too long |
 | Settings of workloads, HorizontalPodAutoscalers and ScaledObjects | Values before and after of images, replicas, requests, limits, the numbers of probes, the update strategy, and the bounds and targets of autoscalers. Of everything else only which field changed |
-| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. Messages are cut to 512 bytes, and what looks like a credential is removed |
+| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. What looks like a credential, an email address or a card number is removed from messages, and they are cut to 512 bytes |
 | Memory that the agent raised after an OOM kill | Before and after |
 | Nodes | When one came, went, was cordoned, or has a problem |
 | ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
 
-Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
 To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
 
@@ -64,6 +64,8 @@ kubectl apply -f config/agent/config_role.yaml # only for --record-config
 ```
 
 Kubernetes has no permission for only the names of keys, so with `config_role.yaml` the agent can read the content of all ConfigMaps.
+
+**Memory.** With 5,000 workloads and 5,000 ConfigMaps, the agent needed 150 MiB when idle and up to 185 MiB after a start with both switches, and 84 and 90 MiB without. For clusters with clearly more workloads, raise its limit from 256 MiB to 512 MiB.
 
 **Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why. If only some types of changes can be missing, `types` names them.
 
