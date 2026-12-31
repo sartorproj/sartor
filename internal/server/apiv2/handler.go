@@ -118,6 +118,7 @@ func newHandler(o Options) *handler {
 	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {

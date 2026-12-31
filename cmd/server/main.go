@@ -231,6 +231,7 @@ func main() {
 			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
 			go watchSignIn(background, people, db, settings)
 			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job(), signin.Prune())
+			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
