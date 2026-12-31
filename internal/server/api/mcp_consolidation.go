@@ -25,6 +25,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -66,7 +67,7 @@ type MCPClusterConsolidation struct {
 
 func (h *Handler) addConsolidationTool(server *mcp.Server) {
 	const title = "Get consolidation blockers"
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolGetConsolidation,
 		Title: title,
 		Description: "Get what keeps Karpenter or the Cluster Autoscaler from removing nodes whose pods would fit elsewhere, per " +
@@ -88,7 +89,7 @@ func (h *Handler) mcpGetConsolidation(ctx context.Context, _ *mcp.CallToolReques
 	if h.fleet == nil {
 		return nil, nil, errors.New("nodes are not checked; start the server with --enable-analysis")
 	}
-	list, err := h.fleet.Consolidations(ctx)
+	list, err := h.fleet.Consolidations(ctx, auth.CallerOf(ctx).Scope(access.Read))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -97,9 +98,8 @@ func (h *Handler) mcpGetConsolidation(ctx context.Context, _ *mcp.CallToolReques
 		limit = defaultBlockers
 	}
 	out := MCPConsolidation{Clusters: []MCPClusterConsolidation{}}
-	caller := auth.CallerOf(ctx)
 	for _, c := range list {
-		if in.Cluster != "" && c.Cluster != in.Cluster || !caller.May(auth.Read, auth.Object{Cluster: c.Cluster}) {
+		if in.Cluster != "" && c.Cluster != in.Cluster {
 			continue
 		}
 		item := MCPClusterConsolidation{Cluster: c.Cluster, State: c.State, Message: c.Message}

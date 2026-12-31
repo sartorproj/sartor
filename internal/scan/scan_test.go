@@ -658,3 +658,45 @@ func TestRun_InitContainers(t *testing.T) {
 	assert.Equal(t, "4", w.Containers[1].Current.Requests.CPU.String())
 	assert.Contains(t, w.Notes, "Container proxy is an init container (sidecar), so its recommendation is not counted as a saving or an increase.")
 }
+
+func TestReport_Within(t *testing.T) {
+	price := 1.0
+	workload := func(namespace, now, better string, level autoscalingv1alpha1.ConfidenceLevel) Workload {
+		requests := func(cpu string) autoscalingv1alpha1.ResourceRequirements {
+			return autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse(cpu))}}
+		}
+		w := Workload{
+			Namespace: namespace, Name: "web", Replicas: 2, Signals: []autoscalingv1alpha1.ContainerSignals{},
+			Containers: []autoscalingv1alpha1.ContainerRecommendation{{Name: "app", Current: requests(now), Recommended: requests(better)}},
+			Confidence: &autoscalingv1alpha1.AnalysisConfidence{Level: level},
+		}
+		w.Savings = w.savings(pricing.Prices{CPUPricePerCoreHour: &price, MemPricePerGiBHour: &price}, false)
+		return w
+	}
+	all := &Report{
+		Cluster: "east", Pricing: pricing.Prices{CPUPricePerCoreHour: &price, MemPricePerGiBHour: &price}, Warnings: []string{"about all"}, GPU: &GPUReport{},
+		Workloads: []Workload{workload("shop", "2", "1", "high"), workload("shop", "3", "1", "low"), workload("other", "9", "1", "high")},
+		Skipped:   []Skipped{{Namespace: "other", Reason: SkippedFailed}, {Namespace: "shop", Reason: "NoMetrics"}},
+	}
+	all.sum()
+	require.True(t, all.Partial)
+	assert.InDelta(t, 18, all.Totals.CPUCores, 1e-9)
+
+	part := all.Within(func(namespace string) bool { return namespace == "shop" })
+	assert.Len(t, part.Workloads, 2)
+	assert.Len(t, part.Skipped, 1)
+	assert.Nil(t, part.GPU)
+	assert.Empty(t, part.Warnings)
+	assert.False(t, part.Partial)
+	assert.Equal(t, 3, part.Totals.Workloads)
+	assert.Equal(t, 2, part.Totals.Analyzed)
+	assert.InDelta(t, 2, part.Totals.CPUCores, 1e-9)
+	assert.InDelta(t, 4, part.Totals.LowConfidence.CPUCores, 1e-9)
+	assert.InDelta(t, 2, part.Totals.Cost.ReclaimablePerHour, 1e-9)
+	assert.Len(t, all.Workloads, 3)
+	assert.InDelta(t, 18, all.Totals.CPUCores, 1e-9)
+
+	none := all.Within(func(string) bool { return false })
+	assert.Equal(t, []Workload{}, none.Workloads)
+	assert.Zero(t, none.Totals.Workloads)
+}

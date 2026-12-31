@@ -25,12 +25,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/api/openapi"
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/accessrule"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -70,6 +73,8 @@ type Options struct {
 	Audit    *audit.Log
 	Webhooks *webhook.Store
 	Version  string
+	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
+	SecretKeys bool
 }
 
 type handler struct {
@@ -79,6 +84,9 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// rules and keys are nil without one too.
+	rules *accessrule.Store
+	keys  *apikey.Store
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -94,22 +102,28 @@ func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
 	}
 	return h
 }
 
 func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
-	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{checkParameters}, StrictHTTPServerOptions{
+	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{h.authorize, checkParameters}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: badRequest, ResponseErrorHandlerFunc: failed,
 	}), StdHTTPServerOptions{BaseURL: auth.PathV2, BaseRouter: mux, ErrorHandlerFunc: badRequest})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, route := mux.Handler(r); route == "" {
+		_, route := mux.Handler(r)
+		timeout := answerTimeout
+		switch route {
+		case "":
 			noRoute(mux, w, r)
 			return
+		case exportRoute:
+			timeout = exportTimeout
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), answerTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -154,7 +168,7 @@ func failed(w http.ResponseWriter, r *http.Request, err error) {
 		problem = problemOf(r.Context(), err)
 	}
 	if problem.Status == http.StatusInternalServerError {
-		log.FromContext(r.Context()).WithName("api").Error(err, "request failed", "path", r.URL.Path)
+		log.FromContext(r.Context()).WithName("api").Error(err, "request failed", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID)
 	}
 	auth.WriteProblem(w, *problem)
 }
@@ -208,16 +222,26 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	caller := auth.CallerOf(ctx)
 	info := GetServerInfo200JSONResponse{
 		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{},
-		Caller: Caller{Role: string(cmp.Or(caller.Role, apikey.Viewer)), Authenticated: caller.Authenticated},
+		Caller: Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}},
 	}
-	if caller.Clusters != nil {
-		info.Caller.Clusters = &caller.Clusters
+	var names []string
+	for _, g := range caller.Grants {
+		info.Caller.Grants = append(info.Caller.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
+		names = append(names, g.Clusters...)
+	}
+	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
+		slices.Sort(names)
+		info.Caller.Clusters = list(append([]string{}, slices.Compact(names)...))
+	}
+	if caller.Authenticated {
+		info.Caller.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
 	}
 	if h.Database == nil {
 		info.Missing = append(info.Missing,
 			MissingFeature{Feature: "apiKeys", Reason: "API keys with a role and an expiry date need a PostgreSQL database"},
 			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
 			MissingFeature{Feature: "auditEvents", Reason: "Keeping who did what needs a PostgreSQL database"},
+			MissingFeature{Feature: "accessRules", Reason: "Access rules need a PostgreSQL database"},
 			MissingFeature{Feature: "webhooks", Reason: "Webhooks need a PostgreSQL database"},
 			MissingFeature{Feature: "policies", Reason: "Policies and overrides need a PostgreSQL database"},
 		)

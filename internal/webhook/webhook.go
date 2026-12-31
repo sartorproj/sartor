@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -104,31 +105,38 @@ func (s *Store) HasKey() bool { return s.sealer != nil }
 
 const (
 	columns = "id, name, endpoint, actions, clusters, enabled, revision, created_at, updated_at, created_by"
-	// visible is the condition for a caller who is limited to the clusters $1.
-	visible = "($1::text[] IS NULL OR clusters <@ $1)"
 )
 
 func (w *Webhook) fields() []any {
 	return []any{&w.id, &w.Name, &w.Endpoint, &w.Actions, &w.Clusters, &w.Enabled, &w.Revision, &w.CreatedAt, &w.UpdatedAt, &w.CreatedBy}
 }
 
-// List returns the webhooks by name. scope are the only clusters the caller may
-// see, or nil for all, here and in the other methods. A webhook is only for
-// callers who may see everything that it sends.
-func (s *Store) List(ctx context.Context, scope []string) (list []Webhook, err error) {
+// within tells whether everything that w sends is in scope.
+func (w *Webhook) within(scope access.Scope) bool {
+	if len(w.Clusters) == 0 {
+		return scope.All()
+	}
+	return !slices.ContainsFunc(w.Clusters, func(cluster string) bool { return !scope.Includes(cluster, "") })
+}
+
+// List returns the webhooks by name. scope is what the caller may see, here and in the
+// other methods. A webhook is only for callers who may see everything that it sends.
+func (s *Store) List(ctx context.Context, scope access.Scope) (list []Webhook, err error) {
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
 		var w Webhook
 		if err := rows.Scan(w.fields()...); err != nil {
 			return err
 		}
-		list = append(list, w)
+		if w.within(scope) {
+			list = append(list, w)
+		}
 		return nil
-	}, "SELECT "+columns+" FROM webhooks WHERE "+visible+" ORDER BY name", scope)
+	}, "SELECT "+columns+" FROM webhooks ORDER BY name")
 	return list, err
 }
 
 // Get returns one webhook, or ErrNotFound.
-func (s *Store) Get(ctx context.Context, scope []string, name string) (w Webhook, err error) {
+func (s *Store) Get(ctx context.Context, scope access.Scope, name string) (w Webhook, err error) {
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		w, err = get(ctx, tx, scope, name)
 		return err
@@ -136,17 +144,17 @@ func (s *Store) Get(ctx context.Context, scope []string, name string) (w Webhook
 	return w, err
 }
 
-func get(ctx context.Context, tx pgx.Tx, scope []string, name string) (w Webhook, err error) {
-	err = tx.QueryRow(ctx, "SELECT "+columns+" FROM webhooks WHERE "+visible+" AND name = $2", scope, name).Scan(w.fields()...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrNotFound
+func get(ctx context.Context, tx pgx.Tx, scope access.Scope, name string) (w Webhook, err error) {
+	err = tx.QueryRow(ctx, "SELECT "+columns+" FROM webhooks WHERE name = $1", name).Scan(w.fields()...)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !w.within(scope) {
+		return Webhook{}, ErrNotFound
 	}
 	return w, err
 }
 
 var nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-func (s *Store) check(scope []string, name string, set *Settings) error {
+func (s *Store) check(scope access.Scope, name string, set *Settings) error {
 	if !nameRE.MatchString(name) {
 		return invalidf("the name must be at most 63 lower case letters, digits and dashes, and start and end with a letter or digit")
 	}
@@ -159,11 +167,11 @@ func (s *Store) check(scope []string, name string, set *Settings) error {
 		if cluster == "" || len(cluster) > 253 || len(set.Clusters) > 1000 {
 			return invalidf("clusters must be at most 1000 names of 1 to 253 characters")
 		}
-		if scope != nil && !slices.Contains(scope, cluster) {
+		if !scope.Includes(cluster, "") {
 			return invalidf("this API key can't be used for the cluster %q", cluster)
 		}
 	}
-	if scope != nil && len(set.Clusters) == 0 {
+	if !scope.All() && len(set.Clusters) == 0 {
 		return invalidf("this API key is limited to some clusters, so the webhook needs clusters too")
 	}
 	set.Actions, set.Clusters = normal(set.Actions), normal(set.Clusters)
@@ -183,7 +191,7 @@ func normal(values []string) []string {
 // Put creates or changes the webhook with this name. If revision isn't nil, it only
 // changes that one. Putting the same again changes nothing.
 func (s *Store) Put(
-	ctx context.Context, scope []string, name string, revision *int64, set Settings,
+	ctx context.Context, scope access.Scope, name string, revision *int64, set Settings,
 ) (w Webhook, created bool, err error) {
 	if err := s.check(scope, name, &set); err != nil {
 		return Webhook{}, false, err
@@ -205,7 +213,7 @@ func (s *Store) Put(
 		return Webhook{}, false, ErrNoKey
 	}
 	err = s.change(ctx, func(tx pgx.Tx) error {
-		old, err := get(ctx, tx, nil, name)
+		old, err := get(ctx, tx, access.Everything(), name)
 		if created = errors.Is(err, ErrNotFound); created {
 			if revision != nil {
 				return ErrRevision
@@ -309,21 +317,37 @@ func (s *Store) update(ctx context.Context, tx pgx.Tx, old Webhook, endpoint str
 			return w, err
 		}
 	}
-	return w, audit.Record(ctx, tx, w.event(audit.WebhookUpdate, changed))
+	e := w.event(audit.WebhookUpdate, changed)
+	e.Changes = audit.Compare(old.shown(), w.shown())
+	for _, name := range changed {
+		if name == purposeURL || name == purposeSecret {
+			e.Changes = append(e.Changes, audit.Change{Field: name}) // without its values
+		}
+	}
+	return w, audit.Record(ctx, tx, e)
+}
+
+// shown returns the fields that aren't secret.
+func (w Webhook) shown() map[string]any {
+	fields := map[string]any{"endpoint": w.Endpoint, "enabled": w.Enabled}
+	for name, values := range map[string][]string{"actions": w.Actions, "clusters": w.Clusters} {
+		if values != nil {
+			fields[name] = values
+		}
+	}
+	return fields
 }
 
 func (w Webhook) event(action audit.Action, changed []string) audit.Event {
-	details := map[string]any{"endpoint": w.Endpoint, "enabled": w.Enabled}
-	for name, values := range map[string][]string{"actions": w.Actions, "clusters": w.Clusters, "changed": changed} {
-		if values != nil {
-			details[name] = values
-		}
+	details := w.shown()
+	if changed != nil {
+		details["changed"] = changed
 	}
 	return audit.Event{Action: action, Object: audit.Object{Type: audit.TypeWebhook, Name: w.Name}, Details: details}
 }
 
 // Delete removes a webhook and what waits to be sent to it.
-func (s *Store) Delete(ctx context.Context, scope []string, name string) error {
+func (s *Store) Delete(ctx context.Context, scope access.Scope, name string) error {
 	return s.change(ctx, func(tx pgx.Tx) error {
 		w, err := get(ctx, tx, scope, name)
 		if err != nil {
@@ -337,7 +361,7 @@ func (s *Store) Delete(ctx context.Context, scope []string, name string) error {
 }
 
 // Test sends an event to one webhook only.
-func (s *Store) Test(ctx context.Context, scope []string, name string) (d Delivery, err error) {
+func (s *Store) Test(ctx context.Context, scope access.Scope, name string) (d Delivery, err error) {
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		w, err := get(ctx, tx, scope, name)
 		if err != nil {
@@ -384,7 +408,7 @@ type Delivery struct {
 // Deliveries returns those of a webhook, the newest first: with this state unless
 // it is "", and before the one with the id before unless it is 0.
 func (s *Store) Deliveries(
-	ctx context.Context, scope []string, name, state string, before int64, limit int,
+	ctx context.Context, scope access.Scope, name, state string, before int64, limit int,
 ) (list []Delivery, err error) {
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		w, err := get(ctx, tx, scope, name)

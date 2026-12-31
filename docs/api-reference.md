@@ -4,7 +4,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 
 ## Conventions
 
-**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`.
+**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`, and so does one that is limited to some clusters or namespaces, except for the [API v2](api-v2.md).
 
 Without API keys, every request is accepted. Without a database, that is only the case when the Secret has the default name and doesn't exist, when it is empty, or with `--api-key-secret-name=""`. In every other case the server retries for 30 seconds and then stops with an error instead of serving without authentication:
 
@@ -1278,7 +1278,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 |-------------|---------|-------------|
 | `--auto-discover` | `false` | Turns the scans on. With `--enable-analysis`, clusters with an agent are scanned too, for the [API v2](api-v2.md) only |
 | `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration); give the controller the same |
-| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
+| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. While there is no Atelier, Sartor looks for one every 15 seconds and then scans. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
 | `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
 | `--auto-discover-read-nodes` | `false` | Reads the [machine types](gpu.md#machine-types) of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them |

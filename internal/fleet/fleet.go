@@ -123,6 +123,8 @@ type Fleet struct {
 
 	discoveries    discoveries
 	consolidations consolidations
+	// atelierMissing is whether the last scan had no Atelier, which is logged once.
+	atelierMissing atomic.Bool
 	loads          loadCache
 	// late is whether the last checkLate found something.
 	late bool

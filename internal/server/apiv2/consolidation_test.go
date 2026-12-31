@@ -18,14 +18,18 @@ package apiv2
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -40,7 +44,7 @@ func (f *fleetTester) checkNodes(at time.Time, names ...string) {
 	go func() { defer close(done); f.fleet.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	require.Eventually(f.T, func() bool {
-		list, err := f.fleet.Consolidations(f.Context())
+		list, err := f.fleet.Consolidations(f.Context(), access.Everything())
 		require.NoError(f.T, err)
 		ready := map[string]bool{}
 		for _, c := range list {
@@ -219,5 +223,71 @@ func TestConsolidation_LimitedKeys(t *testing.T) {
 	assert.Equal(t, 3, nodes.Total)
 	for _, path := range []string{"/consolidation?", "/consolidation/blockers?", "/consolidation/blockers?resolved=true&", "/consolidation/nodes?"} {
 		limited.problem(path+"cluster=west", http.StatusForbidden, auth.CodeForbidden, "X-API-Key", key)
+	}
+}
+
+// TestConsolidation_Namespaces has keys that see only a namespace of a cluster, where the
+// numbers and amounts of its nodes would tell something about all others.
+func TestConsolidation_Namespaces(t *testing.T) {
+	c := newFleetTester(t)
+	at := collecttest.NodesAt
+	east, west := c.cluster("east", nil), c.cluster("west", nil)
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), at)
+	west.SendNodes(t, collecttest.KarpenterNodes(t, 6, 0, 1, 2), at)
+	c.checkNodes(at, "east", "west")
+	at = at.Add(10 * time.Minute)
+	west.SendNodes(t, collecttest.KarpenterNodes(t, 6, 0, 1), at)
+	c.checkNodes(at, "west")
+	limited := newTesterFor(t, Options{Agents: c.handler.Agents, Fleet: c.fleet, Database: c.db}, c.k8s)
+	admin := keyFor(t, c.db, apikey.Key{Role: access.Admin})
+	paths := []string{"/consolidation?", "/consolidation/blockers?", "/consolidation/blockers?resolved=true&", "/consolidation/nodes?"}
+	answer := func(path string, key []string) string {
+		t.Helper()
+		rec := limited.send(http.MethodGet, path, key...)
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body)
+		return rec.Body.String()
+	}
+	for _, path := range paths {
+		require.Contains(t, answer(path, admin), `"west"`, path)
+	}
+
+	for name, k := range map[string]apikey.Key{
+		"one":                {Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{"shop"}},
+		"in all clusters":    {Role: access.Operator, Namespaces: []string{"shop"}},
+		"every one, by name": {Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{"*"}},
+	} {
+		key := keyFor(t, c.db, k)
+		for _, path := range paths {
+			for _, query := range []string{"", "cluster=east", "cluster=west", "cluster=nowhere"} {
+				limited.problem(path+query, http.StatusForbidden, auth.CodeForbidden, key...)
+			}
+		}
+		limited.problem("/consolidation/blockers?namespace=shop", http.StatusForbidden, auth.CodeForbidden, key...)
+		assert.NotEmpty(t, limited.send(http.MethodGet, "/clusters", key...).Body.String(), name)
+	}
+
+	// The whole of one cluster and a namespace of another give only what is about the first.
+	whole := keyFor(t, c.db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}})
+	mixed := keyFor(t, c.db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}})
+	rule := fmt.Sprintf(`{"role": "operator", "clusters": ["west"], "namespaces": ["shop"], "subject": {"type": "apiKey", "id": %q}}`, idOf(mixed))
+	require.Equal(t, http.StatusCreated, limited.sendBody(http.MethodPut, "/access-rules/west", rule, admin...).Code)
+	require.Contains(t, answer("/clusters", mixed), `"west"`)
+	for _, path := range paths {
+		got := answer(path, mixed)
+		assert.Equal(t, answer(path+"cluster=east", admin), got, path)
+		assert.Equal(t, answer(path, whole), got, path)
+		assert.NotContains(t, got, "west", path)
+		hidden, none := limited.send(http.MethodGet, path+"cluster=west", mixed...), limited.send(http.MethodGet, path+"cluster=nope", mixed...)
+		assert.Equal(t, http.StatusForbidden, hidden.Code, path)
+		assert.Equal(t, strings.ReplaceAll(none.Body.String(), "nope", "west"), hidden.Body.String(), path)
+	}
+
+	// Nor does the page token of somebody else lead further.
+	var page ConsolidationNodeList
+	limited.get("/consolidation/nodes?pageSize=1", &page, admin...)
+	limited.get("/consolidation/nodes?pageSize=100&pageToken="+url.QueryEscape(*page.NextPageToken), &page, mixed...)
+	assert.Equal(t, 3, page.Total)
+	for _, n := range page.Items {
+		assert.Equal(t, "east", n.Cluster)
 	}
 }

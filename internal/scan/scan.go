@@ -155,9 +155,6 @@ type scanner struct {
 type outcome struct {
 	workload *Workload
 	skipped  *Skipped
-	// counted is the part of the workload's savings in the totals: without the
-	// decreases when its confidence is low.
-	counted Savings
 	// compared is the longer window the usage was compared with, if any.
 	compared time.Duration
 }
@@ -231,25 +228,21 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	}
 
 	containers := result.Analysis.Containers
-	// Init containers are reported, but a Tailoring doesn't change them by default.
-	counted := slices.DeleteFunc(slices.Clone(containers), func(c autoscalingv1alpha1.ContainerRecommendation) bool { return c.Role != "" })
 	protected := result.Provisioning.Reason == analysis.ReasonOOMKilled || result.Provisioning.Reason == analysis.ReasonCPUThrottled
-	pods := ptr.Deref(savings.Pods(result.Analysis.Replicas, result.Analysis.PodSecondsPerDay), 0)
 	w := &Workload{
-		Namespace:    t.id.Namespace,
-		Kind:         t.id.Kind,
-		Name:         t.id.Name,
-		Group:        groupOf(t.id),
-		Component:    t.id.Component,
-		Replicas:     t.replicas,
-		Containers:   containers,
-		Provisioning: result.Provisioning.State,
-		Protected:    protected,
-		Signals:      result.Analysis.Signals,
-		Savings:      s.savings(counted, pods, protected),
-
+		Namespace:        t.id.Namespace,
+		Kind:             t.id.Kind,
+		Name:             t.id.Name,
+		Group:            groupOf(t.id),
+		Component:        t.id.Component,
+		Replicas:         t.replicas,
+		Containers:       containers,
+		Provisioning:     result.Provisioning.State,
+		Protected:        protected,
+		Signals:          result.Analysis.Signals,
 		PodSecondsPerDay: result.Analysis.PodSecondsPerDay,
 	}
+	w.Savings = w.savings(s.prices, protected)
 	if result.Provisioning.Reason != analysis.ReasonSufficient {
 		w.Reason, w.Message = result.Provisioning.Reason, result.Provisioning.Message
 	}
@@ -266,15 +259,12 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	if protected {
 		w.Notes = append(w.Notes, higherLimits(containers)...)
 	}
-	out := outcome{workload: w, counted: w.Savings}
+	out := outcome{workload: w}
 	if c := result.Analysis.Confidence; c != nil {
 		w.Confidence = &autoscalingv1alpha1.AnalysisConfidence{Score: c.Score, Level: c.Level, Reasons: c.Reasons}
 		if len(c.Windows) > 1 {
 			out.compared = c.Windows[1].Window.Duration
 		}
-	}
-	if w.lowConfidence() {
-		out.counted = s.savings(counted, pods, true)
 	}
 	return out
 }
@@ -292,30 +282,17 @@ func (s *scanner) report(outcomes []outcome) *Report {
 		Workloads:     []Workload{},
 		Skipped:       []Skipped{},
 	}
-	r.Totals.Workloads = len(outcomes)
-	var reclaimable, increase, uncertain float64
 	for _, o := range outcomes {
 		if o.skipped != nil {
 			r.Skipped = append(r.Skipped, *o.skipped)
-			r.Partial = r.Partial || o.skipped.Reason == SkippedTimeout || o.skipped.Reason == SkippedFailed
 			continue
 		}
 		r.Workloads = append(r.Workloads, *o.workload)
-		r.Totals.add(&o)
 		if o.compared > 0 {
 			r.ComparisonWindow = formatDuration(o.compared)
 		}
-		if c := o.counted.Cost; c != nil {
-			reclaimable += c.ReclaimablePerHour
-			increase += c.IncreasePerHour
-			uncertain += o.workload.Cost.ReclaimablePerHour - c.ReclaimablePerHour
-		}
 	}
-	r.Totals.Analyzed = len(r.Workloads)
-	if s.prices.Priced() {
-		r.Totals.Cost = savings.NewCost(reclaimable, increase)
-		r.Totals.LowConfidence.Cost = savings.NewCost(uncertain, 0)
-	}
+	r.sum()
 	slices.SortStableFunc(r.Workloads, func(a, b Workload) int {
 		switch x, y := a.size(), b.size(); {
 		case x > y:
@@ -331,8 +308,52 @@ func (s *scanner) report(outcomes []outcome) *Report {
 	return r
 }
 
-func (t *Totals) add(o *outcome) {
-	w := o.workload
+// sum sets what follows from the workloads.
+func (r *Report) sum() {
+	r.Totals = Totals{Workloads: len(r.Workloads) + len(r.Skipped), Analyzed: len(r.Workloads)}
+	r.Partial = slices.ContainsFunc(r.Skipped, func(s Skipped) bool { return s.Reason == SkippedTimeout || s.Reason == SkippedFailed })
+	var reclaimable, increase, uncertain float64
+	for i := range r.Workloads {
+		w := &r.Workloads[i]
+		counted := w.Savings
+		if w.lowConfidence() {
+			counted = w.savings(r.Pricing, true)
+		}
+		r.Totals.add(w, counted)
+		if c := counted.Cost; c != nil {
+			reclaimable += c.ReclaimablePerHour
+			increase += c.IncreasePerHour
+			uncertain += w.Cost.ReclaimablePerHour - c.ReclaimablePerHour
+		}
+	}
+	if r.Pricing.Priced() {
+		r.Totals.Cost = savings.NewCost(reclaimable, increase)
+		r.Totals.LowConfidence.Cost = savings.NewCost(uncertain, 0)
+	}
+}
+
+// Within returns the part of r that is about these namespaces, without what is about the
+// whole cluster.
+func (r *Report) Within(seen func(namespace string) bool) *Report {
+	part := *r
+	part.GPU, part.Warnings, part.Workloads, part.Skipped = nil, nil, []Workload{}, []Skipped{}
+	for i := range r.Workloads {
+		if seen(r.Workloads[i].Namespace) {
+			part.Workloads = append(part.Workloads, r.Workloads[i])
+		}
+	}
+	for _, s := range r.Skipped {
+		if seen(s.Namespace) {
+			part.Skipped = append(part.Skipped, s)
+		}
+	}
+	part.sum()
+	return &part
+}
+
+// add adds a workload. counted is the part of its savings in the totals: without the
+// decreases when its confidence is low.
+func (t *Totals) add(w *Workload, counted Savings) {
 	if w.Provisioning == autoscalingv1alpha1.ProvisioningUnder {
 		t.UnderProvisioned++
 	}
@@ -343,13 +364,13 @@ func (t *Totals) add(o *outcome) {
 		t.SignalsUnknown++
 	}
 	// Both are zero unless the confidence is low.
-	cpu, memory := w.CPUCores-o.counted.CPUCores, w.MemoryGiB-o.counted.MemoryGiB
+	cpu, memory := w.CPUCores-counted.CPUCores, w.MemoryGiB-counted.MemoryGiB
 	if cpu > 0 || memory > 0 {
 		t.LowConfidence.Workloads++
 		t.LowConfidence.CPUCores += cpu
 		t.LowConfidence.MemoryGiB += memory
 	}
-	t.Savings.add(o.counted)
+	t.Savings.add(counted)
 }
 
 func (w *Workload) lowConfidence() bool {
@@ -383,9 +404,11 @@ func (s Savings) size() float64 {
 	return s.CPUCores + s.MemoryGiB/8
 }
 
-// savings prices the request changes of the containers times pods, or only
-// those of the requests that grow.
-func (s *scanner) savings(containers []autoscalingv1alpha1.ContainerRecommendation, pods float64, onlyIncreases bool) Savings {
+// savings prices the request changes of the containers of all pods, or only those of the
+// requests that grow. Init containers are reported, but a Tailoring doesn't change them by
+// default.
+func (w *Workload) savings(prices pricing.Prices, onlyIncreases bool) Savings {
+	pods := ptr.Deref(savings.Pods(&w.Replicas, w.PodSecondsPerDay), 0)
 	var out Savings
 	var reclaimable, increase float64
 	add := func(delta *float64, unit float64, total *float64, price *float64) {
@@ -402,10 +425,13 @@ func (s *scanner) savings(containers []autoscalingv1alpha1.ContainerRecommendati
 			increase -= amount * *price
 		}
 	}
-	for _, c := range containers {
+	for _, c := range w.Containers {
+		if c.Role != "" {
+			continue
+		}
 		cur, rec := requests(c.Current), requests(c.Recommended)
-		add(savings.RequestDelta(cur.CPU, rec.CPU, true, pods), 1000, &out.CPUCores, s.prices.CPUPricePerCoreHour)
-		add(savings.RequestDelta(cur.Memory, rec.Memory, false, pods), bytesPerGiB, &out.MemoryGiB, s.prices.MemPricePerGiBHour)
+		add(savings.RequestDelta(cur.CPU, rec.CPU, true, pods), 1000, &out.CPUCores, prices.CPUPricePerCoreHour)
+		add(savings.RequestDelta(cur.Memory, rec.Memory, false, pods), bytesPerGiB, &out.MemoryGiB, prices.MemPricePerGiBHour)
 		if v, ok := savings.RequestValue(cur.CPU, true); ok {
 			out.RequestedCPUCores += float64(v) / 1000 * pods
 		}
@@ -413,7 +439,7 @@ func (s *scanner) savings(containers []autoscalingv1alpha1.ContainerRecommendati
 			out.RequestedMemoryGiB += float64(v) / bytesPerGiB * pods
 		}
 	}
-	if s.prices.Priced() {
+	if prices.Priced() {
 		out.Cost = savings.NewCost(reclaimable, increase)
 	}
 	return out

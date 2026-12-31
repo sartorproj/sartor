@@ -31,7 +31,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 
 `POST /policies:preview` shows what a policy would change, and what deleting one would, before you save it.
 
-Policies need the role `admin`. An API key for some clusters can only write policies that name these clusters, and no others.
+Policies need the role `admin`. An API key for some clusters can only write policies that name these clusters, and no others. One for some namespaces reads the policies that can apply there, and can change overrides there with the role `operator`.
 
 ## What wins
 
