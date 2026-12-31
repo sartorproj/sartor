@@ -1776,7 +1776,7 @@ components:
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`, `too_many_exports`,
             `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`,
-            `scim_not_configured` or `idp_token_invalid`. There can be others.
+            `scim_not_configured`, `idp_token_invalid` or `identity_provider_unavailable`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1873,7 +1873,18 @@ components:
             the caller when its `subject` has the same `provider`, one of these as `id`, and the
             type `scimGroup` if that provider has `scim`, or else `group`.
           items: {type: string}
+        groupDetails: {$ref: "#/components/schemas/GroupDetails"}
         noAccess: {$ref: "#/components/schemas/NoAccess"}
+    GroupDetails:
+      type: array
+      description: The same groups as in `groups`, in the same order, with their names.
+      items: {$ref: "#/components/schemas/GroupDetail"}
+    GroupDetail:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        name: {type: string, description: "What it is called now. Absent for a group from the sign-in, of which only the id is known."}
     NoAccess:
       type: object
       description: Why somebody who signed in has no rights.
@@ -1995,7 +2006,7 @@ components:
         personalToken: {$ref: "#/components/schemas/PersonalToken"}
     User:
       type: object
-      required: [id, provider, name, active, scim, groups, sessions, personalTokens, createdAt]
+      required: [id, provider, name, active, scim, groups, groupDetails, sessions, personalTokens, createdAt]
       properties:
         id: {type: string, description: The `id` in the subject of an access rule for a person.}
         provider: {type: string}
@@ -2008,6 +2019,7 @@ components:
             The ids of their groups: the `id` of those in `GET /groups` if the identity provider uses
             SCIM, or else what it sent at the last sign-in.
           items: {type: string}
+        groupDetails: {$ref: "#/components/schemas/GroupDetails"}
         active:
           type: boolean
           description: False when the identity provider has disabled them. Then they can do nothing here.
@@ -2045,7 +2057,7 @@ components:
         nextPageToken: {type: string, description: Absent on the last page.}
     ScimProvider:
       type: object
-      required: [id, name, baseUrl, users, groups]
+      required: [id, name, baseUrl, users, groups, groupRulesWithoutEffect]
       properties:
         id: {type: string}
         name: {type: string}
@@ -2062,6 +2074,25 @@ components:
           description: |
             Since when its groups give no more than the role `viewer`, because the database was
             restored from a backup. Absent when they give their full rights.
+        groupRulesWithoutEffect:
+          type: integer
+          description: How many access rules are for a `group` of it. They have no effect, because only a `scimGroup` counts.
+        adminGroupProblem: {$ref: "#/components/schemas/AdminGroupProblem"}
+    AdminGroupProblem:
+      type: object
+      description: |
+        Why nobody has the role `admin` from the group in the settings of the server. Absent when
+        somebody has, and when that group is of another identity provider. Use the recovery key
+        or an API key with the role `admin` then.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            `not_sent` when the identity provider hasn't sent the group yet, `deleted` when it has
+            deleted it, `recreated` when it has deleted it and created another one with the same
+            `externalId`, which doesn't count, or `empty` when nobody active is in it. There can be others.
+        message: {type: string, description: What to do about it.}
     ScimProviderList:
       type: object
       required: [items]

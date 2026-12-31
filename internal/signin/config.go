@@ -18,6 +18,7 @@ package signin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,6 +64,21 @@ type Config struct {
 	// AdminGroup always has the role admin everywhere.
 	AdminGroup Group            `json:"adminGroup"`
 	Providers  []ProviderConfig `json:"providers"`
+	// MCP lets clients use tokens that they got from an identity provider. It can be nil.
+	MCP *MCPConfig `json:"mcp,omitempty"`
+}
+
+// MCPConfig says which tokens of an identity provider the API v2 and MCP accept.
+type MCPConfig struct {
+	// Provider is the id of the identity provider that issues them.
+	Provider string `json:"provider"`
+	// Resource is the address of the MCP server, and Audience what the tokens have as aud.
+	Resource string `json:"resource"`
+	Audience string `json:"audience"`
+	// AuthorizationServer is where clients sign in.
+	AuthorizationServer string `json:"authorizationServer"`
+	// Scope is one that each token needs.
+	Scope string `json:"scope"`
 }
 
 // Group is a group of an identity provider.
@@ -86,8 +102,18 @@ type ProviderConfig struct {
 	// SubjectClaim never changes for a person.
 	SubjectClaim string `json:"subjectClaim"`
 	GroupsClaim  string `json:"groupsClaim"`
+	SCIM         SCIM   `json:"scim"`
 
 	clientSecret string
+	scimTokens   []string
+}
+
+// SCIM lets an identity provider send people and groups. Then nobody else and nothing else from it counts.
+type SCIM struct {
+	Enabled bool `json:"enabled"`
+	// TokenFiles are the names of files in the directory with the secrets. Each has a token that
+	// the identity provider can use.
+	TokenFiles []string `json:"tokenFiles,omitempty"`
 }
 
 // duration is as in the flags of the server: 8h or 7d.
@@ -160,10 +186,37 @@ func load(file, dir string) (*settings, error) {
 		}
 		p.clientSecret = string(secret)
 	}
-	if _, err := readRecoveryKey(dir); err != nil {
+	recovery, err := readRecoveryKey(dir)
+	if err != nil {
 		return nil, err
 	}
-	return &s, nil
+	return &s, s.loadTokens(dir, recovery)
+}
+
+// loadTokens reads the tokens for SCIM. Each is for one identity provider and nothing else.
+func (s *settings) loadTokens(dir string, recovery []byte) error {
+	others := map[string]string{string(s.cookieKey): CookieKeyFile, string(recovery): RecoveryKeyFile}
+	for _, p := range s.Providers {
+		others[p.clientSecret] = p.ClientSecretFile
+	}
+	for i := range s.Providers {
+		p := &s.Providers[i]
+		if !p.SCIM.Enabled {
+			continue
+		}
+		for _, name := range p.SCIM.TokenFiles {
+			token, err := readKey(dir, name)
+			if err != nil {
+				return err
+			}
+			if other, ok := others[string(token)]; ok {
+				return fmt.Errorf("%s has the same content as %s", filepath.Join(dir, name), other)
+			}
+			others[string(token)] = name
+			p.scimTokens = append(p.scimTokens, string(token))
+		}
+	}
+	return nil
 }
 
 // Check reads the settings like a server that starts, and asks each identity provider what it says
@@ -176,6 +229,10 @@ func Check(ctx context.Context, file, dir string) (warnings []string, err error)
 	}
 	client := newClient()
 	for _, c := range s.Providers {
+		if c.SCIM.Enabled {
+			warnings = append(warnings, fmt.Sprintf("the identity provider %q has scim: only the people and groups that it sends over SCIM "+
+				"count, and access rules for a \"group\" of it have no effect. docs/sign-in.md has the order of the steps", c.ID))
+		}
 		_, err := newProvider(c, s.PublicURL, client, time.Now).ask(ctx)
 		var other *oidc.IssuerMismatchError
 		switch {
@@ -252,6 +309,33 @@ func (c *Config) check() error {
 	case !ids[c.AdminGroup.Provider]:
 		return fmt.Errorf("adminGroup.provider: there is no provider %q", c.AdminGroup.Provider)
 	}
+	return c.checkMCP()
+}
+
+var scopeRE = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
+
+func (c *Config) checkMCP() error {
+	m := c.MCP
+	if m == nil {
+		return nil
+	}
+	i := slices.IndexFunc(c.Providers, func(p ProviderConfig) bool { return p.ID == m.Provider })
+	if i < 0 {
+		return fmt.Errorf("mcp.provider: there is no provider %q", m.Provider)
+	}
+	m.Resource = cmp.Or(m.Resource, c.PublicURL+"/mcp")
+	m.Audience = cmp.Or(m.Audience, m.Resource)
+	m.AuthorizationServer = cmp.Or(m.AuthorizationServer, c.Providers[i].Issuer)
+	for name, address := range map[string]string{"resource": m.Resource, "authorizationServer": m.AuthorizationServer} {
+		if u, err := secureURL(address); err != nil {
+			return fmt.Errorf("mcp.%s: %w", name, err)
+		} else if u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("mcp.%s can't have a query or a fragment", name)
+		}
+	}
+	if !scopeRE.MatchString(m.Scope) {
+		return errors.New("mcp.scope must be one scope that the identity provider only gives to tokens for Sartor")
+	}
 	return nil
 }
 
@@ -286,6 +370,9 @@ func (p *ProviderConfig) check() error {
 	case slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }):
 		return errors.New("scopes has one that is empty or has a space")
 	}
+	if err := p.SCIM.check(); err != nil {
+		return fmt.Errorf("scim: %w", err)
+	}
 	if p.Name == "" {
 		p.Name = p.ID
 	}
@@ -297,6 +384,18 @@ func (p *ProviderConfig) check() error {
 	}
 	if p.GroupsClaim == "" {
 		p.GroupsClaim = "groups"
+	}
+	return nil
+}
+
+func (c *SCIM) check() error {
+	switch {
+	case c.Enabled && len(c.TokenFiles) == 0:
+		return errors.New("tokenFiles is empty")
+	case len(c.TokenFiles) > 2:
+		return errors.New("tokenFiles has more than two: one, and another one while it is replaced")
+	case slices.ContainsFunc(c.TokenFiles, func(f string) bool { return !fileRE.MatchString(f) }):
+		return errors.New("tokenFiles must have names of files in the directory with the secrets")
 	}
 	return nil
 }

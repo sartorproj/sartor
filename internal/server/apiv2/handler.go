@@ -108,11 +108,11 @@ func newHandler(o Options) *handler {
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {
-		h.rules.UsePeople(func() (ids []string) {
+		h.rules.UsePeople(func() (list []accessrule.Provider) {
 			for _, p := range o.SignIn.Providers() {
-				ids = append(ids, p.ID)
+				list = append(list, accessrule.Provider{ID: p.ID, Issuer: p.Issuer, SCIM: p.SCIM})
 			}
-			return ids
+			return list
 		})
 	}
 	return h
@@ -290,7 +290,7 @@ func callerOf(ctx context.Context) Caller {
 	out.ExpiresAt = utc(i.ExpiresAt)
 	if i.User != nil {
 		out.Subject.Email, out.Subject.Provider = optional(i.User.Email), &i.User.Provider
-		out.Groups = list(append([]string{}, i.User.Groups...))
+		out.Groups, out.GroupDetails = list(append([]string{}, i.User.Groups...)), new(groupDetails(i.User))
 	}
 	if i.NoAccess != "" {
 		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}

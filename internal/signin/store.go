@@ -18,10 +18,8 @@ package signin
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -63,6 +61,8 @@ const (
 	CredentialSession  = "session"
 	CredentialToken    = "personalToken"
 	CredentialRecovery = "recovery"
+	// CredentialIDPToken is a token that a client got from the identity provider.
+	CredentialIDPToken = "idpToken"
 )
 
 // detailProvider is the identity provider in the details of an event.
@@ -88,15 +88,6 @@ type InvalidError struct{ message string }
 
 func (e *InvalidError) Error() string { return e.message }
 
-// User is a person who has signed in.
-type User struct {
-	ID, Provider, Name, UserName, Email string
-	Groups                              []string
-	CreatedAt, LastSignInAt             time.Time
-	// Sessions and Tokens are how many can be used. Only Users sets them.
-	Sessions, Tokens int
-}
-
 // Identity is somebody with a session or a personal token.
 type Identity struct {
 	// User is nil for the recovery key.
@@ -115,41 +106,6 @@ func (i *Identity) Actor() actor.Actor {
 		return actor.Actor{Kind: actor.Recovery, Name: "Recovery key", CredentialID: i.CredentialID}
 	}
 	return actor.Actor{Kind: actor.Person, ID: i.User.ID, Name: i.User.Name, CredentialID: i.CredentialID}
-}
-
-// personColumns are those of a person u, with their rules.
-var personColumns = `u.id, u.provider, u.issuer, u.name, u.user_name, u.email, u.groups, u.groups_problem, u.created_at, u.last_sign_in_at,
-		(SELECT jsonb_agg(jsonb_build_object('role', r.role, 'clusters', r.clusters, 'namespaces', r.namespaces) ORDER BY r.name)
-			FROM access_rules r WHERE ` + rulesOf("u.id", "u.provider", "u.groups") + `)`
-
-// rulesOf is the condition for a rule r that is for a person with this id, provider and groups.
-func rulesOf(id, provider, groups string) string {
-	return "(r.subject_type = 'person' AND r.subject_id = " + id +
-		" OR r.subject_type = 'group' AND r.subject_provider = " + provider + " AND r.subject_id = ANY(" + groups + "))"
-}
-
-type person struct {
-	User
-	issuer, groupsProblem string
-	rules                 []access.Grant
-}
-
-func (p *person) fields() []any {
-	return []any{
-		&p.ID, &p.Provider, &p.issuer, &p.Name, &p.UserName, &p.Email, &p.Groups, &p.groupsProblem, &p.CreatedAt, &p.LastSignInAt, &p.rules,
-	}
-}
-
-// grants returns what p may do, or false when the settings don't have the identity provider any
-// more.
-func (s *settings) grants(p *person) ([]access.Grant, bool) {
-	if !slices.ContainsFunc(s.Providers, func(c ProviderConfig) bool { return c.ID == p.Provider && c.Issuer == p.issuer }) {
-		return nil, false
-	}
-	if p.Provider == s.AdminGroup.Provider && slices.Contains(p.Groups, s.AdminGroup.ID) {
-		return append([]access.Grant{{Role: access.Admin}}, p.rules...), true
-	}
-	return p.rules, true
 }
 
 // identity returns who p is with this credential, or false like grants.
@@ -237,7 +193,7 @@ func (s *Service) PersonalToken(ctx context.Context, secret string) (*Identity, 
 	)
 	err := s.db.Query(ctx, func(rows pgx.Rows) error {
 		return rows.Scan(append(p.fields(), &hash, &allowed, &expires, &ended, &absent, &recordUse)...)
-	}, "SELECT "+personColumns+`, c.secret_hash, c.access, c.expires_at, c.expires_at <= now(), u.last_sign_in_at < now() - $2::interval,
+	}, "SELECT "+personColumns+`, c.secret_hash, c.access, c.expires_at, c.expires_at <= now(), coalesce(u.last_sign_in_at < now() - $2::interval, true),
 			c.last_used_at IS NULL OR c.last_used_at < now() - $3::interval
 		FROM personal_tokens c JOIN users u ON u.id = c.user_id WHERE c.id = $1`, id, time.Duration(current.PersonalTokens.MaxAbsence), usedPeriod)
 	if err != nil {
@@ -270,18 +226,11 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 		return "", err
 	}
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := forget(ctx, tx, old); err != nil {
+		user, first, err := arrived(ctx, tx, p, &who)
+		if err != nil {
 			return err
 		}
-		user := "usr_" + strings.ToLower(rand.Text())
-		var first bool
-		err := tx.QueryRow(ctx, `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, groups, groups_problem)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, '{}'::text[]), $9)
-			ON CONFLICT (provider, issuer, subject) DO UPDATE SET name = excluded.name, user_name = excluded.user_name, email = excluded.email,
-				groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
-			RETURNING id, id = $1`,
-			user, p.ID, p.Issuer, who.subject, who.name, who.userName, who.email, who.groups, who.groupsProblem).Scan(&user, &first)
-		if err != nil {
+		if err := forget(ctx, tx, old); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO sessions (id, secret_hash, user_id, expires_at, id_token) VALUES ($1, $2, $3, now() + $4::interval, $5)",
@@ -417,7 +366,7 @@ func (s *Service) CreateToken(ctx context.Context, user, name, allowed string, d
 	secret, id := token.New(tokenPrefix)
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		// The lock is for the number of tokens.
-		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE id = $1 FOR UPDATE", user)
+		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE", user)
 		if err != nil {
 			return err
 		}
@@ -482,16 +431,18 @@ func (s *Service) Users(ctx context.Context, scope access.Scope, search string, 
 	if after != nil {
 		last = *after
 	}
+	current := s.current.Load()
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
-		var u User
-		err := rows.Scan(&u.ID, &u.Provider, &u.Name, &u.UserName, &u.Email, &u.Groups, &u.CreatedAt, &u.LastSignInAt, &u.Sessions, &u.Tokens)
-		list = append(list, u)
+		var p person
+		err := rows.Scan(append(p.userFields(), &p.members, &p.Sessions, &p.Tokens)...)
+		current.settle(&p)
+		list = append(list, p.User)
 		return err
-	}, `SELECT u.id, u.provider, u.name, u.user_name, u.email, u.groups, u.created_at, u.last_sign_in_at,
+	}, "SELECT "+userColumns+", "+memberColumn+`,
 			(SELECT count(*) FROM sessions c WHERE c.user_id = u.id AND c.expires_at > now()),
 			(SELECT count(*) FROM personal_tokens c WHERE c.user_id = u.id AND c.expires_at > now())
 		FROM users u
-		WHERE ($1 OR (u.name COLLATE "C", u.id) > ($2, $3))
+		WHERE u.deleted_at IS NULL AND ($1 OR (u.name COLLATE "C", u.id) > ($2, $3))
 			AND ($4 = '' OR strpos(lower(u.name), lower($4)) > 0 OR strpos(lower(u.user_name), lower($4)) > 0 OR strpos(lower(u.email), lower($4)) > 0)
 		ORDER BY u.name COLLATE "C", u.id LIMIT $5`, after == nil, last.Name, last.ID, search, limit)
 	return list, err
@@ -505,50 +456,58 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
 		var name string
 		// The lock is for a token that somebody creates at the same time.
-		err := tx.QueryRow(ctx, "SELECT name FROM users WHERE id = $1 FOR UPDATE", user).Scan(&name)
+		err := tx.QueryRow(ctx, "SELECT name FROM users WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE", user).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		sessions, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", user)
-		if err != nil {
-			return err
-		}
-		tokens, err := tx.Exec(ctx, "DELETE FROM personal_tokens WHERE user_id = $1", user)
+		ended, err := endCredentials(ctx, tx, user)
 		if err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.Event{
-			Action: audit.UserEndSessions, Object: audit.Object{Type: audit.TypeUser, ID: user, Name: name},
-			Details: map[string]any{"sessions": sessions.RowsAffected(), "personalTokens": tokens.RowsAffected()},
+			Action: audit.UserEndSessions, Object: audit.Object{Type: audit.TypeUser, ID: user, Name: name}, Details: ended,
 		})
 	})
 }
 
-// EndAll ends all sessions and personal tokens, and returns how many there were.
-func EndAll(ctx context.Context, db *database.DB, by actor.Actor) (sessions, tokens int64, err error) {
+const whyRestored = "The database was restored from a backup"
+
+// EndAll ends all sessions and personal tokens, and returns how many there were. restored tells
+// that the database was restored from a backup.
+func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool) (sessions, tokens int64, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) (err error) {
-		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, "")
+		why := ""
+		if restored {
+			why = whyRestored
+			if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
+				return err
+			}
+		}
+		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, why)
 		return err
 	})
 	return sessions, tokens, err
 }
 
 // EndRestored is EndAll after somebody noticed that the database was restored from a
-// backup, which can have sessions and tokens that were ended since. The others who notice it
-// soon after that change nothing.
+// backup, which can have sessions and tokens that were ended since, and groups with people who have
+// left. The others who notice it soon after that change nothing.
 func EndRestored(ctx context.Context, tx pgx.Tx) error {
 	tag, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = now() WHERE restored_at IS NULL OR restored_at < now() - $1::interval", restoredPeriod)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	_, _, err = endAll(ctx, tx, "The database was restored from a backup")
+	_, _, err = endAll(ctx, tx, whyRestored)
 	return err
 }
 
 func endAll(ctx context.Context, tx pgx.Tx, why string) (sessions, tokens int64, err error) {
+	if _, err := tx.Exec(ctx, "UPDATE sign_in SET ended_at = clock_timestamp()"); err != nil {
+		return 0, 0, err
+	}
 	ended, err := tx.Exec(ctx, "DELETE FROM sessions")
 	if err != nil {
 		return 0, 0, err

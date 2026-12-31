@@ -113,10 +113,13 @@ const sessionsCommand = "sessions"
 
 const sessionsUsage = `Manage the sessions of people in the database of ` + database.URLVariable + `.
 
-  server sessions end-all
+  server sessions end-all [--restored]
 
 "end-all" ends all sessions and personal tokens. Use it after the database was restored from
 a backup, which can have some that were ended since. API keys stay valid.
+
+Add --restored then, if an identity provider uses SCIM: groups that it sent give only the role
+viewer until an admin confirms that it has sent everything again.
 `
 
 func runSessions(ctx context.Context, args []string, url string, errOut io.Writer) int {
@@ -125,6 +128,7 @@ func runSessions(ctx context.Context, args []string, url string, errOut io.Write
 
 func sessions(ctx context.Context, args []string, url string, errOut io.Writer) error {
 	fs := newCommand(sessionsCommand, sessionsUsage, errOut)
+	restored := fs.Bool("restored", false, "The database was restored from a backup.")
 	command, args := subcommand(args)
 	if command != "end-all" {
 		return noSuchCommand(fs, command)
@@ -134,7 +138,7 @@ func sessions(ctx context.Context, args []string, url string, errOut io.Writer) 
 	}
 	return withDatabase(ctx, url, func(ctx context.Context, db *database.DB) error {
 		by := actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand}
-		ended, tokens, err := signin.EndAll(ctx, db, by)
+		ended, tokens, err := signin.EndAll(ctx, db, by, *restored)
 		if err != nil {
 			return err
 		}

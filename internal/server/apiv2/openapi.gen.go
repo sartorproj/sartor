@@ -663,6 +663,19 @@ type AccessSubject struct {
 	Type string `json:"type"`
 }
 
+// AdminGroupProblem Why nobody has the role `admin` from the group in the settings of the server. Absent when
+// somebody has, and when that group is of another identity provider. Use the recovery key
+// or an API key with the role `admin` then.
+type AdminGroupProblem struct {
+	// Code `not_sent` when the identity provider hasn't sent the group yet, `deleted` when it has
+	// deleted it, `recreated` when it has deleted it and created another one with the same
+	// `externalId`, which doesn't count, or `empty` when nobody active is in it. There can be others.
+	Code string `json:"code"`
+
+	// Message What to do about it.
+	Message string `json:"message"`
+}
+
 // Agent The agent of a cluster that is registered with this server.
 type Agent struct {
 	// Capabilities What the agent can do, such as `query.promql/v1`.
@@ -977,6 +990,9 @@ type Caller struct {
 	// Grants What the caller may do, and where. They add up. A role that isn't here isn't
 	// held anywhere.
 	Grants []Grant `json:"grants"`
+
+	// GroupDetails The same groups as in `groups`, in the same order, with their names.
+	GroupDetails *GroupDetails `json:"groupDetails,omitempty"`
 
 	// Groups The ids of the groups of a person that count at the moment. A rule is also about
 	// the caller when its `subject` has the same `provider`, one of these as `id`, and the
@@ -1692,6 +1708,17 @@ type Group struct {
 	Provider string `json:"provider"`
 }
 
+// GroupDetail defines model for GroupDetail.
+type GroupDetail struct {
+	ID string `json:"id"`
+
+	// Name What it is called now. Absent for a group from the sign-in, of which only the id is known.
+	Name *string `json:"name,omitempty"`
+}
+
+// GroupDetails The same groups as in `groups`, in the same order, with their names.
+type GroupDetails = []GroupDetail
+
 // GroupList defines model for GroupList.
 type GroupList struct {
 	Items []Group `json:"items"`
@@ -2110,8 +2137,16 @@ type SavingsGroup = service.SavingsGroup
 
 // ScimProvider defines model for ScimProvider.
 type ScimProvider struct {
+	// AdminGroupProblem Why nobody has the role `admin` from the group in the settings of the server. Absent when
+	// somebody has, and when that group is of another identity provider. Use the recovery key
+	// or an API key with the role `admin` then.
+	AdminGroupProblem *AdminGroupProblem `json:"adminGroupProblem,omitempty"`
+
 	// BaseURL The address to enter at the identity provider.
 	BaseURL string `json:"baseUrl"`
+
+	// GroupRulesWithoutEffect How many access rules are for a `group` of it. They have no effect, because only a `scimGroup` counts.
+	GroupRulesWithoutEffect int `json:"groupRulesWithoutEffect"`
 
 	// Groups How many groups it has sent and not deleted.
 	Groups int    `json:"groups"`
@@ -2310,6 +2345,9 @@ type User struct {
 	Active    bool      `json:"active"`
 	CreatedAt time.Time `json:"createdAt"`
 	Email     *string   `json:"email,omitempty"`
+
+	// GroupDetails The same groups as in `groups`, in the same order, with their names.
+	GroupDetails GroupDetails `json:"groupDetails"`
 
 	// Groups The ids of their groups: the `id` of those in `GET /groups` if the identity provider uses
 	// SCIM, or else what it sent at the last sign-in.
