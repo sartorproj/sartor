@@ -177,8 +177,12 @@ func (r *Reader) Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.Q
 }
 
 func (r *Reader) read(ctx context.Context, q *agentv1.PodLogsQuery, now time.Time) (*agentv1.PodLogs, error) {
-	since, until := q.GetSince().AsTime(), q.GetUntil().AsTime()
-	if q.GetUntil() == nil || until.After(now) {
+	since, askedUntil := q.GetSince().AsTime(), q.GetUntil().AsTime()
+	if q.GetUntil() == nil {
+		askedUntil = now
+	}
+	until := askedUntil
+	if until.After(now) {
 		until = now
 	}
 	switch {
@@ -186,7 +190,7 @@ func (r *Reader) read(ctx context.Context, q *agentv1.PodLogsQuery, now time.Tim
 		len(validation.IsDNS1123Label(q.GetContainer())) > 0, q.GetSince() == nil, !since.Before(until),
 		until.Sub(since) > integration.MaxLogTime, now.Sub(since) > maxAge,
 		q.GetMaxLines() <= 0, q.GetMaxBytes() <= 0,
-		q.GetStart() != nil && (q.GetStart().AsTime().Before(since) || q.GetStart().AsTime().After(until)):
+		q.GetStart() != nil && (q.GetStart().AsTime().Before(since) || q.GetStart().AsTime().After(askedUntil)):
 		return nil, errInvalid
 	case len(r.namespaces) > 0 && !slices.Contains(r.namespaces, q.GetNamespace()):
 		return nil, errDisabled
