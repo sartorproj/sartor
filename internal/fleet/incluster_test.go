@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -63,7 +64,13 @@ type applying struct {
 
 func newApplying(t *testing.T, policy string) *applying {
 	t.Helper()
-	a := &applying{approving: newApproving(t, policy)}
+	return newApplyingOf(t, policy, deployment("api"))
+}
+
+// newApplyingOf is newApplying with d as the workload api.
+func newApplyingOf(t *testing.T, policy string, d *appsv1.Deployment) *applying {
+	t.Helper()
+	a := &applying{approving: newApprovingOf(t, policy, d)}
 	a.agent = a.agents.Apply(t, a.east, appNamespace)
 	a.agent.Ahead = func() time.Duration { return time.Duration(a.later.Load()) }
 	a.follower = newFollower(a.server)

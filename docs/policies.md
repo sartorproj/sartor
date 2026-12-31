@@ -163,6 +163,7 @@ After an update from a version without approvals, this is so for everything that
 - **Only policies can turn it on.** An override can have `"applyWith": "pullRequest"`, to leave out one workload. The guardrail `"pullRequestOnly": true` keeps it off for everything in its scope, whatever other policies say.
 - **An agent has limits of its own,** such as [how much one change can take away](agent.md#changes-of-running-pods). It tells the server when it connects, so a change goes only as far as they allow, and the next one can go on. If nothing is left of a change, or a `LimitRange` needs a value that the agent refuses, nobody is asked. An agent of a version that doesn't tell them can still refuse a change after the approval, and then the workload shows why.
 - **An agent doesn't add a limit** to a container that has none. Where a change needs one, for example because of a `LimitRange`, nobody is asked, and the workload shows why.
+- **While Sartor can't read whether a container of the workload was OOM-killed,** nobody is asked for anything new, as with [pull requests](configuration.md#open-pull-requests). A change that somebody has approved still goes to the agent, with exactly the approved values. Undoing works, and Sartor still undoes a change by itself after an OOM kill that it knows of.
 - **When the policy ends or changes,** pods keep the values of earlier changes. Undo them if you don't want that.
 
 ## Who may write to Git

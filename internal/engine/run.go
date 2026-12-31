@@ -297,9 +297,13 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 		}
 	}
 	if KillsUnread(t) {
+		what := "written to Git"
+		if e.agent() != nil {
+			what = "applied"
+		}
 		return decision{
 			status: metav1.ConditionFalse, reason: ReasonSignalsUnavailable,
-			message: "The OOM kills could not be read, so it is unknown how much memory is needed; nothing new is written to Git until they can be read again",
+			message: "The OOM kills could not be read, so it is unknown how much memory is needed; nothing new is " + what + " until they can be read again",
 			log:     "The OOM kills could not be read, skipping write-back until the next analysis",
 		}
 	}

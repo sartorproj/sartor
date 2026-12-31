@@ -166,15 +166,7 @@ func (e *Engine) observe(
 	if err == nil && over && in.LastRuns > 0 {
 		runs, err = analysis.MeasuredRuns(ctx, src, in)
 	}
-	if err != nil {
-		logger.Error(err, "Failed to read the signals after a merged pull request", "pr", c.PRUrl)
-		if now.Sub(v.ObserveUntil.Time) >= signalsTimeout && !e.lookedAway(v) {
-			conclude(autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf("OOM kills and cpu throttling after the rollout could not be read: %v", err))
-		}
-		return
-	}
-	v.After = writtenSignals(c, signals)
-
+	written := writtenSignals(c, signals)
 	names := make([]string, 0, len(c.Written))
 	for _, w := range c.Written {
 		names = append(names, w.Name)
@@ -183,7 +175,18 @@ func (e *Engine) observe(
 	if c.BaselineWindow != nil {
 		before.Length = c.BaselineWindow.Duration
 	}
-	compared := analysis.CompareSignals(names, before, analysis.SignalPeriod{Signals: v.After, Length: in.Window, Runs: in.LastRuns > 0})
+	compared := analysis.CompareSignals(names, before, analysis.SignalPeriod{Signals: written, Length: in.Window, Runs: in.LastRuns > 0})
+	if err != nil {
+		logger.Error(err, "Failed to read the signals after a change", "pr", c.PRUrl, "change", c.ID)
+		if len(compared.MoreOOMKills) == 0 {
+			if now.Sub(v.ObserveUntil.Time) >= signalsTimeout && !e.lookedAway(v) {
+				conclude(autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf("OOM kills and cpu throttling after the rollout could not be read: %v", err))
+			}
+			return
+		}
+		// The kills that are known are enough, whatever else there was.
+	}
+	v.After = written
 	drift := ""
 	if len(in.View.Disagreeing) == 0 {
 		drift = cmp.Or(notLive(c.Written, &in.View), targetsNotLive(c, &in.View))
