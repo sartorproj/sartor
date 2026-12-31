@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Keys in PEM or from PuTTY. The spaces are other characters in a URL.
@@ -296,16 +297,35 @@ var (
 	endNameRE  = regexp.MustCompile(secretName + `$`)
 )
 
+// mayBeFollowed is a fast check that is false for most lines after which nothing follows.
+func mayBeFollowed(line string) bool {
+	// Only these, and digits after some of them, can come after the name.
+	const between = " \t\r\n\f\\\"'=>:|[+-,;"
+	name := strings.TrimRight(line, between)
+	if name == "" {
+		return false
+	}
+	if c := name[len(name)-1]; !isWordChar(c) && c != ']' && c < utf8.RuneSelf {
+		return false // No name ends with that.
+	}
+	lower := &logLine{text: lowerASCII(line)}
+	if !lower.has(nameParts...) {
+		return false
+	}
+	// Without one of these at the end, only a pair is left.
+	return strings.ContainsAny(line[len(strings.TrimRight(name, between+"0123456789")):], ":=") || lower.has("name", "key")
+}
+
 // Next returns what follows a line. Its value is then not in it.
 func Next(line string) Follows {
 	const enough = 256
 	line = line[max(0, len(line)-enough):]
+	if !mayBeFollowed(line) {
+		return FollowsNothing
+	}
 	end := followedRE.FindStringSubmatchIndex(line)
 	if end == nil {
 		return FollowsNothing
-	}
-	if !(&logLine{text: lowerASCII(line[:end[0]])}).has(nameParts...) {
-		return FollowsNothing // No name of a secret ends here.
 	}
 	name := endNameRE.FindStringIndex(line[:end[0]])
 	if name == nil || otherNameRE.MatchString(line[:end[0]]) {

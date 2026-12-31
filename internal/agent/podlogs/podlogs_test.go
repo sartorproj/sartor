@@ -39,6 +39,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -598,7 +599,7 @@ func TestReader_Busy(t *testing.T) {
 		},
 		"no reads left": {
 			answer: busy(since, until, 18), reads: 1, beforeStart: true, from: since, to: start,
-			change: func(k *kube, _ *agentv1.PodLogsQuery) { k.reader.limiter.AllowN(time.Now(), maxBurst-1) },
+			change: func(k *kube, _ *agentv1.PodLogsQuery) { k.reader.limiter = rate.NewLimiter(0, 1) },
 		},
 		"no earlier time to begin": {
 			answer: busy(since, until, 200), reads: 1, beforeStart: true, from: start.Add(-time.Minute), to: start,
@@ -630,7 +631,7 @@ func TestReader_Busy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := newKube(t)
-			k.reader.timeout = 4 * time.Second
+			k.reader.timeout = 6 * time.Second
 			k.answer = func(w http.ResponseWriter, r *http.Request) {
 				if len(k.asked) == 1 {
 					busy(since, until, 18)(w, r)

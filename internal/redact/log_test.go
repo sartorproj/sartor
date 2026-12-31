@@ -243,6 +243,18 @@ func TestLog_NothingToRemove(t *testing.T) {
 	}
 }
 
+func TestNext(t *testing.T) {
+	for line, want := range map[string]Follows{
+		"": FollowsNothing, "ready": FollowsNothing, `{"token":"abc","ms":12}`: FollowsNothing, "the flag needs a token": FollowsNothing,
+		"bypass:": FollowsNothing, "user:": FollowsNothing, "password=x": FollowsNothing,
+		"password:": FollowsValue, `"api_key" => "`: FollowsValue, "DB_PASSWORD_1 = ": FollowsValue, "password[0]:": FollowsValue,
+		"tokens: [": FollowsList, "password: |": FollowsBlock, "password: >-2": FollowsBlock,
+		"- name: DB_PASSWORD": FollowsPair, `"key": "token",`: FollowsPair,
+	} {
+		assert.Equal(t, want, Next(line), line)
+	}
+}
+
 func FuzzLog(f *testing.F) {
 	for _, seed := range []string{`password=\"x`, "token:[", "DE89", "4111 1111 ", `secret='\`, "a:b@tcp(", "--password "} {
 		f.Add(seed)
