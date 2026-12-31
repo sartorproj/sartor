@@ -84,6 +84,8 @@ In that cluster and the namespace of the label `namespace`, these labels say wha
 
 Sartor doesn't guess. When no workload or more than one fits, the alert has none and `unmatched` says why, such as `Sartor has no cluster "shop"`. API keys for some clusters don't see alerts without a known cluster.
 
+Once the cluster or the workload is known, for example after its agent connected, an alert that still fires continues as a new one with its workload when Alertmanager sends it again. The one before ends as `resolved`.
+
 A cluster [with an agent](agent.md) has all its workloads. In others, Sartor only knows those with a history, and doesn't know their containers.
 
 ## What one alert is
