@@ -116,7 +116,8 @@ const sessionsUsage = `Manage the sessions of people in the database of ` + data
   server sessions end-all [--restored]
 
 "end-all" ends all sessions and personal tokens. Use it after the database was restored from
-a backup, which can have some that were ended since. API keys stay valid.
+a backup, which can have some that were ended since. Approvals that weren't used yet don't
+count any more. API keys stay valid.
 
 Add --restored then. It also removes everybody from the groups that an identity provider sent over
 SCIM, because the backup can have people who have left. Let the provider send everything again.

@@ -116,7 +116,7 @@ func (e *Engine) withholdWriteBack(
 	reason, message string,
 	logger logr.Logger,
 ) {
-	result, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
+	result, note, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
 		problem := "it may lower values of a container that ran short"
@@ -129,7 +129,7 @@ func (e *Engine) withholdWriteBack(
 		e.setNeedsCheck(tailoring, problem)
 		return
 	}
-	e.setReady(tailoring, reason, message, result, string(atelier.Spec.GitProvider.Type))
+	e.setReady(tailoring, reason, message+note, result, string(atelier.Spec.GitProvider.Type))
 }
 
 // setReady sets the Ready condition after the open pull request was looked at. What to
@@ -196,30 +196,19 @@ func valueOf(v *autoscalingv1alpha1.ResourceValues, res string) *resource.Quanti
 // correctOpenPullRequest sets the values the open pull request lowers for
 // containers that ran short back to the live ones, and raises those that are clearly
 // below what would be written now. It does not start the cooldown again, which would
-// delay the next change.
+// delay the next change. When that isn't allowed, it
+// returns what was done instead, to continue a message.
 func (e *Engine) correctOpenPullRequest(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	logger logr.Logger,
-) (*writeback.Result, error) {
+) (*writeback.Result, string, error) {
 	s := &tailoring.Status
-	if !e.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
-		s.LastAnalysis == nil {
-		return nil, nil
-	}
-	short := s.LastAnalysis.Explanation != nil && len(noShrink(s.LastAnalysis.Explanation)) > 0
-	if !short && !openBelowRecommended(s) {
-		return nil, nil
-	}
-	req, plan, err := e.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
-	if err != nil {
-		return nil, err
-	}
-	req.Needed, req.MinChangePercent = needed(tailoring, plan), MinChangePercent(atelier)
-	if !writeback.OpenLowers(req) {
-		return nil, nil
+	req, short, low, err := e.openTooLow(ctx, tailoring, atelier, live, logger)
+	if err != nil || !low {
+		return nil, "", err
 	}
 	req.Autoscaler = nil
 	message := "chore(sartor): raise %s %s/%s, which needs more now"
@@ -233,17 +222,20 @@ func (e *Engine) correctOpenPullRequest(
 	if req.Cluster != "" {
 		req.CommitMessage += " in " + req.Cluster
 	}
-	result, err := e.writeToGit(ctx, tailoring, atelier, req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
+	result, err := e.writeToGit(ctx, tailoring, atelier, &req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
 		return writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
 			return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
 		})
 	})
 	var refused *NotAllowedError
 	if errors.As(err, &refused) {
-		return nil, nil
+		if refused.Reason == ReasonWaitingForApproval {
+			return nil, ". " + refused.Message, nil
+		}
+		return nil, "", nil
 	}
 	if errors.Is(err, writeback.ErrOtherTarget) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL,
@@ -253,7 +245,29 @@ func (e *Engine) correctOpenPullRequest(
 		req.Updates = nil
 		recordWrittenChange(s, req, result, e.Clock())
 	}
-	return result, err
+	return result, "", err
+}
+
+// openTooLow tells whether the open pull request lowers values of containers that ran short, or
+// has some that are clearly below what would be written now, and returns the request that corrects it.
+func (e *Engine) openTooLow(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger,
+) (req writeback.Request, short, low bool, err error) {
+	s := &t.Status
+	if !e.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen || s.LastAnalysis == nil {
+		return req, false, false, nil
+	}
+	short = s.LastAnalysis.Explanation != nil && len(noShrink(s.LastAnalysis.Explanation)) > 0
+	if !short && !openBelowRecommended(s) {
+		return req, false, false, nil
+	}
+	req, plan, err := e.PrepareWriteBack(ctx, t, atelier, live, logger)
+	if err != nil {
+		return req, short, false, err
+	}
+	req.Needed, req.MinChangePercent = needed(t, plan), MinChangePercent(atelier)
+	return req, short, writeback.OpenLowers(req), nil
 }
 
 // openBelowRecommended reports whether the open pull request has a value below the

@@ -94,6 +94,12 @@ var features = []feature{
 		}
 		return "No integration for messages is set up, such as Slack or Microsoft Teams"
 	}},
+	{"approvals", func(h *handler) string {
+		if !h.canApprove() {
+			return "Nobody can approve changes, because people can't sign in"
+		}
+		return ""
+	}},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {
