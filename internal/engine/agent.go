@@ -220,6 +220,12 @@ func FollowedChange(s *autoscalingv1alpha1.TailoringStatus) *autoscalingv1alpha1
 // applied is nil when the agent has none. early is true while it can have a newer one that it
 // hasn't reported. It returns whether that is something new.
 func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv1alpha1.AppliedWorkload, early bool) (changed bool) {
+	var undone *autoscalingv1alpha1.ChangeRecord
+	if applied != nil && applied.Phase == autoscalingv1alpha1.AppliedUndone {
+		if c := AppliedChange(s, applied.Change); c != nil && c.Applied.Phase != autoscalingv1alpha1.AppliedUndone {
+			undone = c
+		}
+	}
 	followed := FollowedChanges(s)
 	if early && len(followed) > 0 {
 		followed = followed[1:]
@@ -242,7 +248,77 @@ func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv
 			changed = true
 		}
 	}
+	if undone != nil {
+		watchAgain(s, undone, applied)
+	}
 	return changed
+}
+
+// watchAgain starts the check of the change before c once more, if undoing c has given all pods the
+// values of that one again.
+func watchAgain(s *autoscalingv1alpha1.TailoringStatus, c *autoscalingv1alpha1.ChangeRecord, applied *autoscalingv1alpha1.AppliedWorkload) {
+	i := slices.IndexFunc(s.Changes, func(other autoscalingv1alpha1.ChangeRecord) bool { return other.ID == c.ID })
+	for i++; i < len(s.Changes); i++ {
+		if b := &s.Changes[i]; b.State == provider.StateMerged && SameTarget(b.Target, c.Target) {
+			if b.Applied != nil && b.Verification != nil && b.Verification.Phase != autoscalingv1alpha1.VerificationVerified && len(b.Baseline) > 0 && givesBack(applied, b.Written) {
+				b.RolledOutAt = applied.Since.DeepCopy()
+				b.Verification = &autoscalingv1alpha1.ChangeVerification{
+					Phase: autoscalingv1alpha1.VerificationObserving, ObserveUntil: &metav1.Time{Time: applied.Since.Add(verificationPeriod)},
+				}
+				b.Verification.Message = observingText(b.Verification)
+			}
+			return
+		}
+	}
+}
+
+// WatchedAgain returns the change whose values pods have again since c was undone, or nil.
+func WatchedAgain(s *autoscalingv1alpha1.TailoringStatus, c *autoscalingv1alpha1.ChangeRecord) *autoscalingv1alpha1.ChangeRecord {
+	if c.Applied.Phase != autoscalingv1alpha1.AppliedUndone || c.Applied.Since == nil {
+		return nil
+	}
+	i := slices.IndexFunc(s.Changes, func(b autoscalingv1alpha1.ChangeRecord) bool {
+		return b.ID != c.ID && b.Applied != nil && b.State == provider.StateMerged && b.RolledOutAt.Equal(c.Applied.Since)
+	})
+	if i < 0 {
+		return nil
+	}
+	return &s.Changes[i]
+}
+
+// givesBack tells whether new pods get exactly what a change before has written, and all other
+// containers what the workload has.
+func givesBack(applied *autoscalingv1alpha1.AppliedWorkload, written []autoscalingv1alpha1.ContainerResourcesRecord) bool {
+	if !applied.Active {
+		return false
+	}
+	for _, w := range written {
+		if _, ok := applied.Containers[w.Name]; !ok {
+			return false
+		}
+	}
+	for name, c := range applied.Containers {
+		if c.NewPods == nil {
+			return false
+		}
+		want, w := c.Template, containerRecord(written, name)
+		if w != nil {
+			want = withWritten(want, w)
+		}
+		if !equality.Semantic.DeepEqual(want, *c.NewPods) {
+			return false
+		}
+	}
+	return true
+}
+
+// withWritten returns the values of a container after a change.
+func withWritten(v autoscalingv1alpha1.AppliedValues, w *autoscalingv1alpha1.ContainerResourcesRecord) autoscalingv1alpha1.AppliedValues {
+	requests, limits := cmp.Or(w.Requests, &autoscalingv1alpha1.ResourceValues{}), cmp.Or(w.Limits, &autoscalingv1alpha1.ResourceValues{})
+	return autoscalingv1alpha1.AppliedValues{
+		CPURequest: cmp.Or(requests.CPU, v.CPURequest), MemoryRequest: cmp.Or(requests.Memory, v.MemoryRequest),
+		CPULimit: cmp.Or(limits.CPU, v.CPULimit), MemoryLimit: cmp.Or(limits.Memory, v.MemoryLimit),
+	}
 }
 
 func takenBack(a *autoscalingv1alpha1.AppliedWorkload) bool {

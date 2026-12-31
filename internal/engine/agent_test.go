@@ -96,6 +96,75 @@ func TestRecordApplied_Baseline(t *testing.T) {
 	}
 }
 
+// TestRecordApplied_WatchedAgain has a second change that the agent undoes, so that all pods can
+// have the values of the first one again.
+func TestRecordApplied_WatchedAgain(t *testing.T) {
+	at, later := &metav1.Time{Time: time.Unix(1_800_000_000, 0)}, metav1.Time{Time: time.Unix(1_800_100_000, 0)}
+	with := func(cpu string) *autoscalingv1alpha1.AppliedValues {
+		return &autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse(cpu)), MemoryLimit: new(resource.MustParse("1Gi"))}
+	}
+	container := func(newPods string) autoscalingv1alpha1.AppliedContainer {
+		return autoscalingv1alpha1.AppliedContainer{Template: *with("200m"), NewPods: with(newPods)}
+	}
+	type containers = map[string]autoscalingv1alpha1.AppliedContainer
+	observing := autoscalingv1alpha1.VerificationObserving
+	for name, tt := range map[string]struct {
+		containers containers
+		inactive   bool
+		unknown    bool
+		before     autoscalingv1alpha1.VerificationPhase
+		again      bool
+	}{
+		"the values of the first":      {containers: containers{"app": container("150m")}, before: observing, again: true},
+		"its check has ended":          {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationInconclusive, again: true},
+		"it was good":                  {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationVerified},
+		"nothing to compare with":      {containers: containers{"app": container("150m")}, before: observing, unknown: true},
+		"those of the workload":        {containers: containers{"app": container("150m")}, before: observing, inactive: true},
+		"some of both changes":         {containers: containers{"app": container("170m")}, before: observing},
+		"another container as before":  {containers: containers{"app": container("150m"), "log": container("200m")}, before: observing, again: true},
+		"another container has more":   {containers: containers{"app": container("150m"), "log": container("300m")}, before: observing},
+		"its container isn't changed":  {containers: containers{"log": container("200m")}, before: observing},
+		"new pods get nothing from it": {containers: containers{"app": {Template: *with("200m")}}, before: observing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := autoscalingv1alpha1.TailoringStatus{Changes: []autoscalingv1alpha1.ChangeRecord{
+				{ID: "c2", State: provider.StateMerged, MergedAt: at, Applied: &autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedUndoing}},
+				{
+					ID: "c1", State: provider.StateMerged, MergedAt: at, RolledOutAt: at, Baseline: []autoscalingv1alpha1.ContainerSignals{{Name: "app"}},
+					Written: []autoscalingv1alpha1.ContainerResourcesRecord{
+						{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
+							Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse("150m"))},
+						}},
+					},
+					Applied:      &autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedDone, Over: true},
+					Verification: &autoscalingv1alpha1.ChangeVerification{Phase: tt.before},
+				},
+			}}
+			second, first := &s.Changes[0], &s.Changes[1]
+			if tt.unknown {
+				first.Baseline = nil
+			}
+			entry := &autoscalingv1alpha1.AppliedWorkload{
+				Change: "c2", Phase: autoscalingv1alpha1.AppliedUndone, Active: !tt.inactive, ActiveAt: at, Since: later, Containers: tt.containers,
+			}
+			require.True(t, RecordApplied(&s, entry, false))
+			if !tt.again {
+				assert.Equal(t, tt.before, first.Verification.Phase)
+				assert.Nil(t, WatchedAgain(&s, second))
+				return
+			}
+			assert.Equal(t, observing, first.Verification.Phase)
+			assert.Equal(t, later.Add(verificationPeriod), first.Verification.ObserveUntil.Time)
+			assert.Equal(t, later, *first.RolledOutAt)
+			assert.Same(t, first, WatchedAgain(&s, second))
+
+			first.Verification.Phase = autoscalingv1alpha1.VerificationVerified
+			assert.False(t, RecordApplied(&s, entry, false), "it starts only once")
+			assert.Equal(t, autoscalingv1alpha1.VerificationVerified, first.Verification.Phase)
+		})
+	}
+}
+
 // TestAwaitAgent has a change whose pods don't all have the values yet.
 func TestAwaitAgent(t *testing.T) {
 	written := []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app"}}

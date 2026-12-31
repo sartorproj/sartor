@@ -313,15 +313,23 @@ func followed(t *autoscalingv1alpha1.Tailoring) string {
 // other approval, because running pods only get back what they had more of.
 func (f *Fleet) undoRegressed(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string) error {
 	for _, c := range engine.FollowedChanges(&t.Status) {
+		checked := c.Verification
 		switch c.Applied.Phase {
-		case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedSuperseded:
+		case autoscalingv1alpha1.AppliedUndone:
+			// The agent only knows the last change, also when pods have the values of the one before.
+			again := engine.WatchedAgain(&t.Status, c)
+			if again == nil {
+				continue
+			}
+			checked = again.Verification
+		case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedSuperseded:
 			continue
 		}
-		if c.Verification == nil || c.Verification.Phase != autoscalingv1alpha1.VerificationRegressed || c.Target == nil {
+		if checked == nil || checked.Phase != autoscalingv1alpha1.VerificationRegressed || c.Target == nil {
 			continue
 		}
 		err := incluster.OrderUndo(ctx, tx, incluster.Undo{
-			Change: c.ID, Workload: history.In(cluster, *c.Target), OnlyMore: true, Message: c.Verification.Message,
+			Change: c.ID, Workload: history.In(cluster, *c.Target), OnlyMore: true, Message: checked.Message,
 			By: actor.Actor{Kind: actor.System, Name: "sartor"},
 		})
 		if err != nil && !errors.Is(err, incluster.ErrNoApproval) {
