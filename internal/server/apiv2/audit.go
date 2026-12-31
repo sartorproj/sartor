@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -124,7 +125,7 @@ type auditExport struct {
 
 // VisitExportAuditEventsResponse implements ExportAuditEventsResponseObject.
 func (e *auditExport) VisitExportAuditEventsResponse(w http.ResponseWriter) error {
-	out := bufio.NewWriterSize(patientWriter{w, http.NewResponseController(w)}, 32<<10)
+	out := bufio.NewWriterSize(patientWriter{w, http.NewResponseController(w).SetWriteDeadline}, 32<<10)
 	kind, events := "application/x-ndjson", audit.NewJSONLines(out)
 	if e.format == AuditExportCSV {
 		kind, events = "text/csv; charset=utf-8", audit.NewTable(out)
@@ -135,6 +136,7 @@ func (e *auditExport) VisitExportAuditEventsResponse(w http.ResponseWriter) erro
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="audit-events-%s.%s"`, time.Now().UTC().Format("20060102T150405Z"), e.format))
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 	})
 	if err == nil {
@@ -154,13 +156,13 @@ func (e *auditExport) VisitExportAuditEventsResponse(w http.ResponseWriter) erro
 
 // patientWriter gives the client some time for each part, however long all of them take.
 type patientWriter struct {
-	http.ResponseWriter
-	*http.ResponseController
+	io.Writer
+	setDeadline func(time.Time) error
 }
 
 func (w patientWriter) Write(p []byte) (int, error) {
-	_ = w.SetWriteDeadline(time.Now().Add(writeTimeout)) // Not every writer has one.
-	return w.ResponseWriter.Write(p)
+	_ = w.setDeadline(time.Now().Add(writeTimeout)) // Not every writer has one.
+	return w.Writer.Write(p)
 }
 
 func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject) (ListWebhooksResponseObject, error) {

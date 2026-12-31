@@ -303,15 +303,17 @@ func TestExportAuditEvents(t *testing.T) {
 	c := newTester(t, Options{Database: db})
 	admin, limited := newKey(t, db, access.Admin), newKey(t, db, access.Admin, "a")
 	long := strings.Repeat("x", 2000) // More than what is on the way when the client waits.
-	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
-		for i := range 3000 {
-			e := audit.Event{ID: fmt.Sprintf("evt_%d", i), Action: audit.ArgoCDSync, Object: audit.Object{Cluster: []string{"a", hidden}[i%2], Name: "web"}, Details: map[string]any{"a": long, "b": long, "c": long}}
-			if err := audit.Record(t.Context(), tx, e); err != nil {
-				return err
+	for batch := range 30 {           // A transaction can't take long.
+		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
+			for i := batch * 100; i < (batch+1)*100; i++ {
+				e := audit.Event{ID: fmt.Sprintf("evt_%d", i), Action: audit.ArgoCDSync, Object: audit.Object{Cluster: []string{"a", hidden}[i%2], Name: "web"}, Details: map[string]any{"a": long, "b": long, "c": long}}
+				if err := audit.Record(t.Context(), tx, e); err != nil {
+					return err
+				}
 			}
-		}
-		return nil
-	}))
+			return nil
+		}))
+	}
 	// With the timeouts of a server, which are too short for this.
 	server := httptest.NewUnstartedServer(c.Handler)
 	server.Config.ReadTimeout, server.Config.WriteTimeout = 300*time.Millisecond, 300*time.Millisecond
@@ -333,6 +335,7 @@ func TestExportAuditEvents(t *testing.T) {
 	answer, body := ask("?action=argocd.sync", admin, time.Second)
 	assert.Equal(t, "application/x-ndjson", answer.Header.Get("Content-Type"))
 	assert.Regexp(t, `^attachment; filename="audit-events-\d{8}T\d{6}Z\.jsonl"$`, answer.Header.Get("Content-Disposition"))
+	assert.Equal(t, "nosniff", answer.Header.Get("X-Content-Type-Options"))
 	assert.True(t, strings.HasSuffix(body, "\n{\"complete\":true,\"events\":3000}\n"))
 	assert.Equal(t, 3001, strings.Count(body, "\n"))
 
