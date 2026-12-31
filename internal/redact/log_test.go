@@ -17,6 +17,7 @@ limitations under the License.
 package redact
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -27,7 +28,8 @@ func TestLog(t *testing.T) {
 	// In parts, so that no scanner takes them for real ones.
 	const chars = "0123456789abcdefghijABCDEFGHIJ012345678"
 	const secret = "hunter-2"
-	keyLine := strings.Repeat("aB3/", 16)
+	const strange = "Zq7unlikely9"
+	keyLine := strings.Repeat("aB3x", 16)
 	for line, want := range map[string]string{
 		// named values
 		"password=" + secret:                     "password=REDACTED",
@@ -51,16 +53,78 @@ func TestLog(t *testing.T) {
 		"run --api-key=" + secret:                "run --api-key=REDACTED",
 		"token => abc1":                          "token => REDACTED",
 
+		`{"password": 12345678,"user":"x"}`:     `{"password": REDACTED,"user":"x"}`,
+		"password: " + secret + " at the start": "password: REDACTED at the start",
+		"token: abcdefghijUnlikely":             "token: REDACTED",
+		"secret: unlikely":                      "secret: REDACTED",
+		"user=a password: unlikely host=b":      "user=a password: REDACTED host=b",
+		"password=two " + strange + " host=b":   "password=REDACTED host=b",
+		"passphrase: correct horse battery":     "passphrase: REDACTED",
+		"password is " + strange:                "password is REDACTED",
+		"password->" + secret:                   "password->REDACTED",
+		`password=ab"` + secret + " x":          "password=REDACTED x",
+		"password=ab'" + secret:                 "password=REDACTED",
+		`msg="password=ab'` + secret + `" x=1`:  `msg="password=REDACTED" x=1`,
+		"Uid=sa;Pwd={a;" + secret + "};Db=x":    "Uid=sa;Pwd={REDACTED};Db=x",
+		"password={" + secret:                   "password=REDACTED",
+		"password: !!str " + secret:             "password: !!str REDACTED",
+		"password: | " + secret:                 "password: | REDACTED",
+
+		// other names
+		"DB_PASS=" + secret:               "DB_PASS=REDACTED",
+		"db.pass: " + secret:              "db.pass: REDACTED",
+		"SARTOR_ENCRYPTION_KEY=" + secret: "SARTOR_ENCRYPTION_KEY=REDACTED",
+		"signing-key: " + secret:          "signing-key: REDACTED",
+		"SECRET_KEY_BASE=" + secret:       "SECRET_KEY_BASE=REDACTED",
+		"routing_key: " + secret:          "routing_key: REDACTED",
+		"password_hash=" + secret:         "password_hash=REDACTED",
+		"tokenValue=" + secret:            "tokenValue=REDACTED",
+		"password[0]=" + secret:           "password[0]=REDACTED",
+		"JSESSIONID=" + secret:            "JSESSIONID=REDACTED",
+		"session_id=" + secret:            "session_id=REDACTED",
+		"signature=" + secret:             "signature=REDACTED",
+		"otp=123456":                      "otp=REDACTED",
+
+		// names and values apart
+		`{"name":"DB_PASSWORD","value":"` + secret + `"}`: `{"name":"DB_PASSWORD","value":"REDACTED"}`,
+		"{Name:DB_PASSWORD Value:" + secret + " From:x}":  "{Name:DB_PASSWORD Value:REDACTED From:x}",
+		`<add key="password" value="` + secret + `"/>`:    `<add key="password" value="REDACTED"/>`,
+		`{"password":{"value":"` + secret + `"},"a":1}`:   `{"password":{"value":"REDACTED"},"a":1}`,
+		`["--password","` + secret + `","-v"]`:            `["--password","REDACTED","-v"]`,
+		"args: [--password, " + secret + "]":              "args: [--password, REDACTED]",
+		"<password>" + secret + "</password><a>":          "<password>REDACTED</password><a>",
+
+		// escaped
+		"password%3D" + secret + "%26a%3D1":               "password%3DREDACTED%26a%3D1",
+		"%22password%22%3A%22" + secret + "%22":           "%22password%22%3A%22REDACTED%22",
+		`\u0022password\u0022:\u0022` + secret + `\u0022`: `\u0022password\u0022:\u0022REDACTED\u0022`,
+		"&quot;password&quot;:&quot;" + secret + "&quot;": "&quot;password&quot;:&quot;REDACTED&quot;",
+		`https:\/\/user:` + secret + `@example.com\/a`:    `https:\/\/user:REDACTED\/a`,
+		"to jane.doe%40example.com":                       "to REDACTED",
+
 		// headers
-		"Authorization: Bearer abc":                     "Authorization: REDACTED",
-		"authorization: basic abc":                      "authorization: REDACTED",
-		`curl -H "Authorization: token abc" http://a/b`: `curl -H "Authorization: REDACTED" http://a/b`,
-		`{"Authorization":["Bearer abc"],"a":1}`:        `{"Authorization":[REDACTED],"a":1}`,
-		"map[Authorization:[Bearer abc] Host:[a]]":      "map[Authorization:[REDACTED] Host:[a]]",
-		"Set-Cookie: sid=abc; Path=/":                   "Set-Cookie: REDACTED",
-		"sent Bearer " + chars:                          "sent Bearer REDACTED",
+		`Cookie: theme="dark"; session=` + secret:         "Cookie: REDACTED",
+		`{"h":"Cookie: a=\"b\"; c=` + secret + `","x":1}`: `{"h":"Cookie: REDACTED","x":1}`,
+		"authorization: apikey " + secret:                 "authorization: REDACTED",
+		"authorization: hmac " + secret:                   "authorization: REDACTED",
+		"X-Auth: " + secret:                               "X-Auth: REDACTED",
+		"sent Basic dTpacTd4":                             "sent Basic REDACTED",
+		"Authorization: Bearer abc":                       "Authorization: REDACTED",
+		"authorization: basic abc":                        "authorization: REDACTED",
+		`curl -H "Authorization: token abc" http://a/b`:   `curl -H "Authorization: REDACTED" http://a/b`,
+		`{"Authorization":["Bearer abc"],"a":1}`:          `{"Authorization":[REDACTED],"a":1}`,
+		"map[Authorization:[Bearer abc] Host:[a]]":        "map[Authorization:[REDACTED] Host:[a]]",
+		"Set-Cookie: sid=abc; Path=/":                     "Set-Cookie: REDACTED",
+		"sent Bearer " + chars:                            "sent Bearer REDACTED",
 
 		// addresses
+		"postgres://u:p'" + secret + "@h/d failed":                                  "postgres://REDACTED failed",
+		"postgres://u:p " + secret + "@h/d failed":                                  "postgres://REDACTED failed",
+		"postgres://u:p<" + secret + "@h/d":                                         "postgres://REDACTED",
+		"u:" + secret + "@db.internal:5432/x":                                       "REDACTED@db.internal:5432/x",
+		"oracle/" + secret + "@//db:1521/X":                                         "REDACTED@//db:1521/X",
+		"jdbc:oracle:thin:scott/" + secret + "@h:1521:x":                            "jdbc:oracle:thin:REDACTED@h:1521:x",
+		"https://api.telegram.org/bot123456789:" + chars + "/send":                  "https://api.telegram.org/botREDACTED/send",
 		"GET https://user:pw@example.com/a?page=2 200":                              "GET https://example.com/a?page=REDACTED 200",
 		"redis://:pw@cache:6379/0, retrying":                                        "redis://cache:6379/0, retrying",
 		"app:p@ss:w/d@tcp(db:3306)/shop":                                            "REDACTED@tcp(db:3306)/shop",
@@ -84,7 +148,16 @@ func TestLog(t *testing.T) {
 		"gh" + "p_" + chars:                      "REDACTED",
 		"ey" + "Jhbg.eyJpc3M.c2ln x":             "REDACTED x",
 
+		"hv" + "s." + chars:                              "REDACTED",
+		"dckr" + "_pat_" + chars:                         "REDACTED",
+		"h" + "f_" + chars:                               "REDACTED",
+		"AGE-SECRET-" + "KEY-1" + strings.ToUpper(chars): "REDACTED",
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte("-----BEGIN "+"PRIVATE KEY-----\n"+keyLine)): "tls.key: REDACTED",
+		`{"msg":"` + keyLine[:60] + `Ab1x","a":1}`:                                                          `{"msg":"` + `REDACTED","a":1}`,
+
 		// people
+		"to jörg.müller@example.com":                 "to REDACTED",
+		"to info@münchen.de":                         "to REDACTED",
 		"mail to jane.doe+x@mail.example.com failed": "mail to REDACTED failed",
 		"IBAN DE89 3704 0044 0532 0130 00 used":      "IBAN REDACTED used",
 		"from GB82WEST12345698765432XY":              "from REDACTEDXY",
@@ -114,6 +187,20 @@ func TestLog_NothingToRemove(t *testing.T) {
 		"at 1767182400123456789, 1767182400123456 and 2026-12-31 13:49:00.123456789",
 		"4111111111111112", "DE00370400440532013000", "XX89370400440532013000", "ratio 0.4111111111111111", "41111111111111111",
 		`invalid character '<' looking for beginning of value`, `parsing "abc": invalid syntax`,
+		// what people look for
+		"dial tcp 10.0.0.1:5432: connect: connection refused", "Error: connect ECONNREFUSED 127.0.0.1:6379",
+		"Memory cgroup out of memory: Killed process 1234 (java) total-vm:8123456kB, anon-rss:4123456kB, file-rss:0kB",
+		`Caused by: org.postgresql.util.PSQLException: FATAL: password authentication failed for user "app"`,
+		"ERROR 1045 (28000): Access denied for user 'app'@'10.0.0.3' (using password: YES)",
+		"\tat com.example.TokenService.token(TokenService.java:42)", "java.lang.IllegalStateException: cookie: null",
+		"failed to get token: context deadline exceeded", "failed to get token: oauth2: cannot fetch token: 401 Unauthorized",
+		`failed to refresh token: Post "https://idp.example.com/token": dial tcp: lookup idp.example.com: no such host`,
+		"failed to load credentials: NoCredentialProviders: no valid providers in chain", "SyntaxError: Unexpected token: }",
+		"secret: open /etc/secret/x: no such file or directory", `secret "db-creds" not found`, "references non-existent secret key: password",
+		`secrets is forbidden: User "system:serviceaccount:shop:web" cannot list resource "secrets" in API group ""`,
+		"authorization: RBAC: access denied for the user", "Authorization: Failed to reach http://opa:8181/v1/data",
+		`{"credentials":{"user":"x"},"secret":{"name":"db"}}`, "tokens=512 max_token=4096", "bypass=true", "first pass: done", "http://web:8080\" said bob@x",
+		"a file in /var/lib/Data1/aaaaaaaaaa/bbbbbbbbbb/cccccccccc/dddddddddd/eeeeeeeeee/f is gone",
 	} {
 		got, removed := Log(line)
 		assert.Equal(t, line, got)

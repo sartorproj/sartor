@@ -43,12 +43,11 @@ const (
 	// maxHeld is how much of a log is in memory, and maxRead how much of it is read.
 	maxHeld = 2 << 20
 	maxRead = 32 << 20
-	// smallestPart is less than what any container runtime writes at once of a long line.
+	// smallestPart is less than what any container runtime writes at once of a long line,
+	// and cutFrom the least that one does: CRI-O 8 KiB, and the others 16 KiB.
 	smallestPart = 4 << 10
-	// maxKeyLines is how many lines a private key can have.
-	maxKeyLines = 100
+	cutFrom      = 8 << 10
 
-	removed = "REDACTED"
 	cutMark = "…"
 )
 
@@ -58,6 +57,9 @@ const (
 	leftOutBinary     = "[A line with binary data was left out]"
 	leftOutUnfinished = "[A line that wasn't finished was left out]"
 	leftOutUnclear    = "[A line with control characters was left out, because it couldn't be cleaned]"
+	leftOutKey        = "[A line was left out, because it is in a private key]"
+	leftOutValue      = "[A line was left out, because the line before it ends with the name of a secret]"
+	leftOutRest       = "[A line was left out, because it may be the rest of the line before it]"
 )
 
 func leftOutLong(size int) string {
@@ -69,8 +71,8 @@ type line struct {
 	at   time.Time
 	text string
 	note string
-	// key is true for a part of a private key.
-	key bool
+	// secret is true if the note is there instead of a secret.
+	secret bool
 }
 
 // errNoLog means that what the kubelet sent isn't a log. It says with the status 200
@@ -85,6 +87,8 @@ type tail struct {
 	parts int
 	// more is true when there were lines before them.
 	more bool
+	// before is what is known of the lines so far, also of those that aren't in lines.
+	before earlier
 }
 
 func (t *tail) add(l line, size, most int) {
@@ -105,7 +109,8 @@ func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		raw, size, err := readLine(from)
+		inKey := t.before.inKey
+		raw, size, err := readLine(from, t.before.readKey)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
@@ -125,15 +130,14 @@ func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int
 		case at.After(until):
 			return t, nil
 		default:
-			l := line{at: at}
+			l := line{at: at, text: strings.TrimRight(string(text), "\r\n")}
 			switch {
 			case size > maxWhole:
 				l.note = leftOutLong(size)
 			case ended:
 				l.note = leftOutUnfinished
-			default:
-				l.text = strings.TrimRight(string(text), "\r\n")
 			}
+			t.leaveOut(&l, inKey)
 			t.add(l, size, most)
 		}
 		if ended {
@@ -148,11 +152,12 @@ func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int
 }
 
 // readLine returns the next line and its size. Of one that is too long it returns only
-// the beginning.
-func readLine(r *bufio.Reader) (text []byte, size int, err error) {
+// the beginning, but see gets all of it.
+func readLine(r *bufio.Reader, see func([]byte)) (text []byte, size int, err error) {
 	for {
 		part, err := r.ReadSlice('\n')
 		size += len(part)
+		see(part)
 		if room := maxWhole + 1 - len(text); room > 0 {
 			text = append(text, part[:min(room, len(part))]...)
 		}
@@ -164,7 +169,6 @@ func readLine(r *bufio.Reader) (text []byte, size int, err error) {
 
 // clean returns the last lines that fit, without what may be secret or personal.
 func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodLogs, error) {
-	markKeys(t.lines)
 	out := &agentv1.PodLogs{Truncated: t.more}
 	left := maxBytes
 	for _, l := range slices.Backward(t.lines) {
@@ -172,8 +176,11 @@ func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodL
 			return nil, err
 		}
 		text, n := l.note, 0
-		if text == "" {
-			text, n = cleanLine(l)
+		switch {
+		case l.secret:
+			n = 1
+		case text == "":
+			text, n = cleanLine(l.text)
 		}
 		if text = shorten(text, maxLineSize); len(out.Lines) == maxLines || len(text) > left {
 			out.Truncated = true
@@ -187,11 +194,11 @@ func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodL
 	return out, nil
 }
 
-func cleanLine(l line) (text string, n int) {
-	if isBinary(l.text) {
+func cleanLine(raw string) (text string, n int) {
+	if isBinary(raw) {
 		return leftOutBinary, 0
 	}
-	text = strings.ToValidUTF8(l.text, "\uFFFD")
+	text = strings.ToValidUTF8(raw, "\uFFFD")
 	plain := withoutControls(text, "")
 	clean, n := redact.Log(plain)
 	if plain != text {
@@ -199,11 +206,6 @@ func cleanLine(l line) (text string, n int) {
 		// decides whether the parts belong together.
 		if _, spaced := redact.Log(withoutControls(text, " ")); spaced != n {
 			return leftOutUnclear, 0
-		}
-	}
-	if l.key {
-		if words := keyWordRE.FindStringIndex(clean); words != nil && clean[words[0]:words[1]] != removed {
-			return clean[:words[0]] + removed + clean[words[1]:], n + 1
 		}
 	}
 	return clean, n
@@ -227,14 +229,19 @@ var (
 	// escapeRE matches the sequences of terminals, such as those for colours.
 	escapeRE = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[PX^_][^\x1b]*(?:\x1b\\)?|[ -/]*[0-~])?` +
 		`|\x{9b}[0-?]*[ -/]*[@-~]`)
-	keyBeginRE = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
-	keyEndRE   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
-	// keyWordRE is what a line of a key ends with.
-	keyWordRE = regexp.MustCompile(`[A-Za-z0-9+/=]+\s*$`)
+	// keyRunRE is a part of a private key, also with escaped line ends around it.
+	keyRunRE = regexp.MustCompile(`[A-Za-z0-9+/=]{16,}`)
+	digitRE  = regexp.MustCompile(`[0-9]`)
+	// noValueRE is a line of YAML or JSON with a name of its own, or one of a stack trace.
+	noValueRE   = regexp.MustCompile(`^\s*(?:(?:-\s+)?\\*["']?[A-Za-z][\w.-]*\\*["']?\s*:(?:\s|$)|at |File ")`)
+	pairValueRE = regexp.MustCompile(`(?i)\bvalue\\*["']?\s*[:=]`)
 )
 
 // withoutControls replaces what can't be seen, and what changes how the rest is shown.
 func withoutControls(s, with string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r != '\t' && (r < ' ' || r > '~') }) {
+		return s
+	}
 	s = escapeRE.ReplaceAllString(s, with)
 	var out strings.Builder
 	for _, r := range s {
@@ -250,27 +257,123 @@ func withoutControls(s, with string) string {
 	return out.String()
 }
 
-// markKeys marks the lines of private keys, whose first or last lines may be missing.
-// redact.Log sees only one line, and doesn't recognise the short ones.
-func markKeys(lines []line) {
-	inside := 0
-	for i := range lines {
-		text := lines[i].text
-		begins, ends := keyBeginRE.MatchString(text), keyEndRE.MatchString(text)
-		switch {
-		case ends && !begins && inside == 0:
-			for j := i - 1; j >= max(0, i-maxKeyLines) && keyWordRE.MatchString(lines[j].text); j-- {
-				lines[j].key = true
-			}
-		case ends:
-			inside = 0
-		case begins:
-			inside = maxKeyLines
-		case inside > 0:
-			lines[i].key = true
-			inside--
+// earlier is what is known of a log up to a line, because redact.Log sees only one.
+type earlier struct {
+	// inKey is true after the beginning of a private key, until it ends.
+	inKey bool
+	// follows says what of a secret can come next, after a line with this indentation.
+	follows redact.Follows
+	indent  int
+	// items is how many lines a list or block can still have.
+	items int
+	// long is how the last line began, if it was so long that the runtime may have cut it.
+	long string
+}
+
+// maxItems is how many lines a list or block with a secret can have.
+const maxItems = 100
+
+func (e *earlier) readKey(part []byte) {
+	if redact.MayBeKeyEdge(part) {
+		e.inKey = redact.InPrivateKey(withoutControls(string(part), ""), e.inKey)
+	}
+}
+
+// leaveOut gives the line a note instead of its text if it belongs to a secret of which
+// another part is on a line before or after it.
+func (t *tail) leaveOut(l *line, inKey bool) {
+	e := &t.before
+	text := withoutControls(l.text, "")
+	rest := e.long != "" && l.note == "" && shape(text)+" " != e.long
+	e.long = ""
+	if len(l.text) >= cutFrom {
+		e.long = shape(text) + " " // It isn't empty then.
+	}
+	value := e.isValue(text)
+	leave := func(note string) { l.note, l.secret = note, true }
+	switch {
+	case inKey:
+		leave(leftOutKey)
+	case redact.EndsPrivateKey(text):
+		t.leaveOutKey()
+		leave(leftOutKey)
+	case l.note != "":
+	case value:
+		leave(leftOutValue)
+	case rest:
+		leave(leftOutRest)
+		l.secret = false
+	}
+	if l.note != "" {
+		l.text = ""
+	}
+}
+
+// isValue reports whether a line has the value of a secret whose name is on a line
+// before it.
+func (e *earlier) isValue(text string) (yes bool) {
+	indent := len(text) - len(strings.TrimLeft(text, " \t-"))
+	ends := false
+	blank := strings.TrimSpace(text) == ""
+	switch e.follows {
+	case redact.FollowsValue:
+		// A sentence and what noValueRE matches are no value.
+		const sentence = 4
+		yes, ends = !blank && !noValueRE.MatchString(text) && len(strings.Fields(text)) < sentence, !blank
+	case redact.FollowsPair:
+		yes, ends = pairValueRE.MatchString(text), true
+	case redact.FollowsList:
+		yes, ends = true, strings.Contains(text, "]")
+	case redact.FollowsBlock:
+		yes = blank || indent > e.indent
+		ends = !yes
+	}
+	if e.items--; e.items <= 0 {
+		ends = true
+	}
+	if e.follows != redact.FollowsNothing && !ends {
+		return yes
+	}
+	e.follows, e.indent, e.items = redact.Next(text), indent, maxItems
+	return yes
+}
+
+// leaveOutKey leaves out the lines of a private key that ends after them, and whose
+// beginning isn't known. Other programs can write between them.
+func (t *tail) leaveOutKey() {
+	const between = 10
+	first, others := len(t.lines), 0
+	for i := len(t.lines) - 1; i >= 0 && others <= between; i-- {
+		if t.lines[i].note == leftOutKey {
+			break
+		}
+		// The last one of a key can be short.
+		if i == len(t.lines)-1 && !strings.Contains(strings.TrimSpace(t.lines[i].text), " ") || hasKeyRun(t.lines[i].text) {
+			first, others = i, 0
+		} else {
+			others++
 		}
 	}
+	for i := first; i < len(t.lines); i++ {
+		t.held -= len(t.lines[i].text)
+		t.lines[i].text, t.lines[i].note, t.lines[i].secret = "", leftOutKey, true
+	}
+}
+
+func hasKeyRun(text string) bool {
+	for _, run := range keyRunRE.FindAllString(text, -1) {
+		if digitRE.MatchString(run) && strings.ToLower(run) != run && strings.ToUpper(run) != run {
+			return true
+		}
+	}
+	return false
+}
+
+// shape is how a line begins, without its digits. A program begins its lines alike, and
+// the rest of one that was cut begins with something else.
+func shape(text string) string {
+	const enough = 8
+	return digitRE.ReplaceAllString(text[:min(len(text), enough)], "0")
 }
 
 // shorten cuts a text that is longer than size.
