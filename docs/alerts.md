@@ -35,7 +35,7 @@ A gap in the record between a change and the failure makes the change only **pos
 There is one exception, because ConfigMaps aren't recorded without [`--record-config`](agent.md#recorded-changes). When only their recording is turned off, a change is still **likely** if all of this is true:
 
 - It changed the containers or other settings of the pods of the failing workload itself. A mere restart isn't enough, because containers also get a changed ConfigMap that way.
-- It was rolled out, and the first failure came at most 5 minutes after the rollout began.
+- It was rolled out right away, and the first failure came at most 5 minutes after that rollout began. A later restart doesn't count as its rollout.
 
 The message still says that ConfigMaps weren't recorded.
 
