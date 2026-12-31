@@ -212,16 +212,22 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 		return nil, notFound("There is no such change")
 	}
 	c := h.changeOf(changes[0])
+	var turns []history.Turn
+	if h.history != nil {
+		if turns, err = h.history.Turns(ctx, &changes[0]); err != nil {
+			return nil, err
+		}
+	}
 	return GetChange200JSONResponse{
 		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0]),
+		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0], turns),
 	}, nil
 }
 
-// eventsOf returns what the times in a change tell. That of closing it isn't known.
-func eventsOf(c history.Change) []ChangeEvent {
+// eventsOf returns what the times in a change tell, together with turns.
+func eventsOf(c history.Change, turns []history.Turn) []ChangeEvent {
 	r := c.Record
 	first := history.Opened
 	if c.Proposed {
@@ -240,6 +246,10 @@ func eventsOf(c history.Change) []ChangeEvent {
 			events = append(events, ChangeEvent{Time: at.UTC(), Phase: ChangePhase(phase), Message: optional(r.Verification.Message)})
 		}
 	}
+	for _, t := range turns {
+		events = append(events, ChangeEvent{Time: t.Time.UTC(), Phase: ChangePhase(t.Phase)})
+	}
+	slices.SortStableFunc(events[1:], func(a, b ChangeEvent) int { return a.Time.Compare(b.Time) })
 	for i := range events {
 		events[i].Actor = actor.From(context.Background())
 	}
