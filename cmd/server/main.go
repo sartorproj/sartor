@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
@@ -47,6 +48,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/seal"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
@@ -167,6 +169,7 @@ func main() {
 	var db *database.DB
 	var auditLog *audit.Log
 	var webhookStore *webhook.Store
+	var alertLogs *alertlogs.Store
 	databaseDone := make(chan struct{})
 	if url := os.Getenv(database.URLVariable); url != "" {
 		if db, err = database.Open(url); err != nil {
@@ -182,6 +185,9 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
 		os.Exit(1)
+	}
+	if db != nil {
+		alertLogs = newAlertLogs(db, webhookSealer, agentServer, ctrl.Log)
 	}
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
@@ -199,8 +205,8 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog,
-				recorder.Job(), sender.Job(), clusterchanges.Job())
+			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, setupLog,
+				recorder.Job(), sender.Job(), clusterchanges.Job(), alertlogs.Cleanup())
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -216,6 +222,7 @@ func main() {
 	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
+		options.alertLogs = alertLogs
 	}
 	if agentServer != nil {
 		options.agents, options.agentAccess, options.fleet = agentServer.store, agentServer.access, analyses
@@ -318,9 +325,10 @@ type handlerOptions struct {
 	// database is nil without one, as are databaseKeys, the API keys in it.
 	database     *database.DB
 	databaseKeys *apikey.Store
-	// audit and webhooks are nil without a database too.
-	audit    *audit.Log
-	webhooks *webhook.Store
+	// audit, webhooks and alertLogs are nil without a database too.
+	audit     *audit.Log
+	webhooks  *webhook.Store
+	alertLogs *alertlogs.Store
 	// integrations is nil in tests without any.
 	integrations *checks.Checks
 	// agents are the clusters with an agent, or nil if none can connect. What
@@ -402,7 +410,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		Integrations: opts.integrations,
+		Integrations: opts.integrations, AlertLogs: opts.alertLogs,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -417,10 +425,20 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	return api.WrapHandler(mux, keys, opts.corsOrigins)
 }
 
+// newAlertLogs returns what reads the logs of alerts. agents can be nil.
+func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log logr.Logger) *alertlogs.Store {
+	o := alertlogs.Options{DB: db, Sealer: sealer, Log: log.WithName("alert-logs")}
+	if agents != nil {
+		o.Agents = agents.hub
+	}
+	return alertlogs.New(o)
+}
+
 // useDatabase waits until the database is ready, and then does the jobs until ctx
 // ends. None of them waits for another one. Agents can connect from then on.
 func useDatabase(
-	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet, log logr.Logger,
+	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet,
+	logs *alertlogs.Store, log logr.Logger,
 	kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
@@ -435,6 +453,9 @@ func useDatabase(
 	var running sync.WaitGroup
 	if analyses != nil {
 		running.Go(func() { analyses.Run(ctx) })
+	}
+	if logs != nil {
+		running.Go(func() { logs.Run(ctx) })
 	}
 	running.Go(func() { auditLog.Run(ctx) })
 	for _, kind := range kinds {

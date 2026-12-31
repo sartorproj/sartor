@@ -47,6 +47,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/controller"
@@ -77,8 +78,12 @@ type flags struct {
 	prometheusInsecure, oomPatching      bool
 	collectNodes                         bool
 	recordChanges, recordConfig          bool
-	metricsAddr, probeAddr               string
-	metricsSecure                        bool
+	podLogs                              bool
+	podLogNamespaces                     string
+	// logNamespaces are those of podLogNamespaces, once options has checked it.
+	logNamespaces          []string
+	metricsAddr, probeAddr string
+	metricsSecure          bool
 }
 
 func (f *flags) bind(fs *flag.FlagSet) {
@@ -124,6 +129,11 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.recordConfig, "record-config", false,
 		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and "+
 			"the permissions in config_role.yaml.")
+	fs.BoolVar(&f.podLogs, "allow-pod-logs", false,
+		"If set, the server can read the last lines of the pods that an alert is about. What looks like a credential or "+
+			"like personal data is removed first, but nothing finds all of it. Requires the permissions in logs_role.yaml.")
+	fs.StringVar(&f.podLogNamespaces, "pod-log-namespaces", "",
+		"The only namespaces whose logs can be read, separated by commas, or empty for all. Requires --allow-pod-logs.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -164,6 +174,12 @@ func (f *flags) options() (agent.Options, error) {
 	}
 	if f.recordConfig && !f.recordChanges {
 		return o, errors.New("--record-config needs --record-changes")
+	}
+	if f.logNamespaces, err = podlogs.ParseNamespaces(f.podLogNamespaces); err != nil {
+		return o, fmt.Errorf("--pod-log-namespaces: %w", err)
+	}
+	if len(f.logNamespaces) > 0 && !f.podLogs {
+		return o, errors.New("--pod-log-namespaces needs --allow-pod-logs")
 	}
 	kinds, err := targetkind.Load(f.targetKinds)
 	if err != nil {
@@ -263,6 +279,12 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 			return err
 		}
 		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+	}
+
+	if f.podLogs {
+		if o.Logs, err = podlogs.New(cfg, f.logNamespaces, ctrl.Log.WithName("logs")); err != nil {
+			return err
+		}
 	}
 
 	collectors := o.Collectors

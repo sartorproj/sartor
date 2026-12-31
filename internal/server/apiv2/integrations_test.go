@@ -50,7 +50,7 @@ import (
 func TestNotYet(t *testing.T) {
 	c := newTester(t, Options{}, atelier(prometheus(t)))
 	for _, path := range []string{
-		"/alerts", "/alerts/a", "/alerts/a/evidence", "/alerts/a/logs", "/incidents", "/incidents/a",
+		"/alerts", "/alerts/a", "/alerts/a/evidence", "/incidents", "/incidents/a",
 		"/alert-routes", "/alert-routes/a", "/messages", "/promotions", "/promotion-stages",
 		"/alerts?state=firing&state=lost&severity=critical&since=2026-01-02T03:04:05Z&kind=Deployment&name=web",
 	} {

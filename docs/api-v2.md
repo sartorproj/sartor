@@ -35,6 +35,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
 | `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
+| `/alerts/{alert}/logs` | [Logs around the start of an alert](agent.md#logs-for-alerts). Needs the role `operator` |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
