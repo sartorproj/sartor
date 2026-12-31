@@ -62,7 +62,7 @@ generate-api: oapi-codegen ## Generate the code of the API v2 from api/openapi/v
 	cd api/openapi && "$(OAPI_CODEGEN)" -config config.yaml v2.yaml
 
 .PHONY: generate-proto
-generate-proto: buf protoc-gen-go protoc-gen-go-grpc ## Generate the code of the agent's protocol from api/agent/v1/agent.proto.
+generate-proto: buf protoc-gen-go protoc-gen-go-grpc ## Generate the code of the agent's protocol from api/agent/v1.
 	PATH="$(LOCALBIN):$$PATH" "$(BUF)" generate
 
 .PHONY: lint-proto
