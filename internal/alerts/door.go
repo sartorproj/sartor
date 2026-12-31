@@ -141,7 +141,11 @@ func (v *Visit) Deliver(ctx context.Context, h http.Header, body []byte) error {
 	case <-ctx.Done():
 		return ErrBusy
 	}
-	return v.alerts.store(ctx, v.id, delivery)
+	if err := v.alerts.store(ctx, v.id, delivery); err != nil {
+		return err
+	}
+	v.alerts.asking[v.id].later(delivery.Signals)
+	return nil
 }
 
 // at returns what is known about an address. d.mu is held.

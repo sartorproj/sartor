@@ -40,7 +40,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
 | `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
-| `/incidents`, `/incidents/{incident}` | Incidents that Sartor was told about |
+| `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first |
 | `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
 
 The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/logs`, `/alerts/{alert}/fix`, `/alert-routes`, `/messages`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` in this version.

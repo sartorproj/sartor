@@ -1,0 +1,106 @@
+# incident.io
+
+incident.io can send its alerts and incidents to Sartor. You can read them in the [API v2](api-v2.md): alerts in `/api/v2/alerts`, with the workload they are about, and incidents in `/api/v2/incidents`. Sartor only reads. It never changes anything in incident.io.
+
+You need Sartor's server with a [database](database.md), and incident.io has to reach it over HTTPS at `/api/v2/alert-receivers/incidentio`.
+
+## Setup
+
+1. In incident.io, add a webhook endpoint under **Settings → Webhooks** with the address `https://sartor.example.com/api/v2/alert-receivers/incidentio` and these events:
+
+   - `public_alert.alert_created_v1`, `public_alert.alert_resolved_v1`
+   - `public_incident.incident_created_v2`, `public_incident.incident_updated_v2`, `public_incident.incident_status_updated_v2`
+   - `private_incident.incident_updated_v2`, so that Sartor removes what it knows about an incident that becomes private
+
+   For private incidents and alerts from their start, also add `private_incident.incident_created_v2`, `private_alert.alert_created_v1` and `private_alert.alert_resolved_v1`. Sartor accepts all other events and ignores them.
+
+2. Give the signing secret of the endpoint to the server:
+
+```bash
+kubectl create secret generic sartor-incidentio -n sartor-system --from-literal=signing-secret="$SIGNING_SECRET"
+```
+
+```yaml
+env:
+  - name: SARTOR_INCIDENTIO_SIGNING_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: sartor-incidentio
+        key: signing-secret
+```
+
+3. Optional, but better: [an API key](#with-an-api-key).
+
+4. See whether something arrived. Without an API key, `state` is `connected` after the first delivery:
+
+```bash
+curl -H "Authorization: Bearer $SARTOR_API_KEY" "https://sartor.example.com/api/v2/integrations/incidentio"
+```
+
+## Settings
+
+They are in the environment of the server. All replicas need the same ones.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SARTOR_INCIDENTIO_SIGNING_SECRET` | | Required. The signing secret, which begins with `whsec_`. Without it, the receiver is off |
+| `SARTOR_INCIDENTIO_SIGNING_SECRET_PREVIOUS` | | A second secret that is valid too |
+| `SARTOR_INCIDENTIO_API_KEY` | | An API key with **View data** and **View on-call resources** |
+| `SARTOR_INCIDENTIO_CLUSTER_LABEL` | `cluster` | The attribute of alerts with the name of their cluster |
+| `SARTOR_INCIDENTIO_CLUSTER` | | The cluster of alerts without that attribute |
+
+**To change the secret**, set `SARTOR_INCIDENTIO_SIGNING_SECRET` to the new one and `SARTOR_INCIDENTIO_SIGNING_SECRET_PREVIOUS` to the old one. Remove the old one when incident.io only signs with the new one.
+
+## With an API key
+
+Webhooks can come late, in another order, or not at all. With an API key, Sartor asks incident.io for the state of an alert or an incident a few seconds after a webhook, and for those that are open again when it heard nothing of them for an hour. The sender never waits for that. Sartor sends at most 5 requests a second, after a first 20, and fewer when incident.io says so.
+
+Create the key under **Settings → API keys** with the permissions **View data** and **View on-call resources**. It needs no others, and shouldn't have **View all incident data**, because [Sartor doesn't use what is private](#private-incidents).
+
+Without a key everything else works, but an alert or an incident whose end never arrived stays open.
+
+## Alerts
+
+- **Attributes** become labels: `Exported namespace` is `exported_namespace`. The [labels that say what an alert is about](alertmanager.md#clusters-and-workloads) are the same as for Alertmanager, so add attributes such as `Cluster`, `Namespace` and `Deployment` to your alert sources.
+- **Severity** comes from the attribute `Severity`, or else `Priority`. `Critical`, `Major`, `High`, `SEV0`, `SEV1`, `P0` and `P1` are `critical`. `Warning`, `Medium`, `Minor`, `SEV2`, `SEV3`, `P2` and `P3` are `warning`. `Low`, `Info`, `SEV4`, `SEV5`, `P4` and `P5` are `info`. Everything else is `unknown`.
+- **Together.** Alerts with the same title about the same workload are one alert in Sartor. When one fires again within 30 minutes after its end, it is the same alert with a higher `generation`.
+
+## Incidents
+
+An incident is `firing` until its status is in one of the categories post-incident, closed, declined, merged or canceled. Then it is `resolved`, and `firing` again when somebody reopens it. Test incidents and tutorials are left out. The severity comes from the name of the severity in incident.io, as for alerts.
+
+Incidents have no cluster, so only API keys that can see everything see them. An alert and the incident it belongs to are stored on their own, without a link between them. Both are kept for 90 days after their end.
+
+## Private incidents
+
+For private incidents, incident.io only sends an id, and doesn't say whether they are over. Sartor shows them with `restricted: true` and the `state` `unknown`, without title, text or link. `lastSeenAt` is when the last event came. They don't count as open, and are deleted 90 days after their last event. A new event brings them back.
+
+**Why Sartor doesn't ask.** An API key that can read one private incident can read all of them, with everything in them. Few people may see those in incident.io, and nobody there would know that a copy passes through Sartor. So Sartor doesn't ask for them, whatever the key can read. If an answer about an incident that was public says that it is private now, Sartor only uses that.
+
+**When an incident becomes private**, Sartor removes its title, severity and link as soon as it gets `private_incident.incident_updated_v2`, or incident.io doesn't show it to the API key any more. This stays:
+
+- its id, when it began, and when Sartor last heard of it
+- alerts that belong to it, because they are public on their own
+- what others already read or stored, such as copies of the API's answers and backups of the database
+
+If neither an event nor an answer says that it became private, Sartor can't know.
+
+Private alerts work the same, except that incident.io says when they are resolved. Until then they are `firing`. If that event never arrives, they stay so.
+
+An incident that was deleted looks to an API key like one it may not see. It is shown as private too, and an alert as `lost` and without its text.
+
+## What the receiver accepts
+
+It needs no API key of Sartor, only the signature, which is checked before anything is read. The signature has a time, which can be at most 5 minutes from that of the server.
+
+| Answer | Reason |
+|--------|--------|
+| `202` | It is stored, was stored before, or is nothing that Sartor uses |
+| `400` | It isn't what incident.io sends |
+| `401` | The signature or its time is wrong |
+| `404` | The receiver isn't set up |
+| `413` | It is larger than 1 MiB |
+| `501` | The server has no database |
+| `503` | The database is away, a setting is wrong, or there is too much at once |
+
+After each answer but `202`, incident.io tries again for 24 hours. It turns off an endpoint that has failed for 5 days.

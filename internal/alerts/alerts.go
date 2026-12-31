@@ -94,16 +94,21 @@ type Alerts struct {
 	Options
 
 	doors map[string]*door
+	// asking has the receivers whose service can be asked.
+	asking map[string]*asker
 	// started is when this server did. Nothing is missing before it had time to come.
 	started time.Time
 }
 
 // New returns the alerts in a database.
 func New(o Options) *Alerts {
-	a := &Alerts{Options: o, doors: map[string]*door{}, started: time.Now()}
+	a := &Alerts{Options: o, doors: map[string]*door{}, asking: map[string]*asker{}, started: time.Now()}
 	a.Log = o.Log.WithName("alerts")
 	for id, receiver := range integration.Each[integration.Receiver](o.Integrations) {
 		a.doors[id] = newDoor(receiver)
+		if r, ok := receiver.(integration.Refresher); ok && integration.CanCheck(receiver) {
+			a.asking[id] = newAsker(a, id, r)
+		}
 	}
 	return a
 }

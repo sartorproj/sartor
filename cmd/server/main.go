@@ -214,6 +214,9 @@ func main() {
 		close(databaseDone)
 	}
 	go integrations.Run(background)
+	if received != nil {
+		go received.Run(background)
+	}
 	handler := &swapHandler{}
 	options := handlerOptions{
 		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName,
