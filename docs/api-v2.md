@@ -10,7 +10,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 
 | Path | Returns |
 |------|---------|
-| `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
+| `/server-info` | Version, state of the database, role and clusters of the caller, what isn't available and why, and whether [analyses are late](agent.md#recommendations) |
 | `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `POST /clusters` | Adds a cluster, and returns a token and the commands that [connect](agent.md#connect-a-cluster) its agent |
 | `POST /clusters/{cluster}/bootstrap-tokens` | Another token for a cluster |

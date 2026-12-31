@@ -1535,7 +1535,17 @@ type ServerInfo struct {
 
 	// Missing What this server can't do, and why.
 	Missing []MissingFeature `json:"missing"`
-	Version string           `json:"version"`
+
+	// Problems What is wrong with the servers at the moment. Absent when nothing is known to be.
+	Problems *[]ServerProblem `json:"problems,omitempty"`
+	Version  string           `json:"version"`
+}
+
+// ServerProblem defines model for ServerProblem.
+type ServerProblem struct {
+	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. There can be others.
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // SettingChange defines model for SettingChange.
@@ -2055,7 +2065,7 @@ type GetFleetParams struct {
 	// Namespace Only workloads in this namespace. Can be repeated.
 	Namespace *NamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
 
-	// Scope `managed` covers the workloads with a Tailoring, `all` every pod.
+	// Scope `managed` covers the workloads that are analyzed, with a Tailoring or because of a policy, `all` every pod.
 	Scope  *FleetScope  `form:"scope,omitempty" json:"scope,omitempty"`
 	Window *FleetWindow `form:"window,omitempty" json:"window,omitempty"`
 }

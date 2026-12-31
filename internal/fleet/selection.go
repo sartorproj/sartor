@@ -18,6 +18,7 @@ package fleet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -48,7 +49,7 @@ const (
 	selectEvery   = 15 * time.Second
 	selectTimeout = 2 * time.Minute
 
-	// maxWaiting is how many analyses can be due while workloads are added. A policy for
+	// maxWaiting is how many first analyses can be due while workloads are added. A policy for
 	// everything can select thousands at once, and the Tailorings shouldn't wait for them.
 	maxWaiting = 200
 )
@@ -62,7 +63,10 @@ func (f *Fleet) selection() jobs.Kind {
 }
 
 // selected is a row of policy_tailorings.
-type selected struct{ hash, content []byte }
+type selected struct {
+	workload      policies.Workload
+	hash, content []byte
+}
 
 // selectWorkloads makes sure that policy_tailorings has the workloads that a policy
 // applies to and that no Tailoring targets, and no others.
@@ -90,7 +94,8 @@ func (f *Fleet) selectWorkloads(ctx context.Context, inTx func(context.Context, 
 	if err != nil {
 		return err
 	}
-	if err := f.limit(ctx, wanted, known); err != nil || len(gone)+len(wanted) == 0 {
+	takeOver, err := f.limit(ctx, wanted, known)
+	if err != nil || len(gone)+len(wanted) == 0 {
 		return err
 	}
 	return inTx(ctx, func(tx pgx.Tx) error {
@@ -123,43 +128,115 @@ func (f *Fleet) selectWorkloads(ctx context.Context, inTx func(context.Context, 
 				return err
 			}
 		}
+		// Until its first analysis, nobody follows the pull request that a Tailoring has left.
+		for _, key := range takeOver {
+			_, err := tx.Exec(ctx, `INSERT INTO jobs (kind, key, cluster_id, version, run_at)
+				SELECT $1, $2, cluster_id, encode(hash, 'hex'), '-infinity' FROM policy_tailorings WHERE cluster_id = $3 AND namespace = $4 AND name = $5
+				ON CONFLICT DO NOTHING`, analysisKind, keyOf(key.cluster, key.NamespacedName), key.cluster, key.Namespace, key.Name)
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
 
-// limit leaves out of wanted what has to wait for its first analysis.
-func (f *Fleet) limit(ctx context.Context, wanted map[place]selected, known map[place]bool) error {
-	added := 0
+// limit leaves out of wanted what has to wait for its first analysis. It returns those
+// that go on with what a Tailoring has left, and so can have an open pull request.
+func (f *Fleet) limit(ctx context.Context, wanted map[place]selected, known map[place]bool) (takeOver []place, err error) {
+	added := map[place]bool{}
 	for key := range wanted {
 		if !known[key] {
-			added++
+			added[key] = true
 		}
 	}
-	if added == 0 {
-		return nil
+	if len(added) == 0 {
+		return nil, nil
 	}
+	before, left, err := f.analyzedBefore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for key := range added {
+		w := wanted[key].workload
+		if left[w] {
+			takeOver = append(takeOver, key)
+		}
+		if left[w] || before[w] {
+			delete(added, key)
+		}
+	}
+	online, err := f.connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Repeated analyses don't count. When a server can't keep up with them, there are always
+	// many, and nothing would be added any more.
 	room := maxWaiting
-	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
-		var due int
-		err := rows.Scan(&due)
-		room -= due
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
+		var waiting int
+		err := rows.Scan(&waiting)
+		room -= waiting
 		return err
-	}, "SELECT count(*) FROM jobs WHERE kind = $1 AND run_at <= now()", analysisKind)
-	if err != nil || added <= room {
-		return err
+	}, `SELECT (SELECT count(*) FROM jobs WHERE kind = $1 AND attempt = 0 AND run_at <= now() AND cluster_id = ANY ($2))
+			+ (SELECT count(*) FROM policy_tailorings o WHERE cluster_id = ANY ($2)
+				AND NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = o.cluster_id || '/' || o.namespace || '/' || o.name))`, analysisKind, online)
+	if err != nil {
+		return nil, err
 	}
-	f.Log.V(1).Info("Workloads that a policy applies to wait for their first analysis", "waiting", added-max(room, 0))
-	for key := range wanted {
-		if added <= max(room, 0) {
-			break
+	waiting := 0
+	for key := range added {
+		// Without its agent, a workload can't be analyzed anyway.
+		if slices.Contains(online, key.cluster) && room > 0 {
+			room--
+			continue
 		}
-		if !known[key] {
-			delete(wanted, key)
-			added--
-		}
+		delete(wanted, key)
+		waiting++
 	}
-	return nil
+	if waiting > 0 {
+		f.Log.V(1).Info("Workloads that a policy applies to wait until others had their first analysis", "waiting", waiting)
+	}
+	return takeOver, nil
 }
+
+// connected returns the clusters where analyses can run: their agents are connected and
+// have sent all objects.
+func (f *Fleet) connected(ctx context.Context) (ids []int64, err error) {
+	places, err := f.Clusters.Places(ctx)
+	for _, p := range places {
+		if p.Complete && p.Connected && !p.Controller {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids, err
+}
+
+// analyzedBefore returns the workloads that have a history or a result, and in left those
+// whose result is from a Tailoring that is gone.
+func (f *Fleet) analyzedBefore(ctx context.Context) (before, left map[policies.Workload]bool, err error) {
+	before, left = map[policies.Workload]bool{}, map[policies.Workload]bool{}
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
+		var w policies.Workload
+		var gone bool
+		err := rows.Scan(&w.Cluster, &w.Group, &w.Kind, &w.Namespace, &w.Name, &w.Component, &gone)
+		before[w] = true
+		if gone {
+			left[w] = true
+		}
+		return err
+	}, `SELECT c.name, w.api_group, w.kind, w.namespace, w.name, w.component, false FROM workloads w JOIN clusters c ON c.id = w.cluster_id
+		UNION ALL SELECT COALESCE(NULLIF(i.cluster, ''), c.name), COALESCE(i."group", ''), i.kind, i.namespace, i.name, COALESCE(i.component, ''),
+				NOT starts_with(s.uid, $1)
+			FROM (`+orphans+`) s JOIN clusters c ON c.id = s.cluster_id
+				CROSS JOIN json_to_record(s.status->'observedTarget') i ("group" text, kind text, namespace text, name text, component text, cluster text)
+			WHERE i.kind <> '' AND i.namespace <> '' AND i.name <> ''`, store.PolicyUID)
+	return before, left, err
+}
+
+// orphans selects the results of what isn't there any more.
+const orphans = `SELECT * FROM tailoring_status s
+	WHERE NOT EXISTS (SELECT FROM tailorings o WHERE o.cluster_id = s.cluster_id AND o.namespace = s.namespace AND o.name = s.name)`
 
 func columnsOf(keys []place) (ids []int64, namespaces, names []string) {
 	ids, namespaces, names = make([]int64, len(keys)), make([]string, len(keys)), make([]string, len(keys))
@@ -222,7 +299,7 @@ func (f *Fleet) withoutTailoring(ctx context.Context) (map[place]selected, error
 			return nil, err
 		}
 		hash := sha256.Sum256(content)
-		wanted[place{id, client.ObjectKeyFromObject(t)}] = selected{hash[:], content}
+		wanted[place{id, client.ObjectKeyFromObject(t)}] = selected{w.ID, hash[:], content}
 	}
 	return wanted, nil
 }
@@ -299,10 +376,7 @@ func (f *Fleet) formerOf(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	if _, revision, err := parseVersion(t.ResourceVersion); err != nil || revision != 0 {
 		return nil, err // It has a result of its own.
 	}
-	err = f.DB.Query(ctx, read, `WITH orphans AS MATERIALIZED (
-			SELECT * FROM tailoring_status s WHERE NOT starts_with(s.uid, $1)
-				AND NOT EXISTS (SELECT FROM tailorings o WHERE o.cluster_id = s.cluster_id AND o.namespace = s.namespace AND o.name = s.name)
-		)
+	err = f.DB.Query(ctx, read, `WITH orphans AS MATERIALIZED (`+orphans+` AND NOT starts_with(s.uid, $1))
 		SELECT s.cluster_id, s.namespace, s.name, c.name, s.uid FROM orphans s JOIN clusters c ON c.id = s.cluster_id
 			CROSS JOIN json_to_record(s.status->'observedTarget') i ("group" text, kind text, namespace text, name text, component text, cluster text)
 		WHERE (COALESCE(NULLIF(i.cluster, ''), c.name), COALESCE(i."group", ''), i.kind, i.namespace, i.name, COALESCE(i.component, ''))
@@ -311,6 +385,8 @@ func (f *Fleet) formerOf(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		store.PolicyUID, w.Cluster, w.Group, w.Kind, w.Namespace, w.Name, w.Component)
 	return from, err
 }
+
+var errResultChanged = errors.New("the result was changed while a former one was taken over")
 
 // move is adopt for one former result. It returns false when that is gone already.
 func (f *Fleet) move(
@@ -362,6 +438,9 @@ func (f *Fleet) move(
 	if err != nil {
 		return false, err
 	}
+	if there, err := lockResult(ctx, tx, place{home.ID, client.ObjectKeyFromObject(t)}, string(t.UID), revision); err != nil || !there {
+		return false, cmp.Or(err, errResultChanged)
+	}
 	// It has to be compared with Git again, because the other job can still have written something.
 	tag, err := tx.Exec(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, pull_request)
 		VALUES ($1, $2, $3, $4, $5, $7)
@@ -371,7 +450,7 @@ func (f *Fleet) move(
 		WHERE old.uid <> excluded.uid OR old.revision = $6`,
 		home.ID, t.Namespace, t.Name, string(t.UID), string(encoded), revision, tracked(merged))
 	if err == nil && tag.RowsAffected() == 0 {
-		return false, errors.New("the result was changed while a former one was taken over")
+		return false, errResultChanged
 	}
 	if err != nil {
 		return false, err

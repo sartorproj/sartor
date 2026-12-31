@@ -235,6 +235,11 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		if !edited && shortHash(hash) != readHash {
 			return conflict("the Tailoring was edited")
 		}
+		if there, err := lockResult(ctx, tx, place{s.cluster, key}, uid, readRevision); err != nil {
+			return err
+		} else if !there {
+			return conflict("the result was changed or belongs to another Tailoring now")
+		}
 		var revision int64
 		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, pull_request, git_checked_at)
 			VALUES ($1, $2, $3, $4, $5, $7, CASE WHEN $8 THEN now() END)
@@ -258,6 +263,18 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		t.ResourceVersion = version
 	}
 	return err
+}
+
+// lockResult tells whether the result that was read with this revision is still there, and
+// keeps it until the end of tx. Without that, a result that was taken over in the
+// meantime would come back. Revision 0 means that there was none.
+func lockResult(ctx context.Context, tx pgx.Tx, key place, uid string, revision int64) (bool, error) {
+	if revision == 0 {
+		return true, nil
+	}
+	tag, err := tx.Exec(ctx, `SELECT FROM tailoring_status WHERE cluster_id = $1 AND namespace = $2 AND name = $3 AND uid = $4 AND revision = $5 FOR UPDATE`,
+		key.cluster, key.Namespace, key.Name, uid, revision)
+	return tag.RowsAffected() > 0, err
 }
 
 func parseVersion(version string) (hash string, revision int64, err error) {

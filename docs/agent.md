@@ -117,6 +117,8 @@ The agent can only query a Prometheus-compatible API. For ClickHouse, the server
 
 **The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
 
+**If the servers can't keep up** with `--analysis-interval`, `/server-info` of the API v2 has the problem `analysesLate`, and the log says so when it begins and ends. That is when an analysis has been due for more than a tenth of the interval, and at least 2 minutes. Set a longer interval or run more replicas. New and edited Tailorings are analyzed first even then.
+
 An analysis needs a connected agent and all of its objects. While the agent is away, the last recommendation stays, and the analysis follows when it is back.
 
 ## Pull requests

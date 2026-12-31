@@ -710,7 +710,7 @@ paths:
         - $ref: "#/components/parameters/NamespaceFilter"
         - name: scope
           in: query
-          description: "`managed` covers the workloads with a Tailoring, `all` every pod."
+          description: "`managed` covers the workloads that are analyzed, with a Tailoring or because of a policy, `all` every pod."
           schema:
             type: string
             enum: [managed, all]
@@ -1270,6 +1270,10 @@ components:
           type: array
           description: What this server can't do, and why.
           items: {$ref: "#/components/schemas/MissingFeature"}
+        problems:
+          type: array
+          description: What is wrong with the servers at the moment. Absent when nothing is known to be.
+          items: {$ref: "#/components/schemas/ServerProblem"}
         caller:
           $ref: "#/components/schemas/Caller"
     DatabaseState:
@@ -1277,6 +1281,16 @@ components:
       description: "`none` when the server has no database, `unavailable` when it can't be reached or isn't ready yet."
       enum: [none, ready, unavailable]
       x-enum-varnames: [DatabaseNone, DatabaseReady, DatabaseUnavailable]
+    ServerProblem:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the
+            servers can't keep up. There can be others.
+        message: {type: string}
     MissingFeature:
       type: object
       required: [feature, reason]

@@ -116,6 +116,8 @@ type Fleet struct {
 	places atomic.Pointer[[]clusters.Place]
 
 	discoveries discoveries
+	// late is whether the last checkLate found something.
+	late bool
 }
 
 const (
@@ -152,6 +154,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).Run(ctx, f.selection()) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
+	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
 	if f.Discovery != nil {
@@ -191,7 +194,8 @@ func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.Defa
 // a controller in its cluster analyzes. They are for the cluster whose agent they
 // need: that of the workload, or without an agent there, that of the Tailoring.
 // A job is due when its Tailoring was edited or a controller has written its status,
-// and then finds out whether that calls for an analysis.
+// and then finds out whether that calls for an analysis. That goes before all others,
+// because a policy can select so many workloads that somebody would wait for hours.
 func (f *Fleet) syncJobs(ctx context.Context) error {
 	_, err := f.DB.Exec(ctx, `UPDATE agents a SET had_controller = true WHERE NOT had_controller AND (
 		EXISTS (SELECT FROM cluster_objects l WHERE l.cluster_id = a.cluster_id AND l.api_group = 'autoscaling.sartorproj.io' AND l.kind = $1)
@@ -208,7 +212,8 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	}
 	err = f.syncKind(ctx, analysisKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
-			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
+			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version,
+			CASE WHEN starts_with(o.content->'metadata'->>'uid', '`+store.PolicyUID+`') THEN now() ELSE '-infinity' END AS run_at
 		FROM tailorings o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
 			LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = 'autoscaling.sartorproj.io'
 				AND l.kind = '`+agentlink.KindTailoringStatus+`' AND l.namespace = o.namespace AND l.name = o.name
@@ -219,7 +224,7 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	// A paused Tailoring has nothing to do with Git.
 	err = f.syncKind(ctx, trackingKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id,
-			COALESCE(s.pull_request, '') || CASE WHEN `+uncompared+` THEN ' compare' ELSE '' END AS version `+tailoringsFrom+`
+			COALESCE(s.pull_request, '') || CASE WHEN `+uncompared+` THEN ' compare' ELSE '' END AS version, now() AS run_at `+tailoringsFrom+`
 			AND (s.pull_request <> '' OR `+uncompared+`) AND NOT COALESCE((o.content->'spec'->>'paused')::boolean, false)
 			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
@@ -245,11 +250,11 @@ func (f *Fleet) syncKind(ctx context.Context, kind, wanted string) error {
 				WHERE j.kind = $1 AND NOT EXISTS (SELECT FROM wanted w WHERE w.key = j.key) FOR UPDATE SKIP LOCKED)
 			RETURNING id
 		), `+history.WithdrawGone+`
-		INSERT INTO jobs (kind, key, cluster_id, version)
-		SELECT $1, w.key, w.cluster_id, w.version FROM wanted w
+		INSERT INTO jobs (kind, key, cluster_id, version, run_at)
+		SELECT $1, w.key, w.cluster_id, w.version, w.run_at FROM wanted w
 		WHERE NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = w.key AND j.cluster_id = w.cluster_id AND j.version = w.version)
 		ORDER BY w.key
-		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
+		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = excluded.run_at
 			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`,
 		kind, clusters.ProblemControllerRunning, history.ReasonGone)
 	return err

@@ -27,10 +27,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/store"
@@ -266,6 +269,39 @@ func TestSelection_Takeover(t *testing.T) {
 	}
 }
 
+// TestSelection_LateSave has a job that saves what it read before the takeover.
+func TestSelection_LateSave(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	own := tailoring("mine")
+	own.Spec.Target.Name = "api"
+	east := f.cluster("east", usage(0.1), own, deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	f.waitFor(east, "mine")
+	stop()
+	s := storeOf(t, f, east)
+	late, err := s.Tailoring(t.Context(), client.ObjectKeyFromObject(own))
+	require.NoError(t, err)
+
+	east.Send(t, deployment("api"), namespaceObject())
+	f.sync(server)
+	stop = f.analyze(server)
+	f.waitFor(east, unnamed)
+	stop()
+	require.Nil(t, f.status(east, "mine"))
+
+	east.Send(t, own, deployment("api"), namespaceObject()) // As if it was deleted right after the job had looked.
+	assert.True(t, apierrors.IsConflict(s.SaveStatus(t.Context(), late)))
+	assert.Nil(t, f.status(east, "mine"), "it is back")
+	places, err := server.Clusters.Places(t.Context())
+	require.NoError(t, err)
+	_, err = server.adopt(t.Context(), s, &places[0], late)
+	require.ErrorIs(t, err, errResultChanged)
+	assert.NotNil(t, f.status(east, unnamed), "it stays where it is")
+}
+
 // TestSelection_ProposalMoves creates a Tailoring while a change waits for Git.
 func TestSelection_ProposalMoves(t *testing.T) {
 	f := newFixture(t)
@@ -367,6 +403,62 @@ func TestSelection_Restored(t *testing.T) {
 	f.eventually(func() bool { return !f.restoredProblem() }, "the problem stays")
 }
 
+// TestSelection_RestoredUnreadable has Git away after a restore. The problem stays until the
+// workload without a Tailoring is compared, or has nothing to do with Git any more.
+func TestSelection_RestoredUnreadable(t *testing.T) {
+	for name, end := range map[string]func(*fixture, faulty){
+		"compared":      func(_ *fixture, git faulty) { git.err.Store(nil) },
+		"no policy":     func(f *fixture, _ faulty) { f.deletePolicy("all") },
+		"no write-back": func(f *fixture, _ faulty) { f.exec("UPDATE workload_overrides SET write_back = NULL") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			git := faulty{f.git(), &atomic.Pointer[error]{}, &atomic.Int32{}}
+			git.err.Store(new(errors.New("away")))
+			f.gitProvider = git
+			f.policy("all", forAll)
+			f.override(inGit)
+			east := f.cluster("east", usage(0.1), deployment("api"), namespaceObject())
+			east.Restored(t)
+			server := f.server(f.db)
+			f.sync(server)
+			f.track(server)
+			f.eventually(func() bool { return f.count("jobs WHERE kind = 'track-pull-request' AND failures > 0") == 1 }, "it isn't compared")
+			f.sync(server)
+			require.True(t, f.restoredProblem(), "it wasn't compared")
+
+			end(f, git)
+			f.syncAlways(server)
+			f.eventually(func() bool {
+				f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+				return !f.restoredProblem()
+			}, "the problem stays")
+		})
+	}
+}
+
+// TestSelection_IgnoredStays has a change that somebody ignored, and then no policy any more.
+func TestSelection_IgnoredStays(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	f.policy("all", forAll)
+	f.override(inGit)
+	east := f.cluster("east", usage(0.1), deployment("api"), namespaceObject())
+	proposal := f.unfinished(git)
+	git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+	server := f.server(f.db)
+	stop := f.analyze(server)
+	f.eventually(func() bool { s := f.status(east, unnamed); return s != nil && s.Ignored }, "it isn't found")
+	stop()
+	f.deletePolicy("all")
+	f.sync(server)
+	require.Empty(t, f.names())
+	ignored := f.changes(history.Ignored)
+	require.Len(t, ignored, 1)
+	assert.Equal(t, proposal.ID, ignored[0].ID)
+	assert.Empty(t, f.changes(history.Closed))
+}
+
 func TestSelection_Hidden(t *testing.T) {
 	f := newFixture(t)
 	f.policy("all", forAll)
@@ -409,4 +501,153 @@ func TestSelection_Limit(t *testing.T) {
 	f.deletePolicy("all")
 	f.sync(server)
 	assert.Empty(t, f.names(), "the limit doesn't keep what has to go")
+}
+
+// overloaded returns a server that can't keep up: every workload that was analyzed is due
+// again before the last one of the others is.
+func (f *fixture) overloaded(more int, objects ...client.Object) (*fleettest.Cluster, *Fleet) {
+	f.t.Helper()
+	for i := range maxWaiting + more {
+		objects = append(objects, deployment(fmt.Sprintf("w%03d", i)))
+	}
+	east := f.cluster("east", usage(0.1), objects...)
+	server := f.server(f.db)
+	f.sync(server)
+	f.analyzed()
+	return east, server
+}
+
+// analyzed makes all analyses due again that were due.
+func (f *fixture) analyzed() {
+	f.exec("UPDATE jobs SET attempt = attempt + 1, run_at = now() - interval '1 second' WHERE kind = 'analyze'")
+}
+
+// TestSelection_Overloaded has more due analyses than the limit all the time.
+func TestSelection_Overloaded(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	_, server := f.overloaded(2*maxWaiting+50, namespaceObject())
+	for _, want := range []int{2 * maxWaiting, 3 * maxWaiting, 3*maxWaiting + 50} {
+		require.GreaterOrEqual(t, f.count("jobs WHERE kind = 'analyze' AND run_at <= now()"), maxWaiting)
+		f.sync(server)
+		assert.Len(t, f.names(), want, "those that were analyzed before don't count")
+		f.sync(server)
+		assert.Len(t, f.names(), want, "the others weren't analyzed yet")
+		f.analyzed()
+	}
+}
+
+// TestSelection_LimitAway has a cluster without an agent, whose workloads can't be analyzed.
+func TestSelection_LimitAway(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	_, server := f.overloaded(50, namespaceObject())
+	f.exec("UPDATE jobs SET attempt = 0")
+	f.exec("UPDATE agents SET closed_at = now()")
+	f.sync(server)
+	assert.Len(t, f.names(), maxWaiting, "they wait for their agent")
+	west := f.cluster("west", usage(0.1), deployment("api"), namespaceObject())
+	f.sync(server)
+	assert.Equal(t, 1, f.count(fmt.Sprintf("policy_tailorings WHERE cluster_id = %d", west.ID)), "they don't keep others waiting")
+}
+
+// TestSelection_LimitKnown has a backlog that never gets empty when a Tailoring is deleted
+// whose pull request is open, and then created again.
+func TestSelection_LimitKnown(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	own := written("api", "east.yaml")
+	east := f.cluster("east", usage(0.1), own, deployment("api"), namespaceObject())
+	first := f.server(f.db)
+	f.sync(first)
+	stop := f.analyze(first)
+	number := f.waitForPR(east).PRNumber
+	stop()
+
+	f.policy("all", forAll)
+	f.override(inGit)
+	objects := make([]client.Object, 0, 3+3*maxWaiting)
+	objects = append(objects, own, deployment("api"), namespaceObject())
+	for i := range 3 * maxWaiting {
+		objects = append(objects, deployment(fmt.Sprintf("w%03d", i)))
+	}
+	east.Send(t, objects...)
+	f.sync(first)
+	require.Len(t, f.names(), maxWaiting)
+
+	next := func() (key string) {
+		f.t.Helper()
+		server := f.server(f.db)
+		lease := f.texts("SELECT key FROM jobs WHERE kind = 'analyze' AND run_at <= now() ORDER BY run_at LIMIT 1")
+		require.Len(t, lease, 1)
+		stop := f.analyze(server)
+		f.eventually(func() bool {
+			return f.count("jobs WHERE attempt > 0 AND leased_until IS NULL AND key = '"+lease[0]+"'") == 1
+		}, "no analysis")
+		stop()
+		return lease[0]
+	}
+	east.Send(t, objects[1:]...)
+	f.sync(first)
+	assert.Contains(t, f.names(), unnamed, "it isn't new")
+	assert.Equal(t, keyOf(east.ID, types.NamespacedName{Namespace: "payments", Name: unnamed}), next(), "it goes first")
+	require.NotNil(t, f.status(east, unnamed))
+	assert.Equal(t, number, f.status(east, unnamed).PRNumber)
+	f.sync(first)
+	assert.Equal(t, 1, f.count("jobs WHERE kind = 'track-pull-request' AND key LIKE '%:api'"), "it is followed")
+
+	f.exec("UPDATE jobs SET attempt = 0, run_at = now() - interval '1 hour' WHERE kind = 'analyze' AND key LIKE '%:w%'")
+	east.Send(t, objects...)
+	f.sync(first)
+	assert.Equal(t, keyOf(east.ID, client.ObjectKeyFromObject(own)), next(), "a new Tailoring doesn't wait for them either")
+	assert.Equal(t, number, f.status(east, "api").PRNumber)
+	assert.Len(t, git.PullRequests(), 1)
+}
+
+// TestSelection_LimitHistory has a workload that was analyzed long ago, without a result now.
+func TestSelection_LimitHistory(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	east, server := f.overloaded(100, namespaceObject())
+	f.exec("UPDATE jobs SET attempt = 0")
+	f.exec(fmt.Sprintf(`INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component)
+		SELECT %d, 'payments', 'apps', 'Deployment', 'w' || to_char(n, 'FM000'), '' FROM generate_series(0, 299) n ON CONFLICT DO NOTHING`, east.ID))
+	f.sync(server)
+	assert.Len(t, f.names(), maxWaiting+100)
+}
+
+// TestLate has analyses that are repeated later than they should.
+func TestLate(t *testing.T) {
+	f := newFixture(t)
+	f.cluster("east", usage(0.1), tailoring("api"), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	server.Interval = 6 * time.Hour
+	f.sync(server)
+	late := func() string {
+		t.Helper()
+		l, err := server.Late(t.Context())
+		require.NoError(t, err)
+		if l == nil {
+			return ""
+		}
+		return l.String()
+	}
+	f.exec("UPDATE jobs SET run_at = now() - interval '1 hour'")
+	assert.Empty(t, late(), "a first analysis isn't a repeat")
+	f.exec("UPDATE jobs SET attempt = 1, run_at = now() - interval '30 minutes'")
+	assert.Empty(t, late())
+	f.exec("UPDATE jobs SET run_at = now() - interval '40 minutes'")
+	assert.Contains(t, late(), "40m")
+	assert.Contains(t, late(), "6h0m0s")
+	server.Interval = 2 * time.Minute
+	f.exec("UPDATE jobs SET run_at = now() - interval '90 seconds'")
+	assert.Empty(t, late(), "a short interval isn't exact")
+	f.exec("UPDATE jobs SET run_at = now() - interval '3 minutes'")
+	assert.Contains(t, late(), "3m0s")
+	require.NoError(t, server.checkLate(t.Context()))
+	assert.True(t, server.late)
+	f.exec("UPDATE agents SET closed_at = now()")
+	assert.Empty(t, late(), "an agent that is away is another problem")
+	require.NoError(t, server.checkLate(t.Context()))
+	assert.False(t, server.late)
 }
