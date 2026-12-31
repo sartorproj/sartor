@@ -213,7 +213,8 @@ type notice struct {
 	generation int32
 	state      string
 	severity   string
-	signals    int
+	// firing is the most signals that fired since people heard that it fires.
+	firing int
 	// moved is true when no route names the destination any more, for example because the
 	// workload is known now and has a route of its own.
 	moved bool
@@ -283,7 +284,7 @@ func noticesOf(ctx context.Context, tx pgx.Tx, alert string) ([]*notice, error) 
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*notice, error) {
 		n := &notice{}
 		var fallback []byte
-		err := row.Scan(&n.Integration, &n.Channel, &n.route, &fallback, &n.toldAt, &n.storm, &n.generation, &n.state, &n.severity, &n.signals)
+		err := row.Scan(&n.Integration, &n.Channel, &n.route, &fallback, &n.toldAt, &n.storm, &n.generation, &n.state, &n.severity, &n.firing)
 		if err == nil && fallback != nil {
 			err = json.Unmarshal(fallback, &n.fallback)
 		}
@@ -340,10 +341,10 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	if err != nil {
 		return err
 	}
-	signals := a.signals
+	firing := a.firing
 	// Some can turn out to be about other workloads and come back, which isn't news.
-	if !again && known && signals < 2*n.signals {
-		signals = n.signals
+	if !again && known && firing < 2*n.firing {
+		firing = n.firing
 	}
 	fallback, err := json.Marshal(n.fallback)
 	if err != nil {
@@ -355,7 +356,7 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 			in_summary = o.in_summary AND NOT $12, moved = $14,
 			counted_at = CASE WHEN $12 THEN now() ELSE o.counted_at END,
 			critical = CASE WHEN $12 THEN $13 ELSE o.critical END, generation = $8, state = $9, severity = $10, signals = $11`,
-		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, n.severityHeard(a), signals, counts, critical, n.moved)
+		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, n.severityHeard(a), firing, counts, critical, n.moved)
 	return err
 }
 
@@ -492,8 +493,8 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 		return nil
 	case again || n.state != stateFiring:
 		return say("again", "It fires again"+higher, integration.Firing)
-	case !n.moved && n.signals > 0 && a.signals >= 2*n.signals:
-		return say(fmt.Sprintf("signals-%d", a.signals), fmt.Sprintf("There are %d alerts in this group now", a.signals), integration.NoState)
+	case !n.moved && n.firing > 0 && a.firing >= 2*n.firing:
+		return say(fmt.Sprintf("signals-%d", a.firing), fmt.Sprintf("%d alerts in this group fire now", a.firing), integration.NoState)
 	}
 	return nil
 }

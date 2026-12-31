@@ -262,7 +262,7 @@ func TestRouter(t *testing.T) {
 
 	w.signal("a", "second", 0)
 	w.look()
-	assert.Equal(t, []string{firstMessage + ": firing a is wrong", firstMessage + "/reply/1/signals-2: There are 2 alerts in this group now"}, w.waiting())
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong", firstMessage + "/reply/1/signals-2: 2 alerts in this group fire now"}, w.waiting())
 
 	w.exec("UPDATE alerts SET severity = 'warning'")
 	w.look()

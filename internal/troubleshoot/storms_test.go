@@ -24,12 +24,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/alertmanager"
 	"github.com/sartorproj/sartor/internal/integration/integrationtest"
 	"github.com/sartorproj/sartor/internal/integration/slack"
 	"github.com/sartorproj/sartor/internal/integration/teams"
@@ -458,4 +461,60 @@ func TestCause_ConfigMapsAreNotRecorded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Alertmanager can send alerts that are over together with one that fires.
+func TestRouter_CountsAlertsThatFire(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	receivers := integration.Load([]integration.Provider{alertmanager.Provider}, func(name string) (string, bool) {
+		v, ok := map[string]string{"SARTOR_ALERTMANAGER_TOKEN": strings.Repeat("invented", 5), "SARTOR_ALERTMANAGER_CLUSTER": "east"}[name]
+		return v, ok
+	}, integration.Deps{})
+	w.Alerts = alerts.New(alerts.Options{DB: w.db, Integrations: receivers, Log: logr.Discard()})
+	w.route("r", 1, to("threads", "ops"))
+	w.alert("a", time.Minute)
+	w.told()
+	w.waiting()
+	count := func() string {
+		for _, f := range w.content("alert/a/threads/ops").Facts {
+			if f.Label == alertsLabel {
+				return f.Value
+			}
+		}
+		return ""
+	}
+	for _, old := range []string{"old1", "old2"} {
+		w.signal("a", old, time.Hour)
+		w.exec(`UPDATE alert_signals SET state = 'resolved', ends_at = now(), labels = '{"namespace": "shop"}' WHERE fingerprint = $1`, old)
+	}
+	w.look()
+	assert.NotContains(t, strings.Join(w.waiting(), "\n"), "/reply/")
+	assert.Equal(t, "3, of which 1 fires", count())
+
+	w.signal("a", "second", time.Minute)
+	w.look()
+	assert.Contains(t, strings.Join(w.waiting(), "\n"), "2 alerts in this group fire now")
+	assert.Equal(t, "4, of which 2 fire", count())
+
+	// It isn't news when the same number fires again.
+	w.exec("UPDATE alert_signals SET state = 'resolved', ends_at = now() WHERE fingerprint = 'second'")
+	w.look()
+	w.exec("UPDATE alert_signals SET state = 'firing', ends_at = NULL WHERE fingerprint = 'second'")
+	w.look()
+	assert.NotContains(t, strings.Join(w.waiting(), "\n"), "/reply/")
+}
+
+// ConfigMaps that aren't recorded are in the message, however many gaps there were before.
+func TestCause_ManyGaps(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	for i := range 6 {
+		w.exec(`INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason) SELECT id, now() - $1::interval, now() - $1::interval + interval '1 minute', 'agentAway' FROM clusters`,
+			time.Duration(100-10*i)*time.Minute)
+	}
+	w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '30 minutes', 'off', '{config}' FROM clusters")
+	w.investigated()
+	assert.Contains(t, w.content("alert/a/threads/").Text, "Changes in the cluster: Changes of ConfigMaps since")
 }

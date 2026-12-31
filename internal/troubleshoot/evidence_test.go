@@ -560,7 +560,7 @@ func TestMovedWhileCollecting(t *testing.T) {
 	w.signal("a", "fourth", 0)
 	w.signal("a", "fifth", 0)
 	w.look()
-	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-4: There are 4 alerts in this group now")
+	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-4: 4 alerts in this group fire now")
 }
 
 func TestParsePublicURL(t *testing.T) {

@@ -63,7 +63,7 @@ AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with th
 ## Messages
 
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
-- **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
+- **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts that fire in its group. All else changes the message in silence.
 - **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes. People still hear when its severity gets higher.
 - **An alert that becomes critical** is always told, in every chat, whatever limits apply. If it was less in between, it is told again.
 - **Microsoft Teams** can't change messages and has no threads. There is one message when it fires, one when its severity gets higher, and one when it is over.
