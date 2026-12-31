@@ -4979,15 +4979,33 @@ components:
                   checkedAt: {type: string, format: date-time}
         gitProvider:
           type: object
-          required: [type, connected]
+          required: [type]
           x-go-type-name: GitProviderSettings
           properties:
             type: {type: string, description: "Such as `github` or `gitlab`."}
-            connected: {type: boolean}
-            reason: {type: string}
+            connected:
+              type: boolean
+              description: |
+                Whether the credentials work. Absent when nobody knows, for example before
+                the first check: then it isn't disconnected. Only a controller says `false`
+                before its first check.
+            reason:
+              type: string
+              description: |
+                `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+                server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+                (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+                pull requests need), `Unreachable`, and without a broken connection
+                `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+                see everything), `RateLimited` (requests go on by themselves) and
+                `WriteBackDisabled` (nothing is checked). There can be others.
             message:
               type: string
               description: Why it isn't connected, or what needs attention although it is.
+            checkedAt:
+              type: string
+              format: date-time
+              description: When a check or a real pull request last told. Absent when a controller checks it.
         argoCD: {$ref: "#/components/schemas/Integration"}
         flux: {$ref: "#/components/schemas/Integration"}
         openCost: {$ref: "#/components/schemas/Integration"}

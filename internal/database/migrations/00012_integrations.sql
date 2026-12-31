@@ -19,6 +19,22 @@ CREATE TABLE integration_checks (
     CHECK ((checked_at IS NULL) = (error_code IS NULL))
 );
 
+-- What is known about the connection to Git, from checks and from real pull requests.
+CREATE TABLE git_checks (
+    -- Stands for the settings, so that a result doesn't count for others.
+    settings         text COLLATE "C" NOT NULL,
+    -- Empty for the connection itself. Otherwise a repository that can't be used.
+    repository       text COLLATE "C" NOT NULL,
+    checked_at       timestamptz NOT NULL DEFAULT now(),
+    -- Empty when it works.
+    reason           text NOT NULL,
+    message          text NOT NULL DEFAULT '',
+    -- The version of the Secret that was checked, or empty when only a pull request told.
+    secret_version   text NOT NULL DEFAULT '',
+    token_expires_at timestamptz,
+    PRIMARY KEY (settings, repository)
+);
+
 -- What receivers got, because it can come twice.
 CREATE TABLE alert_deliveries (
     receiver    text COLLATE "C" NOT NULL,

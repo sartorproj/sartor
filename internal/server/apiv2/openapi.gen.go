@@ -3377,11 +3377,25 @@ type Settings struct {
 
 // GitProviderSettings defines model for Settings.gitProvider.
 type GitProviderSettings struct {
-	Connected bool `json:"connected"`
+	// CheckedAt When a check or a real pull request last told. Absent when a controller checks it.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Connected Whether the credentials work. Absent when nobody knows, for example before
+	// the first check: then it isn't disconnected. Only a controller says `false`
+	// before its first check.
+	Connected *bool `json:"connected,omitempty"`
 
 	// Message Why it isn't connected, or what needs attention although it is.
 	Message *string `json:"message,omitempty"`
-	Reason  *string `json:"reason,omitempty"`
+
+	// Reason `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+	// server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+	// (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+	// pull requests need), `Unreachable`, and without a broken connection
+	// `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+	// see everything), `RateLimited` (requests go on by themselves) and
+	// `WriteBackDisabled` (nothing is checked). There can be others.
+	Reason *string `json:"reason,omitempty"`
 
 	// Type Such as `github` or `gitlab`.
 	Type string `json:"type"`
