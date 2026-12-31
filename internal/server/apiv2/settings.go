@@ -214,10 +214,14 @@ func (h *handler) GetSettings(ctx context.Context, _ GetSettingsRequestObject) (
 	if err != nil {
 		return nil, err
 	}
+	source, err := h.metricsSource(ctx, atelier)
+	if err != nil {
+		return nil, err
+	}
 	spec, status := atelier.Spec, atelier.Status
 	out := GetSettings200JSONResponse{
 		Name:          atelier.Name,
-		MetricsSource: service.MetricsSourceSummaryOf(atelier),
+		MetricsSource: source,
 		GitProvider:   GitProviderSettings{Type: string(spec.GitProvider.Type), Connected: status.GitProviderConnected},
 		Flux:          Integration{Enabled: spec.Flux != nil && spec.Flux.Enabled},
 		SafetyRails:   spec.SafetyRails, RecommendationPolicy: spec.RecommendationPolicy, PullRequests: spec.PRSettings,

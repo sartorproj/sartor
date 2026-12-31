@@ -16,7 +16,7 @@ With `--enable-oom-patching`, the agent also raises memory limits after OOM kill
 
 ### Nodes and pods
 
-With `--collect-nodes`, the agent also sends what decides whether a node can be emptied. It is off by default, needs a server that knows it, and nothing shows the result yet. The agent reads these every 10 minutes and sends them as one snapshot, of which the server keeps the last one:
+With `--collect-nodes`, the agent also sends what decides whether a node can be emptied. The server then shows [what keeps nodes from being removed](consolidation.md), and what they cost. It is off by default and needs a server that knows it. The agent reads these every 10 minutes and sends them as one snapshot, of which the server keeps the last one:
 
 | Kind | What is sent |
 |------|--------------|
@@ -39,7 +39,7 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 
 **Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
 
-When it is turned off, the server deletes the snapshot. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB.
+When it is turned off, the server deletes the snapshot and the report. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB. The report adds about 30 KiB for 500 nodes and 260 KiB for 5,000.
 
 ### Recorded changes
 

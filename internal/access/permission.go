@@ -114,6 +114,10 @@ var V2 = map[string]Permission{
 	"GetDiscovery":            {Read, Anywhere},
 	"ListDiscoveredWorkloads": {Read, Anywhere},
 	"ListSkippedWorkloads":    {Read, Anywhere},
+	// Nodes have workloads of any namespace, and so have the numbers and amounts of what holds them.
+	"GetConsolidation":          {Read, WholeCluster},
+	"ListConsolidationBlockers": {Read, WholeCluster},
+	"ListConsolidationNodes":    {Read, WholeCluster},
 	// OpenCost knows clusters by other names.
 	"GetCosts":        {Read, Everywhere},
 	"GetCurrentCosts": {Read, Everywhere},
@@ -180,6 +184,8 @@ var Tools = map[string]Permission{
 	"get_savings_summary":   {Read, Anywhere},
 	"list_recommendations":  {Read, Anywhere},
 	"apply_recommendations": {Write, Anywhere},
+	// As in the API v2.
+	"get_consolidation_blockers": {Read, WholeCluster},
 	// The report has every cluster in the metrics.
 	"get_gpu_report": {Read, Everywhere},
 }

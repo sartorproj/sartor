@@ -21,6 +21,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
+	github.com/robfig/cron/v3 v3.0.1
 	github.com/sartorproj/goarima v0.3.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/net v0.63.0
