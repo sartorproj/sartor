@@ -42,7 +42,7 @@ type MCPGPUReport struct {
 }
 
 func (h *Handler) addGPUReportTool(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:  toolGetGPUReport,
 		Title: "Get GPU report",
 		Description: "Get how the GPUs of every cluster in the metrics are used, from the last discovery scan: per workload " +

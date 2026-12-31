@@ -41,6 +41,7 @@ tags:
   - name: discovery
   - name: settings
   - name: costs
+  - name: access
   - name: audit
   - name: webhooks
 
@@ -514,8 +515,9 @@ paths:
       tags: [policies]
       summary: The policies, the highest priority first
       description: |
-        Policies need a database. API keys that are limited to some clusters see
-        the policies that can apply in these, without the names of other clusters.
+        Policies need a database. API keys that are limited to some clusters or
+        namespaces see the policies that can apply in these, without the names of
+        others.
       responses:
         "200":
           description: All policies
@@ -901,7 +903,8 @@ paths:
       summary: The settings that apply to all clusters
       description: |
         What the Atelier says, and whether Sartor reaches what is connected with it.
-        It never has credentials. Without an Atelier the answer is `404` with the
+        It never has credentials. API keys that are limited to namespaces see only what
+        workloads in these can use. Without an Atelier the answer is `404` with the
         code `atelier_not_found`.
       responses:
         "200":
@@ -918,7 +921,7 @@ paths:
       summary: What the pods cost in a time window, from OpenCost
       description: |
         `404` with the code `opencost_not_found` without OpenCost. It names clusters
-        in its own way, so keys that are limited to clusters can't read its costs.
+        in its own way, so keys that are limited to clusters or namespaces can't read its costs.
       parameters:
         - name: window
           in: query
@@ -954,13 +957,124 @@ paths:
       summary: What the nodes cost now, and what is allocated on them, from OpenCost
       description: |
         `404` with the code `opencost_not_found` without OpenCost. Keys that are
-        limited to clusters can't read it.
+        limited to clusters or namespaces can't read it.
       responses:
         "200":
           description: The current costs
           content:
             application/json:
               schema: {$ref: "#/components/schemas/CurrentCosts"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /api-keys:
+    get:
+      operationId: listApiKeys
+      tags: [access]
+      summary: The API keys in the database
+      description: |
+        For choosing the subject of an access rule. It needs an API key with the role
+        `admin` for all clusters, and never has a key itself or its hash. Keys are created
+        and revoked with the command `server keys`.
+
+        Keys in the Kubernetes Secret aren't here. They have no id, so no access rule can be
+        for them, and always have the role `admin` everywhere.
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the keys, newest first, also those that expired or were revoked
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ApiKeyList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /access-rules:
+    get:
+      operationId: listAccessRules
+      tags: [access]
+      summary: Who has which role in which clusters and namespaces
+      description: |
+        Access rules need a database, and an API key with the role `admin` for all
+        clusters. Several rules for the same subject add up, and an API key also keeps
+        the role that it was created with. No rule takes anything away.
+
+        Somebody can always change the rules: a change after which nobody has the role
+        `admin` everywhere is refused with `409` and `last_admin`. Keys in the Kubernetes
+        Secret count, and keys that expired or were revoked don't.
+      responses:
+        "200":
+          description: All rules, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRuleList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /access-rules/{rule}:
+    parameters:
+      - $ref: "#/components/parameters/AccessRulePath"
+    get:
+      operationId: getAccessRule
+      tags: [access]
+      summary: One access rule
+      responses:
+        "200":
+          description: The rule
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRule"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putAccessRule
+      tags: [access]
+      summary: Create or replace an access rule
+      description: |
+        It counts from the next request on. Sending the same again changes nothing.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`. A rule from the settings of the
+        server can't be changed here: the answer is `403`.
+
+        The answer is `409` and `last_admin` when nobody would have the role `admin`
+        everywhere any more.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AccessRuleInput"}
+      responses:
+        "200":
+          description: The rule was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRule"}
+        "201":
+          description: The rule was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRule"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deleteAccessRule
+      tags: [access]
+      summary: Delete an access rule
+      description: |
+        A rule from the settings of the server can't be deleted here. The answer is `409` and
+        `last_admin` when nobody would have the role `admin` everywhere any more.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The rule is gone
         default: {$ref: "#/components/responses/Problem"}
 
   /audit-events:
@@ -974,18 +1088,19 @@ paths:
         single cluster, such as the ones about API keys.
 
         What happens to pull requests is found by looking at them, so such an
-        event can appear some minutes after its `time`.
+        event can appear some minutes after its `time`. Events are deleted after
+        the time set with `--audit-retention`, 400 days by default.
       parameters:
-        - name: cluster
-          in: query
-          description: Only events in this cluster. Can be repeated.
-          schema:
-            type: array
-            items: {type: string}
-        - name: action
-          in: query
-          description: An action, or a group of them such as `change.*`.
-          schema: {type: string}
+        - $ref: "#/components/parameters/AuditFromFilter"
+        - $ref: "#/components/parameters/AuditToFilter"
+        - $ref: "#/components/parameters/AuditClusterFilter"
+        - $ref: "#/components/parameters/AuditNamespaceFilter"
+        - $ref: "#/components/parameters/AuditActionFilter"
+        - $ref: "#/components/parameters/AuditActorFilter"
+        - $ref: "#/components/parameters/AuditObjectTypeFilter"
+        - $ref: "#/components/parameters/AuditObjectNameFilter"
+        - $ref: "#/components/parameters/AuditResultFilter"
+        - $ref: "#/components/parameters/AuditOperationFilter"
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/PageToken"
       responses:
@@ -994,6 +1109,63 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/AuditEventList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /audit-events:export:
+    get:
+      operationId: exportAuditEvents
+      tags: [audit]
+      summary: Download the events
+      description: |
+        All events that match, newest first, as they are when the download starts. It
+        needs the same rights as the list, and is itself recorded as
+        `audit_log.export`. At most two run at once on a server; more are answered
+        with `429` and `too_many_exports`.
+
+        A download that is cut off has no last line: `jsonl` ends with a line
+        that has only `{"complete": true, "events": 123}`, and `csv` with a row
+        that has `complete` in the first column, the number in the second, and
+        nothing in the others.
+
+        `csv` is UTF-8 and starts with this row. There can be more columns later, after these:
+
+            id,time,action,result,reason,actorKind,actorId,actorName,actorCredentialId,actorOrigin,actorClient,address,requestId,operationId,objectType,objectId,cluster,namespace,objectGroup,objectKind,objectName,objectComponent,changes,details
+
+        - Every row ends with a line feed. A field in double quotes can have commas, line
+          breaks and doubled double quotes, so read it with a CSV parser and not by line.
+        - What is absent in the event is an empty field. `changes` and `details` are JSON.
+        - A `'` stands before a field that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+          return, because a spreadsheet would take it for a formula.
+      parameters:
+        - name: format
+          in: query
+          description: "`jsonl` has one event of the list per line, and `csv` one per row."
+          schema:
+            type: string
+            enum: [jsonl, csv]
+            default: jsonl
+            x-go-type-name: AuditExportFormat
+            x-enum-varnames: [AuditExportJSONL, AuditExportCSV]
+        - $ref: "#/components/parameters/AuditFromFilter"
+        - $ref: "#/components/parameters/AuditToFilter"
+        - $ref: "#/components/parameters/AuditClusterFilter"
+        - $ref: "#/components/parameters/AuditNamespaceFilter"
+        - $ref: "#/components/parameters/AuditActionFilter"
+        - $ref: "#/components/parameters/AuditActorFilter"
+        - $ref: "#/components/parameters/AuditObjectTypeFilter"
+        - $ref: "#/components/parameters/AuditObjectNameFilter"
+        - $ref: "#/components/parameters/AuditResultFilter"
+        - $ref: "#/components/parameters/AuditOperationFilter"
+      responses:
+        "200":
+          description: The events
+          headers:
+            Content-Disposition: {schema: {type: string}}
+          content:
+            application/x-ndjson:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string, format: binary}
         default: {$ref: "#/components/responses/Problem"}
 
   /webhooks:
@@ -1143,6 +1315,70 @@ components:
       required: true
       description: The name of the policy, of at most 63 lower case letters, digits and dashes.
       schema: {type: string}
+    AccessRulePath:
+      name: rule
+      in: path
+      required: true
+      description: The name of the rule, of at most 63 lower case letters, digits and dashes.
+      schema: {type: string}
+    AuditFromFilter:
+      name: from
+      in: query
+      description: Only events at this time or later.
+      schema: {type: string, format: date-time}
+    AuditToFilter:
+      name: to
+      in: query
+      description: Only events before this time.
+      schema: {type: string, format: date-time}
+    AuditClusterFilter:
+      name: cluster
+      in: query
+      description: Only events in this cluster. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    AuditNamespaceFilter:
+      name: namespace
+      in: query
+      description: Only events in this namespace. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    AuditActionFilter:
+      name: action
+      in: query
+      description: An action, or a group of them such as `change.*`.
+      schema: {type: string}
+    AuditActorFilter:
+      name: actor
+      in: query
+      description: Only what was done by the one with exactly this name or id.
+      schema: {type: string, maxLength: 253}
+    AuditObjectTypeFilter:
+      name: objectType
+      in: query
+      description: Only events about this type of object, as in `object.type`. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    AuditObjectNameFilter:
+      name: object
+      in: query
+      description: Only events about an object with exactly this name or id.
+      schema: {type: string, maxLength: 253}
+    AuditResultFilter:
+      name: result
+      in: query
+      description: Can be repeated.
+      schema:
+        type: array
+        items: {$ref: "#/components/schemas/AuditResult"}
+    AuditOperationFilter:
+      name: operationId
+      in: query
+      description: Only the events of this operation, to find the result of one that was `started`.
+      schema: {type: string, minLength: 1}
     WebhookPath:
       name: webhook
       in: path
@@ -1250,7 +1486,7 @@ components:
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
-            `agents_required` or `cluster_exists`. There can be others.
+            `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules` or `too_many_exports`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1301,22 +1537,195 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `webhooks`, `policies` or `gitWriteback`."
         reason: {type: string}
     Caller:
       type: object
-      required: [role, authenticated]
+      required: [role, grants, authenticated]
       properties:
         role:
           type: string
-          description: "`viewer`, `operator` or `admin`."
+          description: |
+            `viewer`, `operator`, `approver` or `admin`. The strongest one of `grants`, which can
+            hold only in some places.
         clusters:
           type: array
-          description: The only clusters the caller can see. Absent when that is all of them.
+          description: |
+            The only clusters the caller can see something in. Absent when that is all of
+            them. In names, `*` stands for any characters.
           items: {type: string}
+        grants:
+          type: array
+          description: |
+            What the caller may do, and where. They add up. A role that isn't here isn't
+            held anywhere.
+          items: {$ref: "#/components/schemas/Grant"}
         authenticated:
           type: boolean
           description: False when the server has no API keys, so that everybody can do everything.
+        subject: {$ref: "#/components/schemas/CallerSubject"}
+    CallerSubject:
+      type: object
+      description: |
+        Who the caller is. Absent for a request without an API key. A rule is about the
+        caller when its `subject` has the same `type` and `id`.
+      required: [type, name]
+      properties:
+        type:
+          type: string
+          description: "`apiKey`. There can be others later, for example for people who signed in."
+        id:
+          type: string
+          description: Absent for a key in the Kubernetes Secret, which no rule can be for.
+        name: {type: string, description: What it is called now.}
+    ApiKey:
+      type: object
+      required: [id, name, role, state, createdAt, expiresAt]
+      properties:
+        id: {type: string, description: The `id` in the subject of an access rule.}
+        name: {type: string, description: Several keys can have the same.}
+        role:
+          allOf: [{$ref: "#/components/schemas/AccessRole"}]
+          description: The one it was created with. Access rules can give it more.
+        clusters:
+          type: array
+          description: Where it has this role. Absent for all clusters. `*` stands for any characters.
+          items: {type: string}
+        namespaces:
+          type: array
+          description: Absent for whole clusters. `*` stands for any characters.
+          items: {type: string}
+        state:
+          type: string
+          enum: [active, expired, revoked]
+          x-enum-varnames: [ApiKeyActive, ApiKeyExpired, ApiKeyRevoked]
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        revokedAt: {type: string, format: date-time}
+    ApiKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ApiKey"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    AccessRole:
+      type: string
+      description: |
+        - `viewer` reads.
+        - `operator` also changes how workloads are sized, and writes to Git.
+        - `approver` also decides about changes that wait for an approval. Only people can:
+          an API key can never approve.
+        - `admin` does everything. It is never limited to namespaces.
+      enum: [viewer, operator, approver, admin]
+      x-go-type: access.Role
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/access}
+    Grant:
+      type: object
+      description: A role in some places. In names, `*` stands for any characters.
+      required: [role]
+      properties:
+        role: {$ref: "#/components/schemas/AccessRole"}
+        clusters:
+          type: array
+          description: Absent for all clusters.
+          items: {type: string}
+        namespaces:
+          type: array
+          description: |
+            The namespaces in these clusters. Absent for whole clusters, with what isn't in a
+            namespace.
+          items: {type: string}
+    AccessSubject:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          description: |
+            Only `apiKey` for now. A rule for anything else, such as a group or a person, is
+            refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
+            There can be others later.
+        id:
+          type: string
+          maxLength: 253
+          description: The id of the API key, from `GET /api-keys` or the command `server keys list`.
+        name:
+          type: string
+          readOnly: true
+          description: What it is called now. Absent when it isn't there any more.
+    AccessRuleInput:
+      type: object
+      additionalProperties: false
+      required: [subject, role]
+      properties:
+        description: {type: string, maxLength: 1000}
+        subject: {$ref: "#/components/schemas/AccessSubject"}
+        role:
+          allOf: [{$ref: "#/components/schemas/AccessRole"}]
+          description: |
+            An API key can never approve, so a rule that gives one the role `approver` is refused
+            with `400` and `invalid_parameter`. So is `admin` with `clusters` or `namespaces`.
+        clusters:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: All clusters when it is left out. In names, `*` stands for any characters.
+          items: {type: string}
+        namespaces:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Whole clusters when it is left out. In names, `*` stands for any characters.
+          items: {type: string}
+    AccessRule:
+      type: object
+      required: [name, subject, role, source, revision, createdAt, updatedAt, createdBy, updatedBy]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        subject: {$ref: "#/components/schemas/AccessSubject"}
+        role: {$ref: "#/components/schemas/AccessRole"}
+        clusters:
+          type: array
+          description: Absent for all clusters.
+          items: {type: string}
+        namespaces:
+          type: array
+          description: Absent for whole clusters.
+          items: {type: string}
+        source:
+          type: string
+          description: "`api`, or `settings` for a rule from the settings of the server, which can't be changed here."
+        revision:
+          type: integer
+          format: int64
+          description: The number in the `ETag`.
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+        updatedBy: {$ref: "#/components/schemas/AuditActor"}
+    AccessRuleList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AccessRule"}
+    Coverage:
+      type: object
+      description: |
+        What the totals are about: how many clusters and namespaces with workloads. Only for
+        callers that don't see everything.
+      required: [clusters, namespaces]
+      x-go-type: service.Coverage
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        clusters: {type: integer}
+        namespaces: {type: integer, description: The same name in two clusters counts twice.}
 
     Cluster:
       type: object
@@ -2491,6 +2900,10 @@ components:
           type: boolean
           readOnly: true
           description: True when the policy also names clusters that the caller can't see.
+        otherNamespaces:
+          type: boolean
+          readOnly: true
+          description: True when the policy also names namespaces that the caller can't see.
     SizingSettings:
       x-go-type: policies.Settings
       x-go-type-import: *policies
@@ -3017,6 +3430,7 @@ components:
       x-go-type: service.SavingsReport
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        coverage: {$ref: "#/components/schemas/Coverage"}
         totals: {$ref: "#/components/schemas/Amounts"}
         byCluster:
           type: array
@@ -3067,6 +3481,7 @@ components:
       x-go-type: service.VerifiedSavingsReport
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        coverage: {$ref: "#/components/schemas/Coverage"}
         totals:
           type: object
           description: What the verified changes saved. Negative when the requests went up.
@@ -3119,6 +3534,7 @@ components:
       x-go-type: service.FleetReport
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        coverage: {$ref: "#/components/schemas/Coverage"}
         scope: {type: string}
         workloads: {type: integer}
         excluded:
@@ -3234,6 +3650,7 @@ components:
           type: boolean
           description: True when workloads are missing because the time ran out or a query failed.
         metricsSource: {type: string, description: Where the usage was read from.}
+        coverage: {$ref: "#/components/schemas/Coverage"}
         totals: {$ref: "#/components/schemas/DiscoveryTotals"}
         pricing: {$ref: "#/components/schemas/Pricing"}
         warnings:
@@ -3245,7 +3662,7 @@ components:
           description: |
             The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
             cover other clusters too, so it is absent for keys that are limited to
-            clusters.
+            clusters or namespaces.
           additionalProperties: true
           x-go-type: scan.GPUReport
           x-go-type-import: {path: github.com/sartorproj/sartor/internal/scan}
@@ -3646,6 +4063,11 @@ components:
         origin:
           type: string
           description: "`api`, `mcp`, `command`, `controller` or `agent`."
+        client:
+          type: string
+          description: |
+            What an MCP client calls itself, with its version, or else its user agent. Anybody can
+            choose that name.
     AuditObject:
       type: object
       description: What it was done with, as it was called at that time.
@@ -3655,7 +4077,7 @@ components:
       properties:
         type:
           type: string
-          description: "`apiKey`, `argocdApplication`, `change`, `cluster`, `policy`, `webhook` or `workload`. There can be others."
+          description: "`accessRule`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `operation`, `policy`, `settings`, `webhook` or `workload`. There can be others."
         id: {type: string}
         cluster:
           type: string
@@ -3665,6 +4087,10 @@ components:
         kind: {type: string}
         name: {type: string}
         component: {type: string}
+    AuditResult:
+      type: string
+      enum: [succeeded, failed, started]
+      x-enum-varnames: [AuditSucceeded, AuditFailed, AuditStarted]
     AuditEvent:
       type: object
       required: [id, time, actor, action, object, result]
@@ -3680,6 +4106,12 @@ components:
             What was done. What stands before the dot is its group.
 
             - `api_key.create` and `api_key.revoke`
+            - `access_rule.create`, `access_rule.update` and `access_rule.delete`
+            - `access.refused`: Somebody with an API key tried to change something without the
+              right to. `object.name` is the operation. The same one is
+              recorded once a minute, and `details.attempts` counts the others.
+            - `audit_log.export`, and `audit_log.prune` for old events that were deleted.
+            - `settings.update`: The server started with other options than the last one.
             - `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove` and
               `cluster_token.create`: what the command `server clusters` does.
             - `cluster.register`: An agent registered its cluster, or was refused,
@@ -3690,6 +4122,10 @@ components:
             - `policy.create`, `policy.update` and `policy.delete`
             - `override.create`, `override.update` and `override.delete`: the
               override of a workload.
+            - `change.opening`: Sartor is about to write a proposal to Git, and then the
+              result is `started`. If `change.opened` doesn't follow, the change with the id in
+              `object.id` tells why. It is gone when it became a part of a pull request that was
+              open already. Webhooks don't get this event.
             - `change.opened`, `change.reopened`, `change.merged`, `change.closed`,
               `change.verified`, `change.regressed` and `change.inconclusive`:
               This happened to a pull or merge request that Sartor opened, or
@@ -3707,6 +4143,26 @@ components:
           type: string
           description: Why it failed.
         operationId: {type: string}
+        requestId:
+          type: string
+          description: The same for all events of one request. The answer has it in the header `X-Request-Id`.
+        address:
+          type: string
+          description: |
+            The IP address the request came from. Behind proxies it is only right with
+            `--trusted-proxies`. Webhooks don't get it.
+        changes:
+          type: array
+          description: What changed. Secret values are never here.
+          items:
+            type: object
+            required: [field]
+            x-go-type: audit.Change
+            x-go-type-import: {path: github.com/sartorproj/sartor/internal/audit}
+            properties:
+              field: {type: string, description: "The name of the field, such as `settings.analysisWindow`."}
+              from: {description: The value before. Absent when there was none.}
+              to: {description: The new value. Absent when it was removed.}
         details:
           type: object
           description: More about it, depending on the action.

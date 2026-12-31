@@ -16,6 +16,7 @@ import (
 
 	"github.com/oapi-codegen/runtime"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/policies"
@@ -70,6 +71,48 @@ func (e AgentState) Valid() bool {
 	case AgentUnreachable:
 		return true
 	case AgentWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for APIKeyState.
+const (
+	APIKeyActive  APIKeyState = "active"
+	APIKeyExpired APIKeyState = "expired"
+	APIKeyRevoked APIKeyState = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the APIKeyState enum.
+func (e APIKeyState) Valid() bool {
+	switch e {
+	case APIKeyActive:
+		return true
+	case APIKeyExpired:
+		return true
+	case APIKeyRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditResult.
+const (
+	AuditFailed    AuditResult = "failed"
+	AuditStarted   AuditResult = "started"
+	AuditSucceeded AuditResult = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the AuditResult enum.
+func (e AuditResult) Valid() bool {
+	switch e {
+	case AuditFailed:
+		return true
+	case AuditStarted:
+		return true
+	case AuditSucceeded:
 		return true
 	default:
 		return false
@@ -376,6 +419,24 @@ func (e FleetWindow) Valid() bool {
 	}
 }
 
+// Defines values for AuditExportFormat.
+const (
+	AuditExportCSV   AuditExportFormat = "csv"
+	AuditExportJSONL AuditExportFormat = "jsonl"
+)
+
+// Valid indicates whether the value is a known member of the AuditExportFormat enum.
+func (e AuditExportFormat) Valid() bool {
+	switch e {
+	case AuditExportCSV:
+		return true
+	case AuditExportJSONL:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListChangesParamsPhase.
 const (
 	AnyPhase         ListChangesParamsPhase = "all"
@@ -502,6 +563,80 @@ func (e SortOrder) Valid() bool {
 	}
 }
 
+// AccessRole - `viewer` reads.
+//   - `operator` also changes how workloads are sized, and writes to Git.
+//   - `approver` also decides about changes that wait for an approval. Only people can:
+//     an API key can never approve.
+//   - `admin` does everything. It is never limited to namespaces.
+type AccessRole = access.Role
+
+// AccessRule defines model for AccessRule.
+type AccessRule struct {
+	// Clusters Absent for all clusters.
+	Clusters  *[]string `json:"clusters,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// CreatedBy Who did it, as they were called at that time.
+	CreatedBy   AuditActor `json:"createdBy"`
+	Description *string    `json:"description,omitempty"`
+	Name        string     `json:"name"`
+
+	// Namespaces Absent for whole clusters.
+	Namespaces *[]string `json:"namespaces,omitempty"`
+
+	// Revision The number in the `ETag`.
+	Revision int64 `json:"revision"`
+
+	// Role - `viewer` reads.
+	// - `operator` also changes how workloads are sized, and writes to Git.
+	// - `approver` also decides about changes that wait for an approval. Only people can:
+	//   an API key can never approve.
+	// - `admin` does everything. It is never limited to namespaces.
+	Role AccessRole `json:"role"`
+
+	// Source `api`, or `settings` for a rule from the settings of the server, which can't be changed here.
+	Source    string        `json:"source"`
+	Subject   AccessSubject `json:"subject"`
+	UpdatedAt time.Time     `json:"updatedAt"`
+
+	// UpdatedBy Who did it, as they were called at that time.
+	UpdatedBy AuditActor `json:"updatedBy"`
+}
+
+// AccessRuleInput defines model for AccessRuleInput.
+type AccessRuleInput struct {
+	// Clusters All clusters when it is left out. In names, `*` stands for any characters.
+	Clusters    *[]string `json:"clusters,omitempty"`
+	Description *string   `json:"description,omitempty"`
+
+	// Namespaces Whole clusters when it is left out. In names, `*` stands for any characters.
+	Namespaces *[]string `json:"namespaces,omitempty"`
+
+	// Role An API key can never approve, so a rule that gives one the role `approver` is refused
+	// with `400` and `invalid_parameter`. So is `admin` with `clusters` or `namespaces`.
+	Role    AccessRole    `json:"role"`
+	Subject AccessSubject `json:"subject"`
+}
+
+// AccessRuleList defines model for AccessRuleList.
+type AccessRuleList struct {
+	Items []AccessRule `json:"items"`
+}
+
+// AccessSubject defines model for AccessSubject.
+type AccessSubject struct {
+	// ID The id of the API key, from `GET /api-keys` or the command `server keys list`.
+	ID string `json:"id"`
+
+	// Name What it is called now. Absent when it isn't there any more.
+	Name *string `json:"name,omitempty"`
+
+	// Type Only `apiKey` for now. A rule for anything else, such as a group or a person, is
+	// refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
+	// There can be others later.
+	Type string `json:"type"`
+}
+
 // Agent The agent of a cluster that is registered with this server.
 type Agent struct {
 	// Capabilities What the agent can do, such as `query.promql/v1`.
@@ -599,6 +734,39 @@ type AgentState string
 // Amounts defines model for Amounts.
 type Amounts = service.SavingsAmounts
 
+// APIKey defines model for ApiKey.
+type APIKey struct {
+	// Clusters Where it has this role. Absent for all clusters. `*` stands for any characters.
+	Clusters  *[]string `json:"clusters,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// ID The `id` in the subject of an access rule.
+	ID string `json:"id"`
+
+	// Name Several keys can have the same.
+	Name string `json:"name"`
+
+	// Namespaces Absent for whole clusters. `*` stands for any characters.
+	Namespaces *[]string  `json:"namespaces,omitempty"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
+
+	// Role The one it was created with. Access rules can give it more.
+	Role  AccessRole  `json:"role"`
+	State APIKeyState `json:"state"`
+}
+
+// APIKeyState defines model for APIKey.State.
+type APIKeyState string
+
+// APIKeyList defines model for ApiKeyList.
+type APIKeyList struct {
+	Items []APIKey `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
 // AuditActor Who did it, as they were called at that time.
 type AuditActor = actor.Actor
 
@@ -615,6 +783,9 @@ type AuditEventList struct {
 
 // AuditObject What it was done with, as it was called at that time.
 type AuditObject = audit.Object
+
+// AuditResult defines model for AuditResult.
+type AuditResult string
 
 // Autoscaler defines model for Autoscaler.
 type Autoscaler = autoscalingv1alpha1.DetectedAutoscaler
@@ -765,11 +936,34 @@ type Caller struct {
 	// Authenticated False when the server has no API keys, so that everybody can do everything.
 	Authenticated bool `json:"authenticated"`
 
-	// Clusters The only clusters the caller can see. Absent when that is all of them.
+	// Clusters The only clusters the caller can see something in. Absent when that is all of
+	// them. In names, `*` stands for any characters.
 	Clusters *[]string `json:"clusters,omitempty"`
 
-	// Role `viewer`, `operator` or `admin`.
+	// Grants What the caller may do, and where. They add up. A role that isn't here isn't
+	// held anywhere.
+	Grants []Grant `json:"grants"`
+
+	// Role `viewer`, `operator`, `approver` or `admin`. The strongest one of `grants`, which can
+	// hold only in some places.
 	Role string `json:"role"`
+
+	// Subject Who the caller is. Absent for a request without an API key. A rule is about the
+	// caller when its `subject` has the same `type` and `id`.
+	Subject *CallerSubject `json:"subject,omitempty"`
+}
+
+// CallerSubject Who the caller is. Absent for a request without an API key. A rule is about the
+// caller when its `subject` has the same `type` and `id`.
+type CallerSubject struct {
+	// ID Absent for a key in the Kubernetes Secret, which no rule can be for.
+	ID *string `json:"id,omitempty"`
+
+	// Name What it is called now.
+	Name string `json:"name"`
+
+	// Type `apiKey`. There can be others later, for example for people who signed in.
+	Type string `json:"type"`
 }
 
 // Change A change of the requests and limits of a workload in Git, usually a pull or
@@ -1017,13 +1211,17 @@ type ClusterDiscovery struct {
 	// ComparisonWindow The longer window that the confidence compares the usage with.
 	ComparisonWindow *string `json:"comparisonWindow,omitempty"`
 
+	// Coverage What the totals are about: how many clusters and namespaces with workloads. Only for
+	// callers that don't see everything.
+	Coverage *Coverage `json:"coverage,omitempty"`
+
 	// FailedAt When the last scan failed. Absent when it didn't. The rest is then from the scan before.
 	FailedAt    *time.Time `json:"failedAt,omitempty"`
 	GeneratedAt *time.Time `json:"generatedAt,omitempty"`
 
 	// Gpu The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
 	// cover other clusters too, so it is absent for keys that are limited to
-	// clusters.
+	// clusters or namespaces.
 	Gpu *scan.GPUReport `json:"gpu,omitempty"`
 
 	// Message Why there is no scan, or why the last one failed.
@@ -1178,6 +1376,10 @@ type Costs struct {
 	Totals CostAmounts `json:"totals"`
 	Window string      `json:"window"`
 }
+
+// Coverage What the totals are about: how many clusters and namespaces with workloads. Only for
+// callers that don't see everything.
+type Coverage = service.Coverage
 
 // CurrentCosts defines model for CurrentCosts.
 type CurrentCosts struct {
@@ -1400,6 +1602,23 @@ type Forecast = service.ForecastResponse
 // GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 type GitOps = autoscalingv1alpha1.GitOpsStatus
 
+// Grant A role in some places. In names, `*` stands for any characters.
+type Grant struct {
+	// Clusters Absent for all clusters.
+	Clusters *[]string `json:"clusters,omitempty"`
+
+	// Namespaces The namespaces in these clusters. Absent for whole clusters, with what isn't in a
+	// namespace.
+	Namespaces *[]string `json:"namespaces,omitempty"`
+
+	// Role - `viewer` reads.
+	// - `operator` also changes how workloads are sized, and writes to Git.
+	// - `approver` also decides about changes that wait for an approval. Only people can:
+	//   an API key can never approve.
+	// - `admin` does everything. It is never limited to namespaces.
+	Role AccessRole `json:"role"`
+}
+
 // Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
 // apply, whatever their priority, and a Tailoring can't loosen them.
 type Guardrails = policies.Guardrails
@@ -1430,7 +1649,7 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `webhooks`, `policies` or `gitWriteback`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -2243,6 +2462,39 @@ type WorkloadSelector = policies.Selector
 // Tailoring, and is ignored when one is added later. The repository is without credentials.
 type WriteBack = autoscalingv1alpha1.WriteBackConfig
 
+// AccessRulePath defines model for AccessRulePath.
+type AccessRulePath = string
+
+// AuditActionFilter defines model for AuditActionFilter.
+type AuditActionFilter = string
+
+// AuditActorFilter defines model for AuditActorFilter.
+type AuditActorFilter = string
+
+// AuditClusterFilter defines model for AuditClusterFilter.
+type AuditClusterFilter = []string
+
+// AuditFromFilter defines model for AuditFromFilter.
+type AuditFromFilter = time.Time
+
+// AuditNamespaceFilter defines model for AuditNamespaceFilter.
+type AuditNamespaceFilter = []string
+
+// AuditObjectNameFilter defines model for AuditObjectNameFilter.
+type AuditObjectNameFilter = string
+
+// AuditObjectTypeFilter defines model for AuditObjectTypeFilter.
+type AuditObjectTypeFilter = []string
+
+// AuditOperationFilter defines model for AuditOperationFilter.
+type AuditOperationFilter = string
+
+// AuditResultFilter defines model for AuditResultFilter.
+type AuditResultFilter = []AuditResult
+
+// AuditToFilter defines model for AuditToFilter.
+type AuditToFilter = time.Time
+
 // ClusterFilter defines model for ClusterFilter.
 type ClusterFilter = []string
 
@@ -2290,6 +2542,21 @@ type ResourceQuery = Resource
 
 // WebhookPath defines model for WebhookPath.
 type WebhookPath = string
+
+// DeleteAccessRuleParams defines parameters for DeleteAccessRule.
+type DeleteAccessRuleParams struct {
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+}
+
+// PutAccessRuleParams defines parameters for PutAccessRule.
+type PutAccessRuleParams struct {
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+
+	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
+	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
+}
 
 // GetFleetParams defines parameters for GetFleet.
 type GetFleetParams struct {
@@ -2340,19 +2607,91 @@ type GetVerifiedSavingsParams struct {
 	Namespace *NamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
-// ListAuditEventsParams defines parameters for ListAuditEvents.
-type ListAuditEventsParams struct {
-	// Cluster Only events in this cluster. Can be repeated.
-	Cluster *[]string `form:"cluster,omitempty" json:"cluster,omitempty"`
-
-	// Action An action, or a group of them such as `change.*`.
-	Action   *string   `form:"action,omitempty" json:"action,omitempty"`
+// ListAPIKeysParams defines parameters for ListAPIKeys.
+type ListAPIKeysParams struct {
 	PageSize *PageSize `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 
 	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
 	// have to be the same as there.
 	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
+
+// ListAuditEventsParams defines parameters for ListAuditEvents.
+type ListAuditEventsParams struct {
+	// From Only events at this time or later.
+	From *AuditFromFilter `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Only events before this time.
+	To *AuditToFilter `form:"to,omitempty" json:"to,omitempty"`
+
+	// Cluster Only events in this cluster. Can be repeated.
+	Cluster *AuditClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only events in this namespace. Can be repeated.
+	Namespace *AuditNamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Action An action, or a group of them such as `change.*`.
+	Action *AuditActionFilter `form:"action,omitempty" json:"action,omitempty"`
+
+	// Actor Only what was done by the one with exactly this name or id.
+	Actor *AuditActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
+
+	// ObjectType Only events about this type of object, as in `object.type`. Can be repeated.
+	ObjectType *AuditObjectTypeFilter `form:"objectType,omitempty" json:"objectType,omitempty"`
+
+	// Object Only events about an object with exactly this name or id.
+	Object *AuditObjectNameFilter `form:"object,omitempty" json:"object,omitempty"`
+
+	// Result Can be repeated.
+	Result *AuditResultFilter `form:"result,omitempty" json:"result,omitempty"`
+
+	// OperationID Only the events of this operation, to find the result of one that was `started`.
+	OperationID *AuditOperationFilter `form:"operationId,omitempty" json:"operationId,omitempty"`
+	PageSize    *PageSize             `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// ExportAuditEventsParams defines parameters for ExportAuditEvents.
+type ExportAuditEventsParams struct {
+	// Format `jsonl` has one event of the list per line, and `csv` one per row.
+	Format *AuditExportFormat `form:"format,omitempty" json:"format,omitempty"`
+
+	// From Only events at this time or later.
+	From *AuditFromFilter `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Only events before this time.
+	To *AuditToFilter `form:"to,omitempty" json:"to,omitempty"`
+
+	// Cluster Only events in this cluster. Can be repeated.
+	Cluster *AuditClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only events in this namespace. Can be repeated.
+	Namespace *AuditNamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Action An action, or a group of them such as `change.*`.
+	Action *AuditActionFilter `form:"action,omitempty" json:"action,omitempty"`
+
+	// Actor Only what was done by the one with exactly this name or id.
+	Actor *AuditActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
+
+	// ObjectType Only events about this type of object, as in `object.type`. Can be repeated.
+	ObjectType *AuditObjectTypeFilter `form:"objectType,omitempty" json:"objectType,omitempty"`
+
+	// Object Only events about an object with exactly this name or id.
+	Object *AuditObjectNameFilter `form:"object,omitempty" json:"object,omitempty"`
+
+	// Result Can be repeated.
+	Result *AuditResultFilter `form:"result,omitempty" json:"result,omitempty"`
+
+	// OperationID Only the events of this operation, to find the result of one that was `started`.
+	OperationID *AuditOperationFilter `form:"operationId,omitempty" json:"operationId,omitempty"`
+}
+
+// AuditExportFormat defines parameters for ExportAuditEvents.
+type AuditExportFormat string
 
 // ListChangesParams defines parameters for ListChanges.
 type ListChangesParams struct {
@@ -2654,6 +2993,9 @@ type WorkloadSort string
 // SortOrder defines parameters for ListWorkloads.
 type SortOrder string
 
+// PutAccessRuleJSONRequestBody defines body for PutAccessRule for application/json ContentType.
+type PutAccessRuleJSONRequestBody = AccessRuleInput
+
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
@@ -2677,6 +3019,18 @@ type PutWebhookJSONRequestBody = WebhookSettings
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListAccessRules Who has which role in which clusters and namespaces
+	// (GET /access-rules)
+	ListAccessRules(w http.ResponseWriter, r *http.Request)
+	// DeleteAccessRule Delete an access rule
+	// (DELETE /access-rules/{rule})
+	DeleteAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath, params DeleteAccessRuleParams)
+	// GetAccessRule One access rule
+	// (GET /access-rules/{rule})
+	GetAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath)
+	// PutAccessRule Create or replace an access rule
+	// (PUT /access-rules/{rule})
+	PutAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath, params PutAccessRuleParams)
 	// GetFleet Requests, limits and usage of all workloads over time
 	// (GET /analytics/fleet)
 	GetFleet(w http.ResponseWriter, r *http.Request, params GetFleetParams)
@@ -2689,9 +3043,15 @@ type ServerInterface interface {
 	// GetVerifiedSavings What the merged changes saved without harm to the workloads
 	// (GET /analytics/verified-savings)
 	GetVerifiedSavings(w http.ResponseWriter, r *http.Request, params GetVerifiedSavingsParams)
+	// ListAPIKeys The API keys in the database
+	// (GET /api-keys)
+	ListAPIKeys(w http.ResponseWriter, r *http.Request, params ListAPIKeysParams)
 	// ListAuditEvents Who did what
 	// (GET /audit-events)
 	ListAuditEvents(w http.ResponseWriter, r *http.Request, params ListAuditEventsParams)
+	// ExportAuditEvents Download the events
+	// (GET /audit-events:export)
+	ExportAuditEvents(w http.ResponseWriter, r *http.Request, params ExportAuditEventsParams)
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
@@ -2828,6 +3188,165 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListAccessRules operation middleware
+func (siw *ServerInterfaceWrapper) ListAccessRules(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAccessRules(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteAccessRule operation middleware
+func (siw *ServerInterfaceWrapper) DeleteAccessRule(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "rule" -------------
+	var rule AccessRulePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "rule", r.PathValue("rule"), &rule, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "rule", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteAccessRuleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteAccessRule(w, r, rule, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAccessRule operation middleware
+func (siw *ServerInterfaceWrapper) GetAccessRule(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "rule" -------------
+	var rule AccessRulePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "rule", r.PathValue("rule"), &rule, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "rule", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAccessRule(w, r, rule)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutAccessRule operation middleware
+func (siw *ServerInterfaceWrapper) PutAccessRule(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "rule" -------------
+	var rule AccessRulePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "rule", r.PathValue("rule"), &rule, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "rule", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutAccessRuleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutAccessRule(w, r, rule, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // GetFleet operation middleware
 func (siw *ServerInterfaceWrapper) GetFleet(w http.ResponseWriter, r *http.Request) {
@@ -3052,6 +3571,52 @@ func (siw *ServerInterfaceWrapper) GetVerifiedSavings(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ListAPIKeys operation middleware
+func (siw *ServerInterfaceWrapper) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAPIKeysParams
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAPIKeys(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListAuditEvents operation middleware
 func (siw *ServerInterfaceWrapper) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 
@@ -3060,6 +3625,32 @@ func (siw *ServerInterfaceWrapper) ListAuditEvents(w http.ResponseWriter, r *htt
 
 	// Parameter object where we will unmarshal all parameters from the context
 	var params ListAuditEventsParams
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
 
 	// ------------- Optional query parameter "cluster" -------------
 
@@ -3074,6 +3665,19 @@ func (siw *ServerInterfaceWrapper) ListAuditEvents(w http.ResponseWriter, r *htt
 		return
 	}
 
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "action" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "action", r.URL.Query(), &params.Action, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -3083,6 +3687,71 @@ func (siw *ServerInterfaceWrapper) ListAuditEvents(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "action"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "actor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor", r.URL.Query(), &params.Actor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "actor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "actor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "objectType" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "objectType", r.URL.Query(), &params.ObjectType, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "objectType"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "objectType", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "object" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "object", r.URL.Query(), &params.Object, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "object"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "object", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "result" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "result", r.URL.Query(), &params.Result, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "result"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "result", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "operationId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "operationId", r.URL.Query(), &params.OperationID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "operationId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "operationId", Err: err})
 		}
 		return
 	}
@@ -3115,6 +3784,169 @@ func (siw *ServerInterfaceWrapper) ListAuditEvents(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAuditEvents(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExportAuditEvents operation middleware
+func (siw *ServerInterfaceWrapper) ExportAuditEvents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportAuditEventsParams
+
+	// ------------- Optional query parameter "format" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "format", r.URL.Query(), &params.Format, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "format"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "format", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "action" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "action", r.URL.Query(), &params.Action, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "action"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "actor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor", r.URL.Query(), &params.Actor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "actor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "actor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "objectType" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "objectType", r.URL.Query(), &params.ObjectType, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "objectType"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "objectType", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "object" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "object", r.URL.Query(), &params.Object, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "object"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "object", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "result" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "result", r.URL.Query(), &params.Result, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "result"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "result", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "operationId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "operationId", r.URL.Query(), &params.OperationID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "operationId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "operationId", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportAuditEvents(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5605,7 +6437,13 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs", wrapper.GetCosts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs/current", wrapper.GetCurrentCosts)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api-keys", wrapper.ListAPIKeys)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access-rules", wrapper.ListAccessRules)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/access-rules/{rule}", wrapper.DeleteAccessRule)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access-rules/{rule}", wrapper.GetAccessRule)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/access-rules/{rule}", wrapper.PutAccessRule)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit-events", wrapper.ListAuditEvents)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit-events:export", wrapper.ExportAuditEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/webhooks", wrapper.ListWebhooks)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/webhooks/{webhook}", wrapper.DeleteWebhook)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/webhooks/{webhook}", wrapper.GetWebhook)
@@ -5617,6 +6455,220 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 }
 
 type ProblemApplicationProblemPlusJSONResponse Problem
+
+type ListAccessRulesRequestObject struct {
+}
+
+type ListAccessRulesResponseObject interface {
+	VisitListAccessRulesResponse(w http.ResponseWriter) error
+}
+
+type ListAccessRules200JSONResponse AccessRuleList
+
+func (response ListAccessRules200JSONResponse) VisitListAccessRulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAccessRulesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListAccessRulesdefaultApplicationProblemPlusJSONResponse) VisitListAccessRulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteAccessRuleRequestObject struct {
+	Rule   AccessRulePath `json:"rule"`
+	Params DeleteAccessRuleParams
+}
+
+type DeleteAccessRuleResponseObject interface {
+	VisitDeleteAccessRuleResponse(w http.ResponseWriter) error
+}
+
+type DeleteAccessRule204Response struct {
+}
+
+func (response DeleteAccessRule204Response) VisitDeleteAccessRuleResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteAccessRuledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteAccessRuledefaultApplicationProblemPlusJSONResponse) VisitDeleteAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAccessRuleRequestObject struct {
+	Rule AccessRulePath `json:"rule"`
+}
+
+type GetAccessRuleResponseObject interface {
+	VisitGetAccessRuleResponse(w http.ResponseWriter) error
+}
+
+type GetAccessRule200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetAccessRule200JSONResponse struct {
+	Body    AccessRule
+	Headers GetAccessRule200ResponseHeaders
+}
+
+func (response GetAccessRule200JSONResponse) VisitGetAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAccessRuledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetAccessRuledefaultApplicationProblemPlusJSONResponse) VisitGetAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutAccessRuleRequestObject struct {
+	Rule   AccessRulePath `json:"rule"`
+	Params PutAccessRuleParams
+	Body   *PutAccessRuleJSONRequestBody
+}
+
+type PutAccessRuleResponseObject interface {
+	VisitPutAccessRuleResponse(w http.ResponseWriter) error
+}
+
+type PutAccessRule200ResponseHeaders struct {
+	ETag *string
+}
+
+type PutAccessRule200JSONResponse struct {
+	Body    AccessRule
+	Headers PutAccessRule200ResponseHeaders
+}
+
+func (response PutAccessRule200JSONResponse) VisitPutAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutAccessRule201ResponseHeaders struct {
+	ETag *string
+}
+
+type PutAccessRule201JSONResponse struct {
+	Body    AccessRule
+	Headers PutAccessRule201ResponseHeaders
+}
+
+func (response PutAccessRule201JSONResponse) VisitPutAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutAccessRuledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutAccessRuledefaultApplicationProblemPlusJSONResponse) VisitPutAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type GetFleetRequestObject struct {
 	Params GetFleetParams
@@ -5774,6 +6826,45 @@ func (response GetVerifiedSavingsdefaultApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type ListAPIKeysRequestObject struct {
+	Params ListAPIKeysParams
+}
+
+type ListAPIKeysResponseObject interface {
+	VisitListAPIKeysResponse(w http.ResponseWriter) error
+}
+
+type ListAPIKeys200JSONResponse APIKeyList
+
+func (response ListAPIKeys200JSONResponse) VisitListAPIKeysResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAPIKeysdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListAPIKeysdefaultApplicationProblemPlusJSONResponse) VisitListAPIKeysResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListAuditEventsRequestObject struct {
 	Params ListAuditEventsParams
 }
@@ -5802,6 +6893,118 @@ type ListAuditEventsdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListAuditEventsdefaultApplicationProblemPlusJSONResponse) VisitListAuditEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportAuditEventsRequestObject struct {
+	Params ExportAuditEventsParams
+}
+
+type ExportAuditEventsResponseObject interface {
+	VisitExportAuditEventsResponse(w http.ResponseWriter) error
+}
+
+type ExportAuditEvents200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type ExportAuditEvents200ApplicationXNdjsonResponse struct {
+	Body          io.Reader
+	Headers       ExportAuditEvents200ResponseHeaders
+	ContentLength int64
+}
+
+func (response ExportAuditEvents200ApplicationXNdjsonResponse) VisitExportAuditEventsResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Content-Disposition", *response.Headers.ContentDisposition, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Content-Disposition: %w", err)
+			}
+			w.Header().Set("Content-Disposition", v)
+		}
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		// If w doesn't support flushing, fall back to io.Copy.
+		_, err := io.Copy(w, response.Body)
+		return err
+	}
+	// text/event-stream messages are typically small; use a
+	// modest buffer and flush after each chunk so clients see
+	// events immediately instead of waiting on OS buffering.
+	buf := make([]byte, 4096)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+			flusher.Flush()
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+type ExportAuditEvents200TextCsvResponse struct {
+	Body          io.Reader
+	Headers       ExportAuditEvents200ResponseHeaders
+	ContentLength int64
+}
+
+func (response ExportAuditEvents200TextCsvResponse) VisitExportAuditEventsResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/csv")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Content-Disposition", *response.Headers.ContentDisposition, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Content-Disposition: %w", err)
+			}
+			w.Header().Set("Content-Disposition", v)
+		}
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type ExportAuditEventsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ExportAuditEventsdefaultApplicationProblemPlusJSONResponse) VisitExportAuditEventsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -7669,6 +8872,18 @@ func (response ListWorkloadsdefaultApplicationProblemPlusJSONResponse) VisitList
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// ListAccessRules Who has which role in which clusters and namespaces
+	// (GET /access-rules)
+	ListAccessRules(ctx context.Context, request ListAccessRulesRequestObject) (ListAccessRulesResponseObject, error)
+	// DeleteAccessRule Delete an access rule
+	// (DELETE /access-rules/{rule})
+	DeleteAccessRule(ctx context.Context, request DeleteAccessRuleRequestObject) (DeleteAccessRuleResponseObject, error)
+	// GetAccessRule One access rule
+	// (GET /access-rules/{rule})
+	GetAccessRule(ctx context.Context, request GetAccessRuleRequestObject) (GetAccessRuleResponseObject, error)
+	// PutAccessRule Create or replace an access rule
+	// (PUT /access-rules/{rule})
+	PutAccessRule(ctx context.Context, request PutAccessRuleRequestObject) (PutAccessRuleResponseObject, error)
 	// GetFleet Requests, limits and usage of all workloads over time
 	// (GET /analytics/fleet)
 	GetFleet(ctx context.Context, request GetFleetRequestObject) (GetFleetResponseObject, error)
@@ -7681,9 +8896,15 @@ type StrictServerInterface interface {
 	// GetVerifiedSavings What the merged changes saved without harm to the workloads
 	// (GET /analytics/verified-savings)
 	GetVerifiedSavings(ctx context.Context, request GetVerifiedSavingsRequestObject) (GetVerifiedSavingsResponseObject, error)
+	// ListAPIKeys The API keys in the database
+	// (GET /api-keys)
+	ListAPIKeys(ctx context.Context, request ListAPIKeysRequestObject) (ListAPIKeysResponseObject, error)
 	// ListAuditEvents Who did what
 	// (GET /audit-events)
 	ListAuditEvents(ctx context.Context, request ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error)
+	// ExportAuditEvents Download the events
+	// (GET /audit-events:export)
+	ExportAuditEvents(ctx context.Context, request ExportAuditEventsRequestObject) (ExportAuditEventsResponseObject, error)
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(ctx context.Context, request ListChangesRequestObject) (ListChangesResponseObject, error)
@@ -7854,6 +9075,117 @@ type strictHandler struct {
 	options     StrictHTTPServerOptions
 }
 
+// ListAccessRules operation middleware
+func (sh *strictHandler) ListAccessRules(w http.ResponseWriter, r *http.Request) {
+	var request ListAccessRulesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAccessRules(ctx, request.(ListAccessRulesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAccessRules")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAccessRulesResponseObject); ok {
+		if err := validResponse.VisitListAccessRulesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteAccessRule operation middleware
+func (sh *strictHandler) DeleteAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath, params DeleteAccessRuleParams) {
+	var request DeleteAccessRuleRequestObject
+
+	request.Rule = rule
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteAccessRule(ctx, request.(DeleteAccessRuleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteAccessRule")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteAccessRuleResponseObject); ok {
+		if err := validResponse.VisitDeleteAccessRuleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAccessRule operation middleware
+func (sh *strictHandler) GetAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath) {
+	var request GetAccessRuleRequestObject
+
+	request.Rule = rule
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAccessRule(ctx, request.(GetAccessRuleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAccessRule")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAccessRuleResponseObject); ok {
+		if err := validResponse.VisitGetAccessRuleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutAccessRule operation middleware
+func (sh *strictHandler) PutAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath, params PutAccessRuleParams) {
+	var request PutAccessRuleRequestObject
+
+	request.Rule = rule
+	request.Params = params
+
+	var body PutAccessRuleJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutAccessRule(ctx, request.(PutAccessRuleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutAccessRule")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutAccessRuleResponseObject); ok {
+		if err := validResponse.VisitPutAccessRuleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetFleet operation middleware
 func (sh *strictHandler) GetFleet(w http.ResponseWriter, r *http.Request, params GetFleetParams) {
 	var request GetFleetRequestObject
@@ -7958,6 +9290,32 @@ func (sh *strictHandler) GetVerifiedSavings(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// ListAPIKeys operation middleware
+func (sh *strictHandler) ListAPIKeys(w http.ResponseWriter, r *http.Request, params ListAPIKeysParams) {
+	var request ListAPIKeysRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAPIKeys(ctx, request.(ListAPIKeysRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAPIKeys")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAPIKeysResponseObject); ok {
+		if err := validResponse.VisitListAPIKeysResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListAuditEvents operation middleware
 func (sh *strictHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request, params ListAuditEventsParams) {
 	var request ListAuditEventsRequestObject
@@ -7977,6 +9335,32 @@ func (sh *strictHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListAuditEventsResponseObject); ok {
 		if err := validResponse.VisitListAuditEventsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ExportAuditEvents operation middleware
+func (sh *strictHandler) ExportAuditEvents(w http.ResponseWriter, r *http.Request, params ExportAuditEventsParams) {
+	var request ExportAuditEventsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ExportAuditEvents(ctx, request.(ExportAuditEventsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ExportAuditEvents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ExportAuditEventsResponseObject); ok {
+		if err := validResponse.VisitExportAuditEventsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

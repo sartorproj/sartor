@@ -32,14 +32,14 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
-	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
 // clusters returns the clusters without their agents while the database is away.
 func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway bool, err error) {
-	items, err := h.tailorings(ctx)
+	scope := readable(ctx)
+	items, err := h.tailorings(ctx, scope)
 	if err != nil {
 		return nil, false, err
 	}
@@ -59,7 +59,7 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 		}
 	}
 	if h.Agents != nil {
-		withAgent, err := h.Agents.List(ctx)
+		withAgent, err := h.Agents.List(ctx, scope)
 		agentsAway = errors.Is(err, database.ErrUnavailable)
 		if err != nil && !agentsAway {
 			return nil, false, err
@@ -71,13 +71,16 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 			if byName[a.Name] == nil {
 				byName[a.Name] = &Cluster{Name: a.Name}
 			}
-			byName[a.Name].Agent = agentOf(a, h.Version)
+			agent := agentOf(a, h.Version)
+			if !scope.Includes(a.Name, "") {
+				agent.ofNamespaces()
+			}
+			byName[a.Name].Agent = agent
 		}
 	}
-	caller := auth.CallerOf(ctx)
 	clusters = make([]Cluster, 0, len(byName))
 	for name, c := range byName {
-		if caller.May(auth.Read, auth.Object{Cluster: name}) {
+		if scope.Some(name) {
 			clusters = append(clusters, *c)
 		}
 	}
@@ -98,7 +101,7 @@ func (h *handler) ListClusters(ctx context.Context, _ ListClustersRequestObject)
 }
 
 func (h *handler) GetCluster(ctx context.Context, r GetClusterRequestObject) (GetClusterResponseObject, error) {
-	if err := (path{cluster: r.Cluster}).allowed(ctx); err != nil {
+	if _, err := scopeOf(ctx, &[]string{r.Cluster}, nil); err != nil {
 		return nil, err
 	}
 	clusters, agentsAway, err := h.clusters(ctx)

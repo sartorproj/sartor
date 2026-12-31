@@ -36,6 +36,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -383,7 +384,7 @@ func TestDiscoveryAndSettingsOfLimitedKeys(t *testing.T) {
 func limitedKey(t *testing.T, db *database.DB, cluster string) string {
 	t.Helper()
 	token, _, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{
-		Name: cluster, Role: apikey.Viewer, Clusters: []string{cluster}, CreatedBy: actor.Actor{Kind: actor.System},
+		Name: cluster, Role: access.Viewer, Clusters: []string{cluster}, CreatedBy: actor.Actor{Kind: actor.System},
 	}, time.Hour)
 	require.NoError(t, err)
 	return token

@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -44,7 +45,7 @@ func TestRecorder_Events(t *testing.T) {
 		version += "0"
 		a.ResourceVersion, a.Status.Changes = version, changes
 		record(t, db, r)
-		events, err := log.Events(t.Context(), audit.Query{Limit: 100})
+		events, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 100})
 		require.NoError(t, err)
 		for _, e := range events {
 			if !known[e.ID] {

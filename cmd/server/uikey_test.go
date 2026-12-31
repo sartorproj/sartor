@@ -19,12 +19,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -35,7 +37,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
@@ -83,6 +87,23 @@ func (f *uiKeyFixture) exec(sql string, args ...any) {
 	require.NoError(f.t, err)
 }
 
+// logged checks that the audit log says who made the key, and doesn't have the key itself.
+func (f *uiKeyFixture) logged(value string) {
+	f.t.Helper()
+	key, err := f.store.Find(f.t.Context(), value)
+	require.NoError(f.t, err)
+	log, err := audit.NewLog(f.db, "", logr.Discard()).Events(f.t.Context(),
+		audit.Query{Scope: access.Everything(), Action: string(audit.APIKeyCreate), Limit: 10})
+	require.NoError(f.t, err)
+	require.NotEmpty(f.t, log)
+	assert.Equal(f.t, audit.Object{Type: audit.TypeAPIKey, ID: key.ID, Name: "ui"}, log[0].Object)
+	assert.Equal(f.t, uiKeyActor, log[0].Actor)
+	content, err := json.Marshal(log)
+	require.NoError(f.t, err)
+	assert.Contains(f.t, string(content), `"role":"viewer"`)
+	assert.NotContains(f.t, string(content), value)
+}
+
 func (f *uiKeyFixture) usable() (count int) {
 	f.t.Helper()
 	keys, err := f.store.List(f.t.Context())
@@ -106,8 +127,9 @@ func TestKeys_Setup(t *testing.T) {
 	assert.Equal(t, "ui", key.Name)
 	assert.EqualValues(t, "viewer", key.Role)
 	assert.Nil(t, key.LastUsedAt)
-	assert.Equal(t, keysActor, key.CreatedBy)
+	assert.Equal(t, uiKeyActor, key.CreatedBy)
 	assert.WithinDuration(t, time.Now().Add(90*24*time.Hour), key.ExpiresAt, time.Minute)
+	assert.Equal(t, []access.Grant{{Role: access.Viewer}}, key.Grants(), "it only reads, but everything")
 	assert.Equal(t, map[string]string{"a": "b"}, secretOf(t, f.c, "ui").Labels)
 	f.setup("is valid until")
 	assert.Equal(t, first, f.value())
@@ -140,6 +162,7 @@ func TestKeys_Setup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, secretOf(t, f.c, "ui").Annotations)
 	assert.Equal(t, []string{"api_key.create", "api_key.create", "api_key.revoke"}, events(t, f.url))
+	f.logged(second)
 
 	// Somebody revoked it because it leaked, or the database is another one.
 	require.NoError(t, f.store.Revoke(t.Context(), replacement.ID, keysActor))
@@ -210,6 +233,15 @@ func TestKeys_SetupKeepsOthers(t *testing.T) {
 	secret.Data["api-key"] = []byte(admin)
 	require.NoError(t, f.c.Update(t.Context(), secret))
 	refuses("has a key with the role admin")
+	f.exec("UPDATE api_keys SET expires_at = now()")
+	refuses("has a key with the role admin")
+	limited, _, err := f.store.Create(t.Context(),
+		apikey.Key{Name: "mine", Role: "viewer", Namespaces: []string{"shop"}, CreatedBy: keysActor}, time.Hour)
+	require.NoError(t, err)
+	secret = secretOf(t, f.c, "ui")
+	secret.Data["api-key"] = []byte(limited)
+	require.NoError(t, f.c.Update(t.Context(), secret))
+	refuses("only some clusters or namespaces")
 }
 
 func TestKeys_SetupFails(t *testing.T) {
@@ -234,6 +266,7 @@ func TestKeys_SetupFails(t *testing.T) {
 
 	for wants, args := range map[string][]string{
 		"--secret is missing":    {"setup"},
+		"takes no --secret":      {"setup", "--revoke", "--secret", "a/b"},
 		"less than --expires-in": {"setup", "--secret", "a/b", "--expires-in", "30d"},
 		"more than 0":            {"setup", "--secret", "a/b", "--renew-before", "0d"},
 		"is not set":             {"setup", "--secret", "a/b"},
@@ -242,4 +275,30 @@ func TestKeys_SetupFails(t *testing.T) {
 		assert.Equal(t, 1, runKeys(t.Context(), args, "", noKube, &out, &errOut))
 		assert.Contains(t, errOut.String(), wants)
 	}
+}
+
+func TestKeys_SetupRevoke(t *testing.T) {
+	f := newUIKeyFixture(t, interceptor.Funcs{})
+	f.setup("Wrote the new key")
+	f.exec("UPDATE api_keys SET expires_at = now() + interval '1 day'")
+	f.setup("Wrote the new key")
+	mine, _, err := f.store.Create(t.Context(), apikey.Key{Name: "ui", Role: "viewer", CreatedBy: keysActor}, time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 3, f.usable())
+	revoke := func() (said string) {
+		t.Helper()
+		var out, errOut strings.Builder
+		require.Zero(t, runKeys(t.Context(), []string{"setup", "--revoke"}, f.url, noKube, &out, &errOut), errOut.String())
+		assert.Empty(t, out.String())
+		return errOut.String()
+	}
+	assert.Equal(t, 2, strings.Count(revoke(), "Revoked the key"), "also the one before")
+	assert.NotContains(t, revoke(), "Revoked")
+	assert.Equal(t, 1, f.usable())
+	_, err = f.store.Check(t.Context(), mine)
+	require.NoError(t, err, "somebody made it with the same name")
+	assert.Equal(t, []string{"api_key.create", "api_key.create", "api_key.create", "api_key.revoke", "api_key.revoke"},
+		events(t, f.url))
+	f.setup("Wrote the new key")
+	assert.Equal(t, 2, f.usable(), "it can be turned on again")
 }

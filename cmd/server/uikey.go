@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
 )
@@ -48,11 +49,16 @@ const (
 	uiKeyAttempts = 10
 )
 
+// uiKeyActor is who makes the keys of the UI, which tells them from those that somebody made
+// with "server keys create".
+var uiKeyActor = actor.Actor{Kind: actor.System, Name: "server keys setup", Origin: actor.OriginCommand}
+
 // uiKeyFlags are those of "server keys setup".
 type uiKeyFlags struct {
 	secret      secretName
 	renewBefore time.Duration
 	timeout     time.Duration
+	revoke      bool
 }
 
 func (f *uiKeyFlags) bind(fs *flag.FlagSet) {
@@ -62,6 +68,7 @@ func (f *uiKeyFlags) bind(fs *flag.FlagSet) {
 		f.renewBefore, err = parseLifetime(value)
 		return err
 	})
+	fs.BoolVar(&f.revoke, "revoke", false, "")
 	fs.DurationVar(&f.timeout, "timeout", 5*time.Minute, "")
 }
 
@@ -69,6 +76,10 @@ func (f *uiKeyFlags) run(
 	ctx context.Context, url string, key apikey.Key, lifetime time.Duration, kube kubeClient, errOut io.Writer,
 ) error {
 	switch {
+	case f.revoke && f.secret.Name != "":
+		return errors.New("--revoke is for all keys of this name, so it takes no --secret")
+	case f.revoke:
+		return f.revokeAll(ctx, url, key, errOut)
 	case f.secret.Name == "":
 		return errors.New("--secret is missing")
 	case f.renewBefore <= 0 || f.renewBefore >= lifetime:
@@ -97,6 +108,37 @@ func (f *uiKeyFlags) run(
 		}
 	}
 	return err
+}
+
+// revokeAll revokes the keys that this command made, whatever Secret they are or were in.
+func (f *uiKeyFlags) revokeAll(ctx context.Context, url string, made apikey.Key, errOut io.Writer) error {
+	if url == "" {
+		return errors.New(database.URLVariable + " is not set")
+	}
+	ctx, cancel := context.WithTimeout(ctx, f.timeout)
+	defer cancel()
+	db, err := openWhenReady(ctx, url, f.timeout, errOut)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	store := apikey.NewStore(db)
+	keys, err := store.List(ctx)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, k := range keys {
+		if k.CreatedBy != made.CreatedBy || k.Name != made.Name || k.RevokedAt != nil || !k.ExpiresAt.After(time.Now()) {
+			continue
+		}
+		if err := store.Revoke(ctx, k.ID, made.CreatedBy); err != nil {
+			failed = append(failed, fmt.Errorf("revoking the key %s: %w", k.ID, err))
+			continue
+		}
+		_, _ = fmt.Fprintf(errOut, "Revoked the key %s.\n", k.ID)
+	}
+	return errors.Join(failed...)
 }
 
 // uiKey looks after the key in a Secret.
@@ -129,14 +171,16 @@ func (k *uiKey) update(ctx context.Context) error {
 	current, err := k.keys.Find(ctx, value)
 	replaced := replacedKeys(found)
 	switch {
+	case current.ID != "" && current.Role != k.key.Role:
+		return fmt.Errorf("the Secret %s has a key with the role %s, so it stays as it is. "+
+			"Use another Secret for a key with the role %s", k.secret.String(), current.Role, k.key.Role)
+	case current.Clusters != nil || current.Namespaces != nil: // The new one would be for more.
+		return fmt.Errorf("the Secret %s has a key for only some clusters or namespaces, so it stays as it is",
+			k.secret.String())
 	case errors.Is(err, apikey.ErrUnknown), errors.Is(err, apikey.ErrExpired), errors.Is(err, apikey.ErrRevoked):
 		return k.replace(ctx, found, replaced)
 	case err != nil:
 		return err
-	case current.Role != k.key.Role:
-		return fmt.Errorf("the Secret %s has a key with the role %s, so it stays as it is. "+
-			"Use another Secret for a key with the role %s",
-			k.secret.String(), current.Role, k.key.Role)
 	case time.Until(current.ExpiresAt) <= k.renewBefore:
 		return k.replace(ctx, found, append(replaced, current.ID))
 	}
@@ -215,7 +259,7 @@ func (k *uiKey) revokeUnused(ctx context.Context, found *corev1.Secret, current 
 			continue
 		}
 		if err := k.keys.Revoke(ctx, id, k.key.CreatedBy); err != nil {
-			return err
+			return fmt.Errorf("revoking the key %s before it: %w", id, err)
 		}
 		k.say("Revoked the key %s before it.", id)
 	}

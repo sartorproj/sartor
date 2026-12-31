@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -69,7 +70,7 @@ func (f *fixture) discover(server *Fleet, check func() bool, what string) {
 
 func (f *fixture) found(server *Fleet) map[string]service.Discovery {
 	f.t.Helper()
-	all, err := server.Discoveries(f.t.Context())
+	all, err := server.Discoveries(f.t.Context(), access.Everything())
 	require.NoError(f.t, err)
 	return all
 }
@@ -164,13 +165,13 @@ func TestDiscoveries_DatabaseAway(t *testing.T) {
 	f.discover(server, func() bool { return len(f.found(server)) == 1 }, "no report")
 	proxy.Cut()
 	assert.Equal(t, "120m", recommendedCPU(t, f.found(server)["east"]))
-	_, err := late.Discoveries(t.Context())
+	_, err := late.Discoveries(t.Context(), access.Everything())
 	require.ErrorIs(t, err, database.ErrUnavailable)
 }
 
 func TestDiscoveries_Off(t *testing.T) {
 	f := newFixture(t)
-	_, err := f.server(f.db).Discoveries(t.Context())
+	_, err := f.server(f.db).Discoveries(t.Context(), access.Everything())
 	require.ErrorIs(t, err, service.ErrDiscoveryOff)
 }
 
