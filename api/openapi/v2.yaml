@@ -2182,6 +2182,7 @@ components:
           allOf: [{$ref: "#/components/schemas/TailoringRef"}]
           description: Absent when the workload has none.
         phase: {$ref: "#/components/schemas/ChangePhase"}
+        message: {type: string, description: "Why the change was withdrawn; absent otherwise."}
         waitingFor: {$ref: "#/components/schemas/ChangeWait"}
         requestedBy: {$ref: "#/components/schemas/AuditActor"}
         provider: {type: string, description: "The Git provider, such as `github` or `gitlab`."}
