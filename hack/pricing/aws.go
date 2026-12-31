@@ -55,7 +55,7 @@ var awsOnDemandLinux = map[string]string{
 }
 
 // fetchAWS reads the EC2 price list of every region. The lists have about
-// 300 MB each and are filtered while they download.
+// 300 MB each and are filtered while they download. Without types it reads all.
 func fetchAWS(ctx context.Context, types []string) ([]regionPrices, error) {
 	var index struct {
 		Regions map[string]struct {
@@ -103,7 +103,7 @@ func fetchAWSRegion(ctx context.Context, source string, types []string) ([]machi
 }
 
 // parseAWS reads the prices of the machine types from an EC2 price list in
-// CSV format: a few lines about the file, a header line and the prices.
+// CSV format, or all prices without types: a few lines about the file, a header line and the prices.
 func parseAWS(r io.Reader, types []string) ([]machine, error) {
 	reader := csv.NewReader(r)
 	reader.FieldsPerRecord = -1
@@ -126,12 +126,16 @@ func parseAWS(r io.Reader, types []string) ([]machine, error) {
 			}
 			continue
 		}
-		if !slices.Contains(types, record[columns["Instance Type"]]) || !awsMatches(record, columns) {
+		if types != nil && !slices.Contains(types, record[columns["Instance Type"]]) || !awsMatches(record, columns) {
 			continue
 		}
 		m, err := parseAWSMachine(record, columns)
 		if err != nil {
 			return nil, err
+		}
+		// Capacity blocks and machines that can't be bought on demand cost 0.
+		if types == nil && m.PerHour == 0 {
+			continue
 		}
 		if slices.ContainsFunc(machines, func(o machine) bool { return o.Type == m.Type }) {
 			return nil, fmt.Errorf("several on-demand prices for %s", m.Type)

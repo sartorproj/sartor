@@ -35,6 +35,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/accessrule"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -42,6 +43,8 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -138,6 +141,9 @@ func TestMCP_NamespaceKey(t *testing.T) {
 		assert.Equal(t, ask("zznothing"), ask(hidden), tool)
 	}
 	a.refused("get_gpu_report", nil, "all clusters")
+	for _, cluster := range []string{"", "east", "west", hidden} {
+		a.refused("get_consolidation_blockers", map[string]any{"cluster": cluster}, "whole clusters")
+	}
 }
 
 // refused checks that a tool answers with an error that says why.
@@ -279,4 +285,74 @@ func TestMCP_FleetGPUReport(t *testing.T) {
 		east, _ := as(access.Admin, "east")
 		east.refused("get_gpu_report", in(cluster), "needs rights for all clusters")
 	}
+}
+
+// TestMCP_ConsolidationBlockers has nodes in two clusters, and none of a third.
+func TestMCP_ConsolidationBlockers(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Hour)
+	as, db, handler := newMCPFleet(t, analyzedWith(256, at), nil)
+	for i, name := range []string{"east", "north", "west"} {
+		cluster := fleettest.NewCluster(t, db, name)
+		if name != "north" {
+			cluster.SendNodes(t, collecttest.KarpenterNodes(t, 4+i, 0, 1, 2), collecttest.NodesAt)
+		}
+	}
+	server := fleet.New(fleet.Options{
+		DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(),
+		Own:        store.Kubernetes{Client: fake.NewClientBuilder().WithScheme(scheme).Build()},
+		Kubernetes: fake.NewClientBuilder().WithScheme(scheme).Build(), Cluster: "home", Log: logr.Discard(),
+	})
+	go server.Run(t.Context())
+	const tool = "get_consolidation_blockers"
+	ask := func(a answers, arguments map[string]any) []api.MCPClusterConsolidation {
+		t.Helper()
+		var out api.MCPConsolidation
+		require.NoError(t, json.Unmarshal([]byte(a.tool(tool, arguments)), &out))
+		return out.Clusters
+	}
+	all, _ := as(access.Viewer)
+	var got []api.MCPClusterConsolidation
+	require.Eventually(t, func() bool {
+		got = ask(all, nil)
+		require.Len(t, got, 3)
+		return got[0].BlockerCount > 0 && got[2].BlockerCount > 0
+	}, 40*time.Second, 50*time.Millisecond)
+	assert.Equal(t, "east", got[0].Cluster)
+	assert.Equal(t, fleet.ConsolidationReady, got[0].State)
+	assert.Equal(t, 3, got[0].Totals.Blocked)
+	assert.Equal(t, fleet.ConsolidationOff, got[1].State)
+	assert.Contains(t, got[1].Message, "--collect-nodes")
+	assert.Nil(t, got[1].Totals)
+
+	got = ask(all, map[string]any{"cluster": "west", "limit": 1})
+	require.Len(t, got, 1)
+	assert.Len(t, got[0].Blockers, 1)
+	assert.Equal(t, 3, got[0].BlockerCount)
+	all.refused(tool, map[string]any{"cluster": "nowhere"}, "no cluster \"nowhere\"")
+	all.refused(tool, map[string]any{"limit": 101}, "limit")
+
+	east, _ := as(access.Viewer, "east")
+	got = ask(east, nil)
+	require.Len(t, got, 1)
+	assert.Equal(t, "east", got[0].Cluster)
+	east.refused(tool, map[string]any{"cluster": "west"}, "no cluster \"west\"")
+
+	// A namespace of another cluster adds nothing.
+	token, id, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{
+		Name: "both", Role: access.Viewer, Clusters: []string{"east"}, CreatedBy: actor.Actor{Kind: actor.System},
+	}, time.Hour)
+	require.NoError(t, err)
+	rules := accessrule.NewStore(db, true)
+	_, _, err = rules.Put(t.Context(), access.Everything(), "west", policies.Condition{}, accessrule.Content{
+		Subject: accessrule.Subject{Type: accessrule.SubjectAPIKey, ID: id.ID},
+		Grant:   access.Grant{Role: access.Viewer, Clusters: []string{"west"}, Namespaces: []string{"shop"}},
+	})
+	require.NoError(t, err)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	session, err := connect(t, srv.URL+mcpPath, bearer(token))
+	require.NoError(t, err)
+	both := answers{T: t, mcp: session}
+	assert.Equal(t, got, ask(both, nil))
+	both.refused(tool, map[string]any{"cluster": "west"}, "no cluster \"west\"")
 }
