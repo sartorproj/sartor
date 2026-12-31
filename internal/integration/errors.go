@@ -41,6 +41,9 @@ var (
 	// ErrRejected means that the service doesn't accept this request. Trying the same
 	// again won't help, but others can work.
 	ErrRejected = errors.New("the service refused the request")
+	// ErrGone is the ErrRejected for something that the service doesn't have, or not any
+	// more. A redirect or an answer that is too large doesn't mean that.
+	ErrGone = fmt.Errorf("%w: it was not found", ErrRejected)
 )
 
 // RateLimited means that the service wants fewer requests.
@@ -99,6 +102,8 @@ func Answered(r *safehttp.Response, err error) error {
 		return nil
 	case r.Status == http.StatusUnauthorized, r.Status == http.StatusForbidden:
 		return fmt.Errorf("%w with the status %d", ErrUnauthorized, r.Status)
+	case r.Status == http.StatusNotFound, r.Status == http.StatusGone:
+		return fmt.Errorf("%w (status %d)", ErrGone, r.Status)
 	case r.Status == http.StatusTooManyRequests:
 		return &RateLimited{After: r.RetryAfter}
 	case r.Status >= 500, r.Status == http.StatusRequestTimeout:

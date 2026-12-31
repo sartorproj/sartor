@@ -132,16 +132,20 @@ func TestAnswered(t *testing.T) {
 	require.NoError(t, Answered(&safehttp.Response{Status: http.StatusAccepted}, nil))
 	require.ErrorIs(t, ErrNotSupported, metrics.ErrNotSupported)
 	for status, code := range map[int]Code{
-		302: CodeRejected, 400: CodeRejected, 401: CodeUnauthorized, 403: CodeUnauthorized, 404: CodeRejected,
+		302: CodeRejected, 400: CodeRejected, 401: CodeUnauthorized, 403: CodeUnauthorized, 404: CodeRejected, 410: CodeRejected,
 		408: CodeUnavailable, 429: CodeRateLimited, 500: CodeUnavailable, 503: CodeUnavailable,
 	} {
-		assert.Equal(t, code, CodeOf(Answered(&safehttp.Response{Status: status}, nil)), status)
+		err := Answered(&safehttp.Response{Status: status}, nil)
+		assert.Equal(t, code, CodeOf(err), status)
+		assert.Equal(t, status == 404 || status == 410, errors.Is(err, ErrGone), status)
 	}
 	var limited *RateLimited
 	require.ErrorAs(t, Answered(&safehttp.Response{Status: 429, RetryAfter: time.Minute}, nil), &limited)
 	assert.Equal(t, time.Minute, limited.After)
 	assert.Contains(t, limited.Error(), "1m0s")
-	assert.Equal(t, CodeRejected, CodeOf(Answered(nil, fmt.Errorf("x: %w", safehttp.ErrTooLarge))))
+	tooLarge := Answered(nil, fmt.Errorf("x: %w", safehttp.ErrTooLarge))
+	assert.Equal(t, CodeRejected, CodeOf(tooLarge))
+	require.NotErrorIs(t, tooLarge, ErrGone)
 	assert.Equal(t, CodeUnavailable, CodeOf(Answered(nil, errors.New("x"))))
 	assert.Equal(t, CodeNotSupported, CodeOf(fmt.Errorf("x: %w", metrics.ErrNotSupported)))
 	assert.Empty(t, CodeOf(nil))
