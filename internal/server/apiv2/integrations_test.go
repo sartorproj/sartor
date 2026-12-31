@@ -189,7 +189,7 @@ func TestIntegrations_NothingSetUp(t *testing.T) {
 		}
 		c.problemOf(c.send(http.MethodPost, "/integrations/"+i.ID+"/test"), i.ID, http.StatusConflict, auth.CodeNotTestable)
 	}
-	assert.Equal(t, []string{"clickhouse", "kargo", "prometheus"}, ids)
+	assert.Equal(t, []string{"clickhouse", "datadog", "kargo", "prometheus"}, ids)
 	c.problem("/integrations/other", http.StatusNotFound, auth.CodeNotFound)
 	c.problemOf(c.send(http.MethodPost, "/integrations/other/test"), "/integrations/other/test", http.StatusNotFound, auth.CodeNotFound)
 	rec := c.send(http.MethodPost, "/integrations")
@@ -308,7 +308,7 @@ func TestIntegrations_Metrics(t *testing.T) {
 	assert.Equal(t, byEnvironment, c.integration("clickhouse").ConfiguredBy)
 	var list IntegrationList
 	c.get("/integrations", &list)
-	assert.Len(t, list.Items, 4)
+	assert.Len(t, list.Items, 5)
 }
 
 func TestIntegrations_Kargo(t *testing.T) {
