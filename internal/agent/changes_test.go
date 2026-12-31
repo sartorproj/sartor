@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agentlink"
 )
@@ -54,7 +55,7 @@ func (c *changes) Apply(ctx context.Context, m *agentv1.ApplyChange) error {
 
 func (c *changes) Undo(_ context.Context, m *agentv1.UndoChange) error {
 	c.calls <- "undo " + m.GetChange()
-	return errors.New("no such change")
+	return apply.Refuse("no such change")
 }
 
 func (c *changes) Brake(context.Context, *agentv1.SetBrake) error {
@@ -74,7 +75,8 @@ func setBrake(id uint64) *agentv1.ConnectResponse {
 	return &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_SetBrake{SetBrake: &agentv1.SetBrake{Id: id}}}
 }
 
-// answers sends messages and returns the first count answers to them.
+// answers sends messages and returns the first count answers to them. Those that say that
+// nothing was done begin with "refused".
 func answers(s serverStream, count int, messages ...*agentv1.ConnectResponse) (map[uint64]string, error) {
 	for _, m := range messages {
 		if err := s.Send(m); err != nil {
@@ -89,6 +91,9 @@ func answers(s serverStream, count int, messages ...*agentv1.ConnectResponse) (m
 		}
 		if r := m.GetCommandResult(); r != nil {
 			out[r.GetId()] = r.GetError()
+			if r.GetRefused() {
+				out[r.GetId()] = "refused: " + r.GetError()
+			}
 		}
 	}
 	return out, nil
@@ -104,7 +109,7 @@ func TestSession_NoChanges(t *testing.T) {
 		return err
 	})
 	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")
-	refused := errNoChanges.Error()
+	refused := "refused: " + errNoChanges.Error()
 	assert.Equal(t, map[uint64]string{1: refused, 2: refused, 3: refused}, <-got)
 	assert.NotContains(t, a.describe().GetCapabilities(), agentlink.CapabilityApply)
 	assert.NotContains(t, a.describe().GetCapabilities(), collect.CapabilityApplied)
@@ -151,7 +156,7 @@ func TestSession_Changes(t *testing.T) {
 	assert.Equal(t, map[uint64]string{2: errBusy.Error(), 3: ""}, r.first)
 	assert.Len(t, r.rest, 1+maxChanges)
 	assert.Empty(t, r.rest[1])
-	assert.Equal(t, "no such change", r.rest[100])
+	assert.Equal(t, "refused: no such change", r.rest[100])
 }
 
 // What has begun ends although the connection is lost, and what waited is forgotten: the

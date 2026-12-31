@@ -69,7 +69,8 @@ type AppliedContainer struct {
 	// Template is what a new pod has without the change. New pods only get other values
 	// while that is so.
 	Template AppliedValues `json:"template"`
-	// From is what running pods had before the change.
+	// From is what new pods had before the change. Once it is undone, it is what running
+	// pods get back.
 	From AppliedValues `json:"from"`
 	// To is what running pods get.
 	To AppliedValues `json:"to"`
@@ -113,6 +114,15 @@ type AppliedWorkload struct {
 	// ActiveAt is since when they get those of this change.
 	// +optional
 	ActiveAt *metav1.Time `json:"activeAt,omitempty"`
+	// EarlierChange is the id of the change before, as long as new pods still get the
+	// values of that one.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	EarlierChange string `json:"earlierChange,omitempty"`
+	// EarlierUntil is until when a pod that restarts or isn't ready also counts against
+	// the values of changes before. Running out of memory always does.
+	// +optional
+	EarlierUntil *metav1.Time `json:"earlierUntil,omitempty"`
 
 	Phase AppliedPhase `json:"phase"`
 	// Reason is a word for programs. It says why the change is in this phase.
@@ -140,7 +150,7 @@ type AppliedWorkload struct {
 	OnlyMore bool `json:"onlyMore,omitempty"`
 
 	// Wanted is how many pods there should be, and Live how many of them have the
-	// values.
+	// values. For a change that is superseded, these are pods that haven't been replaced.
 	// +optional
 	Wanted int32 `json:"wanted,omitempty"`
 	// +optional
@@ -190,6 +200,10 @@ type AppliedResources struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	PausedBy string `json:"pausedBy,omitempty"`
+	// BrakeRevision is that of the last message of the server about a pause or stop. One
+	// that is older changes nothing.
+	// +optional
+	BrakeRevision int64 `json:"brakeRevision,omitempty"`
 	// UndoneAt is when the agent has undone changes on its own.
 	// +optional
 	// +kubebuilder:validation:MaxItems=20

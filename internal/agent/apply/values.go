@@ -73,6 +73,8 @@ func (p pair) lower(o pair) bool {
 	return lessRequest(p.request, o.request) || lessLimit(p.limit, o.limit)
 }
 
+func lower(a, b values) bool { return cpuOf(a).lower(cpuOf(b)) || memoryOf(a).lower(memoryOf(b)) }
+
 // drops reports whether p has no value where o has one. Kubernetes doesn't allow that for
 // a pod that exists.
 func (p pair) drops(o pair) bool {
@@ -217,7 +219,11 @@ func (l Limits) check(from, to values) error {
 			errs = append(errs, fmt.Errorf("the %s request is above the limit", name))
 		}
 		one := func(what string, from, to *resource.Quantity) {
-			if to == nil || same(from, to) {
+			if same(from, to) {
+				return
+			}
+			if to == nil {
+				errs = append(errs, fmt.Errorf("the %s %s has to stay, because it can't be removed from a pod", name, what))
 				return
 			}
 			if floor, ok := l.Floor[name]; ok && to.Cmp(floor) < 0 {
@@ -233,6 +239,11 @@ func (l Limits) check(from, to values) error {
 		}
 		one("request", from.request, to.request)
 		one("limit", from.limit, to.limit)
+		// Without a limit a container can use all of the node, so any limit takes away more than
+		// can be measured.
+		if from.limit == nil && to.limit != nil {
+			errs = append(errs, fmt.Errorf("the container has no %s limit now, and this agent doesn't add one", name))
+		}
 	}
 	each(corev1.ResourceCPU, cpuOf(from), cpuOf(to))
 	each(corev1.ResourceMemory, memoryOf(from), memoryOf(to))
@@ -241,20 +252,10 @@ func (l Limits) check(from, to values) error {
 
 type containers = map[string]autoscalingv1alpha1.AppliedContainer
 
-// lowers reports whether a change takes anything away, and whether that is memory.
-func lowers(cs containers) (anything, memory bool) {
+// lowers reports whether a change takes anything away.
+func lowers(cs containers) bool {
 	for _, c := range cs {
-		m := memoryOf(c.To).lower(memoryOf(c.From))
-		memory = memory || m
-		anything = anything || m || cpuOf(c.To).lower(cpuOf(c.From))
-	}
-	return anything, memory
-}
-
-// raises reports whether a change gives more of anything.
-func raises(cs containers) bool {
-	for _, c := range cs {
-		if cpuOf(c.From).lower(cpuOf(c.To)) || memoryOf(c.From).lower(memoryOf(c.To)) {
+		if lower(c.To, c.From) {
 			return true
 		}
 	}

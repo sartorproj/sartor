@@ -2976,7 +2976,10 @@ type CommandResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	// error is empty when it worked.
-	Error         string `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	Error string `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	// refused is true when the agent has decided against it, so that nothing was done and
+	// asking again doesn't help. With an error and without this, it can have been done.
+	Refused       bool `protobuf:"varint,3,opt,name=refused,proto3" json:"refused,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3023,6 +3026,13 @@ func (x *CommandResult) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *CommandResult) GetRefused() bool {
+	if x != nil {
+		return x.Refused
+	}
+	return false
 }
 
 // WorkloadRef is a Deployment, StatefulSet or DaemonSet.
@@ -3347,7 +3357,8 @@ func (x *ApplyChange) GetStartBefore() *timestamppb.Timestamp {
 	return nil
 }
 
-// UndoChange takes a change back. New pods get what the workload has.
+// UndoChange takes a change back. New pods get what the workload has. The change can also be
+// the one before, as long as new pods still get its values: then both are taken back.
 type UndoChange struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Id         uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -3444,7 +3455,10 @@ type SetBrake struct {
 	Namespace string `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	Brake     Brake  `protobuf:"varint,4,opt,name=brake,proto3,enum=sartor.agent.v1.Brake" json:"brake,omitempty"`
 	// brake_id is that of the pause or stop on the server.
-	BrakeId       string `protobuf:"bytes,5,opt,name=brake_id,json=brakeId,proto3" json:"brake_id,omitempty"`
+	BrakeId string `protobuf:"bytes,5,opt,name=brake_id,json=brakeId,proto3" json:"brake_id,omitempty"`
+	// revision is larger for each decision about the cluster. The agent does nothing with a
+	// message that is older than the last one, because messages can overtake each other.
+	Revision      int64 `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3512,6 +3526,13 @@ func (x *SetBrake) GetBrakeId() string {
 		return x.BrakeId
 	}
 	return ""
+}
+
+func (x *SetBrake) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
 }
 
 var File_v1_agent_proto protoreflect.FileDescriptor
@@ -3707,10 +3728,11 @@ const file_v1_agent_proto_rawDesc = "" +
 	"cpuRequest\x12\x1b\n" +
 	"\tcpu_limit\x18\x03 \x01(\tR\bcpuLimit\x12%\n" +
 	"\x0ememory_request\x18\x04 \x01(\tR\rmemoryRequest\x12!\n" +
-	"\fmemory_limit\x18\x05 \x01(\tR\vmemoryLimit\"5\n" +
+	"\fmemory_limit\x18\x05 \x01(\tR\vmemoryLimit\"O\n" +
 	"\rCommandResult\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"e\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\x12\x18\n" +
+	"\arefused\x18\x03 \x01(\bR\arefused\"e\n" +
 	"\vWorkloadRef\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
@@ -3747,14 +3769,15 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x06change\x18\x03 \x01(\tR\x06change\x128\n" +
 	"\bworkload\x18\x04 \x01(\v2\x1c.sartor.agent.v1.WorkloadRefR\bworkload\x12\x1b\n" +
 	"\tonly_more\x18\x05 \x01(\bR\bonlyMore\x12\x18\n" +
-	"\amessage\x18\x06 \x01(\tR\amessage\"\xa2\x01\n" +
+	"\amessage\x18\x06 \x01(\tR\amessage\"\xbe\x01\n" +
 	"\bSetBrake\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vcluster_uid\x18\x02 \x01(\tR\n" +
 	"clusterUid\x12\x1c\n" +
 	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12,\n" +
 	"\x05brake\x18\x04 \x01(\x0e2\x16.sartor.agent.v1.BrakeR\x05brake\x12\x19\n" +
-	"\bbrake_id\x18\x05 \x01(\tR\abrakeId*\xaa\x03\n" +
+	"\bbrake_id\x18\x05 \x01(\tR\abrakeId\x12\x1a\n" +
+	"\brevision\x18\x06 \x01(\x03R\brevision*\xaa\x03\n" +
 	"\rRefusalReason\x12\x1e\n" +
 	"\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cREFUSAL_REASON_AGENT_TOO_OLD\x10\x01\x12 \n" +

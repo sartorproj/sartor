@@ -415,6 +415,9 @@ message CommandResult {
   uint64 id = 1;
   // error is empty when it worked.
   string error = 2;
+  // refused is true when the agent has decided against it, so that nothing was done and
+  // asking again doesn't help. With an error and without this, it can have been done.
+  bool refused = 3;
 }
 
 // WorkloadRef is a Deployment, StatefulSet or DaemonSet.
@@ -467,7 +470,8 @@ message ApplyChange {
   google.protobuf.Timestamp start_before = 8;
 }
 
-// UndoChange takes a change back. New pods get what the workload has.
+// UndoChange takes a change back. New pods get what the workload has. The change can also be
+// the one before, as long as new pods still get its values: then both are taken back.
 message UndoChange {
   uint64 id = 1;
   string cluster_uid = 2;
@@ -499,4 +503,7 @@ message SetBrake {
   Brake brake = 4;
   // brake_id is that of the pause or stop on the server.
   string brake_id = 5;
+  // revision is larger for each decision about the cluster. The agent does nothing with a
+  // message that is older than the last one, because messages can overtake each other.
+  int64 revision = 6;
 }

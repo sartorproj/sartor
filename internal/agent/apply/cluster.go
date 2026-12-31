@@ -125,7 +125,7 @@ func (r reader) readObstacle(ctx context.Context, w *workload) (*obstacle, error
 	if out(ns.Annotations) {
 		return refuse("OptedOut", "The namespace has the annotation %s.", annotationWriteBack)
 	}
-	if t := w.template; t.Resources != nil && len(t.Resources.Requests)+len(t.Resources.Limits) > 0 {
+	if w.podResources() {
 		return refuse("PodResources", "The workload has resources for the whole pod.")
 	}
 	if w.template.OS != nil && w.template.OS.Name == corev1.Windows {
@@ -248,7 +248,8 @@ func (a *Applier) write(ctx context.Context, namespace, k string, e *autoscaling
 		}
 		undoing := e.Phase == autoscalingv1alpha1.AppliedUndoing
 		now := record.Workloads[k]
-		if record.Stopped || a.problem(namespace) != nil || now.Change != e.Change || now.Phase != e.Phase || record.Paused && !undoing && !w.back {
+		held := record.Paused || a.problem(namespace) != nil
+		if record.Stopped || now.Change != e.Change || now.Phase != e.Phase || held && !undoing && !w.back {
 			a.nudge()
 			return nil
 		}

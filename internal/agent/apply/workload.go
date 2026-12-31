@@ -65,8 +65,10 @@ type workload struct {
 	ranges  []corev1.LimitRange
 	// failing are nodes that don't work, as far as the agent can see them.
 	failing map[string]bool
-	// quotas and obstacle are only read before a change begins.
-	quotas   []corev1.ResourceQuota
+	// quotas are only read before a change begins.
+	quotas []corev1.ResourceQuota
+	// obstacle is what somebody has set up against changes. Before a change begins it ends
+	// it, and later it only holds it up.
 	obstacle *obstacle
 }
 
@@ -85,6 +87,12 @@ func (w *workload) key() string { return key(w.kind, w.name) }
 func (w *workload) effective(container string) (values, bool) {
 	v, ok := templateValues(&w.template, container)
 	return podvalues.Defaulted(v, w.ranges), ok
+}
+
+// podResources reports whether the workload has resources for the whole pod.
+func (w *workload) podResources() bool {
+	r := w.template.Resources
+	return r != nil && len(r.Requests)+len(r.Limits) > 0
 }
 
 // revision is that of the pods, or empty when they have different ones.

@@ -50,7 +50,11 @@ With `--apply-namespaces`, the server can ask the agent to change the CPU and me
 
 - **Running pods** are changed in place, without a restart: first one, and if that does well for 10 minutes, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
 - **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload.
-- **If pods get worse** within 72 hours after the change took something away, for example because they run out of memory, restart or aren't ready, the agent undoes it by itself. If the change lowered memory, running out of it counts later too. Running pods then only get CPU and memory back, and never lose any. After 3 such changes in 24 hours it pauses all of them.
+- **If pods get worse,** the agent undoes the change by itself, without asking again. It looks for this as long as new pods get the values, also long after the change is done and when other changes came later:
+  - A container runs out of memory, and the values gave it less than the workload does.
+  - Pods restart or aren't ready within 72 hours after a change took something away.
+  - Kubernetes rejects new pods because of the values, for example after somebody added a LimitRange or an admission policy.
+- **An undo** first brings back the values from before the change. If those are too small as well, the pods get the values of their workload. Running pods only get CPU and memory back, and never lose any. After 3 changes that had to be undone in 24 hours, the agent pauses all of them.
 - **If the workload gets other values**, for example from Git, those win, and the change ends.
 
 To turn it on, set your namespaces in both files and apply them. Then add the same namespaces to the arguments of the agent, such as `--apply-namespaces=shop,checkout`:
@@ -60,7 +64,7 @@ kubectl apply -f config/agent/apply_policy.yaml
 kubectl apply -f config/agent/apply_role.yaml
 ```
 
-The agent may not change the policy, so it can't give itself more namespaces. It refuses changes while the policy or a permission is missing or different. It never changes pods in its own namespace or in `kube-*`.
+The agent may not change the policy, so it can't give itself more namespaces. It refuses changes while the policy or a permission is missing or different, but still undoes what it can. It never changes pods in its own namespace or in `kube-*`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -69,7 +73,7 @@ The agent may not change the policy, so it can't give itself more namespaces. It
 | `--apply-floor` | `cpu=10m,memory=32Mi` | The least a change can give a container |
 | `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
 
-The agent checks these limits itself, whatever the server says. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+The agent checks these limits itself, whatever the server says. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
 
 **See what was changed.** Each namespace has one `AppliedResources` with the name `applied`. It has the phase of every change, and under `notices` why pods don't have the values yet:
 
@@ -77,7 +81,7 @@ The agent checks these limits itself, whatever the server says. It can't check w
 kubectl get appliedresources applied -n shop -o yaml
 ```
 
-**Stop at once,** also when the agent or the server is away. New pods get the values of their workload again, and the agent changes nothing any more. Running pods stay as they are:
+**Stop at once,** also when the agent or the server is away. New pods get the values of their workload again, and the agent changes nothing any more, so it doesn't undo anything either. Running pods stay as they are:
 
 ```bash
 kubectl patch appliedresources applied -n shop --type merge -p '{"stopped":true,"stoppedBy":null}'
@@ -93,6 +97,8 @@ Only `kubectl` can end a stop that was made this way: the same command with `"st
 When a node has no room, the notice is `NoRoom`. The agent tries again every 30 minutes.
 
 **Values that need a restart**, for example because the container has `resizePolicy: RestartContainer`, come with the next new pod. **It changes nothing** for pods on Windows or with resources for the whole pod, for workloads with a VerticalPodAutoscaler that changes them, and where [an annotation](policies.md#who-may-write-to-git) stops writes. A quota or LimitRange that the values don't fit stops the change before it begins.
+
+If one of these is only added while a change is on its way, no more running pods are changed, and the notice says why. New pods still get the values, and the change can still be undone.
 
 With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 

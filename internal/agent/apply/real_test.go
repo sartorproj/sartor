@@ -30,6 +30,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -353,6 +354,97 @@ func TestReal(t *testing.T) {
 		assert.True(t, mixed())
 		assert.Zero(t, restarted(r.running("stops", 2)))
 		require.Error(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "again", from, to)))
+	})
+}
+
+// Things that happen while the values of a change that is long over are still in use.
+func TestReal_Later(t *testing.T) {
+	r := realCluster(t)
+	if New(Options{KubernetesVersion: r.version}).evicts {
+		r.apply("nodes_role.yaml")
+	}
+	r.runAgent()
+	replace := func(name string) {
+		t.Helper()
+		pods := r.pods("shop", name)
+		require.NoError(t, r.admin.Delete(t.Context(), &pods[0]))
+	}
+	entry := func(name string) autoscalingv1alpha1.AppliedWorkload {
+		return r.record("shop").Workloads["Deployment/"+name]
+	}
+
+	// It needs 90 MiB. The first change gives new pods 80, and the second one only takes cpu.
+	t.Run("out of memory after another change", func(t *testing.T) {
+		const git, one, two = "50m//160Mi/160Mi", "50m//80Mi/80Mi", "40m//80Mi/80Mi"
+		o := r.start("Deployment", "eats", 2, git, eats)
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", git, one)))
+		r.reaches("Deployment/eats", autoscalingv1alpha1.AppliedWaiting)
+		m := r.change("Deployment", o, "c2", one, two)
+		m.Revision, m.Containers[0].Template = 2, message(git)
+		require.NoError(t, r.agent.Apply(t.Context(), m))
+		require.Eventually(t, func() bool { e := entry("eats"); return e.Change == "c2" && e.Phase == waiting }, time.Minute, 200*time.Millisecond)
+		began := time.Now()
+		replace("eats")
+		r.reaches("Deployment/eats", autoscalingv1alpha1.AppliedUndone)
+		t.Log("taken back", time.Since(began).Round(time.Millisecond), "after the deletion:", entry("eats").Reason)
+		pods := r.have("eats", 2, git)
+		assert.NotZero(t, restarted(pods), "it was really killed")
+	})
+	t.Run("a new LimitRange", func(t *testing.T) {
+		const git, to = "100m//64Mi/64Mi", "50m//64Mi/64Mi"
+		o := r.start("Deployment", "rules", 2, git, says)
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", git, to)))
+		r.reaches("Deployment/rules", autoscalingv1alpha1.AppliedDone)
+		rule := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "least"},
+			Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{Type: corev1.LimitTypeContainer, Min: resourcesOf("80m//0/0").Requests}}}}
+		require.NoError(t, r.admin.Create(t.Context(), rule))
+		replace("rules")
+		r.reaches("Deployment/rules", autoscalingv1alpha1.AppliedUndone)
+		assert.Equal(t, reasonLimitRange, entry("rules").Reason)
+		r.have("rules", 2, git)
+		require.NoError(t, r.admin.Delete(t.Context(), rule))
+	})
+	// What Kubernetes says about it is only in the status of the workload.
+	t.Run("a new admission policy", func(t *testing.T) {
+		const git, to = "100m//64Mi/64Mi", "50m//64Mi/64Mi"
+		o := r.start("Deployment", "policed", 2, git, says)
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", git, to)))
+		r.reaches("Deployment/policed", autoscalingv1alpha1.AppliedDone)
+		meta := metav1.ObjectMeta{Name: "sartor-test-least"}
+		policy := &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: meta, Spec: admissionv1.ValidatingAdmissionPolicySpec{
+			MatchConstraints: &admissionv1.MatchResources{ResourceRules: []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+				Operations: []admissionv1.OperationType{admissionv1.Create}, Rule: admissionv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"pods"}},
+			}}}},
+			Validations: []admissionv1.Validation{{Expression: "!object.metadata.name.startsWith('policed') || quantity(object.spec.containers[0].resources.requests.cpu).compareTo(quantity('80m')) >= 0", Message: "at least 80m"}},
+		}}
+		binding := &admissionv1.ValidatingAdmissionPolicyBinding{ObjectMeta: meta, Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName: meta.Name, ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
+		}}
+		t.Cleanup(func() {
+			_ = r.admin.Delete(context.Background(), binding)
+			_ = r.admin.Delete(context.Background(), policy)
+		})
+		require.NoError(t, r.admin.Create(t.Context(), policy))
+		require.NoError(t, r.admin.Create(t.Context(), binding))
+		time.Sleep(10 * time.Second) // Until Kubernetes uses it.
+		replace("policed")
+		r.reaches("Deployment/policed", autoscalingv1alpha1.AppliedUndone)
+		assert.Equal(t, reasonRejected, entry("policed").Reason)
+		assert.Contains(t, entry("policed").Message, "at least 80m")
+		r.have("policed", 2, git)
+	})
+	t.Run("resources for the pod in Git", func(t *testing.T) {
+		const git, to = "100m//64Mi/64Mi", "150m//96Mi/96Mi"
+		require.NoError(t, r.agent.Brake(t.Context(), brake(agentv1.Brake_BRAKE_NONE, "b")), "the third change that did harm has paused all of them")
+		o := r.start("Deployment", "podwide", 2, git, says)
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", git, to)))
+		r.reaches("Deployment/podwide", autoscalingv1alpha1.AppliedDone)
+		d := &appsv1.Deployment{}
+		require.NoError(t, r.admin.Get(t.Context(), client.ObjectKeyFromObject(o), d))
+		d.Spec.Template.Spec.Resources = new(resourcesOf("120m//80Mi/80Mi"))
+		require.NoError(t, r.admin.Update(t.Context(), d))
+		r.reaches("Deployment/podwide", autoscalingv1alpha1.AppliedSuperseded)
+		r.have("podwide", 2, git)
 	})
 }
 

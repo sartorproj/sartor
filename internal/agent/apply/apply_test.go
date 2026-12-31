@@ -427,6 +427,8 @@ func TestApplier_ForgedMessages(t *testing.T) {
 		"larger than any":  {func(m *agentv1.ApplyChange) { m.Containers[0].To.CpuRequest = "9E" }, "too large"},
 		"no quantity":      {func(m *agentv1.ApplyChange) { m.Containers[0].To.CpuRequest = "a lot" }, "no quantity"},
 		"long quantity":    {func(m *agentv1.ApplyChange) { m.Containers[0].To.CpuRequest = strings.Repeat("0", 100_000) + "1" }, "no quantity"},
+		"new cpu limit":    {func(m *agentv1.ApplyChange) { m.Containers[0].To.CpuLimit = "200m" }, "has no cpu limit now"},
+		"no limit":         {func(m *agentv1.ApplyChange) { m.Containers[0].To.MemoryLimit = "" }, "doesn't name: memory limit"},
 		"above limit":      {func(m *agentv1.ApplyChange) { m.Containers[0].To.MemoryRequest = "300Mi" }, "above the limit"},
 		"old message":      {func(m *agentv1.ApplyChange) { m.SentAt = timestamppb.New(time.Now().Add(-6 * time.Minute)) }, "too old"},
 		"from the future":  {func(m *agentv1.ApplyChange) { m.SentAt = timestamppb.New(time.Now().Add(6 * time.Minute)) }, "too old"},
@@ -439,6 +441,7 @@ func TestApplier_ForgedMessages(t *testing.T) {
 			tt.forge(m)
 			err := a.Apply(t.Context(), m)
 			require.ErrorContains(t, err, tt.want)
+			assert.True(t, Refused(err), "nothing was done, and asking again doesn't help")
 			assert.Less(t, len(err.Error()), 2000, "the message must not come back as it was")
 		})
 	}
@@ -848,6 +851,17 @@ func TestApplier_PolicyIsWrong(t *testing.T) {
 	w.patch(policy, `{"spec":{"failurePolicy":"Ignore"}}`)
 	require.Eventually(t, func() bool { return a.problem("shop") == nil }, 10*time.Second, 50*time.Millisecond)
 
+	// What does harm is undone all the same.
+	require.NoError(t, a.Apply(t.Context(), change(d, 1, before, "150m//256Mi/256Mi")))
+	w.until("cart", watching)
+	w.patch(policy, `{"spec":{"failurePolicy":"Fail"}}`)
+	require.Eventually(t, func() bool { return a.problem("shop") != nil }, 10*time.Second, 50*time.Millisecond)
+	w.restart(&w.pods("shop", "cart")[0], "Error")
+	w.until("cart", undoneP)
+	assert.Equal(t, []string{before}, w.values("cart"))
+	w.patch(policy, `{"spec":{"failurePolicy":"Ignore"}}`)
+	require.Eventually(t, func() bool { return a.problem("shop") == nil }, 10*time.Second, 50*time.Millisecond)
+
 	role := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "sartor-agent-apply"}}
 	require.NoError(t, w.admin.Delete(t.Context(), role))
 	require.Eventually(t, func() bool { return a.problem("shop") != nil }, 10*time.Second, 50*time.Millisecond)
@@ -966,25 +980,161 @@ func TestApplier_Rejected(t *testing.T) {
 
 	d = w.deploy("shop", "middle", 8, before)
 	require.NoError(t, a.Apply(t.Context(), change(d, 1, before, after)))
-	w.until("middle", first)
+	w.until("middle", batches)
 	require.NoError(t, w.admin.Create(t.Context(), limit.DeepCopy()))
-	w.until("middle", waiting)
-	require.Eventually(t, func() bool {
-		return slices.ContainsFunc(w.entry("middle").Notices, func(n autoscalingv1alpha1.AppliedNotice) bool {
-			return n.Reason == reasonRefused && strings.Contains(n.Message, "maximum memory usage")
-		})
-	}, 10*time.Second, 50*time.Millisecond)
-
-	// A new pod can't start, and the workload says so.
-	require.Error(t, w.admin.Create(t.Context(), w.newPod(d)))
-	d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: "exceeds the maximum", LastTransitionTime: metav1.Now()}}
-	require.NoError(t, w.admin.Status().Update(t.Context(), d))
 	w.until("middle", undoneP)
 	e := w.entry("middle")
-	assert.Equal(t, reasonRejected, e.Reason)
-	assert.Contains(t, e.Message, "exceeds the maximum")
+	assert.Equal(t, reasonLimitRange, e.Reason)
 	assert.False(t, e.Active)
 	require.NoError(t, w.admin.Create(t.Context(), w.newPod(d)))
+	require.NoError(t, w.admin.Delete(t.Context(), limit.DeepCopy()))
+
+	// Of any other rule only the workload says that a new pod can't start.
+	d = w.deploy("shop", "late", 2, before)
+	require.NoError(t, a.Apply(t.Context(), change(d, 1, before, after)))
+	w.until("late", done)
+	d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: "more than the rule allows", LastTransitionTime: metav1.Now()}}
+	require.NoError(t, w.admin.Status().Update(t.Context(), d))
+	w.until("late", undoneP)
+	e = w.entry("late")
+	assert.Equal(t, reasonRejected, e.Reason)
+	assert.Contains(t, e.Message, "more than the rule allows")
+	assert.False(t, e.Active)
+}
+
+// A second change while the first one waits for new pods, and then a pod that runs out of
+// memory with the values of the first.
+func TestApplier_SecondChange(t *testing.T) {
+	const one, two = "200m//160Mi/160Mi", "150m//160Mi/160Mi"
+	w := newWorld(t)
+	a := w.applier(w.client())
+	stop := w.run(a)
+	d := w.deploy("shop", "cart", 3, before)
+	require.NoError(t, a.Apply(t.Context(), change(d, 1, before, one)))
+	w.until("cart", waiting)
+	require.NoError(t, a.Apply(t.Context(), change(d, 2, one, two)))
+	require.Eventually(t, func() bool { e := w.entry("cart"); return e.Change == "c2" && e.Phase == waiting }, 30*time.Second, 20*time.Millisecond)
+	pods := w.pods("shop", "cart")
+	w.kill(&pods[0])
+	p := w.pod(d)
+	assert.Equal(t, two, brief(valuesOf(p.Spec.Containers[0].Resources)))
+	w.settled()
+
+	// The agent starts again in between.
+	stop()
+	w.run(w.applier(w.client()))
+	w.restart(p, "OOMKilled")
+	w.until("cart", undoneP)
+	assert.Equal(t, slices.Repeat([]string{before}, 3), w.values("cart"))
+	created(t, w.admin, w.newPod(d), []string{before}, "")
+	assert.False(t, w.entry("cart").Active)
+}
+
+// The values from before can be undone by the name of their change, as long as new pods get
+// them.
+func TestApplier_UndoEarlier(t *testing.T) {
+	const one = "150m//256Mi/256Mi"
+	w := newWorld(t)
+	a := w.applier(w.client())
+	w.run(a)
+	d := w.deploy("shop", "cart", 2, before)
+	require.NoError(t, a.Apply(t.Context(), change(d, 1, before, one)))
+	w.until("cart", done)
+	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_PAUSE, "b1")))
+	require.NoError(t, w.admin.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+	second := change(d, 2, one, "100m//256Mi/256Mi")
+	assert.ErrorContains(t, a.Apply(t.Context(), second), "paused")
+	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_NONE, "b2")))
+	d.Status.UpdatedReplicas-- // So that the second change has to wait.
+	require.NoError(t, w.admin.Status().Update(t.Context(), d))
+	require.NoError(t, a.Apply(t.Context(), second))
+	assert.Equal(t, "c1", w.entry("cart").EarlierChange)
+	m := undoOf(d, "c1")
+	m.OnlyMore = true
+	require.NoError(t, a.Undo(t.Context(), m))
+	w.until("cart", undoneP)
+	assert.Equal(t, []string{before, before}, w.values("cart"))
+	assert.Equal(t, reasonServerUndo, w.entry("cart").Reason)
+	require.NoError(t, a.Undo(t.Context(), undoOf(d, "c2")), "a person can always")
+	assert.True(t, Refused(a.Undo(t.Context(), undoOf(d, "c1"))))
+}
+
+// What comes late from the server doesn't change what came after it.
+func TestApplier_BrakeOrder(t *testing.T) {
+	w := newWorld(t)
+	held, open := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	a := w.applier(interceptor.NewClient(w.client(), interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+		if r, ok := o.(*autoscalingv1alpha1.AppliedResources); ok && !r.Paused && !r.Stopped {
+			once.Do(func() { close(held); <-open })
+		}
+		return c.Update(ctx, o, opts...)
+	}}))
+	send := func(b agentv1.Brake, revision int64) error {
+		m := brake(b, fmt.Sprint("b", revision))
+		m.Revision = revision
+		return a.Brake(t.Context(), m)
+	}
+	require.NoError(t, send(agentv1.Brake_BRAKE_PAUSE, 1))
+	late := make(chan error)
+	go func() { late <- send(agentv1.Brake_BRAKE_NONE, 2) }()
+	<-held
+	require.NoError(t, send(agentv1.Brake_BRAKE_STOP, 3))
+	close(open)
+	err := <-late
+	assert.ErrorContains(t, err, "decided something else since")
+	assert.True(t, Refused(err))
+	assert.True(t, w.record("shop").Stopped)
+	assert.NoError(t, send(agentv1.Brake_BRAKE_STOP, 3), "the same again")
+	assert.Error(t, send(agentv1.Brake_BRAKE_NONE, 2))
+	assert.NoError(t, send(agentv1.Brake_BRAKE_NONE, 4))
+	assert.False(t, w.record("shop").Stopped)
+}
+
+// The API server has the change, but the agent doesn't hear of it. Then it must not say that
+// it has refused it.
+func TestApplier_StoredWithoutAnswer(t *testing.T) {
+	w := newWorld(t)
+	down := false
+	lost := errors.New("connection reset by peer")
+	a := w.applier(interceptor.NewClient(w.client(), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+			err := c.Update(ctx, o, opts...)
+			if r, ok := o.(*autoscalingv1alpha1.AppliedResources); ok && len(r.Workloads) > 0 && err == nil {
+				down = true
+				return lost
+			}
+			return err
+		},
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			if _, ok := o.(*autoscalingv1alpha1.AppliedResources); ok && down {
+				return lost
+			}
+			return c.Get(ctx, k, o, opts...)
+		},
+	}))
+	a.check(t.Context())
+	d := w.deploy("shop", "cart", 1, before)
+	err := a.Apply(t.Context(), change(d, 1, before, "150m//256Mi/256Mi"))
+	require.ErrorIs(t, err, lost)
+	assert.False(t, Refused(err))
+	assert.Equal(t, "c1", w.entry("cart").Change)
+
+	// It can have the change from before, also when it wouldn't take it now.
+	late := change(d, 1, before, "150m//256Mi/256Mi")
+	late.StartBefore = timestamppb.New(time.Now().Add(-time.Minute))
+	assert.False(t, Refused(a.Apply(t.Context(), late)))
+	down = false
+	assert.NoError(t, a.Apply(t.Context(), late))
+}
+
+func TestRefused(t *testing.T) {
+	yes, no := Refuse("no"), errors.New("timeout")
+	assert.True(t, Refused(yes))
+	assert.True(t, Refused(fmt.Errorf("shop: %w", yes)))
+	assert.True(t, Refused(errors.Join(yes, fmt.Errorf("blog: %w", yes))))
+	assert.False(t, Refused(no))
+	assert.False(t, Refused(errors.Join(yes, no)), "a part of it can have been done")
 }
 
 // After the third change that did harm, the agent stops to make any.
@@ -1043,6 +1193,26 @@ func TestApplier_NotForThis(t *testing.T) {
 	held, err = a.Holds(t.Context(), "other", "Deployment", "cart")
 	require.NoError(t, err)
 	assert.False(t, held)
+
+	// While a change is made, it is held up.
+	many := w.deploy("shop", "many", 8, before)
+	require.NoError(t, a.Apply(t.Context(), change(many, 1, before, "150m//256Mi/256Mi")))
+	changed := func() int {
+		return len(slices.DeleteFunc(w.values("many"), func(v string) bool { return v == before }))
+	}
+	require.Eventually(t, func() bool { return changed() == 1 }, 10*time.Second, 20*time.Millisecond)
+	w.patch(many, `{"metadata":{"annotations":{"sartor.sartorproj.io/write-back":"disabled"}}}`)
+	w.observe(many)
+	require.Eventually(t, func() bool { return w.entry("many").Reason == "OptedOut" }, 10*time.Second, 20*time.Millisecond)
+	time.Sleep(3 * time.Second)
+	assert.Less(t, changed(), 8)
+	n := changed()
+	time.Sleep(2 * time.Second)
+	assert.Equal(t, n, changed())
+	w.patch(many, `{"metadata":{"annotations":null}}`)
+	w.observe(many)
+	w.until("many", done)
+	assert.Equal(t, slices.Repeat([]string{"150m//256Mi/256Mi"}, 8), w.values("many"))
 
 	windows := w.deploy("shop", "windows", 1, before)
 	windows.Spec.Template.Spec.OS = &corev1.PodOS{Name: corev1.Windows}

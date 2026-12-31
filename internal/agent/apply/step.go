@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -116,6 +117,8 @@ type state struct {
 	workload *workload
 	memory   *memory
 	paused   bool
+	// problem is why nothing may go on, although nobody has paused it.
+	problem *autoscalingv1alpha1.AppliedNotice
 	// slot is true when another change can begin.
 	slot bool
 }
@@ -168,13 +171,35 @@ func working(p autoscalingv1alpha1.AppliedPhase) bool {
 	return false
 }
 
+// idles reports whether no pod can have the values of a change any more, so that nobody has
+// to look at it.
+func (t *timing) idles(e *autoscalingv1alpha1.AppliedWorkload, now time.Time) bool {
+	switch {
+	case !final(e.Phase) || e.Active:
+		return false
+	case e.Phase == autoscalingv1alpha1.AppliedSuperseded:
+		return e.Live == 0
+	case e.Phase == autoscalingv1alpha1.AppliedFailed:
+		return e.StartedAt == nil || now.Sub(e.Since.Time) >= t.watch
+	}
+	return true
+}
+
 func (s *stepper) run() {
 	e := &s.decision.entry
-	if final(e.Phase) && !e.Active {
+	if s.idles(e, s.now) {
 		return
 	}
 	if s.workload == nil || string(s.workload.uid) != e.UID {
 		s.supersede(reasonWorkloadGone, "The workload doesn't exist any more.")
+		return
+	}
+	if e.Phase == autoscalingv1alpha1.AppliedSuperseded {
+		s.replaced()
+		return
+	}
+	if s.workload.podResources() {
+		s.supersede(reasonTemplate, "The workload has resources for the whole pod now.")
 		return
 	}
 	for name, c := range e.Containers {
@@ -183,6 +208,10 @@ func (s *stepper) run() {
 			return
 		}
 	}
+	if g := s.worse(); g != nil {
+		s.undo(g)
+		return
+	}
 	switch e.Phase {
 	case autoscalingv1alpha1.AppliedChecking:
 		s.checking()
@@ -190,10 +219,6 @@ func (s *stepper) run() {
 		s.undoing()
 	case autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWaiting, autoscalingv1alpha1.AppliedWatching:
 		s.forward()
-	default:
-		if g := s.worse(true); g != nil {
-			s.undo(g)
-		}
 	}
 }
 
@@ -209,8 +234,58 @@ func (s *stepper) set(phase autoscalingv1alpha1.AppliedPhase, reason, message st
 func (s *stepper) supersede(reason, message string) {
 	e := &s.decision.entry
 	deactivate(e)
-	e.Notices = nil
+	e.Notices, e.Wanted, e.Live = nil, 0, s.left()
 	s.set(autoscalingv1alpha1.AppliedSuperseded, reason, message)
+}
+
+// left counts the pods that still have values of Sartor and not those of the workload.
+func (s *stepper) left() (n int32) {
+	if s.workload == nil || string(s.workload.uid) != s.decision.entry.UID {
+		return 0
+	}
+	for i := range s.workload.pods {
+		p := &s.workload.pods[i]
+		if s.changedAt(p).IsZero() {
+			continue
+		}
+		have := podValues(p)
+		for name := range s.decision.entry.Containers {
+			if v, ok := s.workload.effective(name); ok && !equal(have[name], v) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// replaced looks after pods with values of a change that is over, until they are replaced.
+// When one of them runs out of memory, all of them get what the workload has now.
+func (s *stepper) replaced() {
+	e := &s.decision.entry
+	e.Live = s.left()
+	now := containers{}
+	for name, c := range e.Containers {
+		if v, ok := s.workload.effective(name); ok {
+			c.Template = v
+			now[name] = c
+		}
+	}
+	if s.workload.podResources() || len(now) == 0 {
+		return
+	}
+	for i := range s.workload.pods {
+		p := &s.workload.pods[i]
+		since := s.changedAt(p)
+		if since.IsZero() || s.othersAt(p) {
+			continue
+		}
+		if g := outOfMemory(p, since, now); g != nil {
+			e.Containers = now
+			s.undo(g)
+			return
+		}
+	}
 }
 
 // fail leaves everything as it is. New pods still get what they got before.
@@ -243,8 +318,8 @@ func (s *stepper) checking() {
 		s.fail(o.reason, o.message)
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
-	case s.paused:
-		s.set(e.Phase, reasonPaused, "Changes are paused.")
+	case s.held() != nil:
+		s.set(e.Phase, s.held().reason, s.held().message)
 	case !s.slot:
 		s.set(e.Phase, reasonBusy, "Other changes are made first.")
 	default:
@@ -257,12 +332,23 @@ func (s *stepper) checking() {
 	}
 }
 
+// held returns why nothing may go on now. What has to be undone still is.
+func (s *stepper) held() *obstacle {
+	switch {
+	case s.paused:
+		return &obstacle{reason: reasonPaused, message: "Changes are paused."}
+	case s.problem != nil:
+		return &obstacle{reason: s.problem.Reason, message: s.problem.Message}
+	}
+	return s.workload.obstacle
+}
+
 func (s *stepper) obstacle() *obstacle {
 	w := s.workload
 	if w.obstacle != nil {
 		return w.obstacle
 	}
-	if o := s.outsideRange(); o != nil {
+	if o := s.outsideRange(func(c autoscalingv1alpha1.AppliedContainer) values { return c.To }); o != nil {
 		return o
 	}
 	switch {
@@ -276,7 +362,7 @@ func (s *stepper) obstacle() *obstacle {
 	if o := s.unexpected(); o != nil {
 		return o
 	}
-	if less, _ := lowers(s.decision.entry.Containers); less {
+	if lowers(s.decision.entry.Containers) {
 		if name := s.unhealthy(); name != "" {
 			return &obstacle{reason: reasonNotHealthy, message: fmt.Sprintf(
 				"The pod %s isn't ready, or a container in it was restarted in the last %s.", name, s.healthy)}
@@ -300,8 +386,9 @@ func (s *stepper) unexpected() *obstacle {
 			seen[name] = seen[name] || equal(v, c.From) || equal(v, c.To)
 		}
 	}
-	for name := range s.decision.entry.Containers {
-		if !seen[name] {
+	for name, c := range s.decision.entry.Containers {
+		// The change before can still wait for the first new pod.
+		if !seen[name] && (c.NewPods == nil || !equal(*c.NewPods, c.From)) {
 			return &obstacle{final: true, reason: reasonOtherValues, message: fmt.Sprintf("No pod has the values for the container %s that the change is based on.", name)}
 		}
 	}
@@ -330,10 +417,10 @@ func terminated(c *corev1.ContainerStatus) *corev1.ContainerStateTerminated {
 	return c.LastTerminationState.Terminated
 }
 
-// outsideRange compares the values with the LimitRanges, which would reject new pods.
-func (s *stepper) outsideRange() *obstacle {
+// outsideRange compares values with the LimitRanges, which would reject new pods.
+func (s *stepper) outsideRange(of func(autoscalingv1alpha1.AppliedContainer) values) *obstacle {
 	for name, c := range s.decision.entry.Containers {
-		to := requirements(c.To)
+		to := requirements(of(c))
 		for _, r := range s.workload.ranges {
 			for _, l := range r.Spec.Limits {
 				if l.Type != corev1.LimitTypeContainer {
@@ -438,15 +525,11 @@ func (s *stepper) forward() {
 			"Somebody else has changed the resources of the pod %s. Sartor leaves all running pods as they are.", name))
 		return
 	}
-	if g := s.worse(false); g != nil {
-		s.undo(g)
-		return
-	}
 	p := s.progress()
 	s.soon = p.busy || len(p.can) > 0
 	e.Wanted, e.Live, e.Notices = max(s.workload.wanted, 0), int32(p.live), p.notes.list()
-	if s.paused {
-		s.set(e.Phase, reasonPaused, "Changes are paused.")
+	if h := s.held(); h != nil {
+		s.set(e.Phase, h.reason, h.message)
 		return
 	}
 	s.set(e.Phase, "", "")
@@ -504,7 +587,7 @@ func (s *stepper) first(p *progress) {
 func (s *stepper) activate() {
 	e := &s.decision.entry
 	now := metav1.NewTime(s.now)
-	e.Active, e.ActiveAt = true, &now
+	e.Active, e.ActiveAt, e.EarlierChange = true, &now, ""
 	for name, c := range e.Containers {
 		c.NewPods = c.To.DeepCopy()
 		e.Containers[name] = c
@@ -514,7 +597,7 @@ func (s *stepper) activate() {
 
 func (s *stepper) progress() progress {
 	var out progress
-	less, _ := lowers(s.decision.entry.Containers)
+	less := lowers(s.decision.entry.Containers)
 	goals := s.goals()
 	for i := range s.workload.pods {
 		p := &s.workload.pods[i]
@@ -643,7 +726,8 @@ func (s *stepper) undoing() {
 	}
 	e.Wanted, e.Live, e.Notices = max(s.workload.wanted, 0), int32(live), n.list()
 	s.pods = can[:min(len(can), maxBatch)]
-	if len(can) == 0 && !busy {
+	// Without a permission it isn't over: the pods get it once the agent has that again.
+	if len(can) == 0 && !busy && (s.problem == nil || int(e.Live) == len(s.workload.pods)) {
 		s.set(autoscalingv1alpha1.AppliedUndone, e.Reason, e.Message)
 	}
 }
@@ -657,99 +741,202 @@ func reached(p *corev1.Pod, goals map[string]values) bool {
 	return true
 }
 
-// signal is a sign that a change did harm.
+// signal is a sign that values did harm.
 type signal struct {
 	reason, message string
+	// template is true when it takes the values of the workload to end it, because those from
+	// before the change aren't better.
+	template bool
 	// rejected is true when new pods can't start with the values.
 	rejected bool
 }
 
-// undo takes a change back that nobody asked it to. Running pods only get more by it.
+// undo takes values back that nobody asked it to. Running pods only get more by it.
 func (s *stepper) undo(g *signal) {
-	takeBack(&s.decision.entry, true, g.rejected)
+	e := &s.decision.entry
+	again := e.Phase == autoscalingv1alpha1.AppliedUndoing || e.Phase == autoscalingv1alpha1.AppliedUndone
+	takeBack(e, true, g.template || g.rejected, g.rejected)
 	s.set(autoscalingv1alpha1.AppliedUndoing, g.reason, g.message)
-	s.undone = true
+	e.Since = metav1.NewTime(s.now)
+	s.undone = !again
 }
 
-// takeBack changes the values of an entry to those from before. New pods get what the
-// workload has if a person asked for it, or if they can't start with anything else.
-func takeBack(e *autoscalingv1alpha1.AppliedWorkload, onlyMore, inactive bool) {
+// takeBack changes the values of an entry to those of the workload, or to those from before
+// the change. New pods get what the workload has if a person asked for it, or if they can't
+// start with anything else.
+func takeBack(e *autoscalingv1alpha1.AppliedWorkload, onlyMore, template, inactive bool) {
 	differs := false
 	for name, c := range e.Containers {
 		c.Earlier = remember(c.Earlier, c.From, c.To)
+		to := c.To
+		if e.StartedAt == nil {
+			to = c.From // Nobody has got the new values.
+		}
+		if template {
+			c.From = c.Template
+		}
 		if onlyMore {
-			c.To = more(c.To, c.From)
+			c.To = more(to, c.From)
 		} else {
 			c.To = c.Template
 		}
-		if e.ActiveAt != nil {
-			c.NewPods = c.To.DeepCopy()
+		if c.NewPods != nil {
+			c.NewPods = new(more(*c.NewPods, c.From))
+			differs = differs || !equal(*c.NewPods, c.Template)
 		}
-		differs = differs || c.NewPods != nil && !equal(*c.NewPods, c.Template)
 		e.Containers[name] = c
 	}
 	e.OnlyMore, e.Notices = onlyMore, nil
+	if template {
+		e.EarlierChange = ""
+	}
 	if !onlyMore || inactive || !differs {
 		deactivate(e)
 	}
 }
 
-// worse looks for signs that the change did harm, in pods that have its values. Without
-// anything taken away, only pods that can't be created count. When a change is over,
-// only memory counts that ran out.
-func (s *stepper) worse(over bool) *signal {
+// worse looks for signs that values of Sartor do harm. It doesn't matter which change they
+// are from: a later one, or one that didn't work, must not hide what an earlier one did.
+func (s *stepper) worse() *signal {
 	e := &s.decision.entry
-	less, lessMemory := lowers(e.Containers)
-	if over && !lessMemory {
-		return nil
-	}
-	if !over && e.Active && e.ActiveAt != nil {
+	undo := e.Phase == autoscalingv1alpha1.AppliedUndoing || e.Phase == autoscalingv1alpha1.AppliedUndone
+	if e.Active {
 		if g := s.rejection(); g != nil {
 			return g
 		}
-	}
-	if !less {
-		return nil
+	} else if undo {
+		return nil // There is nothing left to undo.
 	}
 	for i := range s.workload.pods {
 		p := &s.workload.pods[i]
-		own, _ := resizedAt(p)
-		made := p.Annotations[AnnotationChange] == e.Change
-		since := own
-		if made {
-			since = latest(own, p.CreationTimestamp.Time)
-		}
-		if since.IsZero() || !s.got(p) {
+		since := s.changedAt(p)
+		if since.IsZero() || s.othersAt(p) {
 			continue
 		}
-		if g := s.podWorse(p, since, made && own.IsZero(), over); g != nil {
+		if undo {
+			// It has to be from after the undo, and the pod must have what that gave.
+			if since = latest(since, e.Since.Add(time.Second)); s.waitsForMore(p) {
+				continue
+			}
+		}
+		if g := s.podWorse(p, since); g != nil {
 			return g
 		}
 	}
 	return nil
 }
 
-// podWorse looks at one pod. created is true when it had the values from the start.
-func (s *stepper) podWorse(p *corev1.Pod, since time.Time, created, over bool) *signal {
-	old := podRevision(p) == s.decision.entry.PodRevision
-	for _, c := range p.Status.ContainerStatuses {
-		change, ok := s.decision.entry.Containers[c.Name]
-		t := terminated(&c)
-		if !ok || t == nil || t.FinishedAt.Time.Before(since) {
-			continue
-		}
-		if t.Reason == "OOMKilled" && (!over || memoryOf(change.To).lower(memoryOf(change.From))) {
-			return &signal{reason: reasonOOM, message: fmt.Sprintf("The container %s of the pod %s ran out of memory.", c.Name, p.Name)}
-		}
-		if !over && old && (!created || c.RestartCount >= restartsMost) {
-			return &signal{reason: reasonRestarts, message: fmt.Sprintf("The container %s of the pod %s was restarted.", c.Name, p.Name)}
+// changedAt is since when a pod has values of Sartor, or zero.
+func (s *stepper) changedAt(p *corev1.Pod) time.Time {
+	own, _ := resizedAt(p)
+	if p.Annotations[AnnotationChange] != "" {
+		return latest(own, p.CreationTimestamp.Time)
+	}
+	return own
+}
+
+func (s *stepper) waitsForMore(p *corev1.Pod) bool {
+	have := podValues(p)
+	for name, c := range s.decision.entry.Containers {
+		if v, ok := have[name]; ok && c.NewPods != nil && lower(v, *c.NewPods) {
+			return true
 		}
 	}
-	if over || !old || s.workload.failing[p.Spec.NodeName] {
+	return false
+}
+
+// outOfMemory looks for a container that ran out of memory with less than its workload has.
+// That counts for as long as it has less.
+func outOfMemory(p *corev1.Pod, since time.Time, cs containers) *signal {
+	have := podValues(p)
+	for _, c := range p.Status.ContainerStatuses {
+		change, ok := cs[c.Name]
+		if t := killed(&c, since); ok && t != nil && t.Reason == reasonOOM && memoryOf(have[c.Name]).lower(memoryOf(change.Template)) {
+			return &signal{template: true, reason: reasonOOM, message: ranOut(p, c.Name)}
+		}
+	}
+	return nil
+}
+
+func killed(c *corev1.ContainerStatus, since time.Time) *corev1.ContainerStateTerminated {
+	if t := terminated(c); t != nil && !t.FinishedAt.Time.Before(since) {
+		return t
+	}
+	return nil
+}
+
+func ranOut(p *corev1.Pod, container string) string {
+	return fmt.Sprintf("The container %s of the pod %s ran out of memory.", container, p.Name)
+}
+
+// blame says whether anything that goes wrong in a pod counts against the values it has.
+type blame int
+
+const (
+	// nothing means that only memory counts that ran out.
+	nothing blame = iota
+	// thisChange means that this change took something away a short time ago.
+	thisChange
+	// earlierChange means that one before did.
+	earlierChange
+)
+
+func (s *stepper) blame(p *corev1.Pod) blame {
+	e := &s.decision.entry
+	fresh := e.StartedAt != nil && !final(e.Phase) || e.Phase == autoscalingv1alpha1.AppliedFailed && s.now.Sub(e.Since.Time) < s.watch
+	if fresh && lowers(e.Containers) && s.got(p) {
+		return thisChange
+	}
+	if e.EarlierUntil == nil || !s.now.Before(e.EarlierUntil.Time) {
+		return nothing
+	}
+	have := podValues(p)
+	for name, c := range e.Containers {
+		if v, ok := have[name]; ok && lower(v, c.Template) {
+			return earlierChange
+		}
+	}
+	return nothing
+}
+
+// podWorse looks at one pod that has had values of Sartor since some time.
+func (s *stepper) podWorse(p *corev1.Pod, since time.Time) *signal {
+	e := &s.decision.entry
+	have, blame := podValues(p), s.blame(p)
+	began := e.StartedAt != nil
+	for _, c := range p.Status.ContainerStatuses {
+		change, ok := e.Containers[c.Name]
+		t := killed(&c, since)
+		if ok && t != nil && t.Reason == reasonOOM && (blame == thisChange || began && memoryOf(have[c.Name]).lower(memoryOf(change.From))) {
+			// The values from before don't help if they have no more memory either.
+			memory := memoryOf(have[c.Name])
+			return &signal{
+				template: !memory.lower(memoryOf(change.From)) && memory.lower(memoryOf(change.Template)),
+				reason:   reasonOOM, message: ranOut(p, c.Name),
+			}
+		}
+	}
+	if g := outOfMemory(p, since, e.Containers); g != nil {
+		return g
+	}
+	if blame == nothing || podRevision(p) != e.PodRevision {
+		return nil
+	}
+	own, _ := resizedAt(p)
+	created := own.IsZero()
+	bad := func(reason, message string) *signal {
+		return &signal{template: blame == earlierChange, reason: reason, message: message}
+	}
+	for _, c := range p.Status.ContainerStatuses {
+		if _, ok := e.Containers[c.Name]; ok && killed(&c, since) != nil && (!created || c.RestartCount >= restartsMost) {
+			return bad(reasonRestarts, fmt.Sprintf("The container %s of the pod %s was restarted.", c.Name, p.Name))
+		}
+	}
+	if s.workload.failing[p.Spec.NodeName] {
 		return nil
 	}
 	if is, at := resizing(p); is == resizeFailed && s.now.Sub(at) >= s.unready {
-		return &signal{reason: reasonResizeError, message: fmt.Sprintf("The node can't change the resources of the pod %s.", p.Name)}
+		return bad(reasonResizeError, fmt.Sprintf("The node can't change the resources of the pod %s.", p.Name))
 	}
 	c := condition(p, corev1.PodReady)
 	if p.Spec.NodeName == "" || c == nil || c.Status == corev1.ConditionTrue {
@@ -760,15 +947,35 @@ func (s *stepper) podWorse(p *corev1.Pod, since time.Time, created, over bool) *
 		wait = s.starting // It hasn't been ready yet.
 	}
 	if s.now.Sub(latest(since, c.LastTransitionTime.Time)) >= wait {
-		return &signal{reason: reasonNotReady, message: fmt.Sprintf("The pod %s isn't ready.", p.Name)}
+		return bad(reasonNotReady, fmt.Sprintf("The pod %s isn't ready.", p.Name))
 	}
 	return nil
 }
 
-// rejection looks for pods that can't start with the values.
+// otherCauses are in messages about pods that Kubernetes would refuse with any values.
+var otherCauses = []string{"failed calling webhook", "error looking up service account"}
+
+// rejection looks for new pods that can't start with the values they get. That can begin at
+// any time, for example with a new rule in the namespace.
 func (s *stepper) rejection() *signal {
-	w, at := s.workload, s.decision.entry.ActiveAt.Time
-	if !w.rejected.IsZero() && s.now.Sub(latest(w.rejected, at)) >= s.missing {
+	w, e := s.workload, &s.decision.entry
+	newPods := func(c autoscalingv1alpha1.AppliedContainer) values { return *cmp.Or(c.NewPods, &c.Template) }
+	template := func(c autoscalingv1alpha1.AppliedContainer) values { return c.Template }
+	if o := s.outsideRange(newPods); o != nil && s.outsideRange(template) == nil {
+		return &signal{rejected: true, reason: o.reason, message: o.message}
+	}
+	raised := false
+	for _, c := range e.Containers {
+		raised = raised || lower(c.Template, newPods(c))
+	}
+	// With less than the workload has, a quota isn't full because of the values.
+	other := !raised && strings.Contains(w.rejectedReason, "exceeded quota") ||
+		slices.ContainsFunc(otherCauses, func(m string) bool { return strings.Contains(w.rejectedReason, m) })
+	since := w.rejected
+	if e.ActiveAt != nil {
+		since = latest(since, e.ActiveAt.Time)
+	}
+	if !w.rejected.IsZero() && !other && s.now.Sub(since) >= s.missing {
 		return &signal{rejected: true, reason: reasonRejected, message: "Kubernetes doesn't create new pods: " + w.rejectedReason}
 	}
 	switch {
@@ -780,18 +987,27 @@ func (s *stepper) rejection() *signal {
 		return &signal{rejected: true, reason: reasonRejected,
 			message: fmt.Sprintf("There are fewer pods than the %d there should be, and Kubernetes doesn't create new ones.", w.wanted)}
 	}
-	if !raises(s.decision.entry.Containers) {
-		return nil
-	}
 	for i := range w.pods {
 		p := &w.pods[i]
 		c := condition(p, corev1.PodScheduled)
-		if p.Annotations[AnnotationChange] == s.decision.entry.Change && p.Spec.NodeName == "" && c != nil &&
-			c.Reason == corev1.PodReasonUnschedulable && s.now.Sub(p.CreationTimestamp.Time) >= s.starting {
+		if p.Annotations[AnnotationChange] != "" && p.Spec.NodeName == "" && c != nil && c.Reason == corev1.PodReasonUnschedulable &&
+			s.now.Sub(p.CreationTimestamp.Time) >= s.starting && s.asksForMore(p) {
 			return &signal{rejected: true, reason: reasonUnschedulable, message: fmt.Sprintf("No node has room for the pod %s.", p.Name)}
 		}
 	}
 	return nil
+}
+
+// asksForMore reports whether a pod needs more room than the workload would.
+func (s *stepper) asksForMore(p *corev1.Pod) bool {
+	have := podValues(p)
+	for name, c := range s.decision.entry.Containers {
+		v := have[name]
+		if lessRequest(c.Template.CPURequest, v.CPURequest) || lessRequest(c.Template.MemoryRequest, v.MemoryRequest) {
+			return true
+		}
+	}
+	return false
 }
 
 // notes collects the pods that don't have the values, by reason.

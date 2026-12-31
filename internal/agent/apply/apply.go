@@ -211,7 +211,7 @@ func (a *Applier) visit(ctx context.Context, namespace string) (busy bool, err e
 	if err := a.tidy(ctx, record); err != nil {
 		return true, err
 	}
-	if record.Stopped || a.problem(namespace) != nil {
+	if record.Stopped {
 		return false, nil
 	}
 	var errs []error
@@ -278,7 +278,7 @@ func (a *Applier) save(ctx context.Context, record *autoscalingv1alpha1.AppliedR
 func (a *Applier) tidy(ctx context.Context, record *autoscalingv1alpha1.AppliedResources) error {
 	before := record.DeepCopy()
 	for k, e := range record.Workloads {
-		if final(e.Phase) && !e.Active && a.now().Sub(e.Since.Time) >= a.timing.keep {
+		if a.timing.idles(&e, a.now()) && a.now().Sub(e.Since.Time) >= a.timing.keep {
 			delete(record.Workloads, k)
 			delete(a.memories, record.Namespace+"/"+k)
 		}
@@ -316,7 +316,7 @@ func (a *Applier) nodesHidden() string {
 // another agent can go on from there. It returns true if the next step is soon.
 func (a *Applier) visitWorkload(ctx context.Context, record *autoscalingv1alpha1.AppliedResources, k string) (bool, error) {
 	entry := record.Workloads[k]
-	if final(entry.Phase) && !entry.Active {
+	if a.timing.idles(&entry, a.now()) {
 		return false, nil
 	}
 	w, err := a.load(ctx, record.Namespace, k, &entry)
@@ -325,7 +325,7 @@ func (a *Applier) visitWorkload(ctx context.Context, record *autoscalingv1alpha1
 	}
 	m := a.memory(record.Namespace+"/"+k, entry.Change)
 	d := step(a.timing, state{
-		now: a.now(), entry: entry, workload: w, memory: m, paused: record.Paused, slot: a.slot(record.Namespace),
+		now: a.now(), entry: entry, workload: w, memory: m, paused: record.Paused, problem: a.problem(record.Namespace), slot: a.slot(record.Namespace),
 	})
 	if !equality.Semantic.DeepEqual(entry, d.entry) {
 		if entry.Phase != d.entry.Phase {
@@ -389,7 +389,13 @@ func (a *Applier) load(ctx context.Context, namespace, k string, e *autoscalingv
 		if w.obstacle, err = a.readObstacle(ctx, w); err != nil {
 			return nil, err
 		}
-		return w, nil
+		return w, a.readFailingNodes(ctx, w)
+	}
+	if !final(e.Phase) && e.Phase != autoscalingv1alpha1.AppliedUndoing {
+		// What can't be found out must not keep the agent from undoing.
+		if w.obstacle, err = a.readObstacle(ctx, w); err != nil {
+			w.obstacle = &obstacle{reason: reasonUnknown, message: "The agent can't find out if the workload may be changed: " + err.Error()}
+		}
 	}
 	return w, a.readFailingNodes(ctx, w)
 }
