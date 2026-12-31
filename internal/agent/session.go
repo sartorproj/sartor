@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -304,13 +305,13 @@ func (s *session) sendResult(r *agentv1.QueryResult) error {
 func (s *session) answerCommand(id uint64, err error) {
 	result := &agentv1.CommandResult{Id: id}
 	if err != nil {
-		result.Error = err.Error()
+		result.Error, result.Refused = err.Error(), apply.Refused(err)
 	}
 	_ = s.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: result}})
 }
 
 var (
-	errNoChanges = errors.New("the agent doesn't change pods: set --apply-namespaces")
+	errNoChanges = apply.Refuse("the agent doesn't change pods: set --apply-namespaces")
 	errBusy      = errors.New("the agent has too much to do, try again later")
 )
 

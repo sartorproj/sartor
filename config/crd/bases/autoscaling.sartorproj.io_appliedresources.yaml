@@ -40,6 +40,12 @@ spec:
               may reject unrecognized values.
               More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
             type: string
+          brakeRevision:
+            description: |-
+              BrakeRevision is that of the last message of the server about a pause or stop. One
+              that is older changes nothing.
+            format: int64
+            type: integer
           kind:
             description: |-
               Kind is a string value representing the REST resource this object represents.
@@ -160,7 +166,9 @@ spec:
                         maxItems: 10
                         type: array
                       from:
-                        description: From is what running pods had before the change.
+                        description: |-
+                          From is what new pods had before the change. Once it is undone, it is what running
+                          pods get back.
                         properties:
                           cpuLimit:
                             anyOf:
@@ -283,6 +291,18 @@ spec:
                   description: Containers are those that change, by name.
                   maxProperties: 50
                   type: object
+                earlierChange:
+                  description: |-
+                    EarlierChange is the id of the change before, as long as new pods still get the
+                    values of that one.
+                  maxLength: 64
+                  type: string
+                earlierUntil:
+                  description: |-
+                    EarlierUntil is until when a pod that restarts or isn't ready also counts against
+                    the values of changes before. Running out of memory always does.
+                  format: date-time
+                  type: string
                 live:
                   format: int32
                   type: integer
@@ -360,7 +380,7 @@ spec:
                 wanted:
                   description: |-
                     Wanted is how many pods there should be, and Live how many of them have the
-                    values.
+                    values. For a change that is superseded, these are pods that haven't been replaced.
                   format: int32
                   type: integer
               required:

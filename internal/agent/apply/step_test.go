@@ -17,6 +17,7 @@ limitations under the License.
 package apply
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -44,6 +45,8 @@ type sim struct {
 	m      *memory
 	paused bool
 	busy   bool
+	// problem is what the agent has found out about its policy and permissions.
+	problem *autoscalingv1alpha1.AppliedNotice
 	// full makes the kubelet put off every raise.
 	full   bool
 	next   int
@@ -148,7 +151,7 @@ func (s *sim) resizeBy(p *corev1.Pod, manager string, v values) {
 
 func (s *sim) step() {
 	s.t.Helper()
-	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, slot: !s.busy})
+	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, problem: s.problem, slot: !s.busy})
 	s.check(&d)
 	if d.entry.Phase != s.e.Phase {
 		s.phases = append(s.phases, d.entry.Phase)
@@ -240,6 +243,30 @@ func (s *sim) notices() map[string]int32 {
 		out[n.Reason] = n.Count
 	}
 	return out
+}
+
+// second is another change, on top of the one that is there.
+func (s *sim) second(from, to string) {
+	s.t.Helper()
+	next := autoscalingv1alpha1.AppliedWorkload{
+		UID: "u", Change: "c2", Revision: 2, Phase: checking, Since: metav1.NewTime(s.now), StartBefore: metav1.NewTime(s.now.Add(time.Hour)),
+		Containers: containers{"app": {Template: valuesOf(s.w.template.Containers[0].Resources), From: parsed(from), To: parsed(to)}},
+	}
+	require.NoError(s.t, replace(&s.e, &next, defaultTiming.watch))
+	s.e, s.m = next, &memory{}
+}
+
+// newPod replaces the oldest pod.
+func (s *sim) newPod() *corev1.Pod {
+	s.w.pods = s.w.pods[1:]
+	return s.start("v1")
+}
+
+// fresh is what a new pod gets.
+func (s *sim) fresh() string {
+	p := s.start("v1")
+	s.w.pods = s.w.pods[:len(s.w.pods)-1]
+	return brief(podValues(p)["app"])
 }
 
 const (
@@ -468,7 +495,9 @@ func TestStep_Worse(t *testing.T) {
 			setCondition(p, corev1.PodCondition{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError, LastTransitionTime: metav1.NewTime(s.now)})
 		}, 2*time.Minute + 5*time.Second, reasonResizeError},
 		"no new pods": {func(s *sim, _ *corev1.Pod) { s.w.missing = true }, 2*time.Minute + 5*time.Second, reasonRejected},
-		"rejected":    {func(s *sim, _ *corev1.Pod) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }, 2*time.Minute + 5*time.Second, reasonRejected},
+		"rejected": {func(s *sim, _ *corev1.Pod) {
+			s.w.rejected, s.w.rejectedReason = s.now, "minimum cpu usage per Container is 150m"
+		}, 2*time.Minute + 5*time.Second, reasonRejected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSim(t, 4, "200m//256Mi/256Mi", "120m//256Mi/256Mi")
@@ -723,12 +752,7 @@ func TestStep_SecondChange(t *testing.T) {
 		s.run(time.Minute)
 		require.Equal(t, 2, s.count(one))
 		s.now = s.now.Add(2 * time.Hour)
-		next := autoscalingv1alpha1.AppliedWorkload{
-			UID: "u", Change: "c2", Revision: 2, Phase: checking, Since: metav1.NewTime(s.now), StartBefore: metav1.NewTime(s.now.Add(time.Hour)),
-			Containers: containers{"app": {Template: parsed(git), From: parsed(one), To: parsed(two)}},
-		}
-		require.NoError(t, replace(&s.e, &next))
-		s.e, s.m = next, &memory{}
+		s.second(one, two)
 		assert.Equal(t, one, brief(podValues(s.start("v1"))["app"]), "new pods get what was approved before")
 		s.w.wanted = 4
 		return s
@@ -766,10 +790,348 @@ func TestStep_SecondChange(t *testing.T) {
 	})
 }
 
+// A pod that runs out of memory because Sartor gave it less gets it back, whatever has come
+// after the change that did it.
+func TestStep_OutOfMemoryAfterLaterChanges(t *testing.T) {
+	const git, one, two = "200m//256Mi/256Mi", "200m//160Mi/160Mi", "150m//160Mi/160Mi"
+	for name, tt := range map[string]struct {
+		to string
+		// later is what happens after the second change was stored.
+		later func(s *sim)
+		phase autoscalingv1alpha1.AppliedPhase
+	}{
+		"checks":             {two, func(s *sim) { s.busy = true; s.run(time.Minute) }, checking},
+		"checks in a pause":  {two, func(s *sim) { s.paused = true; s.run(time.Minute) }, checking},
+		"without the policy": {two, func(s *sim) { s.problem = notice(reasonPolicyDiffers, "x"); s.run(time.Minute) }, checking},
+		"expired":            {two, func(s *sim) { s.busy = true; s.run(2 * time.Hour) }, failed},
+		"began":              {two, func(s *sim) { s.until(first); s.run(time.Minute) }, first},
+		"waits":              {two, func(s *sim) { s.until(waiting) }, waiting},
+		"is done": {two, func(s *sim) {
+			s.until(waiting)
+			for range 3 {
+				s.newPod()
+			}
+			s.every = time.Minute
+			s.until(done)
+			s.every = 5 * time.Second
+			s.now = s.now.Add(30 * 24 * time.Hour)
+		}, done},
+		"changed by others": {two, func(s *sim) {
+			s.until(waiting)
+			s.resizeBy(&s.w.pods[0], "other", parsed("300m//256Mi/256Mi"))
+			s.run(time.Minute)
+		}, failed},
+		"gives it back": {"200m//256Mi/256Mi", func(s *sim) { s.busy = true; s.run(time.Minute) }, checking},
+	} {
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, %t", name, replaced), func(t *testing.T) {
+				s := newSim(t, 3, git, one)
+				s.until(waiting)
+				if replaced {
+					s.newPod()
+					s.run(time.Minute)
+				}
+				s.now = s.now.Add(2 * time.Hour)
+				s.second(one, tt.to)
+				tt.later(s)
+				require.Equal(t, tt.phase, s.e.Phase, "%s %s", s.e.Reason, s.e.Message)
+				require.True(t, s.e.Active)
+
+				s.restart(s.newPod(), "OOMKilled")
+				s.run(time.Minute)
+				assert.Equal(t, undoneP, s.e.Phase, "%s %s", s.e.Reason, s.e.Message)
+				assert.Equal(t, reasonOOM, s.e.Reason)
+				assert.Equal(t, git, s.fresh())
+				assert.Empty(t, s.e.EarlierChange)
+				for _, v := range s.have() {
+					assert.Contains(t, []string{git, "300m//256Mi/256Mi"}, v)
+				}
+				assert.Equal(t, 1, s.undone)
+			})
+		}
+	}
+	t.Run("the change before isn't enough", func(t *testing.T) {
+		s := newSim(t, 3, git, one)
+		s.until(waiting)
+		s.now = s.now.Add(2 * time.Hour)
+		s.second(one, "200m//128Mi/128Mi")
+		s.until(waiting)
+		s.restart(s.newPod(), "OOMKilled")
+		s.run(time.Minute)
+		assert.Equal(t, undoneP, s.e.Phase)
+		assert.Equal(t, one, s.fresh())
+		assert.Equal(t, 1, s.count(one))
+		s.run(30 * 24 * time.Hour / 100)
+		assert.Equal(t, one, s.fresh(), "it isn't undone again because of the same")
+
+		s.restart(&s.w.pods[2], "OOMKilled")
+		s.run(time.Minute)
+		assert.Equal(t, undoneP, s.e.Phase)
+		assert.False(t, s.e.Active)
+		assert.Equal(t, 3, s.count(git), "%v", s.have())
+		assert.Equal(t, 1, s.undone, "it counts once")
+	})
+	t.Run("the workload has other values", func(t *testing.T) {
+		s := newSim(t, 2, git, one)
+		s.until(waiting)
+		p := s.newPod()
+		s.newPod()
+		s.run(time.Minute)
+		s.w.template.Containers[0].Resources = resourcesOf("200m//300Mi/300Mi")
+		s.run(time.Hour)
+		assert.Equal(t, superseded, s.e.Phase)
+		assert.EqualValues(t, 2, s.e.Live, "they aren't replaced yet")
+		s.restart(p, "Error")
+		s.run(time.Hour)
+		assert.Equal(t, superseded, s.e.Phase)
+		s.restart(&s.w.pods[0], "OOMKilled")
+		s.run(time.Minute)
+		assert.Equal(t, undoneP, s.e.Phase)
+		assert.Equal(t, 2, s.count("200m//300Mi/300Mi"), "%v", s.have())
+	})
+	t.Run("replaced", func(t *testing.T) {
+		s := newSim(t, 2, git, one)
+		s.until(waiting)
+		s.newPod()
+		s.run(time.Minute)
+		s.w.template.Containers[0].Resources = resourcesOf("200m//300Mi/300Mi")
+		s.step()
+		assert.EqualValues(t, 1, s.e.Live)
+		s.newPod()
+		s.newPod()
+		s.step()
+		assert.EqualValues(t, 0, s.e.Live)
+		s.restart(&s.w.pods[0], "OOMKilled")
+		s.run(time.Hour)
+		assert.Equal(t, superseded, s.e.Phase, "it isn't from Sartor")
+	})
+}
+
+// Whatever else goes wrong counts for 72 hours, also when another change comes.
+func TestStep_RestartsAfterLaterChange(t *testing.T) {
+	const git, one, two = "200m//256Mi/256Mi", "120m//256Mi/256Mi", "150m//256Mi/256Mi"
+	second := func(t *testing.T, after time.Duration) *sim {
+		t.Helper()
+		s := newSim(t, 3, git, one)
+		s.until(watching)
+		s.every = time.Minute
+		s.run(after)
+		s.every = 5 * time.Second
+		s.second(one, two)
+		s.busy = true
+		s.run(time.Minute)
+		return s
+	}
+	t.Run("in time", func(t *testing.T) {
+		s := second(t, 71*time.Hour)
+		s.restart(&s.w.pods[0], "Error")
+		s.run(time.Minute)
+		assert.Equal(t, undoneP, s.e.Phase)
+		assert.Equal(t, reasonRestarts, s.e.Reason)
+		assert.Equal(t, 3, s.count(git), "%v", s.have())
+		assert.False(t, s.e.Active)
+	})
+	t.Run("later", func(t *testing.T) {
+		s := second(t, 73*time.Hour)
+		s.restart(&s.w.pods[0], "Error")
+		s.run(time.Minute)
+		assert.Equal(t, checking, s.e.Phase)
+		assert.Equal(t, one, s.fresh())
+	})
+}
+
+// The change before can still wait for the first new pod.
+func TestStep_SecondWhileFirstWaits(t *testing.T) {
+	s := newSim(t, 3, "200m//256Mi/256Mi", "200m//160Mi/160Mi")
+	s.until(waiting)
+	s.second("200m//160Mi/160Mi", "150m//160Mi/160Mi")
+	assert.Equal(t, "c1", s.e.EarlierChange)
+	s.until(first)
+	assert.Equal(t, "200m//160Mi/160Mi", s.fresh())
+	s.until(waiting)
+	assert.Empty(t, s.e.EarlierChange)
+	assert.Equal(t, []string{"150m//256Mi/256Mi", "150m//256Mi/256Mi", "150m//256Mi/256Mi"}, s.have())
+	assert.Equal(t, "150m//160Mi/160Mi", s.fresh())
+}
+
+// Pods get what the workload has, also when only the change before had begun.
+func TestStep_UndoSecondBeforeItBegins(t *testing.T) {
+	const git = "200m//256Mi/256Mi"
+	s := newSim(t, 3, git, "120m//256Mi/256Mi")
+	s.until(watching)
+	s.second("120m//256Mi/256Mi", "100m//256Mi/256Mi")
+	s.busy = true
+	s.run(time.Minute)
+	undo(&s.e, false, "", s.now)
+	s.run(time.Minute)
+	assert.Equal(t, undoneP, s.e.Phase)
+	assert.Equal(t, 3, s.count(git), "%v", s.have())
+	assert.Equal(t, git, s.fresh())
+
+	s = newSim(t, 3, git, "120m//256Mi/256Mi")
+	undo(&s.e, false, "", s.now)
+	assert.Equal(t, undoneP, s.e.Phase, "nothing has happened yet")
+}
+
+// A rule that comes long after a change can keep new pods from starting.
+func TestStep_RejectedLater(t *testing.T) {
+	const git = "200m//256Mi/256Mi"
+	at := func(t *testing.T, to string, phase autoscalingv1alpha1.AppliedPhase) *sim {
+		t.Helper()
+		s := newSim(t, 3, git, to)
+		s.until(watching)
+		switch phase {
+		case done:
+			s.every = time.Minute
+			s.until(done)
+			s.every = 5 * time.Second
+			s.now = s.now.Add(60 * 24 * time.Hour)
+		case failed:
+			s.resizeBy(&s.w.pods[0], "other", parsed(git))
+			s.run(time.Minute)
+		case checking:
+			s.second(to, "110m//256Mi/256Mi")
+			s.busy = true
+			s.run(time.Minute)
+		}
+		require.Equal(t, phase, s.e.Phase)
+		return s
+	}
+	for _, phase := range []autoscalingv1alpha1.AppliedPhase{checking, watching, done, failed} {
+		for name, tt := range map[string]struct {
+			to      string
+			happens func(s *sim)
+			reason  string
+		}{
+			"rejected": {"120m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "minimum cpu usage is 150m" }, reasonRejected},
+			"missing":  {"120m//256Mi/256Mi", func(s *sim) { s.w.missing = true }, reasonRejected},
+			"quota":    {"300m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }, reasonRejected},
+			"limit range": {"120m//256Mi/256Mi", func(s *sim) {
+				s.w.ranges = []corev1.LimitRange{rangeOf("min", "150m//0/0")}
+			}, reasonLimitRange},
+			"no node": {"300m//256Mi/256Mi", func(s *sim) {
+				p := s.start("v1")
+				p.Spec.NodeName = ""
+				setCondition(p, corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable})
+				s.run(10 * time.Minute)
+			}, reasonUnschedulable},
+		} {
+			t.Run(name+" in "+string(phase), func(t *testing.T) {
+				s := at(t, tt.to, phase)
+				tt.happens(s)
+				s.run(3 * time.Minute)
+				assert.Equal(t, undoneP, s.e.Phase, "%s %s", s.e.Reason, s.e.Message)
+				assert.Equal(t, tt.reason, s.e.Reason)
+				assert.False(t, s.e.Active)
+				assert.Equal(t, git, s.fresh())
+			})
+		}
+	}
+	for name, tt := range map[string]struct {
+		to      string
+		happens func(s *sim)
+	}{
+		"a quota that less doesn't fill": {"120m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }},
+		"a webhook":                      {"300m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, `failed calling webhook "x"` }},
+		"a rule that the workload breaks too": {"120m//256Mi/256Mi", func(s *sim) {
+			s.w.ranges = []corev1.LimitRange{rangeOf("min", "250m//0/0")}
+		}},
+		"no node for less": {"120m//256Mi/256Mi", func(s *sim) {
+			p := s.start("v1")
+			p.Spec.NodeName = ""
+			setCondition(p, corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := at(t, tt.to, done)
+			tt.happens(s)
+			s.run(time.Hour)
+			assert.Equal(t, done, s.e.Phase, "the values of the workload wouldn't help: %s", s.e.Message)
+			assert.Equal(t, tt.to, s.fresh())
+		})
+	}
+	t.Run("resources for the pod", func(t *testing.T) {
+		s := at(t, "120m//256Mi/256Mi", done)
+		s.w.template.Resources = new(resourcesOf("150m//200Mi/200Mi"))
+		s.step()
+		assert.Equal(t, superseded, s.e.Phase)
+		assert.False(t, s.e.Active)
+	})
+}
+
+// Whatever holds a change up, no other pod is changed, but what does harm is undone.
+func TestStep_Held(t *testing.T) {
+	const git, to = "200m//256Mi/256Mi", "120m//256Mi/256Mi"
+	for name, tt := range map[string]struct {
+		hold func(s *sim, on bool)
+		// ends is true when a change that hasn't begun doesn't wait for it.
+		ends   bool
+		reason string
+	}{
+		"annotation": {func(s *sim, on bool) {
+			s.w.obstacle = nil
+			if on {
+				s.w.obstacle = &obstacle{final: true, reason: "OptedOut", message: "The workload has the annotation."}
+			}
+		}, true, "OptedOut"},
+		"policy": {func(s *sim, on bool) {
+			s.problem = nil
+			if on {
+				s.problem = notice(reasonPolicyDiffers, "The policy isn't the one.")
+			}
+		}, false, reasonPolicyDiffers},
+	} {
+		for _, phase := range []autoscalingv1alpha1.AppliedPhase{checking, first, batches} {
+			t.Run(name+" in "+string(phase), func(t *testing.T) {
+				s := newSim(t, 8, git, to)
+				s.until(phase)
+				if phase != checking {
+					s.run(30 * time.Second)
+				}
+				active, writes := s.e.Active, s.writes
+				tt.hold(s, true)
+				s.run(3 * time.Hour)
+				assert.Equal(t, writes, s.writes)
+				assert.Equal(t, active, s.e.Active, "new pods get what they did")
+				assert.Equal(t, tt.reason, s.e.Reason)
+				if phase == checking && tt.ends {
+					assert.Equal(t, failed, s.e.Phase)
+					return
+				}
+				assert.Equal(t, phase, s.e.Phase)
+				tt.hold(s, false)
+				s.until(watching)
+				assert.Equal(t, 8, s.count(to))
+			})
+		}
+		t.Run(name+" and harm", func(t *testing.T) {
+			s := newSim(t, 8, git, to)
+			s.until(batches)
+			s.run(3 * time.Minute)
+			tt.hold(s, true)
+			s.run(time.Minute)
+			s.restart(&s.w.pods[0], "Error")
+			s.run(time.Minute)
+			assert.Equal(t, undoneP, s.e.Phase)
+			assert.Equal(t, 8, s.count(git), "%v", s.have())
+		})
+		t.Run(name+" and undo by a person", func(t *testing.T) {
+			s := newSim(t, 8, git, to)
+			s.until(batches)
+			tt.hold(s, true)
+			s.run(time.Minute)
+			undo(&s.e, false, "", s.now)
+			s.run(time.Minute)
+			assert.Equal(t, undoneP, s.e.Phase)
+			assert.Equal(t, 8, s.count(git), "%v", s.have())
+		})
+	}
+}
+
 // Everything can happen at any time. What must never happen is in check.
 func TestStep_Random(t *testing.T) {
 	sizes := []string{"200m//256Mi/256Mi", "120m//160Mi/160Mi", "300m//512Mi/512Mi", "120m//512Mi/512Mi", "300m//160Mi/160Mi", "200m/1/256Mi/300Mi", "200m/500m/256Mi/400Mi"}
-	for seed := range uint64(100) {
+	for seed := range uint64(200) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		pick := func() string { return sizes[r.IntN(len(sizes))] }
 		s := newSim(t, 1+r.IntN(30), pick(), pick())
@@ -784,6 +1146,24 @@ func TestStep_Random(t *testing.T) {
 			func(*corev1.Pod) { s.w.rolling = !s.w.rolling },
 			func(*corev1.Pod) { s.w.missing = !s.w.missing },
 			func(*corev1.Pod) { s.m = &memory{} }, // The agent starts again.
+			func(*corev1.Pod) { // Another change, if there can be one now.
+				c := s.e.Containers["app"]
+				next := autoscalingv1alpha1.AppliedWorkload{
+					UID: "u", Change: fmt.Sprint("c", s.e.Revision+1), Revision: s.e.Revision + 1, Phase: checking, Since: metav1.NewTime(s.now),
+					StartBefore: metav1.NewTime(s.now.Add(24 * time.Hour)),
+					Containers: containers{"app": {
+						Template: valuesOf(s.w.template.Containers[0].Resources), From: *cmp.Or(c.NewPods, &c.Template), To: parsed(pick()),
+					}},
+				}
+				if replace(&s.e, &next, defaultTiming.watch) == nil {
+					s.e, s.m = next, &memory{}
+				}
+			},
+			func(*corev1.Pod) {
+				if s.problem = notice("x", "y"); r.IntN(2) == 0 {
+					s.problem = nil
+				}
+			},
 			func(*corev1.Pod) { undo(&s.e, r.IntN(2) == 0, "", s.now) },
 			func(*corev1.Pod) { s.w.template.Containers[0].Resources = resourcesOf(pick()) },
 			func(*corev1.Pod) { s.start([]string{"v1", "v2"}[r.IntN(2)]) },
@@ -800,15 +1180,30 @@ func TestStep_Random(t *testing.T) {
 			s.run(time.Duration(1+r.IntN(20)) * 15 * time.Second)
 		}
 		// Without more trouble it comes to an end.
-		s.paused, s.full, s.w.rolling, s.w.missing = false, false, false, false
+		s.paused, s.full, s.w.rolling, s.w.missing, s.problem = false, false, false, false, nil
 		s.w.pods = nil
 		for range max(1, int(s.w.wanted)) {
 			s.start("v3")
 		}
 		s.now, s.every = s.now.Add(2*time.Hour), time.Minute
 		s.run(12 * time.Hour)
+		if s.e.Phase == waiting { // Another change has begun after these pods.
+			for range len(s.w.pods) {
+				s.newPod()
+			}
+			s.run(time.Hour)
+		}
 		if !final(s.e.Phase) {
 			assert.Equal(t, watching, s.e.Phase, "seed %d: %s %s", seed, s.e.Reason, s.e.Message)
+		}
+		// Whatever has happened, new pods don't stay in a loop.
+		if p := s.newPod(); s.e.Active && memoryOf(podValues(p)["app"]).lower(memoryOf(s.e.Containers["app"].Template)) {
+			for range 3 {
+				s.restart(&s.w.pods[len(s.w.pods)-1], "OOMKilled")
+				s.run(2 * time.Minute)
+				s.newPod()
+			}
+			assert.False(t, memoryOf(parsed(s.fresh())).lower(memoryOf(s.e.Containers["app"].Template)), "seed %d: %s in %s", seed, s.fresh(), s.e.Phase)
 		}
 		if t.Failed() {
 			t.Fatalf("seed %d: %v", seed, slices.Collect(maps.Keys(s.notices())))

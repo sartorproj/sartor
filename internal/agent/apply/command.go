@@ -56,6 +56,31 @@ var (
 	patience = wait.Backoff{Steps: 30, Duration: 10 * time.Millisecond, Factor: 1.3, Jitter: 0.5, Cap: time.Second}
 )
 
+// Refusal is an answer of the agent that says that it has done nothing, and that asking
+// again doesn't help. With any other error, nobody knows.
+type Refusal struct{ error }
+
+func (r Refusal) Unwrap() error { return r.error }
+
+// Refuse returns a Refusal.
+func Refuse(format string, args ...any) error { return Refusal{fmt.Errorf(format, args...)} }
+
+// refusal returns err as one, or nil.
+func refusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	return Refusal{err}
+}
+
+// Refused reports whether err is a Refusal as a whole.
+func Refused(err error) bool {
+	if all, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(all.Unwrap(), func(err error) bool { return !Refused(err) })
+	}
+	return errors.As(err, new(Refusal))
+}
+
 // modify changes a record, and starts again if somebody else was faster.
 func (a *Applier) modify(ctx context.Context, namespace string, change func(*autoscalingv1alpha1.AppliedResources) error) error {
 	err := retry.RetryOnConflict(patience, func() error {
@@ -67,7 +92,7 @@ func (a *Applier) modify(ctx context.Context, namespace string, change func(*aut
 			return err
 		}
 		if data, err := json.Marshal(record); err != nil || len(data) > maxRecord {
-			return cmp.Or(err, errors.New("the namespace has too many changes"))
+			return cmp.Or(refusal(err), Refuse("the namespace has too many changes"))
 		}
 		return a.save(ctx, record)
 	})
@@ -111,7 +136,7 @@ func (a *Applier) Apply(ctx context.Context, m *agentv1.ApplyChange) error {
 	ref := m.GetWorkload()
 	record, failed := a.record(ctx, ref.GetNamespace())
 	if failed != nil {
-		return err
+		return fmt.Errorf("%s, and the agent can't find out if it has the change: %w", err, failed)
 	}
 	if e := record.Workloads[key(ref.GetKind(), ref.GetName())]; e.UID == ref.GetUid() && e.Change == m.GetChange() && e.Revision == m.GetRevision() && e.Change != "" {
 		return nil
@@ -124,33 +149,35 @@ func (a *Applier) Apply(ctx context.Context, m *agentv1.ApplyChange) error {
 func (a *Applier) apply(ctx context.Context, m *agentv1.ApplyChange) error {
 	ref := m.GetWorkload()
 	if err := errors.Join(a.forUs(m.GetClusterUid(), ref.GetNamespace()), checkRef(ref)); err != nil {
-		return err
+		return refusal(err)
 	}
-	if p := a.problem(ref.GetNamespace()); p != nil {
+	if p := a.problem(ref.GetNamespace()); p != nil && p.Reason == reasonUnknown {
 		return errors.New(p.Message)
+	} else if p != nil {
+		return Refuse("%s", p.Message)
 	}
 	now := a.now()
 	if err := checkTimes(m, now); err != nil {
-		return err
+		return refusal(err)
 	}
 	if !idPattern.MatchString(m.GetChange()) || m.GetRevision() <= 0 {
-		return errors.New("the change has no valid id or revision")
+		return Refuse("the change has no valid id or revision")
 	}
 	w, err := a.workload(ctx, ref.GetKind(), ref.GetNamespace(), ref.GetName())
 	if err != nil {
 		return err
 	}
 	if w == nil || string(w.uid) != ref.GetUid() {
-		return errors.New("the workload doesn't exist any more")
+		return Refuse("the workload doesn't exist any more")
 	}
 	cs, err := a.containers(w, m.GetContainers())
 	if err != nil {
-		return err
+		return refusal(err)
 	}
 	if o, err := a.readObstacle(ctx, w); err != nil {
 		return err
 	} else if o != nil {
-		return errors.New(o.message)
+		return Refuse("%s", o.message)
 	}
 	entry := autoscalingv1alpha1.AppliedWorkload{
 		UID: ref.GetUid(), Change: m.GetChange(), Revision: m.GetRevision(),
@@ -160,20 +187,20 @@ func (a *Applier) apply(ctx context.Context, m *agentv1.ApplyChange) error {
 	return a.modify(ctx, ref.GetNamespace(), func(r *autoscalingv1alpha1.AppliedResources) error {
 		switch {
 		case r.Stopped:
-			return errors.New("all changes in this namespace are stopped")
+			return Refuse("all changes in this namespace are stopped")
 		case r.Paused:
-			return errors.New("all changes in this namespace are paused")
+			return Refuse("all changes in this namespace are paused")
 		}
 		old, exists := r.Workloads[w.key()]
 		switch {
 		case !exists && len(r.Workloads) >= maxWorkloads:
-			return fmt.Errorf("the namespace already has %d changed workloads", maxWorkloads)
+			return Refuse("the namespace already has %d changed workloads", maxWorkloads)
 		case !exists:
 		case old.Change == entry.Change && old.Revision == entry.Revision:
-			return repeated(&old, &entry)
+			return refusal(repeated(&old, &entry))
 		default:
-			if err := replace(&old, &entry); err != nil {
-				return err
+			if err := replace(&old, &entry, a.timing.watch); err != nil {
+				return refusal(err)
 			}
 		}
 		if r.Workloads == nil {
@@ -247,8 +274,9 @@ func repeated(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
 }
 
 // replace prepares a change that comes after another one of the same workload. New pods
-// keep getting the values from before until the new ones have been tried.
-func replace(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
+// keep getting the values from before until the new ones have been tried, and what goes
+// wrong with those still counts for as long as it would have.
+func replace(old, entry *autoscalingv1alpha1.AppliedWorkload, watch time.Duration) error {
 	switch {
 	case entry.Revision <= old.Revision:
 		return fmt.Errorf("the workload has a change with the revision %d already", old.Revision)
@@ -273,7 +301,11 @@ func replace(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
 	if !carry {
 		return nil
 	}
-	entry.Active = true
+	entry.Active, entry.PodRevision = true, old.PodRevision
+	entry.EarlierChange, entry.EarlierUntil = old.EarlierChange, watchedUntil(old, entry.Since.Time, watch)
+	if old.ActiveAt != nil && old.Phase != autoscalingv1alpha1.AppliedUndone {
+		entry.EarlierChange = old.Change
+	}
 	for name, c := range entry.Containers {
 		c.NewPods = cmp.Or(old.Containers[name].NewPods, &c.Template).DeepCopy()
 		entry.Containers[name] = c
@@ -281,17 +313,36 @@ func replace(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
 	return nil
 }
 
+// watchedUntil is how long anything that goes wrong counts against the values of a change.
+func watchedUntil(e *autoscalingv1alpha1.AppliedWorkload, now time.Time, watch time.Duration) *metav1.Time {
+	until := now
+	switch {
+	case e.EarlierUntil != nil && e.EarlierUntil.After(until):
+		until = e.EarlierUntil.Time
+	case e.StartedAt == nil || e.Phase == autoscalingv1alpha1.AppliedUndone:
+		return nil
+	}
+	if e.StartedAt != nil && e.Phase != autoscalingv1alpha1.AppliedUndone {
+		from := now // Not all pods have the values yet.
+		if e.RolledOutAt != nil {
+			from = e.RolledOutAt.Time
+		}
+		until = latest(until, from.Add(watch))
+	}
+	return new(metav1.NewTime(until))
+}
+
 // Undo takes a change back.
 func (a *Applier) Undo(ctx context.Context, m *agentv1.UndoChange) error {
 	ref := m.GetWorkload()
 	if err := errors.Join(a.forUs(m.GetClusterUid(), ref.GetNamespace()), checkRef(ref)); err != nil {
-		return err
+		return refusal(err)
 	}
 	return a.modify(ctx, ref.GetNamespace(), func(r *autoscalingv1alpha1.AppliedResources) error {
 		k := key(ref.GetKind(), ref.GetName())
 		e, ok := r.Workloads[k]
-		if !ok || e.Change != m.GetChange() || e.UID != ref.GetUid() {
-			return errors.New("the workload has no such change")
+		if !ok || m.GetChange() == "" || e.Change != m.GetChange() && e.EarlierChange != m.GetChange() || e.UID != ref.GetUid() {
+			return Refuse("the workload has no such change")
 		}
 		undo(&e, m.GetOnlyMore(), cmp.Or(short(m.GetMessage()), "The change was undone."), a.now())
 		r.Workloads[k] = e
@@ -311,7 +362,7 @@ func undo(e *autoscalingv1alpha1.AppliedWorkload, onlyMore bool, message string,
 	case autoscalingv1alpha1.AppliedSuperseded:
 		return // The workload has its own values.
 	case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedUndone:
-		if onlyMore || !e.OnlyMore {
+		if !e.OnlyMore || onlyMore && !hasLess(e) {
 			return // It is done, or going on.
 		}
 	}
@@ -319,12 +370,23 @@ func undo(e *autoscalingv1alpha1.AppliedWorkload, onlyMore bool, message string,
 	if onlyMore {
 		reason = reasonServerUndo
 	}
-	began := e.StartedAt != nil
-	takeBack(e, onlyMore, false)
+	// Without a pod that has other values than the workload, there is nothing to do.
+	began := e.StartedAt != nil || e.Active
+	takeBack(e, onlyMore, true, false)
 	e.Phase, e.Since, e.Reason, e.Message = autoscalingv1alpha1.AppliedUndoing, metav1.NewTime(now), reason, message
 	if !began {
 		e.Phase = autoscalingv1alpha1.AppliedUndone
 	}
+}
+
+// hasLess reports whether new pods still get less than the workload has.
+func hasLess(e *autoscalingv1alpha1.AppliedWorkload) bool {
+	for _, c := range e.Containers {
+		if c.NewPods != nil && lower(*c.NewPods, c.Template) {
+			return true
+		}
+	}
+	return false
 }
 
 // Brake pauses, stops, or lets changes go on.
@@ -334,10 +396,10 @@ func (a *Applier) Brake(ctx context.Context, m *agentv1.SetBrake) error {
 		namespaces = a.Namespaces
 	}
 	if err := a.forUs(m.GetClusterUid(), namespaces[0]); err != nil {
-		return err
+		return refusal(err)
 	}
 	if !idPattern.MatchString(m.GetBrakeId()) || m.GetBrakeId() == pausedByAgent {
-		return errors.New("the message has no valid id")
+		return Refuse("the message has no valid id")
 	}
 	set := map[agentv1.Brake]func(*autoscalingv1alpha1.AppliedResources){
 		agentv1.Brake_BRAKE_NONE: func(r *autoscalingv1alpha1.AppliedResources) {
@@ -353,19 +415,23 @@ func (a *Applier) Brake(ctx context.Context, m *agentv1.SetBrake) error {
 		},
 	}[m.GetBrake()]
 	if set == nil {
-		return errors.New("the agent doesn't know what to do")
+		return Refuse("the agent doesn't know what to do")
 	}
 	errs := make([]error, len(namespaces))
 	var wg sync.WaitGroup
 	for i, namespace := range namespaces {
 		wg.Go(func() {
 			err := a.modify(ctx, namespace, func(r *autoscalingv1alpha1.AppliedResources) error {
+				if m.GetRevision() < r.BrakeRevision {
+					return Refuse("the server has decided something else since")
+				}
+				r.BrakeRevision, errs[i] = m.GetRevision(), nil
 				if m.GetBrake() != agentv1.Brake_BRAKE_STOP && r.StoppedBy != "" {
 					r.Stopped, r.StoppedBy = false, ""
 				}
 				set(r)
 				if m.GetBrake() != agentv1.Brake_BRAKE_STOP && r.Stopped {
-					errs[i] = fmt.Errorf("%s: somebody has stopped the changes in the cluster, and only they can end that", namespace)
+					errs[i] = Refuse("%s: somebody has stopped the changes in the cluster, and only they can end that", namespace)
 				}
 				return nil
 			})
