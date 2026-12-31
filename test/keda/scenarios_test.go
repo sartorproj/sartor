@@ -172,8 +172,14 @@ func TestOutages(t *testing.T) {
 		assert.Equal(t, "5", running, "the pods still run")
 		run(t, "", "docker", "exec", east.node, "mv", "/root/kube-apiserver.yaml", manifest)
 		eventually(t, "the API server is back", 5*time.Minute, func() error { _, err := east.replicas(); return err })
-		east.wantAnswer("Forecast", 5, forecasted...)
-		w.keepsPods("the forecast counts again", 2*time.Minute, 5, 5, cart, mails)
+		// The agent and KEDA stop without it, and Kubernetes waits up to 5 minutes until
+		// it starts them again.
+		east.wantAnswerWithin(7*time.Minute, "Forecast", 5, forecasted...)
+		east.rollout("keda", "keda-operator")
+		for _, name := range forecasted {
+			w.wantPods(east, "the forecast counts again", name, 5, 5)
+		}
+		w.keepsPods("the forecast counts again", time.Minute, 5, 5, forecasted...)
 	})
 	step("KEDA", func(t *testing.T) {
 		east.kubectl("-n", "keda", "scale", "deployment/keda-operator", "--replicas=0")
