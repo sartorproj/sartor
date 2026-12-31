@@ -576,8 +576,11 @@ func TestGit_ByPeople(t *testing.T) {
 		t.Helper()
 		later.Add(int64(30 * 24 * time.Hour))
 		before := f.status(east, "api").LastAnalysis.Timestamp
-		f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze' AND leased_until IS NULL")
-		f.eventually(func() bool { return f.status(east, "api").LastAnalysis.Timestamp != before }, "no analysis")
+		f.eventually(func() bool {
+			// The job of the last analysis can still be running, and sets its next time at the end.
+			f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze' AND leased_until IS NULL")
+			return f.status(east, "api").LastAnalysis.Timestamp != before
+		}, "no analysis")
 	}
 	branch := f.waitForPR(east).BranchName
 	git.SetFile(branch, "east.yaml", strings.Replace(manifest, "name: api", "name: api\n  labels: {by: a-person}", 1))
