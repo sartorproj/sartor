@@ -47,6 +47,7 @@ CPU and memory are then those of this cluster, and [GPUs](gpu.md#several-cluster
 | `--window` | `7d` | The usage window to analyze |
 | `--compare-30d` | `false` | Compare the usage with that of the last 30 days, see [Confidence](#confidence) |
 | `--no-gpu` | `false` | Leave out the [GPUs](#gpus) |
+| `--no-consolidation` | `false` | Leave out the [nodes that can't be removed](#nodes-that-cant-be-removed) |
 | `--cluster-label`, `--cluster` | | The metrics label that holds the cluster, and its value for this one. See [Several clusters](#several-clusters) |
 | `--pricing-provider`, `--pricing-region` | Read from the nodes | Price the savings with the built-in prices of this provider and region |
 | `--output`, `-o` | `table` | `table`, `json` or `markdown` |
@@ -136,6 +137,43 @@ The savings are priced with the same [built-in table](api-reference.md#savings) 
 
 When the metrics have NVIDIA GPUs, the report ends with a part about them: how busy they are, what to change, and what that saves. Its amounts are for whole nodes and not part of the savings above. See [GPUs](gpu.md).
 
+### Nodes that can't be removed
+
+The report also has what keeps Karpenter or the Cluster Autoscaler from removing nodes, how to fix it, and what those nodes cost. The scan reads all nodes and pods for it. From a synthetic cluster:
+
+```text
+Nodes that can't be removed
+
+Savings      $294 per month once 2 nodes can be removed
+Nodes        4, of which 2 are held
+Autoscalers  Karpenter 1.14.0 (3 nodes)
+Prices       list prices as of 2026-12-31
+
+The amounts are list prices of whole nodes. They can be about the same resources as the savings above, so don't add them up. Each node counts once in the total, but in the row of every blocker that holds it.
+
+What keeps them
+
+OBJECT                 BLOCKER         AUTOSCALER  NODES  SAVED PER MONTH  WITH ALL FIXED  WHY NOT MORE
+shop/Deployment/app-0  do-not-disrupt  Karpenter   1      $147             $147            -
+shop/Deployment/app-1  do-not-disrupt  Karpenter   1      $147             $147            -
+
+Notes about nodes
+
+shop/Deployment/app-0:
+  - Pods of Deployment shop/app-0 have the annotation karpenter.sh/do-not-disrupt: "true", so Karpenter doesn't remove their nodes.
+  - Remove the annotation from the pods, or set it to how long they need after they start, such as 4h. The pods can be restarted on another node at any time.
+
+shop/Deployment/app-1:
+  - Pods of Deployment shop/app-1 have the annotation karpenter.sh/do-not-disrupt: "true", so Karpenter doesn't remove their nodes.
+  - Remove the annotation from the pods, or set it to how long they need after they start, such as 4h. The pods can be restarted on another node at any time.
+```
+
+Its amounts are for whole nodes and not part of the savings above. See [Nodes that can't be removed](consolidation.md) for what is found and when there is an amount.
+
+- A blocker only has an amount when it is at least a day old, which the scan can only tell from the age of the pods, budgets and nodes.
+- With `--namespace` this part is left out, because the pods of all namespaces decide whether a node can go.
+- It takes part of the `--timeout`. `--no-consolidation` leaves it out.
+
 ## Permissions
 
 The scan needs these permissions. The built-in `view` role does not include nodes and the service proxy.
@@ -166,6 +204,23 @@ rules:
   verbs: ["list"]
 - apiGroups: [""]
   resources: ["services/proxy"]
+  verbs: ["get"]
+# For the nodes that can't be removed
+- apiGroups: [""]
+  resources: ["pods", "persistentvolumeclaims", "persistentvolumes"]
+  verbs: ["list"]
+- apiGroups: ["policy"]
+  resources: ["poddisruptionbudgets"]
+  verbs: ["list"]
+- apiGroups: ["storage.k8s.io"]
+  resources: ["csinodes"]
+  verbs: ["list"]
+- apiGroups: ["karpenter.sh"]
+  resources: ["nodepools"]
+  verbs: ["list"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["cluster-autoscaler-status"]
   verbs: ["get"]
 # The operators in your cluster, see docs/target-kinds.md. For example:
 - apiGroups: ["argoproj.io"]

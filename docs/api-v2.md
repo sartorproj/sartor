@@ -29,6 +29,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
 | `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
 | `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/consolidation`, `/consolidation/blockers`, `/consolidation/nodes` | [What keeps nodes from being removed](consolidation.md), and what they cost, for clusters whose agent has `--collect-nodes` |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
