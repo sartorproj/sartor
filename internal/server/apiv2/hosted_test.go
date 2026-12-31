@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,16 +73,33 @@ func signature(content string) []byte {
 	return mac.Sum(nil)
 }
 
-func (h hosted) incidentIO(id, event string, content any) *httptest.ResponseRecorder {
+// incidentIOBody is the body of a delivery, as incidentIO sends it.
+func (h hosted) incidentIOBody(event string, content any) string {
 	h.Helper()
 	body, err := json.Marshal(map[string]any{"event_type": event, event: content})
 	require.NoError(h, err)
-	at := fmt.Sprint(time.Now().Unix())
-	return h.sendBody(http.MethodPost, "/alert-receivers/incidentio", string(body), "webhook-id", id, "webhook-timestamp", at,
-		"webhook-signature", "v1,"+base64.StdEncoding.EncodeToString(signature(id+"."+at+"."+string(body))))
+	return string(body)
 }
 
-func (h hosted) pagerDuty(id, incident string) *httptest.ResponseRecorder {
+// incidentIOHeaders are the headers of a delivery. With wrong, the signature is
+// well-formed but doesn't belong to the body.
+func incidentIOHeaders(id, body string, wrong bool) []string {
+	at := fmt.Sprint(time.Now().Unix())
+	sig := signature(id + "." + at + "." + body)
+	if wrong {
+		sig = make([]byte, sha256.Size)
+	}
+	return []string{"webhook-id", id, "webhook-timestamp", at, "webhook-signature", "v1," + base64.StdEncoding.EncodeToString(sig)}
+}
+
+func (h hosted) incidentIO(id, event string, content any) *httptest.ResponseRecorder {
+	h.Helper()
+	body := h.incidentIOBody(event, content)
+	return h.sendBody(http.MethodPost, "/alert-receivers/incidentio", body, incidentIOHeaders(id, body, false)...)
+}
+
+// pagerDutyBody is the body of a delivery, as pagerDuty sends it.
+func (h hosted) pagerDutyBody(id, incident string) string {
 	h.Helper()
 	now := time.Now().UTC().Format(time.RFC3339)
 	body, err := json.Marshal(map[string]any{"event": map[string]any{
@@ -90,12 +108,40 @@ func (h hosted) pagerDuty(id, incident string) *httptest.ResponseRecorder {
 		},
 	}})
 	require.NoError(h, err)
-	return h.sendBody(http.MethodPost, "/alert-receivers/pagerduty", string(body), "X-PagerDuty-Signature", "v1="+hex.EncodeToString(signature(string(body))))
+	return string(body)
+}
+
+// pagerDutyHeaders are the headers of a delivery. With wrong, the signature is
+// well-formed but doesn't belong to the body.
+func pagerDutyHeaders(body string, wrong bool) []string {
+	sig := hex.EncodeToString(signature(body))
+	if wrong {
+		sig = strings.Repeat("0", sha256.Size*2)
+	}
+	return []string{"X-PagerDuty-Signature", "v1=" + sig}
+}
+
+func (h hosted) pagerDuty(id, incident string) *httptest.ResponseRecorder {
+	h.Helper()
+	body := h.pagerDutyBody(id, incident)
+	return h.sendBody(http.MethodPost, "/alert-receivers/pagerduty", body, pagerDutyHeaders(body, false)...)
+}
+
+// postRaw sends a body to a receiver with the headers that are given.
+func (h hosted) postRaw(receiver, body, query string, headers ...string) *httptest.ResponseRecorder {
+	h.Helper()
+	req := httptest.NewRequest(http.MethodPost, auth.PathV2+"/alert-receivers/"+receiver+query, strings.NewReader(body))
+	for i := 0; i < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 // hostedAlert is an alert of incident.io with more attributes than are kept. Without a
 // cluster, it has only a few and is about the default one.
-func hostedAlert(id, status, cluster, namespace string) map[string]any {
+func hostedAlert(id, status, cluster string) map[string]any {
 	attributes := make([]any, 0, 103)
 	add := func(name, value string) {
 		attributes = append(attributes, map[string]any{"attribute": map[string]any{"name": name}, "value": map[string]any{"literal": value}})
@@ -106,7 +152,7 @@ func hostedAlert(id, status, cluster, namespace string) map[string]any {
 			add(fmt.Sprintf("Another %03d", n), "x")
 		}
 	}
-	add("Namespace", namespace)
+	add("Namespace", "shop")
 	add("Deployment", "web")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	return map[string]any{"id": id, "title": "Checkout is slow", "status": status, "attributes": attributes, "created_at": now, "updated_at": now}
@@ -121,7 +167,7 @@ func TestHosted_Access(t *testing.T) {
 		SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters`)
 	require.NoError(t, err)
 	for id, cluster := range map[string]string{"NAMED": "west", "DEFAULT": ""} {
-		require.Equal(t, http.StatusAccepted, h.incidentIO(id, "public_alert.alert_created_v1", hostedAlert(id, "firing", cluster, "shop")).Code)
+		require.Equal(t, http.StatusAccepted, h.incidentIO(id, "public_alert.alert_created_v1", hostedAlert(id, "firing", cluster)).Code)
 	}
 	require.Equal(t, http.StatusAccepted, h.incidentIO("i1", "private_incident.incident_created_v2", map[string]any{"id": "SECRET1"}).Code)
 	require.Equal(t, http.StatusAccepted, h.pagerDuty("p1", "P1").Code)
@@ -159,4 +205,70 @@ func TestHosted_Access(t *testing.T) {
 		}
 		h.problem("/incidents", http.StatusForbidden, auth.CodeForbidden, c.key...)
 	}
+}
+
+// Only a signature counts for the hosted receivers. A session, an API key or a
+// cookie never does, and a body whose signature is wrong is neither read as a
+// delivery nor stored.
+func TestHosted_Credentials(t *testing.T) {
+	db := databasetest.New(t)
+	h := hostedTester(t, db)
+	_, err := db.Exec(t.Context(), "INSERT INTO clusters (name) VALUES ('east'), ('west')")
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), `INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component)
+		SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters`)
+	require.NoError(t, err)
+	key := newKey(t, db, access.Admin)
+	rawKey := strings.TrimPrefix(key[1], "Bearer ")
+
+	bodies := map[string]string{
+		"incidentio": h.incidentIOBody("public_alert.alert_created_v1", hostedAlert("FORGED-I", "firing", "east")),
+		"pagerduty":  h.pagerDutyBody("forged-p", "FORGED-P"),
+	}
+	signed := func(receiver, body string, wrong bool) []string {
+		if receiver == "incidentio" {
+			return incidentIOHeaders("FORGED-I", body, wrong)
+		}
+		return pagerDutyHeaders(body, wrong)
+	}
+	before := contents(t, db)
+
+	for name, headers := range map[string][]string{
+		"API key":         {"Authorization", key[1]},
+		"X-API-Key":       {"X-API-Key", rawKey},
+		"session cookie":  {"Cookie", "__Host-sartor_session=" + rawKey, "Origin", "https://evil.example.com", "Sec-Fetch-Site", "cross-site"},
+		"token in cookie": {"Cookie", "secret=" + hostedSecret},
+	} {
+		for receiver, body := range bodies {
+			for _, query := range []string{"", "?api_key=" + rawKey} {
+				rec := h.postRaw(receiver, body, query, headers...)
+				h.problemOf(rec, name+" "+receiver, http.StatusUnauthorized, auth.CodeForbidden)
+			}
+		}
+	}
+
+	// A wrong signature is refused before the body is parsed: what isn't JSON
+	// gets a 401, and the same body signed rightly gets a 400.
+	for receiver, body := range bodies {
+		rec := h.postRaw(receiver, body, "", signed(receiver, body, true)...)
+		h.problemOf(rec, receiver+" wrong signature", http.StatusUnauthorized, auth.CodeForbidden)
+		rec = h.postRaw(receiver, "not JSON", "", signed(receiver, "not JSON", true)...)
+		h.problemOf(rec, receiver+" wrong signature, not JSON", http.StatusUnauthorized, auth.CodeForbidden)
+		rec = h.postRaw(receiver, "not JSON", "", signed(receiver, "not JSON", false)...)
+		h.problemOf(rec, receiver+" signed, not JSON", http.StatusBadRequest, auth.CodeInvalidParameter)
+	}
+
+	large := strings.Repeat("x", maxDelivery+1)
+	for receiver := range bodies {
+		rec := h.postRaw(receiver, large, "", signed(receiver, large, true)...)
+		h.problemOf(rec, receiver+" huge", http.StatusRequestEntityTooLarge, auth.CodeRequestTooLarge)
+	}
+	assert.Equal(t, before, contents(t, db), "nothing of it was stored")
+
+	// The same deliveries with the right signature are stored.
+	require.Equal(t, http.StatusAccepted, h.incidentIO("FORGED-I", "public_alert.alert_created_v1", hostedAlert("FORGED-I", "firing", "east")).Code)
+	require.Equal(t, http.StatusAccepted, h.pagerDuty("forged-p", "FORGED-P").Code)
+	after := contents(t, db)
+	assert.NotEqual(t, before["alerts"], after["alerts"])
+	assert.NotEqual(t, before["incidents"], after["incidents"])
 }

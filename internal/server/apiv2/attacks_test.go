@@ -167,13 +167,13 @@ func TestAttack_NoEventOfAlerts(t *testing.T) {
 	for _, status := range []string{"firing", "resolved"} {
 		refuse(t, db)
 		before := contents(t, db)
-		rec := h.incidentIO("hosted-"+status, "public_alert.alert_created_v1", hostedAlert("A1", status, "east", "shop"))
+		rec := h.incidentIO("hosted-"+status, "public_alert.alert_created_v1", hostedAlert("A1", status, "east"))
 		assert.GreaterOrEqual(t, rec.Code, 500, rec.Body)
 		assert.Equal(t, before, contents(t, db), status)
 		_, err := db.Exec(t.Context(), "DROP TRIGGER refuse ON audit_events")
 		require.NoError(t, err)
 
-		rec = h.incidentIO("hosted-"+status, "public_alert.alert_created_v1", hostedAlert("A1", status, "east", "shop"))
+		rec = h.incidentIO("hosted-"+status, "public_alert.alert_created_v1", hostedAlert("A1", status, "east"))
 		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body)
 		assert.NotEqual(t, before["audit_events"], contents(t, db)["audit_events"], status)
 	}
