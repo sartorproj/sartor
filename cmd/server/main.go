@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
@@ -203,8 +204,9 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog,
-				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
+			kinds := messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()
+			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
+			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)

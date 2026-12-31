@@ -17,6 +17,7 @@ limitations under the License.
 package apiv2
 
 import (
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -78,6 +79,15 @@ var features = []feature{
 	}},
 	{FeatureIntegrations, func(*handler) string { return "" }},
 	{FeatureAlerts, needsDatabaseFor("Alerts need a PostgreSQL database")},
+	{FeatureMessages, func(h *handler) string {
+		if h.Database == nil {
+			return "Messages need a PostgreSQL database"
+		}
+		for range integration.Each[integration.Messenger](h.Integrations.Set) {
+			return ""
+		}
+		return "No integration for messages is set up, such as Slack or Microsoft Teams"
+	}},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -100,6 +101,8 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// messages is nil without a database.
+	messages *messages.Store
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -121,6 +124,7 @@ func newHandler(o Options) *handler {
 	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
 	}
 	return h
 }
