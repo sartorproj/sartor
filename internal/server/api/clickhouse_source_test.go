@@ -66,6 +66,10 @@ func TestGetAtelier_MetricsSource(t *testing.T) {
 		Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus:9090"}},
 		Status:     autoscalingv1alpha1.AtelierStatus{PrometheusConnected: true},
 	}
+	// A type that isn't known here has nothing to do with Prometheus.
+	other := prometheus.DeepCopy()
+	other.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{Type: "other"}
+	other.Status = autoscalingv1alpha1.AtelierStatus{MetricsSourceType: "other", MetricsSourceConnected: true}
 	for name, tc := range map[string]struct {
 		atelier       *autoscalingv1alpha1.Atelier
 		want          string
@@ -74,6 +78,7 @@ func TestGetAtelier_MetricsSource(t *testing.T) {
 	}{
 		"clickhouse": {clickHouse, `{"type":"clickhouse","url":"http://clickhouse:8123","connected":true,"preset":"otel"}`, "", false},
 		"unchecked":  {switched, `{"type":"clickhouse","url":"http://clickhouse:8123","connected":false,"preset":"otel"}`, "", false},
+		"other":      {other, `{"type":"other","url":"","connected":true}`, "http://prometheus:9090", false},
 		"prometheus": {prometheus, `{"type":"prometheus","url":"http://prometheus:9090","connected":true}`, "http://prometheus:9090", true},
 	} {
 		t.Run(name, func(t *testing.T) {

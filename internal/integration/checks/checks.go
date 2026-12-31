@@ -43,7 +43,7 @@ const (
 
 // Result is what is known about an integration.
 type Result struct {
-	// CheckedAt is nil when it was never checked.
+	// CheckedAt is nil when it was never checked, and nothing was sent.
 	CheckedAt *time.Time
 	// Code is empty when the check worked.
 	Code    integration.Code
@@ -132,6 +132,27 @@ func Signal(ctx context.Context, tx pgx.Tx, id string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO integration_checks AS c (integration, last_signal_at) VALUES ($1, now())
 		ON CONFLICT (integration) DO UPDATE SET last_signal_at = now()
 		WHERE c.last_signal_at IS NULL OR c.last_signal_at < now() - interval '1 minute'`, id)
+	return err
+}
+
+// Delivered records in tx what became of a real message: problem is what the provider
+// returned, or nil. For integrations that can't be checked without posting, nothing else
+// tells whether they work.
+func Delivered(ctx context.Context, tx pgx.Tx, id string, problem error) error {
+	var limited *integration.RateLimited
+	if errors.As(problem, &limited) || errors.Is(problem, context.Canceled) {
+		return nil // it says nothing about whether the integration works
+	}
+	message := ""
+	if problem != nil {
+		message = shorten(redact.Text(problem.Error()))
+	}
+	// Once a minute is enough while nothing changes, so that messages don't wait for
+	// each other.
+	_, err := tx.Exec(ctx, `INSERT INTO integration_checks AS c (integration, checked_at, error_code, message) VALUES ($1, now(), $2, $3)
+		ON CONFLICT (integration) DO UPDATE SET checked_at = now(), error_code = $2, message = $3
+		WHERE c.checked_at IS NULL OR c.error_code <> $2 OR c.message <> $3 OR c.checked_at < now() - interval '1 minute'`,
+		id, string(integration.CodeOf(problem)), message)
 	return err
 }
 

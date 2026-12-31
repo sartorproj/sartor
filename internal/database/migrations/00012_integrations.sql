@@ -92,7 +92,7 @@ CREATE TABLE incidents (
     id           text COLLATE "C" PRIMARY KEY,
     receiver     text NOT NULL,
     external_id  text COLLATE "C" NOT NULL CHECK (length(external_id) <= 512),
-    state        text NOT NULL CHECK (state IN ('firing', 'resolved')),
+    state        text NOT NULL CHECK (state IN ('firing', 'resolved', 'unknown')),
     severity     text NOT NULL,
     title        text NOT NULL,
     source_url   text NOT NULL DEFAULT '',

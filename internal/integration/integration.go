@@ -117,7 +117,8 @@ type Instance interface {
 }
 
 // Passive is for instances that may have nothing to ask, such as a receiver without a
-// credential for the API of its service.
+// credential for the API of its service, or a messenger that could only post. They count
+// as connected once something was received or sent: see Signal and Delivered in checks.
 type Passive interface {
 	// CanCheck says whether Check can tell anything. Otherwise nobody calls it.
 	CanCheck() bool

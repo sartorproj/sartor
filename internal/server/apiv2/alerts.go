@@ -179,7 +179,7 @@ func alertOf(a alerts.Alert) Alert {
 
 func incidentOf(i alerts.Incident) Incident {
 	out := Incident{
-		ID: i.ID, Receiver: i.Receiver, ExternalID: optional(i.ExternalID), State: AlertState(i.State), Severity: AlertSeverity(i.Severity),
+		ID: i.ID, Receiver: i.Receiver, ExternalID: optional(i.ExternalID), State: IncidentState(i.State), Severity: AlertSeverity(i.Severity),
 		Title: i.Title, Restricted: i.Restricted, SourceURL: optional(i.SourceURL),
 		StartedAt: i.StartedAt.UTC(), EndedAt: utcOf(i.EndedAt), LastSeenAt: i.LastSeenAt.UTC(),
 	}
