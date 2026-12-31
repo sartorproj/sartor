@@ -109,7 +109,10 @@ func logsOf(s *alertlogs.Store) func(context.Context, string) (troubleshoot.Logs
 		l, err := s.Summarize(ctx, alert)
 		out := troubleshoot.Logs{Part: troubleshoot.Part{Status: troubleshoot.Status(l.Status), Message: l.Message}, Lines: l.Lines}
 		if !l.ReadAt.IsZero() {
-			out.CollectedAt, out.ExpiresAt = &l.ReadAt, &l.ExpiresAt
+			out.CollectedAt = &l.ReadAt
+		}
+		if l.Lines > 0 && !l.ExpiresAt.IsZero() {
+			out.ExpiresAt = &l.ExpiresAt
 		}
 		return out, err
 	}

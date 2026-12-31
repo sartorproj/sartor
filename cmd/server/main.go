@@ -495,7 +495,8 @@ func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log
 // ends. None of them waits for another one. atStart goes first, and agents can connect after it.
 func useDatabase(
 	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet,
-	logs *alertlogs.Store, watcher *troubleshoot.Troubleshooter, log logr.Logger, atStart func(context.Context) error, kinds ...jobs.Kind,
+	logs *alertlogs.Store, watcher *troubleshoot.Troubleshooter, log logr.Logger,
+	atStart func(context.Context) error, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {

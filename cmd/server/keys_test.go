@@ -214,7 +214,8 @@ func TestUseDatabase(t *testing.T) {
 	go func() {
 		recorder := history.NewRecorder(tailoringsOf(store.Kubernetes{Client: c}, nil), "home", logr.Discard())
 		sender := webhook.NewSender(webhooks, "test", logr.Discard())
-		done <- useDatabase(ctx, db, auditLog, nil, nil, nil, nil, logr.Discard(), nothingAtStart, recorder.Job(), sender.Job())
+		done <- useDatabase(ctx, db, auditLog, nil, nil, nil, nil, logr.Discard(), nothingAtStart,
+			recorder.Job(), sender.Job())
 	}()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }
