@@ -105,7 +105,7 @@ func (s *Service) startSAML(ctx context.Context, c *state, p *provider, r *http.
 func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	ctx, c := r.Context(), s.current.Load()
 	p := c.providers[id]
-	if p == nil || p.Type != "saml" {
+	if p == nil || p.Type != providerSAML {
 		return Redirect{}, ErrProvider
 	}
 	if r.ContentLength > maxSAMLResponse || r.Body == nil {
@@ -159,7 +159,7 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 // SAMLMetadata returns the metadata of this server for the provider with this ID.
 func (s *Service) SAMLMetadata(ctx context.Context, id string) ([]byte, error) {
 	p := s.current.Load().providers[id]
-	if p == nil || p.Type != "saml" {
+	if p == nil || p.Type != providerSAML {
 		return nil, ErrProvider
 	}
 	cfg, err := s.samlConfig(p)

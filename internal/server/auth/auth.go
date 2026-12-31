@@ -62,26 +62,26 @@ func isPublic(path string) bool {
 			return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 		}
 	}
-	_, _, saml := samlRoute(path)
+	_, saml := samlRoute(path)
 	return saml
 }
 
 // samlRoute splits a path below PathSAML into the provider and acs or metadata.
-func samlRoute(path string) (id, kind string, ok bool) {
+func samlRoute(path string) (kind string, ok bool) {
 	rest, found := strings.CutPrefix(path, PathSAML)
 	if !found {
-		return "", "", false
+		return "", false
 	}
-	id, kind, found = strings.Cut(rest, "/")
+	id, kind, found := strings.Cut(rest, "/")
 	if !found || id == "" || id == "." || id == ".." || (kind != "acs" && kind != "metadata") {
-		return "", "", false
+		return "", false
 	}
-	return id, kind, true
+	return kind, true
 }
 
 // isSAMLACS tells whether path is where a SAML identity provider sends its answer.
 func isSAMLACS(path string) bool {
-	_, kind, ok := samlRoute(path)
+	kind, ok := samlRoute(path)
 	return ok && kind == "acs"
 }
 

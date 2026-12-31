@@ -139,13 +139,13 @@ var V2 = map[string]Permission{
 	"DeleteOverride":       {Write, Anywhere},
 	"PreviewOverride":      {Write, Anywhere},
 
-	"GetSession":  {SignIn, Anywhere},
-	"StartLogin":  {SignIn, Anywhere},
-	"FinishLogin": {SignIn, Anywhere},
+	"GetSession":      {SignIn, Anywhere},
+	"StartLogin":      {SignIn, Anywhere},
+	"FinishLogin":     {SignIn, Anywhere},
 	"FinishSAMLLogin": {SignIn, Anywhere},
 	"GetSAMLMetadata": {SignIn, Anywhere},
-	"Logout":      {SignIn, Anywhere},
-	"Recover":     {SignIn, Anywhere},
+	"Logout":          {SignIn, Anywhere},
+	"Recover":         {SignIn, Anywhere},
 
 	"ListPersonalTokens":  {Own, Anywhere},
 	"CreatePersonalToken": {Own, Anywhere},

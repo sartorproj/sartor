@@ -208,7 +208,7 @@ func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
 	case !localPath(back):
 		return Redirect{}, ErrReturn
 	}
-	if p.Type == "saml" {
+	if p.Type == providerSAML {
 		return s.startSAML(ctx, c, p, r, back)
 	}
 	found, err := p.discover(ctx)
@@ -231,7 +231,7 @@ func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
 func (s *Service) Finish(r *http.Request, id string) (Redirect, error) {
 	ctx, c := r.Context(), s.current.Load()
 	p := c.providers[id]
-	if p == nil || p.Type != "oidc" {
+	if p == nil || p.Type != providerOIDC {
 		return Redirect{}, ErrProvider
 	}
 	answer := r.URL.Query()

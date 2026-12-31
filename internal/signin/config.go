@@ -196,7 +196,7 @@ func load(file, dir string) (*settings, error) {
 	}
 	for i := range s.Providers {
 		p := &s.Providers[i]
-		if p.Type == "saml" {
+		if p.Type == providerSAML {
 			metadata, err := readSecret(dir, p.SAML.MetadataFile)
 			if err != nil {
 				return nil, err
@@ -256,7 +256,7 @@ func Check(ctx context.Context, file, dir string) (warnings []string, err error)
 	}
 	client := newClient()
 	for _, c := range s.Providers {
-		if c.Type == "saml" {
+		if c.Type == providerSAML {
 			// The metadata was checked while loading.
 			continue
 		}
@@ -354,7 +354,7 @@ func (c *Config) checkMCP() error {
 	if i < 0 {
 		return fmt.Errorf("mcp.provider: there is no provider %q", m.Provider)
 	}
-	if c.Providers[i].Type != "oidc" {
+	if c.Providers[i].Type != providerOIDC {
 		return errors.New("mcp.provider must speak oidc, because SAML has no tokens for MCP clients")
 	}
 	m.Resource = cmp.Or(m.Resource, c.PublicURL+"/mcp")
@@ -385,43 +385,38 @@ func (d *duration) within(name string, normal, least, most time.Duration) error 
 	return nil
 }
 
+// The types a provider can have in the settings.
+const (
+	providerOIDC = "oidc"
+	providerSAML = "saml"
+)
+
 func (p *ProviderConfig) check() error {
 	switch p.Type {
 	case "":
-		p.Type = "oidc"
-	case "oidc", "saml":
+		p.Type = providerOIDC
+	case providerOIDC, providerSAML:
 	default:
 		return errors.New("type must be oidc or saml")
 	}
 	issuer, err := secureURL(p.Issuer)
-	switch {
-	case !providerRE.MatchString(p.ID):
+	if !providerRE.MatchString(p.ID) {
 		return errors.New("id has from 1 to 32 lowercase letters, digits and hyphens, and starts and ends with a letter or digit")
-	case p.Type == "oidc" && err != nil:
-		return fmt.Errorf("issuer: %w", err)
-	case p.Type == "oidc" && (issuer.RawQuery != "" || issuer.Fragment != ""):
-		return errors.New("issuer can't have a query or a fragment")
-	case p.Type == "saml" && (p.Issuer == "" || len(p.Issuer) > 1024 || plain(p.Issuer, 1024) != p.Issuer):
-		return errors.New("issuer is empty, too long, or has characters that are not printable: with SAML it is the entity ID of the provider")
-	case p.Type == "oidc" && p.ClientID == "":
-		return errors.New("clientID is empty")
-	case p.Type == "saml" && p.ClientID != "":
-		return errors.New("clientID is only for oidc")
-	case p.Type == "oidc" && !fileRE.MatchString(p.ClientSecretFile):
-		return errors.New("clientSecretFile must be the name of a file in the directory with the secrets")
-	case p.Type == "oidc" && (p.ClientSecretFile == CookieKeyFile || p.ClientSecretFile == RecoveryKeyFile):
-		return fmt.Errorf("clientSecretFile can't be %s", p.ClientSecretFile)
-	case p.Type == "saml" && p.ClientSecretFile != "":
-		return errors.New("clientSecretFile is only for oidc")
-	case p.Type == "saml" && len(p.Scopes) > 0:
-		return errors.New("scopes is only for oidc")
-	case slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }):
+	}
+	if p.Type == providerSAML {
+		if err := p.checkSAMLProvider(); err != nil {
+			return err
+		}
+	} else if err := p.checkOIDCProvider(issuer, err); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }) {
 		return errors.New("scopes has one that is empty or has a space")
 	}
 	if err := p.SCIM.check(); err != nil {
 		return fmt.Errorf("scim: %w", err)
 	}
-	if p.Type == "saml" {
+	if p.Type == providerSAML {
 		if err := p.SAML.check(); err != nil {
 			return fmt.Errorf("saml: %w", err)
 		}
@@ -431,7 +426,7 @@ func (p *ProviderConfig) check() error {
 	if p.Name == "" {
 		p.Name = p.ID
 	}
-	if p.Type == "oidc" {
+	if p.Type == providerOIDC {
 		if p.Scopes == nil {
 			p.Scopes = []string{"profile", "email"}
 		}
@@ -441,6 +436,38 @@ func (p *ProviderConfig) check() error {
 	}
 	if p.GroupsClaim == "" {
 		p.GroupsClaim = "groups"
+	}
+	return nil
+}
+
+// checkOIDCProvider tells whether the settings of an OpenID Connect provider can be used.
+func (p *ProviderConfig) checkOIDCProvider(issuer *url.URL, err error) error {
+	switch {
+	case err != nil:
+		return fmt.Errorf("issuer: %w", err)
+	case issuer.RawQuery != "" || issuer.Fragment != "":
+		return errors.New("issuer can't have a query or a fragment")
+	case p.ClientID == "":
+		return errors.New("clientID is empty")
+	case !fileRE.MatchString(p.ClientSecretFile):
+		return errors.New("clientSecretFile must be the name of a file in the directory with the secrets")
+	case p.ClientSecretFile == CookieKeyFile || p.ClientSecretFile == RecoveryKeyFile:
+		return fmt.Errorf("clientSecretFile can't be %s", p.ClientSecretFile)
+	}
+	return nil
+}
+
+// checkSAMLProvider tells whether the settings of a SAML provider can be used.
+func (p *ProviderConfig) checkSAMLProvider() error {
+	switch {
+	case p.Issuer == "" || len(p.Issuer) > 1024 || plain(p.Issuer, 1024) != p.Issuer:
+		return errors.New("issuer is empty, too long, or has characters that are not printable: with SAML it is the entity ID of the provider")
+	case p.ClientID != "":
+		return errors.New("clientID is only for oidc")
+	case p.ClientSecretFile != "":
+		return errors.New("clientSecretFile is only for oidc")
+	case len(p.Scopes) > 0:
+		return errors.New("scopes is only for oidc")
 	}
 	return nil
 }

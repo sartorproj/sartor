@@ -296,7 +296,7 @@ func (p *provider) leftOut(claims map[string]any) bool {
 // logoutURL returns where to go to end the session at the provider too, or "". With idToken, which
 // can be empty or have expired, the provider doesn't ask the person first.
 func (p *provider) logoutURL(ctx context.Context, publicURL, idToken string) string {
-	if p.Type != "oidc" {
+	if p.Type != providerOIDC {
 		return "" // SAML has no single logout here.
 	}
 	ctx, cancel := context.WithTimeout(ctx, logoutPeriod)

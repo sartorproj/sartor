@@ -244,7 +244,7 @@ providers:
 	}
 	srv := &http.Server{Handler: g.Handler}
 	go func() { _ = srv.Serve(listener) }()
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 
 	client := keycloakBrowser(t)
 	send := func(method, target string, form url.Values) (*http.Response, string) {

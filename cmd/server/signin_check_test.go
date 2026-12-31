@@ -91,16 +91,20 @@ func TestSignIn_Check(t *testing.T) {
 		"MCP without HTTPS": {replace("providers:",
 			"mcp: {provider: main, scope: sartor, resource: 'http://sartor.example.com/mcp'}\nproviders:"), 1, "mcp.resource"},
 		"empty client secret": {func(s signintest.Settings) { s.Write(t, "main-client-secret", "\n") }, 1, "is empty"},
-		"SAML":                {samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", ""), 0, "The server can start"},
-		"SAML from another issuer": {samlChange(t, "https://other.example.com/metadata", "https://idp.example.com/metadata", ""), 1,
-			"invalid identity provider metadata"},
+		"SAML":                {samlChange(t, ""), 0, "The server can start"},
+		"SAML from another issuer": {func(s signintest.Settings) {
+			s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, "https://other.example.com/metadata"))
+			s.WriteFile(t, "publicURL: "+signintest.PublicURL+"\n"+
+				"adminGroup: {provider: main, id: platform-admins}\nproviders:\n"+
+				"  - {id: main, name: \"Login with main\", type: saml, issuer: \"https://idp.example.com/metadata\", saml: {metadataFile: main-saml-metadata.xml}}\n")
+		}, 1, "invalid identity provider metadata"},
 		"SAML without the metadata file": {func(s signintest.Settings) {
-			samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", "")(s)
+			samlChange(t, "")(s)
 			s.Remove(t, "main-saml-metadata.xml")
 		}, 1, "main-saml-metadata.xml"},
-		"SAML with a client ID": {samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", ", clientID: sartor"), 1,
+		"SAML with a client ID": {samlChange(t, ", clientID: sartor"), 1,
 			"clientID is only for oidc"},
-		"SAML without metadataFile": {samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", "", "{}"), 1,
+		"SAML without metadataFile": {samlChange(t, "", "{}"), 1,
 			"metadataFile must be"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -151,16 +155,16 @@ func samlMetadataExample(t *testing.T, entityID string) string {
 
 // samlChange writes settings with one SAML provider, with extra added to its line,
 // or a whole other saml setting in place of the usual one.
-func samlChange(t *testing.T, entityID, issuer, extra string, saml ...string) func(signintest.Settings) {
+func samlChange(t *testing.T, extra string, saml ...string) func(signintest.Settings) {
 	t.Helper()
 	setting := "{metadataFile: main-saml-metadata.xml}"
 	if len(saml) > 0 {
 		setting = saml[0]
 	}
 	return func(s signintest.Settings) {
-		s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, entityID))
+		s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, "https://idp.example.com/metadata"))
 		s.WriteFile(t, "publicURL: "+signintest.PublicURL+"\n"+
 			"adminGroup: {provider: main, id: platform-admins}\nproviders:\n"+
-			"  - {id: main, name: \"Login with main\", type: saml, issuer: \""+issuer+"\", saml: "+setting+extra+"}\n")
+			"  - {id: main, name: \"Login with main\", type: saml, issuer: \"https://idp.example.com/metadata\", saml: "+setting+extra+"}\n")
 	}
 }

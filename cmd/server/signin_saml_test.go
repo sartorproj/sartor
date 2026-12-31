@@ -41,11 +41,10 @@ import (
 
 	"github.com/beevik/etree"
 	"github.com/crewjam/saml"
-	"github.com/russellhaering/goxmldsig"
+	dsig "github.com/russellhaering/goxmldsig"
+	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/sartorproj/sartor/internal/signin/signintest"
 )
 
 // fakeSAML is an identity provider for SAML tests.
@@ -126,7 +125,7 @@ func (f *fakeSAML) GetServiceProvider(_ *http.Request, id string) (*saml.EntityD
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -228,7 +227,7 @@ func (s *samlServer) begin(t *testing.T, client *http.Client, provider string, i
 	t.Helper()
 	resp, err := client.Get(s.srv.URL + "/api/v2/auth/login/" + provider + "?return=/workloads")
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	request := resp.Header.Get("Location")
 	require.NotEmpty(t, request)
@@ -240,7 +239,7 @@ func (s *samlServer) begin(t *testing.T, client *http.Client, provider string, i
 	target.Scheme, target.Host = there.Scheme, there.Host
 	answer, err := client.Get(target.String())
 	require.NoError(t, err)
-	defer answer.Body.Close()
+	defer func() { _ = answer.Body.Close() }()
 	require.Equal(t, http.StatusOK, answer.StatusCode, "the identity provider didn't answer the request")
 	body, err := io.ReadAll(answer.Body)
 	require.NoError(t, err)
@@ -266,14 +265,14 @@ func (s *samlServer) post(t *testing.T, client *http.Client, acs string, form ur
 
 func samlRefused(t *testing.T, resp *http.Response) {
 	t.Helper()
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	assert.Contains(t, resp.Header.Get("Location"), "/sign-in?error=")
 }
 
 func samlSignedIn(t *testing.T, resp *http.Response) {
 	t.Helper()
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	assert.Equal(t, signintest.PublicURL+"/workloads", resp.Header.Get("Location"))
 }
@@ -283,7 +282,7 @@ func (s *samlServer) callerOf2(t *testing.T, client *http.Client) (string, strin
 	t.Helper()
 	resp, err := client.Get(s.srv.URL + "/api/v2/auth/session")
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var out struct {
 		Caller *struct {
@@ -418,19 +417,19 @@ func TestSAML_SignIn(t *testing.T) {
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Contains(t, string(body), signintest.PublicURL+"/api/v2/saml/main/metadata")
 	assert.Contains(t, string(body), signintest.PublicURL+"/api/v2/saml/main/acs")
 	resp, err = samlClient(t).Get(s.srv.URL + "/api/v2/saml/nope/metadata")
 	require.NoError(t, err)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
 	// A return that isn't a path here is refused before anything else.
 	resp, err = samlClient(t).Get(s.srv.URL + "/api/v2/auth/login/main?return=//evil.example")
 	require.NoError(t, err)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 
 	client := samlClient(t)
@@ -452,7 +451,7 @@ func TestSAML_SignIn(t *testing.T) {
 		} `json:"signIn"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&session))
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	require.Len(t, session.SignIn.Providers, 2)
 	assert.Equal(t, "saml", session.SignIn.Providers[0].Type)
 
@@ -464,7 +463,7 @@ func TestSAML_SignIn(t *testing.T) {
 	resp, err = client.Do(req)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	role, _ = s.callerOf2(t, client)
 	assert.Empty(t, role)
 }
@@ -645,7 +644,7 @@ func TestAttack_SAML(t *testing.T) {
 		text = resign(t, text, s.f.key, s.f.cert, func(*etree.Element) {})
 		resp := s.post(t, client, acs, withXML(form, text))
 		if strings.Contains(resp.Header.Get("Location"), "error=") {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		} else {
 			samlSignedIn(t, resp)
 			// The signed attributes belong to Alice; a name cut at the comment
@@ -717,7 +716,7 @@ func TestAttack_SAML(t *testing.T) {
 			evil := evilAssertion(s.f.idp.Metadata().EntityID, entity, acsURL, inResponseTo, "_evil")
 			resp := s.post(t, client, acs, withXML(form, strings.Replace(text, signed, wrap(signed, evil, samlSignRE.FindString(signed)), 1)))
 			if strings.Contains(resp.Header.Get("Location"), "error=") {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 				return
 			}
 			// Accepted only as the person the signature belongs to.
@@ -746,7 +745,7 @@ func TestAttack_SAML_NoEvent(t *testing.T) {
 	form, acs := s.begin(t, client, "main", s.f)
 	resp := s.post(t, client, acs, form)
 	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, "the sign-in can't be stored")
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	assert.Equal(t, 0, s.usersWith(t, "alice-persistent-id"), "no user was created")
 	_, err = s.g.db.Exec(t.Context(), "DROP TRIGGER refuse ON audit_events")
 	require.NoError(t, err)
