@@ -140,7 +140,7 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 	if a.over() {
 		return f.forget(ctx, a.id)
 	}
-	open := false
+	open, decision := false, false
 	if a.current() && a.row.change != "" {
 		c, err := f.change(ctx, a.row.change)
 		if err != nil {
@@ -153,8 +153,9 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 			return nil // What became of it is read from the change.
 		}
 		open = c != nil && c.Phase() == history.Opened && a.row.proposal.in(&c.Record)
+		decision = c != nil && (&Fix{}).follow(c, a.row, false) && slices.Contains([]history.Phase{history.Rejected, history.Withdrawn}, c.Phase())
 	}
-	next, err := f.workOut(ctx, a, open)
+	next, err := f.workOut(ctx, a, open, decision)
 	if next > 0 {
 		lease.RunAgainIn(next)
 	}
@@ -168,7 +169,7 @@ func (f *Fixer) forget(ctx context.Context, id string) error {
 
 // workOut works out the fix of an alert and keeps it. It returns when to try again if not
 // everything could be read. open is whether its pull request is, as far as Sartor knows.
-func (f *Fixer) workOut(ctx context.Context, a *alert, open bool) (time.Duration, error) {
+func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool) (time.Duration, error) {
 	e, found, err := f.Evidence(ctx, visible.Everything(), a.id)
 	if err != nil || !found {
 		return 0, err
@@ -198,6 +199,9 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open bool) (time.Duration
 	next := time.Duration(0)
 	if unavailable {
 		next = soon
+	}
+	if decision && r.state == Ready && covers(a.row.proposal.After, r.proposal.After) && r.proposal.Live == a.row.proposal.Live {
+		return next, nil // It was decided about already.
 	}
 	if p := &r.proposal; a.current() && r.state == Ready && (open || a.row.reason == alreadyInGit && a.row.proposal.Live == r.proposal.Live) {
 		// Git has as much as was sent before, or more. That is only asked when it is sent.

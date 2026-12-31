@@ -89,8 +89,11 @@ func raises(from, to *resource.Quantity, percent int32) bool {
 }
 
 // OpenTooLow tells whether merging the open pull request would leave the workload with too
-// little, as far as its record tells.
-func OpenTooLow(req Request, percent int32) bool { return len(req.lowInOpen(percent)) > 0 }
+// little, as far as its record tells. A fix that somebody asked for never counts: it raises what
+// the workload has, and is closed by people only.
+func OpenTooLow(req Request, percent int32) bool {
+	return !req.hasFix() && len(req.lowInOpen(percent)) > 0
+}
 
 // InOpen tells whether the open pull request has the values of r already, or some that differ by
 // less than percent, as far as its record tells.
