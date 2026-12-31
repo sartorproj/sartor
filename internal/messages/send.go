@@ -113,8 +113,10 @@ func (s *Sender) Jobs() []jobs.Kind {
 // clean also works when the settings of a chat were removed. What is needed to change a
 // message stays as long as its alert is firing, and messages with the same key go together.
 func (s *Sender) clean(ctx context.Context, lease *jobs.Lease) error {
-	if err := giveUp(ctx, lease); err != nil {
-		return err
+	if len(s.Jobs()) == 1 { // Otherwise the other job does it.
+		if err := s.settle(ctx, lease); err != nil {
+			return err
+		}
 	}
 	return lease.InTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM messages m WHERE state <> 'pending' AND finished_at < now() - $1::interval
@@ -129,10 +131,7 @@ func (s *Sender) clean(ctx context.Context, lease *jobs.Lease) error {
 }
 
 func (s *Sender) run(ctx context.Context, lease *jobs.Lease) error {
-	if err := s.redirect(ctx, lease); err != nil {
-		return err
-	}
-	if err := giveUp(ctx, lease); err != nil {
+	if err := s.settle(ctx, lease); err != nil {
 		return err
 	}
 	due, err := s.due(ctx)
@@ -159,8 +158,18 @@ func (s *Sender) run(ctx context.Context, lease *jobs.Lease) error {
 	return group.Wait()
 }
 
+// settle decides about the messages that wait for too long. The second destination comes
+// first, because it doesn't get what was given up.
+func (s *Sender) settle(ctx context.Context, lease *jobs.Lease) error {
+	if err := s.redirect(ctx, lease); err != nil {
+		return err
+	}
+	return giveUp(ctx, lease)
+}
+
 // redirect gives messages that wait for too long to their second destination too. Those
-// that somebody is changing have their turn in the next run.
+// that somebody is changing have their turn in the next run. A message that another one
+// follows says what isn't right any more.
 func (s *Sender) redirect(ctx context.Context, lease *jobs.Lease) error {
 	withoutThreads := []string{}
 	for id, m := range integration.Each[integration.Messenger](s.integrations) {
@@ -169,10 +178,11 @@ func (s *Sender) redirect(ctx context.Context, lease *jobs.Lease) error {
 		}
 	}
 	return lease.InTx(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT key, coalesce(alert_id, ''), integration, destination, content::text, created_at FROM messages m
-			WHERE state = 'pending' AND sent_at IS NULL AND created_at < now() - $1::interval AND content->'Fallback' IS NOT NULL
+		rows, err := tx.Query(ctx, `SELECT key, coalesce(alert_id, ''), integration, destination, content::text, `+wantedAt+` FROM messages m
+			WHERE state = 'pending' AND `+wantedAt+` < now() - $1::interval AND content->'Fallback' IS NOT NULL
 				AND NOT (content ? 'ReplyTo' AND content->'Fallback'->>'Integration' = ANY($3))
 				AND NOT EXISTS (SELECT FROM messages WHERE key = split_part(m.key, '#', 1) || $2)
+				AND NOT EXISTS (SELECT FROM messages n WHERE `+family("n.key", "split_part(m.key, '#', 1)")+` AND n.id > m.id)
 			ORDER BY id LIMIT 1000 FOR UPDATE OF m SKIP LOCKED`, fallbackAfter, instead, withoutThreads)
 		if err != nil {
 			return err
@@ -336,7 +346,7 @@ func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, m integration.
 				SELECT id FROM messages m WHERE m.integration = $1 AND m.destination = $2 AND m.attempts < $4 AND `+ready+`
 				ORDER BY m.next_attempt_at, m.id LIMIT 1
 			)
-			RETURNING id, key, coalesce(alert_id, ''), attempts, content::text, ref, sent_at IS NOT NULL, created_at, created_at < now() - $5::interval,
+			RETURNING id, key, coalesce(alert_id, ''), attempts, content::text, ref, sent_at IS NOT NULL, `+wantedAt+`, `+wantedAt+` < now() - $5::interval,
 				coalesce((SELECT p.ref FROM messages p WHERE `+family("p.key", "(messages.content->>'ReplyTo')")+`
 					AND p.integration = messages.integration ORDER BY p.id DESC LIMIT 1), '')`,
 			to.Integration, to.Channel, append(delays[:len(delays):len(delays)], time.Minute), maxAttempts, lateAfter).
@@ -428,12 +438,13 @@ func (s *Sender) send(ctx context.Context, m integration.Messenger, a *attempt) 
 func (s *Sender) succeeded(ctx context.Context, tx pgx.Tx, a attempt, content string, limits integration.MessageLimits) error {
 	changed := content != a.raw
 	if changed && limits.CanUpdate {
-		_, err := tx.Exec(ctx, `UPDATE messages SET content = content || jsonb_build_object('Shown', $3::text), ref = $2,
+		_, err := tx.Exec(ctx, `UPDATE messages SET content = content - 'Since' || jsonb_build_object('Shown', $3::text)
+				|| CASE WHEN content->>'State' = $3 THEN '{}' ELSE jsonb_build_object('Since', now()) END, ref = $2,
 			sent_at = coalesce(sent_at, now()), attempts = 0, next_attempt_at = now(), error_code = '', error = '' WHERE id = $1`,
 			a.id, a.ref, a.Content.State)
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE messages SET content = $3::jsonb || jsonb_build_object('Shown', $4::text), ref = $2,
+	if _, err := tx.Exec(ctx, `UPDATE messages SET content = $3::jsonb - 'Since' || jsonb_build_object('Shown', $4::text), ref = $2,
 		sent_at = coalesce(sent_at, now()), state = 'sent', finished_at = now(), error_code = '', error = '' WHERE id = $1`,
 		a.id, a.ref, a.raw, a.Content.State); err != nil || !changed {
 		return err
@@ -454,6 +465,10 @@ func (s *Sender) failed(ctx context.Context, tx pgx.Tx, a attempt, changed bool,
 	}
 	again := code == integration.CodeUnavailable || code == integration.CodeRateLimited
 	news := a.Content.State != a.shown
+	var old bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE "+family("key", "$1::text")+" AND id > $2)", firstKey(a.Key), a.id).Scan(&old); err != nil {
+		return err
+	}
 	switch {
 	case changed || again && a.number < maxAttempts:
 		var after time.Duration
@@ -465,24 +480,17 @@ func (s *Sender) failed(ctx context.Context, tx pgx.Tx, a attempt, changed bool,
 		_, err := tx.Exec(ctx, `UPDATE messages SET error_code = $2, error = $3, next_attempt_at = greatest(next_attempt_at, now() + $4::interval),
 			attempts = CASE WHEN attempts >= $5 THEN 0 ELSE attempts END WHERE id = $1`, a.id, code, string(text), after, maxAttempts)
 		return err
-	case a.sent && news && errors.Is(problem, integration.ErrRejected):
+	case a.sent && news && !old && errors.Is(problem, integration.ErrRejected):
 		// Somebody deleted it, or it can't be changed any more. People still have to learn
 		// of the new state, so it becomes another message.
-		_, err := tx.Exec(ctx, `UPDATE messages SET error_code = $2, error = $3, ref = '', sent_at = NULL, created_at = now(),
-			attempts = 0, next_attempt_at = now() WHERE id = $1`, a.id, code, string(text))
+		_, err := tx.Exec(ctx, `UPDATE messages SET error_code = $2, error = $3, ref = '', sent_at = NULL, created_at = $4,
+			attempts = 0, next_attempt_at = now() WHERE id = $1`, a.id, code, string(text), a.since)
 		return err
 	}
 	s.log.Info("Giving up on sending a message", "message", a.Key, "integration", a.To.Integration, "attempts", a.number, "problem", string(text))
 	if _, err := tx.Exec(ctx, "UPDATE messages SET state = 'failed', finished_at = now(), error_code = $2, error = $3 WHERE id = $1",
-		a.id, code, string(text)); err != nil || a.Fallback == nil || a.sent && !news {
+		a.id, code, string(text)); err != nil || a.Fallback == nil || old || a.sent && !news {
 		return err
-	}
-	var old bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE "+family("key", "$1::text")+" AND id > $2)", firstKey(a.Key), a.id).Scan(&old); err != nil || old {
-		return err
-	}
-	if a.sent {
-		a.since = time.Time{} // That is when the message before was wanted.
 	}
 	return s.put(ctx, tx, a.second())
 }

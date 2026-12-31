@@ -54,7 +54,7 @@ There is no test, because a workflow can only be asked to post something. `GET /
 
 - **The service doesn't answer or is too busy:** Sartor tries again 9 times within a day, after 10 seconds at first and 8 hours at last. If the service says how long to wait, Sartor waits at least that long with all messages to it.
 - **The service refuses the token, the URL or the message:** Sartor gives up at once, because trying again wouldn't help.
-- **A second destination,** if there is one, gets the message after 5 minutes, or at once after a refusal. The first one is still tried, so both can get it. Who got a message there also gets what follows.
+- **A second destination,** if there is one, gets the message after 5 minutes, or at once after a refusal. That is also so for a new state, such as firing again, of a message that the first one already has. The first one is still tried, so both can get it. Who got a message there also gets what follows.
 - **After more than an hour,** the message says that it is late.
 
 When the server is stopped, it finishes the requests it has started. A message can still come twice if the server crashes, or the connection breaks, right after it was sent.

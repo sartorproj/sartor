@@ -173,7 +173,7 @@ func (s *Store) put(ctx context.Context, tx pgx.Tx, m Message) error {
 		sent, same, sameStatus, moved bool
 	}
 	// The content of others has another key in it, so that isn't compared.
-	err = tx.QueryRow(ctx, `SELECT id, state, sent_at IS NOT NULL, content - '{Key,Shown}'::text[] = $2::jsonb - 'Key',
+	err = tx.QueryRow(ctx, `SELECT id, state, sent_at IS NOT NULL, content - '{Key,Shown,Since}'::text[] = $2::jsonb - 'Key',
 			content->>'State' = $2::jsonb->>'State', integration <> $3 OR destination <> $4
 		FROM messages WHERE `+family("key", "$1::text")+` ORDER BY id DESC LIMIT 1 FOR UPDATE`, m.Key, content, m.To.Integration, m.To.Channel).
 		Scan(&last.id, &last.state, &last.sent, &last.same, &last.sameStatus, &last.moved)
@@ -190,18 +190,27 @@ func (s *Store) put(ctx context.Context, tx pgx.Tx, m Message) error {
 		return err
 	case last.state == Pending && !last.moved:
 		// The attempts go on as planned.
-		_, err = tx.Exec(ctx, "UPDATE messages SET alert_id = NULLIF($3, ''), content = "+keepShown+" WHERE id = $1", last.id, content, m.Alert)
+		_, err = tx.Exec(ctx, "UPDATE messages SET alert_id = NULLIF($3, ''), content = "+replaced+" WHERE id = $1", last.id, content, m.Alert)
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE messages SET alert_id = NULLIF($3, ''), content = `+keepShown+`, integration = $4, destination = $5,
+	_, err = tx.Exec(ctx, `UPDATE messages SET alert_id = NULLIF($3, ''), content = `+replaced+`, integration = $4, destination = $5,
 		state = 'pending', attempts = 0, next_attempt_at = now(), finished_at = NULL, error_code = '', error = '',
 		created_at = CASE WHEN sent_at IS NULL THEN now() ELSE created_at END WHERE id = $1`,
 		last.id, content, m.Alert, m.To.Integration, m.To.Channel)
 	return err
 }
 
-// keepShown is the new content $2 with what is known about the old one.
-const keepShown = `$2::jsonb || CASE WHEN content ? 'Shown' THEN jsonb_build_object('Shown', content->'Shown') ELSE '{}' END`
+const (
+	// replaced is the new content $2 with what is known about the old one: what people see,
+	// as Shown, and since when a sent message waits to tell them of another state, as Since.
+	replaced = `$2::jsonb || CASE WHEN content ? 'Shown' THEN jsonb_build_object('Shown', content->'Shown') ELSE '{}' END
+		|| CASE WHEN sent_at IS NULL OR content->>'Shown' = $2::jsonb->>'State' THEN '{}'
+			WHEN state = 'pending' AND content ? 'Since' THEN jsonb_build_object('Since', content->'Since')
+			ELSE jsonb_build_object('Since', now()) END`
+	// wantedAt is since when people should know what a message says. For a sent one that is
+	// only known when it waits to tell them of another state.
+	wantedAt = "coalesce(CASE WHEN sent_at IS NULL THEN created_at ELSE (content->>'Since')::timestamptz END, now())"
+)
 
 // family is the condition for the column key to be first, or that of a message that
 // follows it. "$" is the character after "#", and the index can be used like this.

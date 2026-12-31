@@ -198,7 +198,8 @@ func (w *world) clean() {
 
 func (w *world) old() {
 	w.Helper()
-	w.exec("UPDATE messages SET created_at = now() - interval '6 minutes'")
+	w.exec(`UPDATE messages SET created_at = now() - interval '6 minutes',
+		content = content || CASE WHEN content ? 'Since' THEN jsonb_build_object('Since', now() - interval '6 minutes') ELSE '{}' END`)
 }
 
 func (w *world) due() {
@@ -1125,4 +1126,125 @@ func TestLongError(t *testing.T) {
 	w.put(to("a", "x"))
 	w.run()
 	assert.Len(t, []rune(w.list()[0].Error), maxError+1)
+}
+
+// Without a server for a day, both jobs are due at once, and any server can do them.
+func TestSecondDestination_AfterADay(t *testing.T) {
+	for _, first := range []string{"send", "clean", "clean without settings"} {
+		w := newWorld(t)
+		w.b.fail(errDown)
+		w.put(to("b", "x", fallback("a")))
+		w.exec("UPDATE messages SET created_at = now() - interval '25 hours', next_attempt_at = now() - interval '25 hours'")
+		sender := w.sender
+		switch first {
+		case "clean without settings":
+			w.sender = NewSender(NewStore(w.db, &integration.Set{}), logr.Discard())
+			fallthrough
+		case "clean":
+			w.clean()
+		}
+		w.sender = sender
+		w.run()
+		w.run()
+		assert.Equal(t, []string{"post F: x"}, w.a.sent(), first)
+		assert.Equal(t, []string{"b failed", "a sent"}, w.states(), first)
+	}
+}
+
+// A chat has a message of the alert, and waits to tell of another state.
+func TestSecondDestination_ChangeWaits(t *testing.T) {
+	w := newWorld(t)
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.put(to("a", "done", resolved, fallback("b")))
+	w.run()
+	w.exec("UPDATE messages SET created_at = now() - interval '3 days'")
+	w.a.fail(errDown)
+	w.put(to("a", "firing again", fallback("b")))
+	w.run()
+	w.run()
+	assert.Empty(t, w.b.sent(), "it hasn't waited for long")
+	w.old()
+	w.put(to("a", "firing with details", fallback("b")))
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post F: firing with details"}, w.b.sent(), "it has waited since the state changed")
+	assert.Empty(t, w.b.last.Text, "that isn't late")
+	assert.Equal(t, []string{"a pending", "b sent"}, w.states())
+	w.a.fail(nil)
+	w.due()
+	w.run()
+	assert.Equal(t, []string{"post C: firing", "update 1: done", "update 1: firing with details"}, w.a.sent())
+
+	// Another text, or a state that people see already, isn't worth a second destination.
+	w = newWorld(t)
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.a.fail(errDown)
+	w.put(to("a", "details", fallback("b")))
+	w.run()
+	w.old()
+	w.run()
+	w.put(to("a", "done", resolved, fallback("b")))
+	w.old()
+	w.put(to("a", "firing again", fallback("b")))
+	w.run()
+	w.run()
+	assert.Empty(t, w.b.sent())
+	w.put(to("a", "done again", resolved, fallback("b")))
+	w.run()
+	w.run()
+	assert.Empty(t, w.b.sent(), "this one has just begun to wait")
+	w.old()
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post F: done again"}, w.b.sent())
+
+	// The state changed while the message was sent.
+	w = newWorld(t)
+	w.a.during(func() {
+		w.put(to("a", "done", resolved, fallback("b")))
+		w.a.mu.Lock()
+		w.a.noUpdate = errDown
+		w.a.mu.Unlock()
+	})
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.exec("UPDATE messages SET created_at = now() - interval '3 days'")
+	w.run()
+	assert.Empty(t, w.b.sent())
+	w.exec("UPDATE messages SET content = content || jsonb_build_object('Since', '2026-01-02T03:04:05Z'::text)")
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post F: done"}, w.b.sent())
+	assert.Contains(t, w.b.last.Text, "since 2026-01-02 03:04 UTC")
+}
+
+// What the old destination refuses isn't right any more, because the alert fires again.
+func TestRefusedChange_AfterMoving(t *testing.T) {
+	w := newWorld(t)
+	moved := func(m *Message) { m.To.Channel = "NEW" }
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.a.fail(errDown)
+	w.put(to("a", "done", resolved, fallback("b")))
+	w.run()
+	w.put(to("a", "firing again", moved, fallback("b")))
+	w.a.fail(nil)
+	w.a.noUpdate = errDown
+	w.run()
+	w.old()
+	w.due()
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post C: firing", "post NEW: firing again"}, w.a.sent())
+	assert.Empty(t, w.b.sent(), "the old state isn't for the second destination either")
+	w.a.noUpdate = integration.ErrRejected
+	w.due()
+	for range 3 {
+		w.run()
+	}
+	assert.Empty(t, w.a.sent())
+	assert.Empty(t, w.b.sent())
+	assert.Equal(t, []string{"a failed", "a sent"}, w.states())
 }
