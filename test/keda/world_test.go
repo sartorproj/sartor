@@ -656,7 +656,8 @@ func (l *timeline) since(at time.Time) (out []sample) {
 const late = 60 * time.Second
 
 // neverFewer checks that cart, orders and mails always had as many pods as twin, which
-// has the same load and no forecast.
+// has the same load and no forecast, or as the load needs. twin can get more than that:
+// its pods all start at once when the load is there, and use more cpu while they do.
 func (w *world) neverFewer(since time.Time, workloads ...string) {
 	w.t.Helper()
 	samples := w.line.since(since)
@@ -665,17 +666,17 @@ func (w *world) neverFewer(since time.Time, workloads ...string) {
 		var fewer time.Time
 		for _, s := range samples {
 			switch {
-			case s.pods[name].wanted >= s.pods[twin].wanted:
+			case s.pods[name].wanted >= min(s.pods[twin].wanted, (s.load+perPod-1)/perPod):
 				fewer = time.Time{}
 			case fewer.IsZero():
 				fewer = s.at
 			case s.at.Sub(fewer) > late:
-				require.Failf(w.t, "too few pods", "%s had %d pods for over %s and the twin without a forecast %d, at %s",
-					name, s.pods[name].wanted, late, s.pods[twin].wanted, s.at.UTC().Format(time.TimeOnly))
+				require.Failf(w.t, "too few pods", "%s had %d pods for over %s and the twin without a forecast %d, at %s with a load of %dm",
+					name, s.pods[name].wanted, late, s.pods[twin].wanted, s.at.UTC().Format(time.TimeOnly), s.load)
 			}
 		}
 	}
-	w.t.Logf("%s | %s never had fewer pods than %s for over %s, in %d samples",
+	w.t.Logf("%s | %s never had fewer pods than %s and the load needs for over %s, in %d samples",
 		time.Now().UTC().Format(time.TimeOnly), strings.Join(workloads, ", "), twin, late, len(samples))
 }
 
