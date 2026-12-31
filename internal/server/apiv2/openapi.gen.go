@@ -2843,6 +2843,18 @@ type ServerInfo struct {
 
 	// Features What this version can do, sorted, whether it is set up or not. What isn't
 	// in here needs a newer server. Absent in versions that don't say it.
+	//
+	// In addition to the features of `MissingFeature`, these names are fixed for
+	// integrations and troubleshooting:
+	// - `integrations`: `/integrations` and testing them
+	// - `alerts`: `/alerts`, `/incidents` and `/alert-receivers/{receiver}`
+	// - `messages`: `/messages` and posting to configured messengers
+	// - `alertEvidence`: `/alerts/{alert}/evidence`
+	// - `alertLogs`: `/alerts/{alert}/logs`
+	// - `alertFixes`: `/alerts/{alert}/fix`
+	// - `alertRoutes`: `/alert-routes`
+	// - `clusterChanges`: `/cluster-changes`
+	// - `promotions`: `/promotions` and `/promotion-stages`
 	Features *[]string `json:"features,omitempty"`
 
 	// Missing What of `features` this server can't do because it is turned off or not set up, and why.

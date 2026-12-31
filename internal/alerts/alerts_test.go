@@ -505,6 +505,8 @@ func TestWatchdog(t *testing.T) {
 	f.pass(100 * time.Hour)
 	f.maintained()
 	assert.Equal(t, "firing", f.one().State, "that one isn't repeated")
+	f.placed()
+	assert.Equal(t, unmatchedWatchdog, f.one().Unmatched)
 
 	f.alertmanager(body)
 	assert.Equal(t, "resolved", f.one().State)

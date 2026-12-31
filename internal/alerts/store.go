@@ -73,12 +73,7 @@ func (a *Alerts) store(ctx context.Context, receiver string, d integration.Deliv
 
 // placed finds out what the signals are about.
 func (a *Alerts) placed(ctx context.Context, receiver string, signals []integration.Signal) ([]placed, error) {
-	m := a.newMatcher()
-	if door := a.doors[receiver]; door != nil {
-		if p, ok := door.receiver.(Placer); ok {
-			m.defaultCluster, m.defaultSetting = p.DefaultCluster()
-		}
-	}
+	m := a.matcherFor(receiver)
 	list := make([]placed, 0, len(signals))
 	for _, s := range signals {
 		p := place{}
@@ -186,14 +181,6 @@ type previous struct {
 	noCluster, noWorkload bool
 }
 
-// misplaced tells whether the alert is about nothing known, but the signal now is: the
-// cluster was added since, or its agent sent the workloads. It is never the other way
-// around, so that nothing goes back and forth when an agent is away.
-func (p previous) misplaced(s placed) bool {
-	return p.alert != nil && s.State == integration.Firing &&
-		(p.noWorkload && s.workload.Name != "" || p.noCluster && s.cluster != nil)
-}
-
 // apply changes alerts by what the signals say. There is at most one of each fingerprint.
 func (u *update) apply(ctx context.Context, signals []placed) error {
 	if len(signals) == 0 {
@@ -203,12 +190,27 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 	if err != nil {
 		return err
 	}
+	better := map[string][]placed{}
+	for _, s := range signals {
+		p := before[s.Fingerprint]
+		if p.alert != nil && (p.alert.ended == nil || u.canReopen(p.alert)) && s.State == integration.Firing &&
+			s.better(p.noCluster, p.noWorkload) && !u.outdated(s.Signal, p) {
+			better[p.alert.id] = append(better[p.alert.id], s)
+		}
+	}
+	relocated, err := u.relocate(ctx, better)
+	if err != nil {
+		return err
+	}
 	changes := &pgx.Batch{}
 	dropped := 0
 	for _, s := range signals {
 		p := before[s.Fingerprint]
 		if u.outdated(s.Signal, p) {
 			continue
+		}
+		if a, ok := relocated[s.Fingerprint]; ok {
+			p.alert = a
 		}
 		alert, err := u.alertOf(ctx, s, p, changes)
 		if err != nil {
@@ -262,16 +264,24 @@ func (u *update) load(ctx context.Context, signals []placed) (map[string]previou
 	if err != nil {
 		return nil, err
 	}
-	rows, err = u.tx.Query(ctx, `SELECT id, group_key, ended_at FROM alerts
+	return before, u.loadKeys(ctx, keys)
+}
+
+// loadKeys reads the alerts with these keys that fire or can fire again.
+func (u *update) loadKeys(ctx context.Context, keys [][]byte) error {
+	var id string
+	var key []byte
+	var ended *time.Time
+	rows, err := u.tx.Query(ctx, `SELECT id, group_key, ended_at FROM alerts
 		WHERE receiver = $1 AND group_key = ANY($2) AND (ended_at IS NULL OR ended_at > $3)`, u.receiver, keys, u.now.Add(-ReopenWithin))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	_, err = pgx.ForEachRow(rows, []any{&id, &key, &ended}, func() error {
 		u.known(id, string(key), ended)
 		return nil
 	})
-	return before, err
+	return err
 }
 
 func (u *update) known(id, key string, ended *time.Time) *alert {
@@ -317,12 +327,7 @@ func (u *update) outdated(s integration.Signal, p previous) bool {
 func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx.Batch) (*alert, error) {
 	key := groupKey(u.receiver, s)
 	// A signal stays in its alert, also when its group or its workload is another one now.
-	if p.misplaced(s) {
-		changes.Queue(`UPDATE alert_signals SET state = 'resolved', ends_at = $3, state_at = NULL
-			WHERE alert_id = $1 AND fingerprint = $2 AND state = 'firing'`,
-			p.alert.id, s.Fingerprint, u.now)
-		u.touched[p.alert.id] = true
-	} else if p.alert != nil {
+	if p.alert != nil {
 		if p.alert.ended == nil || s.State != integration.Firing {
 			return p.alert, nil
 		}
@@ -330,6 +335,11 @@ func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx
 			key = p.alert.key
 		}
 	}
+	return u.alertFor(ctx, key, s, changes)
+}
+
+// alertFor returns the alert with a key for a signal, or nil if there are too many.
+func (u *update) alertFor(ctx context.Context, key string, s placed, changes *pgx.Batch) (*alert, error) {
 	existing := cmp.Or(u.open[key], u.recent[key])
 	if existing != nil {
 		if s.State == integration.Firing && existing.ended != nil {
@@ -485,13 +495,8 @@ func groupKey(receiver string, s placed) string {
 	if s.Restricted {
 		group = s.Fingerprint
 	}
-	cluster := int64(0)
-	if s.cluster != nil {
-		cluster = *s.cluster
-	}
-	hash := sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q %q %q", receiver, group, cluster,
-		s.workload.Namespace, s.workload.Group, s.workload.Kind, s.workload.Name))
-	return string(hash[:])
+	hash := sha256.Sum256(fmt.Appendf(nil, "%q %q", receiver, group))
+	return string(hash[:halfKey]) + placeKey(s.place)
 }
 
 func (u *update) incident(ctx context.Context, s integration.Signal) error {
