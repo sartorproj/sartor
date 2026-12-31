@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/api/openapi"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -213,6 +214,7 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	if caller.Clusters != nil {
 		info.Caller.Clusters = &caller.Clusters
 	}
+	info.Caller.Grants = []Grant{{Role: access.Role(info.Caller.Role), Clusters: info.Caller.Clusters}}
 	if h.Database == nil {
 		info.Missing = append(info.Missing,
 			MissingFeature{Feature: "apiKeys", Reason: "API keys with a role and an expiry date need a PostgreSQL database"},

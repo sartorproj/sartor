@@ -55,6 +55,8 @@ func Hours(d time.Duration) string { return fmt.Sprintf("%dh", int(d/time.Hour))
 
 // FleetReport is the data returned by GetFleet.
 type FleetReport struct {
+	// Coverage is only set for callers that don't see everything.
+	Coverage *Coverage `json:"coverage,omitempty"`
 	// Scope is managed or all.
 	Scope string `json:"scope"`
 	// Workloads is the number of workloads with a Tailoring that match the

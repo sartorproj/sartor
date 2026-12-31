@@ -29,6 +29,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
@@ -271,7 +272,8 @@ func TestLimitedKey(t *testing.T) {
 
 	var info ServerInfo
 	c.get("/server-info", &info, key...)
-	assert.Equal(t, Caller{Role: "viewer", Authenticated: true, Clusters: &[]string{"east", "empty"}}, info.Caller)
+	only := &[]string{"east", "empty"}
+	assert.Equal(t, Caller{Role: "viewer", Authenticated: true, Clusters: only, Grants: []Grant{{Role: access.Viewer, Clusters: only}}}, info.Caller)
 	var clusters ClusterList
 	c.get("/clusters", &clusters, key...)
 	require.Len(t, clusters.Items, 1)

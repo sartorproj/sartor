@@ -106,6 +106,8 @@ type SavingsGroup struct {
 
 // SavingsReport is the data returned by GetSavings.
 type SavingsReport struct {
+	// Coverage is only set for callers that don't see everything.
+	Coverage    *Coverage       `json:"coverage,omitempty"`
 	Totals      SavingsAmounts  `json:"totals"`
 	ByCluster   []SavingsGroup  `json:"byCluster"`
 	ByNamespace []SavingsGroup  `json:"byNamespace"`
