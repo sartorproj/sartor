@@ -87,7 +87,7 @@ Incidents have no cluster, so `/incidents` needs a key of Sartor for all cluster
 
 ## Private incidents
 
-For private incidents, incident.io only sends an id, and doesn't say whether they are over. Sartor shows them with `restricted: true` and the `state` `unknown`, without title, text or link. `lastSeenAt` is when the last event came. They don't count as open, and are deleted 90 days after their last event. A new event brings them back.
+For private incidents, incident.io only sends an id, and doesn't say whether they are over. Sartor shows them with `restricted: true` and the `state` `unknown`, without title, text or link. `lastSeenAt` is when the last event came. They don't count as open, and are deleted 90 days after their last event. An event about one that Sartor doesn't know, or doesn't have any more, adds it, also `private_incident.incident_updated_v2`.
 
 An incident that is public again is shown as such with its next event. The events for private incidents only have the time at which they were sent, in whole seconds. When that doesn't tell which was first, or such an event comes late, the incident stays private until something about it changes again. Sartor can't ask whether it is public.
 

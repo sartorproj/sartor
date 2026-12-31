@@ -266,6 +266,21 @@ func TestIncidentIO_SameSecond(t *testing.T) {
 	assert.Equal(t, "INC-1 Checkout is down", h.incidents()["SAME1"].Title, "it is public again")
 }
 
+// A private incident can be older than the webhook, so its first event isn't always the
+// one that it was created.
+func TestIncidentIO_PrivateFromAnyEvent(t *testing.T) {
+	h := newHosted(t, ioSettings("SARTOR_INCIDENTIO_API_KEY", inventedAPIKey))
+	for id, event := range map[string]string{"NEW1": "private_incident.incident_created_v2", "OLD1": "private_incident.incident_updated_v2"} {
+		require.NoError(t, h.io(ioSecret(1), "m-"+id, time.Now(), event, object{"id": id}))
+		i, ok := h.incidents()[id]
+		require.True(t, ok, event)
+		assert.Equal(t, "unknown", i.State, event)
+		assert.True(t, i.Restricted, event)
+		assert.Equal(t, "Restricted incident", i.Title, event)
+	}
+	assert.Empty(t, h.questions(incidentIO))
+}
+
 // The event that it was private for a while can come after it is public again. It stays
 // hidden then, but only until the next event.
 func TestIncidentIO_PublicAgain(t *testing.T) {
