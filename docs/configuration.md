@@ -991,8 +991,9 @@ A warning never stops the write-back. The pull request is opened, and its text h
 | `NotReady` | The HelmRelease or Kustomization failed |
 | `Overridden` | `spec.valuesFrom` of the HelmRelease has a `targetPath` that wins over the file of `spec.writeBack` |
 | `LivePatches` | With `--enable-oom-patching`, Sartor raises the memory limit in the cluster, which the owner can undo. Only in the status |
+| `OtherWriter` | A stage of [Kargo](agent.md#kargo) replaces the file of `spec.writeBack`, or sets a value below `resources` in it, so the next promotion can undo the change. Needs an agent with `--collect-kargo`, and only a server with agents knows it |
 
-`note` says what could not be read with `flux.enabled`, for example because Flux runs in another cluster. `gitOps` is unset in metrics-only mode, where Sartor doesn't see the object.
+`note` says what could not be read with `flux.enabled`, for example because Flux runs in another cluster, and which stages of Kargo have steps that Sartor can't judge. `gitOps` is unset in metrics-only mode, where Sartor doesn't see the object.
 
 #### Pull request fields
 

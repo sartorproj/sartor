@@ -8,7 +8,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, and with [`--collect-kargo`](#kargo) stages and promotions |
 | **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
@@ -40,6 +40,32 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 **Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
 
 When it is turned off, the server deletes the snapshot. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB.
+
+### Kargo
+
+With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.io) also sends its stages and promotions, so that the server can show what was promoted next to its own changes, in `/promotion-stages` and `/promotions` of the [API v2](api-v2.md). It is off by default. Sartor never starts, approves or changes a promotion.
+
+| What | What is sent |
+|------|--------------|
+| Stages | Health, the freight in them, and the names of the last and the current promotion |
+| Promotions | Stage, phase, message, times and freight, and whether one waits for its pull request to be merged |
+| Their steps | Only which files in Git they change, whether they replace them, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
+
+Credentials are removed from addresses and messages. Who started a promotion or wrote a commit isn't sent either. Freight that nobody promoted isn't read.
+
+To turn it on, apply its permissions, and then add `--collect-kargo` to the arguments of the agent:
+
+```bash
+kubectl apply -f config/agent/kargo_role.yaml
+```
+
+It can only read `stages` and `promotions`. When it is turned off, the server deletes what it had.
+
+**Which workloads a stage changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. If neither tells, the list is empty. That is also so when Applications of several Argo CDs have the same name and none of them is in the cluster of Kargo.
+
+**When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if a step replaces the file, such as `helm-template` or `copy`, or sets a value below `resources`. The warning is in `status.gitOps` of the Tailoring and in the pull request. If Sartor can't tell what a step does, for example one of your own, `status.gitOps.note` says so.
+
+It works with Kargo 1.x and doesn't need its events.
 
 ## Prepare the server
 
@@ -200,6 +226,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
+| `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.

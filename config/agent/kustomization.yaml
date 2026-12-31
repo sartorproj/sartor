@@ -8,6 +8,8 @@ resources:
 - agent.yaml
 # Uncomment this together with --enable-oom-patching.
 #- oom_role.yaml
+# Uncomment this together with --collect-kargo.
+#- kargo_role.yaml
 # --collect-nodes needs nodes_role.yaml, which has to be applied by itself.
 images:
 - name: agent

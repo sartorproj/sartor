@@ -57,11 +57,13 @@ const (
 	CapabilityNamespace       = "collector.namespace/v1"
 )
 
-// Capabilities are all of them.
+// Capabilities are all of them, also when the agent doesn't have the collectors of
+// Kargo turned on.
 func Capabilities() []string {
 	return []string{
 		CapabilityWorkload, CapabilityTargetKind, CapabilityQuota, CapabilityHPA, CapabilityHPAStatus, CapabilityVPA,
 		CapabilityScaledObject, CapabilityTailoring, CapabilityFlux, CapabilityNamespace, CapabilityTailoringStatus,
+		agentlink.CapabilityKargo,
 	}
 }
 
@@ -111,7 +113,7 @@ type Item struct {
 	skipped bool
 }
 
-// All returns the collectors for the kinds that Sartor knows.
+// All returns the collectors for the kinds that Sartor knows, except those of Kargo.
 func All(registry *targetkind.Registry) []*Collector {
 	v := variables(registry.Variables())
 	simple := func(capability, group, kind, resource string, reduce func(*unstructured.Unstructured) reduced, versions ...string) *Collector {

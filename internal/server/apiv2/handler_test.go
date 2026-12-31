@@ -53,8 +53,8 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 7)
-	assert.Equal(t, []string{"agents", "apiKeys", "auditEvents", "discovery", "gitWriteback", "integrations", "longHistory", "policies", "webhooks"}, *info.Features)
+	assert.Len(t, info.Missing, 8)
+	assert.Equal(t, []string{"agents", "apiKeys", "auditEvents", "discovery", "gitWriteback", "integrations", "longHistory", "policies", "promotions", "webhooks"}, *info.Features)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
