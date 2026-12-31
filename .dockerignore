@@ -8,6 +8,7 @@
 
 # Re-include data embedded with go:embed
 !api/openapi/v2.yaml
+!internal/agent/apply/admission.yaml
 !internal/pricing/prices.json
 !internal/pricing/gpu_machines.json
 !internal/gpu/models.json

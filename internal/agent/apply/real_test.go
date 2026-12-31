@@ -263,6 +263,9 @@ func restarted(pods []corev1.Pod) (n int32) {
 
 func TestReal(t *testing.T) {
 	r := realCluster(t)
+	if New(Options{KubernetesVersion: r.version}).evicts {
+		r.apply("nodes_role.yaml") // Without it, running pods don't get more here.
+	}
 	stop := r.runAgent()
 	const small, large = "50m//64Mi/64Mi", "30m//96Mi/96Mi"
 
