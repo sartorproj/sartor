@@ -403,9 +403,18 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		lease.RunAgainIn(checkEvery)
 		return nil
 	}
+	// syncJobs removes the job of a Tailoring that is gone. One that is back before that is
+	// the same to it, so the job can't wait as long as after an analysis.
+	missing := func() error {
+		lease.RunAgainIn(min(syncEvery, f.interval()))
+		return nil
+	}
 	run, t, err := f.prepare(ctx, home, key, lease)
+	if apierrors.IsNotFound(err) {
+		return missing()
+	}
 	if err != nil {
-		return client.IgnoreNotFound(err)
+		return err
 	}
 	run.results.saving = func(context.Context) (context.Context, error) {
 		// ctx has some time left when that for the analysis is over, and then the
@@ -420,7 +429,7 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	case interrupted != nil:
 		return interrupted
 	case apierrors.IsNotFound(err):
-		return nil // It was deleted in the meantime.
+		return missing() // It was deleted in the meantime.
 	case err != nil:
 		return err
 	}
