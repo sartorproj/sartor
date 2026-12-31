@@ -812,6 +812,10 @@ func TestForecast_Trigger(t *testing.T) {
 	require.NotNil(t, trigger.Reason)
 	assert.Equal(t, forecast.NotReadAnyMore, trigger.Reason.Code)
 
+	f.exec("UPDATE cluster_objects SET updated_at = '" + f.server.Now().Format(time.RFC3339Nano) +
+		"' WHERE cluster_id = " + fmt.Sprint(c.ID) + " AND kind = 'ScaledObject'")
+	assert.Equal(t, forecast.TriggerNotRead, f.report("api").Trigger.State, "another edit doesn't start it again")
+
 	api.Status.ForecastTrigger.State = autoscalingv1alpha1.ForecastTriggerInGit
 	api.Status.ForecastTrigger.PRNumber = 0
 	c.Results(t, api)
@@ -819,7 +823,9 @@ func TestForecast_Trigger(t *testing.T) {
 	f.exec("UPDATE cluster_objects SET updated_at = '" + f.server.Now().Add(-time.Hour).Format(time.RFC3339Nano) +
 		"' WHERE cluster_id = " + fmt.Sprint(c.ID) + " AND kind = 'ScaledObject'")
 	trigger = f.report("api").Trigger
-	assert.Equal(t, forecast.TriggerRemoved, trigger.State, "%+v", trigger)
+	assert.Equal(t, forecast.TriggerStarting, trigger.State, "merged but not deployed, however long that takes")
+	require.NotNil(t, trigger.Reason)
+	assert.Equal(t, forecast.NotDeployed, trigger.Reason.Code)
 
 	api.Status.ForecastTrigger = &autoscalingv1alpha1.ForecastTrigger{
 		ScaledObject: "api", URL: url, State: autoscalingv1alpha1.ForecastTriggerRemoved, Reason: "RemovedByHand",

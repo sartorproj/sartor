@@ -1746,7 +1746,7 @@ type ForecastReason struct {
 	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. Those of a
 	// `trigger` are `ForecastNotReady`, `NoAddress`, `AgentTooOld`, `WriteBackOff`,
 	// `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
-	// `NeverRead` or `NotReadAnyMore`. There can be new ones.
+	// `NotDeployed`, `NeverRead` or `NotReadAnyMore`. There can be new ones.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -1815,7 +1815,8 @@ type ForecastTrigger struct {
 
 	// State - `notAdded`: Git doesn't have it. `reason` says why.
 	// - `proposed`: the open pull request of the workload adds it.
-	// - `starting`: the ScaledObject has it for less than 10 minutes, and KEDA hasn't read it yet.
+	// - `starting`: Git has it, but the ScaledObject doesn't yet (`reason` is `NotDeployed`), or
+	//   only for less than 10 minutes and KEDA has never read it.
 	// - `read`: KEDA has read it in the last 10 minutes.
 	// - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
 	// - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
@@ -1830,7 +1831,8 @@ type ForecastTrigger struct {
 
 // ForecastTriggerState - `notAdded`: Git doesn't have it. `reason` says why.
 //   - `proposed`: the open pull request of the workload adds it.
-//   - `starting`: the ScaledObject has it for less than 10 minutes, and KEDA hasn't read it yet.
+//   - `starting`: Git has it, but the ScaledObject doesn't yet (`reason` is `NotDeployed`), or
+//     only for less than 10 minutes and KEDA has never read it.
 //   - `read`: KEDA has read it in the last 10 minutes.
 //   - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
 //   - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until

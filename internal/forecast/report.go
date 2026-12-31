@@ -82,6 +82,7 @@ const (
 	SharedFile        Code = "SharedFile"
 	PullRequestClosed Code = "PullRequestClosed"
 	NotAnalyzed       Code = "NotAnalyzed"
+	NotDeployed       Code = "NotDeployed"
 	NeverRead         Code = "NeverRead"
 	NotReadAnyMore    Code = "NotReadAnyMore"
 )
@@ -173,7 +174,8 @@ const (
 	TriggerNotAdded TriggerState = "notAdded"
 	// TriggerProposed means that the open pull request adds it.
 	TriggerProposed TriggerState = "proposed"
-	// TriggerStarting means that the cluster has it only since a few minutes.
+	// TriggerStarting means that Git has it and the cluster doesn't yet, or only
+	// since a few minutes.
 	TriggerStarting TriggerState = "starting"
 	TriggerRead     TriggerState = "read"
 	TriggerNotRead  TriggerState = "notRead"

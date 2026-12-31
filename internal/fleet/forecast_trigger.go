@@ -78,8 +78,7 @@ func (f *Fleet) forecastWish(
 		wish.Reason, wish.Message = reason, message
 		return wish, nil
 	}
-	switch mode != autoscalingv1alpha1.ForecastWrite {
-	case true:
+	if mode != autoscalingv1alpha1.ForecastWrite {
 		if live.Reads || t.Status.ForecastTrigger != nil {
 			wish.Want = engine.TriggerRemove
 			return wish, nil
@@ -199,7 +198,7 @@ const (
 	triggerReadWithin = 10 * time.Minute
 	// triggerStartingWithin is how long a ScaledObject with the trigger, that KEDA
 	// hasn't read yet, counts as starting. cluster_objects.updated_at is when its
-	// content last changed, which is when the trigger appeared in it.
+	// content last changed, which is at the earliest when the trigger appeared in it.
 	triggerStartingWithin = 10 * time.Minute
 )
 
@@ -281,14 +280,11 @@ func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, fact
 			out.Reason = recordReason(rec, forecast.ForecastNotReady, "")
 		}
 		return out
-	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerInGit && facts.scaled != nil &&
-		facts.scaledUpdatedAt != nil && !facts.scaledUpdatedAt.Before(now.Add(-triggerStartingWithin)):
-		out.State = forecast.TriggerStarting
-		return out
 	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerInGit && facts.scaled != nil:
-		out.State = forecast.TriggerRemoved
-		out.Reason = recordReason(rec, forecast.Code("RemovedByHand"),
-			"The ScaledObject in the cluster doesn't have the trigger any more")
+		// Only an analysis reads Git, so only it can say that somebody took the trigger out.
+		out.State = forecast.TriggerStarting
+		out.Reason = &forecast.Reason{Code: forecast.NotDeployed, Message: "Git has the trigger, but the " +
+			"ScaledObject in the cluster doesn't have it yet. It comes when the change is deployed"}
 		return out
 	}
 	out.State = forecast.TriggerNotAdded
@@ -330,13 +326,15 @@ func liveTriggerState(facts triggerFacts, now time.Time) (forecast.TriggerState,
 		!facts.answer.LastReadAt.Before(now.Add(-triggerReadWithin)) {
 		return forecast.TriggerRead, nil
 	}
-	if facts.scaledUpdatedAt != nil && !facts.scaledUpdatedAt.Before(now.Add(-triggerStartingWithin)) {
+	readBefore := facts.answer != nil && facts.answer.LastReadAt != nil
+	if !readBefore && facts.scaledUpdatedAt != nil &&
+		!facts.scaledUpdatedAt.Before(now.Add(-triggerStartingWithin)) {
 		return forecast.TriggerStarting, nil
 	}
 	code, message := forecast.NeverRead,
 		"KEDA hasn't read the trigger yet. Check the address in the ScaledObject, the sartor-forecast service "+
 			"of the agent, and the network rules between KEDA and the agent"
-	if facts.answer != nil && facts.answer.LastReadAt != nil {
+	if readBefore {
 		code, message = forecast.NotReadAnyMore,
 			"KEDA hasn't read the trigger for over 10 minutes. Check the address in the ScaledObject, the "+
 				"sartor-forecast service of the agent, and the network rules between KEDA and the agent"
