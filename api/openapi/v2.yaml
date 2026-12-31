@@ -2051,6 +2051,11 @@ components:
             type `scimGroup` if that provider has `scim`, or else `group`.
           items: {type: string}
         groupDetails: {$ref: "#/components/schemas/GroupDetails"}
+        limited:
+          $ref: "#/components/schemas/Limited"
+          description: |
+            Why this caller's rights are reduced. Absent when they have all of them. The UI says
+            `message` and offers what it names to whoever can confirm the sync.
         noAccess: {$ref: "#/components/schemas/NoAccess"}
     GroupDetails:
       type: array
@@ -2062,6 +2067,19 @@ components:
       properties:
         id: {type: string}
         name: {type: string, description: "What it is called now. Absent for a group from the sign-in, of which only the id is known."}
+    Limited:
+      type: object
+      description: Why a caller's rights are reduced, and who can give them back.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [scim_sync_unconfirmed]
+          description: |
+            `scim_sync_unconfirmed`: the database was restored, and nobody has confirmed since that
+            the identity provider has sent everybody again. Rights from its SCIM groups are viewer
+            until then.
+        message: {type: string}
     NoAccess:
       type: object
       description: Why somebody who signed in has no rights.

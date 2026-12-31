@@ -354,6 +354,21 @@ func (e DiscoveryState) Valid() bool {
 	}
 }
 
+// Defines values for LimitedCode.
+const (
+	ScimSyncUnconfirmed LimitedCode = "scim_sync_unconfirmed"
+)
+
+// Valid indicates whether the value is a known member of the LimitedCode enum.
+func (e LimitedCode) Valid() bool {
+	switch e {
+	case ScimSyncUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MetricsSource.
 const (
 	MetricsAgent   MetricsSource = "agent"
@@ -1074,6 +1089,9 @@ type Caller struct {
 	// the caller when its `subject` has the same `provider`, one of these as `id`, and the
 	// type `scimGroup` if that provider has `scim`, or else `group`.
 	Groups *[]string `json:"groups,omitempty"`
+
+	// Limited Why a caller's rights are reduced, and who can give them back.
+	Limited *Limited `json:"limited,omitempty"`
 
 	// NoAccess Why somebody who signed in has no rights.
 	NoAccess *NoAccess `json:"noAccess,omitempty"`
@@ -1994,6 +2012,20 @@ type Integration struct {
 	// URL Without credentials.
 	URL *string `json:"url,omitempty"`
 }
+
+// Limited Why a caller's rights are reduced, and who can give them back.
+type Limited struct {
+	// Code `scim_sync_unconfirmed`: the database was restored, and nobody has confirmed since that
+	// the identity provider has sent everybody again. Rights from its SCIM groups are viewer
+	// until then.
+	Code    LimitedCode `json:"code"`
+	Message string      `json:"message"`
+}
+
+// LimitedCode `scim_sync_unconfirmed`: the database was restored, and nobody has confirmed since that
+// the identity provider has sent everybody again. Rights from its SCIM groups are viewer
+// until then.
+type LimitedCode string
 
 // LogoutResult defines model for LogoutResult.
 type LogoutResult struct {

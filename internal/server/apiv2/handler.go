@@ -231,7 +231,7 @@ func (h *handler) GetSpecification(context.Context, GetSpecificationRequestObjec
 
 func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObject) (GetServerInfoResponseObject, error) {
 	info := GetServerInfo200JSONResponse{
-		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{}, Caller: callerOf(ctx),
+		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{}, Caller: h.callerOf(ctx),
 	}
 	if h.SignIn == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "signIn", Reason: "People can't sign in, because the server was started without --sign-in-config"})
@@ -281,7 +281,7 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	return info, nil
 }
 
-func callerOf(ctx context.Context) Caller {
+func (h *handler) callerOf(ctx context.Context) Caller {
 	caller := auth.CallerOf(ctx)
 	out := Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}}
 	var names []string
@@ -309,6 +309,15 @@ func callerOf(ctx context.Context) Caller {
 	}
 	if i.NoAccess != "" {
 		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}
+	}
+	if i.Limited != "" {
+		message := "Some of your rights are reduced to viewer until an admin confirms that the identity " +
+			"provider has sent everybody again, because this database was restored from a backup."
+		if h.SignIn != nil && h.SignIn.HasRecovery() {
+			message += " The recovery key can confirm this."
+		}
+		message += " An admin whose rights don't come from a SCIM group can confirm this too."
+		out.Limited = &Limited{Code: LimitedCode(i.Limited), Message: message}
 	}
 	return out
 }

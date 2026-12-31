@@ -79,7 +79,7 @@ func (s *Service) May(ctx context.Context, tx pgx.Tx, user string, a access.Acti
 	if err := tx.QueryRow(ctx, "SELECT "+limitedSince("$1")+" IS NOT NULL", p.Provider).Scan(&p.limited); err != nil {
 		return false, err
 	}
-	grants, _ := s.current.Load().grants(&p)
+	grants, _, _ := s.current.Load().grants(&p)
 	var scope access.Scope
 	for _, g := range grants {
 		scope = scope.Or(g.Scope(a))
