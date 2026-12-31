@@ -343,6 +343,74 @@ func TestStore_Writes(t *testing.T) {
 	assert.NotEqual(t, second, version())
 }
 
+// While the API server takes no writes, the forecast stays due.
+func TestStore_WriteFails(t *testing.T) {
+	w := newWorld(t)
+	var broken atomic.Bool
+	s := New(Options{Namespace: "sartor", Log: testr.New(t), Now: func() time.Time { return time.Unix(0, w.now.Load()) }, Client: interceptor.NewClient(w.client, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+			if broken.Load() {
+				return errors.New("connection refused")
+			}
+			return c.Create(ctx, o, opts...)
+		},
+	})})
+	close(s.ready)
+	stored := func() bool {
+		s.save(t.Context())
+		err := w.client.Get(t.Context(), types.NamespacedName{Namespace: "sartor", Name: fmt.Sprintf(pieceName, pieceOf(api))}, &corev1.ConfigMap{})
+		return err == nil
+	}
+	w.take(s, Seen{}, true, w.forecast())
+	broken.Store(true)
+	assert.False(t, stored())
+	broken.Store(false)
+	w.at(start.Add(time.Minute))
+	assert.True(t, stored())
+}
+
+// What doesn't fit into the ConfigMaps is only in memory.
+func TestStore_TooMany(t *testing.T) {
+	w := newWorld(t)
+	s := New(Options{Client: w.client, Namespace: "sartor", Log: testr.New(t), Now: func() time.Time { return start }})
+	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // A test.
+	for i := 0; len(s.forecasts) < 1500; i++ {
+		name := types.NamespacedName{Namespace: "shop", Name: fmt.Sprintf("workload-%d", i)}
+		if pieceOf(name) != 0 {
+			continue
+		}
+		f := w.forecast()
+		f.ScaledObject, f.Runs = name.Name, nil
+		for range 288 {
+			f.Runs = append(f.Runs, &agentv1.PodRun{Steps: 1, Pods: random.Int32N(1 << 30)})
+		}
+		s.forecasts[name] = &entry{Forecast: f}
+	}
+	s.touch(types.NamespacedName{Namespace: "shop", Name: "workload"}, true)
+	s.pieces[0].changed = true
+	data, left, err := s.pack(0)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(data), maxPiece)
+	list, err := unpack(data)
+	require.NoError(t, err)
+	assert.Positive(t, left)
+	assert.Len(t, list, 1500-left)
+	s.save(t.Context())
+	assert.True(t, s.pieces[0].full)
+}
+
+func TestServer_Start(t *testing.T) {
+	w := newWorld(t)
+	s, _ := w.pod()
+	require.ErrorContains(t, Server{Store: s, Address: "nowhere"}.Start(t.Context()), "the address for forecasts")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Server{Store: s, Address: "127.0.0.1:0"}.Start(ctx) }()
+	cancel()
+	require.NoError(t, <-done)
+	require.NoError(t, Server{Store: New(Options{Client: w.client, Log: testr.New(t)}), Address: "nowhere"}.Start(ctx), "it never had an answer")
+}
+
 func TestStore_Handler(t *testing.T) {
 	w := newWorld(t)
 	s := w.leader()

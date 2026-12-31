@@ -839,6 +839,8 @@ The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trig
 
 **KEDA before 2.17** scales to a fallback after a single failed read, however much load there is. So with such a version, Sartor adds no fallback, and doesn't add the trigger to a ScaledObject that has one (`KedaTooOld`). **On KEDA 2.14 to 2.16, pods are therefore added but not removed while the agent is away.** They are removed again once it answers. After an update of KEDA it adds the fallback; after a downgrade it proposes taking its fallback out, or the trigger when the fallback is somebody else's. Sartor reads the version from the labels of the autoscalers that KEDA makes, and treats an unknown one as old. KEDA 2.14 is the oldest version that is tested.
 
+**One file for several clusters.** The trigger stays until none of them has `forecast: write` any more, and the oldest KEDA decides about the fallback. All agents need the same address then, which they have when they run in the same namespace. Otherwise Sartor changes nothing, with the reason `SharedFile`.
+
 Take the trigger out before uninstalling Sartor, and before removing the agent's service that it reads from, or KEDA keeps asking an address that isn't there.
 
 ### WriteBackConfig

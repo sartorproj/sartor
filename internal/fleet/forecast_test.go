@@ -894,7 +894,7 @@ func TestForecast_TriggerOldKEDA(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.Send(t, append([]client.Object{api, deployment("api")}, tt.objects...)...)
-			wish, err := f.server.forecastWish(t.Context(), nil, "east", api, autoscalingv1alpha1.ForecastWrite)
+			wish, err := f.server.forecastWish(t.Context(), "east", api, autoscalingv1alpha1.ForecastWrite)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, wish.Want, wish.Message)
 			assert.Equal(t, tt.no, wish.NoFallback)
@@ -968,4 +968,159 @@ func TestForecast_SentInParts(t *testing.T) {
 	started := time.Now()
 	require.NoError(t, f.server.sendForecasts(t.Context()))
 	t.Logf("nothing new in %s", time.Since(started))
+}
+
+// What an analysis wants, and what the API says while no analysis has said more.
+func TestForecast_TriggerWish(t *testing.T) {
+	f := newForecaster(t)
+	const address = "http://sartor-forecast.sartor-system.svc:8082"
+	api, web := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite), scaledByKEDA("web", autoscalingv1alpha1.ForecastShow)
+	web.Status.Autoscalers = nil
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"), web, deployment("web"))
+	c.Results(t, api, web)
+	f.forecastAll()
+	reads := func(name string) *unstructured.Unstructured {
+		return scaledObjectFor(name, set([]any{
+			map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}},
+			map[string]any{"type": "metrics-api", "name": agentlink.ForecastTrigger, "metadata": map[string]any{"url": address + "/v1/" + appNamespace + "/" + name}},
+		}, "spec", "triggers"))
+	}
+	write := autoscalingv1alpha1.ForecastWrite
+	check := func(of *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode, want engine.TriggerWant, reason string) *engine.TriggerWish {
+		t.Helper()
+		wish, err := f.server.forecastWish(t.Context(), "east", of, mode)
+		require.NoError(t, err)
+		assert.Equal(t, want, wish.Want, wish.Message)
+		assert.Equal(t, reason, wish.Reason)
+		return wish
+	}
+
+	check(api, write, engine.TriggerNothing, "NoAddress")
+	check(web, write, engine.TriggerNothing, "NoScaledObject")
+	c.Send(t, api, deployment("api"), reads("api"))
+	assert.Empty(t, check(api, write, engine.TriggerKeep, "").URL, "it stays as it is while the address isn't known")
+
+	c.Set(t, "forecast_address = $2, capabilities = ARRAY['"+agentlink.CapabilityForecast+"']", address+"/")
+	wish := check(api, write, engine.TriggerAdd, "")
+	assert.Equal(t, address+"/v1/"+appNamespace+"/api", wish.URL)
+	assert.EqualValues(t, 2, wish.MinReplicas)
+	assert.EqualValues(t, 15, wish.LeadMinutes)
+	assert.Positive(t, wish.PodHoursBefore)
+	check(api, "", engine.TriggerAdd, "")
+	check(api, autoscalingv1alpha1.ForecastShow, engine.TriggerRemove, "")
+
+	c.Send(t, api, deployment("api"), scaledObjectFor("api"))
+	check(api, autoscalingv1alpha1.ForecastShow, engine.TriggerNothing, "ModeOff")
+	recorded := api.DeepCopy()
+	recorded.Status.ForecastTrigger = &autoscalingv1alpha1.ForecastTrigger{ScaledObject: "api"}
+	check(recorded, autoscalingv1alpha1.ForecastShow, engine.TriggerRemove, "")
+
+	// Another cluster has the same names and the same file, and its own mode.
+	west := api.DeepCopy()
+	west.Spec.Target.Cluster = "west"
+	check(west, "", engine.TriggerNothing, "ModeOff")
+	f.exec("INSERT INTO forecasts SELECT (jsonb_populate_record(f, '{\"cluster\": \"west\", \"job_key\": \"x\"}')).* FROM forecasts f WHERE name = 'api'")
+	check(west, "", engine.TriggerNothing, "ScaledObjectGone")
+
+	f.later(25 * time.Hour)
+	check(api, write, engine.TriggerNothing, string(forecast.MetricsUnavailable))
+	assert.Equal(t, forecast.ForecastNotReady, f.report("api").Trigger.Reason.Code)
+	c.Send(t, api, deployment("api"), reads("api"))
+	check(api, write, engine.TriggerKeep, "")
+	f.exec("DELETE FROM forecasts")
+	check(api, write, engine.TriggerKeep, "")
+	c.Send(t, api, deployment("api"))
+	check(api, write, engine.TriggerNothing, "ScaledObjectGone")
+}
+
+func TestRecordReason(t *testing.T) {
+	assert.Equal(t, &forecast.Reason{Code: "RemovedByHand", Message: "text"}, recordReason(nil, "RemovedByHand", "text"))
+	for reason, want := range map[string]forecast.Code{
+		"": "x", "NotReady": forecast.ForecastNotReady, "NoScaledObject": forecast.NoKeda, "ScaledObjectGone": forecast.NoKeda,
+		"AutoscalerNotInGit": forecast.NotInGit, "ListNotInFile": forecast.NotEditable, "GitUnavailable": forecast.NotEditable,
+		"GitPaused": forecast.WriteBackOff, "KedaTooOld": forecast.KedaTooOld,
+	} {
+		got := recordReason(&autoscalingv1alpha1.ForecastTrigger{Reason: reason, Message: "from the analysis"}, "x", "text")
+		assert.Equal(t, &forecast.Reason{Code: want, Message: "from the analysis"}, got)
+	}
+}
+
+// The server says the same as the agent, which has the same forecast.
+func TestTriggerAnswer(t *testing.T) {
+	start := time.Date(2026, 3, 11, 8, 0, 0, 0, time.UTC)
+	made := &madeForecast{served: &servedForecast{
+		ScaledObject: "api", Start: start, ValidUntil: start.Add(24 * time.Hour), Runs: []podRun{{2, 4}, {1, 60}},
+	}}
+	write := forecast.Report{Mode: autoscalingv1alpha1.ForecastWrite}
+	for name, tt := range map[string]struct {
+		made   *madeForecast
+		report forecast.Report
+		facts  triggerFacts
+		after  time.Duration
+		reason forecast.AnswerReason
+		pods   int32
+	}{
+		"first step":            {made: made, report: write, reason: forecast.AnswerForecast, pods: 4},
+		"another clock":         {made: made, report: write, after: -time.Minute, reason: forecast.AnswerForecast, pods: 4},
+		"far too early":         {made: made, report: write, after: -time.Hour, reason: forecast.AnswerExpired},
+		"third step":            {made: made, report: write, after: 10 * time.Minute, reason: forecast.AnswerForecast, pods: 60},
+		"at most the maximum":   {made: made, report: write, after: 10 * time.Minute, facts: triggerFacts{scaled: &agentlink.Scaled{Max: 20}}, reason: forecast.AnswerForecast, pods: 20},
+		"after the last":        {made: made, report: write, after: 15 * time.Minute, reason: forecast.AnswerExpired},
+		"withheld":              {made: &madeForecast{served: &servedForecast{Withheld: forecast.AnswerNotAccurate}}, report: write, reason: forecast.AnswerNotAccurate},
+		"what the agent says":   {made: made, report: write, facts: triggerFacts{answer: &agentlink.ForecastAnswer{Reason: "TargetChanged"}}, reason: "TargetChanged"},
+		"turned off":            {made: &madeForecast{}, reason: forecast.AnswerOff},
+		"nothing was sent yet":  {made: &madeForecast{}, report: write},
+		"only the agent has it": {made: &madeForecast{}, report: write, facts: triggerFacts{answer: &agentlink.ForecastAnswer{Reason: "Forecast"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := tt.made.triggerAnswer(tt.report, tt.facts, "http://agent", start.Add(tt.after))
+			if tt.reason == "" {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tt.reason, got.Reason)
+			assert.Equal(t, tt.pods, got.Pods)
+			assert.Nil(t, tt.made.triggerAnswer(tt.report, tt.facts, "", start), "no address")
+		})
+	}
+}
+
+func TestTriggerFactsOf_Broken(t *testing.T) {
+	broken := []byte("{")
+	for _, contents := range [][3][]byte{{broken}, {nil, broken}, {nil, nil, broken}} {
+		_, err := triggerFactsOf(workloadNamed("api"), contents[0], contents[1], contents[2], "", "", nil)
+		require.Error(t, err)
+	}
+}
+
+// Without the database, nothing is decided and nothing is sent as if there were none.
+func TestForecast_NoDatabase(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api")).Results(t, api)
+	f.forecastAll()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := f.server.forecastWish(ctx, "east", api, autoscalingv1alpha1.ForecastWrite)
+	require.Error(t, err)
+	_, err = f.server.triggerSeen(ctx, workloadNamed("api"), "api")
+	require.Error(t, err)
+	_, err = f.server.Forecasts(ctx, []policies.Workload{workloadNamed("api")})
+	require.Error(t, err)
+	require.NoError(t, f.server.sendForecasts(ctx), "it only notes that")
+	require.Error(t, f.server.sendForecastsTo(ctx, "east"))
+	require.NoError(t, f.server.sendForecastsTo(t.Context(), "gone"), "it went away")
+
+	// The next round sends what this one couldn't.
+	list, complete := f.served()
+	assert.Len(t, list, 1)
+	assert.True(t, complete)
+
+	// The workload is deleted, and the agent stops the forecast of it.
+	f.exec("DELETE FROM forecasts")
+	list, _ = f.served()
+	assert.Equal(t, agentv1.ForecastWithheld_FORECAST_WITHHELD_OFF, list["api"].GetWithheld())
+	list, _ = f.served()
+	assert.Empty(t, list)
 }

@@ -523,7 +523,7 @@ func (f *Fleet) prepare(
 		run.engine.ForecastTrigger = func(
 			ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode,
 		) (*engine.TriggerWish, error) {
-			return f.forecastWish(ctx, run, home.Name, t, mode)
+			return f.forecastWish(ctx, home.Name, t, mode)
 		}
 		run.engine.TriggerSeen = func(
 			ctx context.Context, t *autoscalingv1alpha1.Tailoring, scaledObject string,

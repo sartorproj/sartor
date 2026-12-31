@@ -18,6 +18,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -482,4 +484,349 @@ func TestVerifyChanges_TriggerWithSizesAndOld(t *testing.T) {
 	condition := meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeSavingsVerified)
 	require.NotNil(t, condition)
 	assert.Contains(t, condition.Message, "#2", "the condition is about the last change with sizes")
+}
+
+// otherCluster adds the workload in another cluster, which has the same file.
+func otherCluster(e *Engine, t *autoscalingv1alpha1.Tailoring, theirs *TriggerWish, err error) *autoscalingv1alpha1.Tailoring {
+	other, ours := t.DeepCopy(), e.ForecastTrigger
+	other.Spec.Target.Cluster = "west"
+	unrelated := t.DeepCopy()
+	unrelated.Name, unrelated.Spec.Target.Name, unrelated.Spec.WriteBack.Path = "web", "web", "apps/web.yaml"
+	e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+		return []autoscalingv1alpha1.Tailoring{*unrelated, *other}, nil
+	}
+	e.ForecastTrigger = func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+		switch {
+		case t.Name == "web":
+			return nil, errors.New("a workload with another file was asked")
+		case t.Spec.Target.Cluster == "west":
+			return theirs, err
+		}
+		return ours(ctx, t, mode)
+	}
+	return other
+}
+
+func TestForecastTriggerStep_RemoveWithTheSameFile(t *testing.T) {
+	remove := &TriggerWish{Want: TriggerRemove, ScaledObject: "api"}
+	for name, tt := range map[string]struct {
+		theirs *TriggerWish
+		err    error
+		reason string
+		stays  bool
+	}{
+		"they want it":           {theirs: addWish(), stays: true},
+		"they don't":             {theirs: remove},
+		"they have another one":  {theirs: &TriggerWish{Want: TriggerAdd, ScaledObject: "other"}},
+		"they can't be answered": {err: errors.New("no database"), reason: "GitUnavailable", stays: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+			wish := addWish()
+			e, tl, c := triggerEngine(t, p, nil, wish)
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			require.NotNil(t, tl.Status.ForecastTrigger)
+			otherCluster(e, tl, tt.theirs, tt.err)
+
+			*wish = *remove
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			content, _ := p.File(tl.Status.BranchName, triggerPath)
+			assert.Equal(t, tt.stays, strings.Contains(content, "metrics-api"))
+			if tt.stays {
+				assert.Equal(t, tt.reason, tl.Status.ForecastTrigger.Reason)
+			} else {
+				assert.Nil(t, tl.Status.ForecastTrigger)
+			}
+		})
+	}
+}
+
+// Otherwise two clusters would undo each other's changes for good.
+func TestForecastTriggerStep_AddWithTheSameFile(t *testing.T) {
+	t.Run("another address", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		theirs := addWish()
+		theirs.URL = "http://sartor-forecast.other.svc:8082/v1/payments/api"
+		otherCluster(e, tl, theirs, nil)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Empty(t, p.PullRequests())
+		assert.Equal(t, writer.ReasonSharedFile, tl.Status.ForecastTrigger.Reason)
+		assert.Contains(t, tl.Status.ForecastTrigger.Message, theirs.URL)
+	})
+	old := addWish()
+	old.NoFallback, old.DropFallback, old.FallbackProblem = true, true, "The KEDA is too old"
+	t.Run("they have an old KEDA", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		require.Contains(t, content, "fallback:")
+		otherCluster(e, tl, old, nil)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ = p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "metrics-api")
+		assert.NotContains(t, content, "fallback:")
+	})
+	t.Run("the old one leaves their fallback to them", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		merged, _ := p.File(tl.Status.BranchName, triggerPath)
+		theirRecord := tl.Status.ForecastTrigger
+
+		p = gfake.New("main", map[string]string{triggerPath: merged})
+		e, tl, c = triggerEngine(t, p, nil, new(*old))
+		other := otherCluster(e, tl, addWish(), nil)
+		other.Status.ForecastTrigger = theirRecord
+		e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			return []autoscalingv1alpha1.Tailoring{*other}, nil
+		}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Empty(t, p.PullRequests())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+	})
+}
+
+func TestForecastTriggerStep_LeavesGitAlone(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*Engine, *autoscalingv1alpha1.Tailoring, *TriggerWish)
+		reason string
+	}{
+		"write-back off": {func(e *Engine, _ *autoscalingv1alpha1.Tailoring, _ *TriggerWish) { e.EnableGitWriteBack = false }, "WriteBackOff"},
+		"paused":         {func(_ *Engine, t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) { t.Spec.Paused = true }, "Paused"},
+		"ignored":        {func(_ *Engine, t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) { t.Status.Ignored = true }, ReasonIgnored},
+		"no forecast": {func(e *Engine, _ *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			e.ForecastTrigger = func(context.Context, *autoscalingv1alpha1.Tailoring, autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+				return nil, errors.New("no database")
+			}
+		}, ""},
+		"no wish": {func(e *Engine, _ *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			e.ForecastTrigger = func(context.Context, *autoscalingv1alpha1.Tailoring, autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+				return nil, nil
+			}
+		}, ""},
+		"no ScaledObject": {func(_ *Engine, _ *autoscalingv1alpha1.Tailoring, w *TriggerWish) { w.ScaledObject = "" }, ""},
+		"no repository": {func(_ *Engine, t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			t.Spec.WriteBack = autoscalingv1alpha1.WriteBackConfig{}
+		}, writer.ReasonNotEditable},
+		"not in the file": {func(_ *Engine, t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			t.Spec.WriteBack.Path = "plain.yaml"
+		}, writer.ReasonAutoscalerNotInGit},
+		"no such file": {func(_ *Engine, t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) { t.Spec.WriteBack.Path = "gone.yaml" }, writer.ReasonAutoscalerNotInGit},
+		"Git is down": {func(e *Engine, _ *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			e.NewGitProvider = func(provider.Config) (provider.Provider, error) { return nil, errors.New("down") }
+		}, "GitUnavailable"},
+		"Git is paused": {func(e *Engine, _ *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			e.NewGitProvider = func(provider.Config) (provider.Provider, error) { return nil, &PausedError{} }
+		}, "GitPaused"},
+		"others unknown": {func(e *Engine, _ *autoscalingv1alpha1.Tailoring, _ *TriggerWish) {
+			e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+				return nil, errors.New("no database")
+			}
+		}, "GitUnavailable"},
+		"kept but never there":    {func(_ *Engine, _ *autoscalingv1alpha1.Tailoring, w *TriggerWish) { w.Want = TriggerKeep }, ""},
+		"kept without an address": {func(_ *Engine, _ *autoscalingv1alpha1.Tailoring, w *TriggerWish) { w.Want, w.URL = TriggerKeep, "" }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plain, _, _ := strings.Cut(triggeredFile, "---")
+			p := gfake.New("main", map[string]string{triggerPath: triggeredFile, "plain.yaml": plain})
+			wish := addWish()
+			e, tl, c := triggerEngine(t, p, nil, wish)
+			tl.Status.ForecastTrigger = &autoscalingv1alpha1.ForecastTrigger{ScaledObject: "api"}
+			tt.change(e, tl, wish)
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Zero(t, p.Commits())
+			assert.Equal(t, tt.reason, tl.Status.ForecastTrigger.Reason, tl.Status.ForecastTrigger.Message)
+		})
+	}
+}
+
+// inBase returns an engine whose base branch has the trigger, as after a merge.
+func inBase(t *testing.T, wish *TriggerWish) (*gfake.Provider, *Engine, *autoscalingv1alpha1.Tailoring, *collected) {
+	t.Helper()
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	e, tl, c := triggerEngine(t, p, nil, wish)
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	content, _ := p.File(tl.Status.BranchName, triggerPath)
+	record := tl.Status.ForecastTrigger
+	p = gfake.New("main", map[string]string{triggerPath: content})
+	e, tl, c = triggerEngine(t, p, nil, wish)
+	record.State, record.PRNumber, record.PRUrl = autoscalingv1alpha1.ForecastTriggerInGit, 0, ""
+	tl.Status.ForecastTrigger = record
+	return p, e, tl, c
+}
+
+func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
+	t.Run("kept without an address", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		wish.Want, wish.URL = TriggerKeep, ""
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Zero(t, p.Commits())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+		assert.Equal(t, addWish().URL, tl.Status.ForecastTrigger.URL)
+	})
+	t.Run("another address", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		wish.Want, wish.URL = TriggerKeep, "http://sartor-forecast.new.svc:8082/v1/payments/api"
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		require.Len(t, p.PullRequests(), 1)
+		assert.Contains(t, p.PullRequests()[0].Title, "update the address")
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, wish.URL)
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, tl.Status.ForecastTrigger.State)
+	})
+	t.Run("another minReplicaCount", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		wish.MinReplicas = 4
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "replicas: 4")
+		assert.EqualValues(t, 4, *tl.Status.ForecastTrigger.FallbackReplicas)
+	})
+	t.Run("turned off", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		*wish = TriggerWish{Want: TriggerRemove, ScaledObject: "api"}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		require.Len(t, p.PullRequests(), 1)
+		assert.Contains(t, p.PullRequests()[0].Title, "take the forecast trigger out")
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Equal(t, triggeredFile, content)
+		assert.Nil(t, tl.Status.ForecastTrigger)
+	})
+	t.Run("the open pull request is older", func(t *testing.T) {
+		for _, want := range []TriggerWant{TriggerAdd, TriggerRemove} {
+			wish := addWish()
+			p, e, tl, c := inBase(t, wish)
+			with, _ := p.File("main", triggerPath)
+			p.SetFile("main", triggerPath, triggeredFile)
+			tl.Status.ForecastTrigger = nil
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard()) // Opens one.
+			p.SetFile(tl.Status.BranchName, triggerPath, triggeredFile)
+			p.SetFile("main", triggerPath, with)
+			commits := p.Commits()
+			wish.Want = want
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Equal(t, commits, p.Commits())
+			assert.Equal(t, "OpenPullRequest", tl.Status.ForecastTrigger.Reason)
+		}
+	})
+}
+
+func TestForecastTriggerStep_OutOfTheOpenPullRequest(t *testing.T) {
+	open := func(t *testing.T) (*gfake.Provider, *Engine, *autoscalingv1alpha1.Tailoring, *collected) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		return p, e, tl, c
+	}
+	t.Run("by hand", func(t *testing.T) {
+		p, e, tl, c := open(t)
+		p.SetFile(tl.Status.BranchName, triggerPath, triggeredFile)
+		for range 2 {
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Equal(t, autoscalingv1alpha1.ForecastTriggerRemoved, tl.Status.ForecastTrigger.State)
+			assert.Equal(t, "RemovedByHand", tl.Status.ForecastTrigger.Reason)
+		}
+		assert.Equal(t, 1, p.Commits())
+	})
+	t.Run("closed", func(t *testing.T) {
+		p, e, tl, c := open(t)
+		p.SetPRState(tl.Status.PRNumber, "closed", false)
+		p.DeleteBranch(tl.Status.BranchName)
+		tl.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		tl.Status.LastPRUpdateTime = &metav1.Time{Time: e.Now()}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, "PullRequestClosed", tl.Status.ForecastTrigger.Reason)
+		assert.Len(t, p.PullRequests(), 1)
+
+		later := e.Now().Add(365 * 24 * time.Hour)
+		e.Now = func() time.Time { return later }
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 2, "after the cooldown")
+	})
+}
+
+// refusingLog is a GitLog that lets nothing begin, or knows an interrupted write.
+type refusingLog struct {
+	recordingLog
+	err        error
+	unfinished time.Time
+}
+
+func (l *refusingLog) Begin(context.Context, *autoscalingv1alpha1.Tailoring, writeback.Request, bool) (Begun, error) {
+	return Begun{Unfinished: l.unfinished}, l.err
+}
+
+func TestForecastTriggerStep_NotWritten(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"refused":              {&NotAllowedError{Blocked{Reason: "Paused", Message: "a policy pauses it"}}, "Paused"},
+		"another pull request": {fmt.Errorf("#3: %w", writeback.ErrOtherTarget), ReasonOtherTargetPullRequest},
+		"failed":               {errors.New("no database"), "WriteFailed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+			e, tl, c := triggerEngine(t, p, &refusingLog{err: tt.err}, addWish())
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Zero(t, p.Commits())
+			assert.Equal(t, tt.reason, tl.Status.ForecastTrigger.Reason)
+			assert.Empty(t, tl.Status.ForecastTrigger.State)
+		})
+	}
+}
+
+// The server was killed after it opened the pull request, which was merged since then.
+func TestForecastTriggerStep_Interrupted(t *testing.T) {
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	p.ReportCreatedAt = true
+	e, tl, c := triggerEngine(t, p, nil, addWish())
+	fresh := tl.DeepCopy()
+	began := time.Now().Add(-time.Minute)
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	number := tl.Status.PRNumber
+	p.MergePR(number, time.Now(), "merged")
+
+	e.GitLog = &refusingLog{unfinished: began}
+	e.forecastTriggerStep(t.Context(), fresh, c, logr.Discard())
+	assert.Len(t, p.PullRequests(), 1)
+	assert.Equal(t, number, fresh.Status.ForecastTrigger.PRNumber)
+}
+
+// A ScaledObject that scales another workload too, as far as the last analysis knows.
+func TestForecastTriggerStep_SharedWithAnotherWorkload(t *testing.T) {
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	e, tl, c := triggerEngine(t, p, nil, addWish())
+	other := tl.DeepCopy()
+	other.Name, other.Spec.Target.Name = "worker", "worker"
+	other.Status.Autoscalers = []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "api"}}
+	e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+		return []autoscalingv1alpha1.Tailoring{*other}, nil
+	}
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	assert.Equal(t, writer.ReasonSharedFile, tl.Status.ForecastTrigger.Reason)
+	assert.Contains(t, tl.Status.ForecastTrigger.Message, "worker")
+	assert.Zero(t, p.Commits())
+}
+
+func TestForecastSection(t *testing.T) {
+	wish := addWish()
+	wish.BadMinutesBefore, wish.BadMinutesAfter = 120, 10
+	wish.PodHoursBefore, wish.PodHoursAfter, wish.ExtraPodHoursPercent = 100, 104.5, new(4.5)
+	wish.ErrorPercent = new(12.4)
+	text := triggerEdit(writeback.Request{Provider: "gitlab"}, wish, writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, false).Section
+	for _, want := range []string{
+		"This merge request lets KEDA scale", "10 of 120 minutes", "104.5 pod hours instead of 100 pod hours, 4% more",
+		"start 15 minutes before", "at most 12% of the load", "as 2 pods after 3 failed reads",
+	} {
+		assert.Contains(t, text, want)
+	}
+	wish.ExtraPodHoursPercent = nil
+	assert.Contains(t, forecastSection(wish, writer.TriggerChange{}, "pull request"), ", 0% more")
 }

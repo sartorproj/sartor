@@ -222,17 +222,10 @@ func (e *Engine) forecastTriggerStep(
 		setReason(writer.ReasonNotEditable, err.Error())
 		return
 	}
-	if other, err := e.sharesTargets(ctx, t, c.atelier, req, wish.ScaledObject); err != nil {
-		logger.Error(err, "Could not check whether other workloads share the file with the trigger")
-		setReason("GitUnavailable", err.Error())
-		return
-	} else if other != "" && wish.Want != TriggerRemove {
-		setReason(writer.ReasonSharedFile, fmt.Sprintf(
-			"%s has the triggers of %s too, which can have another address. Sartor doesn't change them together",
-			req.AutoscalerPath(), other))
+	others, ok := e.withTheSameFile(ctx, t, c, req, wish, setReason, logger)
+	if !ok {
 		return
 	}
-
 	base, open, hasOpen, ok := e.readTriggers(ctx, t, c, req, wish, setReason, logger)
 	if !ok {
 		return
@@ -242,14 +235,17 @@ func (e *Engine) forecastTriggerStep(
 	}
 	if wish.Want != TriggerRemove && wish.DropFallback {
 		values := req.TriggerPlace(autoscalingv1alpha1.AutoscalerKindScaledObject, wish.ScaledObject).IsHelmValues()
-		others := func(state writer.TriggerState) bool {
-			return state.Found && (state.HasFallback && !ownFallback(rec, state) || values && wish.LiveFallback)
+		foreign := func(state writer.TriggerState) bool {
+			return state.Found && (state.HasFallback && !ownFallback(rec, state) && !others.wrote(state) || values && wish.LiveFallback)
 		}
-		if others(base) || others(open) {
+		if foreign(base) || foreign(open) {
 			wish.Want, wish.TooOld = TriggerRemove, true
 		}
 	}
 	if wish.Want == TriggerRemove {
+		if !wish.TooOld && len(others.wishes) > 0 {
+			return
+		}
 		e.removeTrigger(ctx, t, c, req, wish, rec, base, open, hasOpen, setReason, logger)
 		return
 	}
@@ -391,8 +387,7 @@ func (e *Engine) handRemoved(
 	return false
 }
 
-// removeTrigger takes the trigger out, unless another Tailoring of the same
-// place still wants it. When it is gone, the record goes too.
+// removeTrigger takes the trigger out. When it is gone, the record goes too.
 func (e *Engine) removeTrigger(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request,
 	wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger,
@@ -400,12 +395,6 @@ func (e *Engine) removeTrigger(
 ) {
 	if wish.TooOld {
 		setReason(ReasonKedaTooOld, wish.FallbackProblem)
-	} else if wants, err := e.otherWantsTrigger(ctx, t, c, req, wish); err != nil {
-		logger.Error(err, "Could not check whether another Tailoring wants the trigger")
-		setReason("GitUnavailable", err.Error())
-		return
-	} else if wants {
-		return
 	}
 	switch {
 	case hasOpen && open.Found:
@@ -611,32 +600,99 @@ func (e *Engine) applyTriggerToGit(
 	})
 }
 
-// otherWantsTrigger reports whether another Tailoring of the same place wants
-// the trigger kept or added.
-func (e *Engine) otherWantsTrigger(
+// sameFile is about the other Tailorings whose ScaledObject is in the same place in
+// Git, which are those for other clusters with the same files.
+type sameFile struct {
+	// wishes are of those that want the trigger too, and records what they know about it.
+	wishes  []*TriggerWish
+	records []*autoscalingv1alpha1.ForecastTrigger
+}
+
+// withTheSameFile returns what the others want, and makes wish right for all of them. ok
+// is false when the step ends here.
+func (e *Engine) withTheSameFile(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request, wish *TriggerWish,
-) (bool, error) {
+	setReason func(reason, message string), logger logr.Logger,
+) (others sameFile, ok bool) {
+	other, err := e.sharesTargets(ctx, t, c.atelier, req, wish.ScaledObject)
+	if err == nil {
+		others, err = e.wishesForTheSameFile(ctx, t, c, req, wish.ScaledObject)
+	}
+	if err != nil {
+		logger.Error(err, "Could not check what other workloads with the same file want")
+		setReason("GitUnavailable", err.Error())
+		return others, false
+	}
+	if wish.Want == TriggerRemove {
+		return others, true
+	}
+	if other != "" {
+		setReason(writer.ReasonSharedFile, fmt.Sprintf(
+			"%s has the triggers of %s too, which can have another address. Sartor doesn't change them together",
+			req.AutoscalerPath(), other))
+		return others, false
+	}
+	if url := others.agree(wish); url != "" {
+		setReason(writer.ReasonSharedFile, fmt.Sprintf(
+			"%s is also for another cluster, where KEDA would read the forecast from %s instead of %s. "+
+				"One file can't have both", req.AutoscalerPath(), url, wish.URL))
+		return others, false
+	}
+	return others, true
+}
+
+func (e *Engine) wishesForTheSameFile(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request, scaledObject string,
+) (sameFile, error) {
+	var out sameFile
 	others, err := e.others(ctx, t)
 	if err != nil {
-		return false, err
+		return out, err
 	}
 	for i := range others {
 		o := &others[i]
-		ow, err := e.ForecastTrigger(ctx, o, "")
-		if err != nil || ow == nil || ow.Want != TriggerAdd && ow.Want != TriggerKeep ||
-			ow.ScaledObject != wish.ScaledObject {
-			continue
-		}
 		other, err := buildWriteBackRequest(o, c.atelier, "")
-		if err != nil {
+		if err != nil || other.Repository != req.Repository || other.BaseBranch != req.BaseBranch ||
+			other.AutoscalerPath() != req.AutoscalerPath() || valuePath(&other) != valuePath(&req) {
 			continue
 		}
-		if other.Repository == req.Repository && other.BaseBranch == req.BaseBranch &&
-			other.AutoscalerPath() == req.AutoscalerPath() {
-			return true, nil
+		wish, err := e.ForecastTrigger(ctx, o, "")
+		if err != nil {
+			return out, fmt.Errorf("the forecast of %s, which has the same file: %w", o.TargetIdentity(), err)
+		}
+		if wish == nil || wish.ScaledObject != scaledObject || wish.Want != TriggerAdd && wish.Want != TriggerKeep {
+			continue
+		}
+		out.wishes = append(out.wishes, wish)
+		if o.Status.ForecastTrigger != nil {
+			out.records = append(out.records, o.Status.ForecastTrigger)
 		}
 	}
-	return false, nil
+	return out, nil
+}
+
+// agree makes wish one that is right for the others too: the oldest KEDA decides about
+// the fallback. It returns the address of one that needs another address.
+func (s sameFile) agree(wish *TriggerWish) string {
+	for _, o := range s.wishes {
+		if o.URL != "" && wish.URL != "" && o.URL != wish.URL {
+			return o.URL
+		}
+		if o.DropFallback && !wish.DropFallback || o.NoFallback && !wish.NoFallback {
+			wish.FallbackProblem = o.FallbackProblem
+		}
+		wish.NoFallback = wish.NoFallback || o.NoFallback
+		wish.DropFallback = wish.DropFallback || o.DropFallback
+	}
+	return ""
+}
+
+// wrote reports whether the fallback in the file is from one of the others, which then
+// takes it out itself when it has to go.
+func (s sameFile) wrote(state writer.TriggerState) bool {
+	return slices.ContainsFunc(s.records, func(rec *autoscalingv1alpha1.ForecastTrigger) bool {
+		return ownFallback(rec, state)
+	})
 }
 
 // triggerEdit builds the texts of the write.

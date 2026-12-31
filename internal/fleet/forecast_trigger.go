@@ -17,6 +17,7 @@ limitations under the License.
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,19 +35,12 @@ import (
 )
 
 // forecastWish decides about the trigger of t in Git, from its mode, its
-// forecast and its ScaledObject in the cluster. home is the cluster of the
-// Tailoring that the analysis is for; for another Tailoring both are its own.
+// forecast and its ScaledObject in the cluster. home is the cluster of a Tailoring that
+// names none. An empty mode is for another Tailoring than the one that is analyzed: its
+// mode is the one of its last forecast, which knows its cluster and its policies.
 func (f *Fleet) forecastWish(
-	ctx context.Context, run *analysis, home string, t *autoscalingv1alpha1.Tailoring,
-	mode autoscalingv1alpha1.ForecastMode,
+	ctx context.Context, home string, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode,
 ) (*engine.TriggerWish, error) {
-	if mode == "" {
-		resolved, err := f.resolveForecast(ctx, run, home, t)
-		if err != nil {
-			return nil, err
-		}
-		mode = resolved
-	}
 	workload := workloadOf(t, home)
 	made, err := f.forecastOf(ctx, workload)
 	if err != nil {
@@ -55,6 +49,7 @@ func (f *Fleet) forecastWish(
 	name := ""
 	if made != nil {
 		name = made.data.ScaledObject
+		mode = cmp.Or(mode, made.report.Mode)
 	}
 	if name == "" {
 		for _, a := range t.Status.Autoscalers {
@@ -209,23 +204,6 @@ func (f *Fleet) triggerSeen(ctx context.Context, w policies.Workload, name strin
 		seen.LastReadAt = answer.LastReadAt
 	}
 	return seen, nil
-}
-
-// resolveForecast resolves the mode of another Tailoring, for which the
-// engine doesn't know the decided one.
-func (f *Fleet) resolveForecast(
-	ctx context.Context, run *analysis, home string, t *autoscalingv1alpha1.Tailoring,
-) (autoscalingv1alpha1.ForecastMode, error) {
-	atelier, err := engine.GetAtelier(ctx, run.results)
-	if err != nil {
-		return "", err
-	}
-	in, _, err := f.policyInput(ctx, run.results, run.objects(), home, t, atelier, nil)
-	if err != nil {
-		return "", err
-	}
-	resolved := policies.Resolve(in)
-	return resolved.Forecast(), nil
 }
 
 // kedaVersions returns the version of KEDA in each of these clusters, the oldest when
