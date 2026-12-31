@@ -535,6 +535,9 @@ type Cluster struct {
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`
 	Name         string     `json:"name"`
 
+	// OpenPullRequests How many of these workloads have an open pull request.
+	OpenPullRequests int `json:"openPullRequests"`
+
 	// Own Whether Sartor runs in it.
 	Own bool `json:"own"`
 

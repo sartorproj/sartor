@@ -51,6 +51,9 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 			byName[w.Cluster] = c
 		}
 		c.Workloads++
+		if w.tailoring.Status.PRState == autoscalingv1alpha1.PRStateOpen {
+			c.OpenPullRequests++
+		}
 		if a := w.tailoring.Status.LastAnalysis; a != nil && (c.LastAnalysis == nil || a.Timestamp.After(*c.LastAnalysis)) {
 			c.LastAnalysis = utc(a.Timestamp.Time)
 		}

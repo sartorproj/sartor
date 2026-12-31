@@ -942,7 +942,7 @@ components:
 
     Cluster:
       type: object
-      required: [name, own, workloads]
+      required: [name, own, workloads, openPullRequests]
       properties:
         name: {type: string}
         own:
@@ -951,6 +951,9 @@ components:
         workloads:
           type: integer
           description: How many workloads in it have a Tailoring.
+        openPullRequests:
+          type: integer
+          description: How many of these workloads have an open pull request.
         lastAnalysis:
           type: string
           format: date-time

@@ -58,7 +58,7 @@ func TestSpecification(t *testing.T) {
 
 	var clusters ClusterList
 	c.get("/clusters", &clusters)
-	assert.Equal(t, []Cluster{{Name: "east", Workloads: 2, LastAnalysis: &newest}, {Name: home, Own: true, Workloads: 1, LastAnalysis: &newest}}, clusters.Items)
+	assert.Equal(t, []Cluster{{Name: "east", Workloads: 2, LastAnalysis: &newest}, {Name: home, Own: true, Workloads: 1, OpenPullRequests: 1, LastAnalysis: &newest}}, clusters.Items)
 	var cluster Cluster
 	c.get("/clusters/east", &cluster)
 	assert.Equal(t, clusters.Items[0], cluster)
