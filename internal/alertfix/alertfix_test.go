@@ -880,6 +880,73 @@ func TestFix_StaysInPullRequest(t *testing.T) {
 	assert.Equal(t, c.ID, x.Change)
 }
 
+// TestFix_NeedsMoreWhileOpen has a container that needs more or less than the fix while
+// nothing else is written yet, because the pull request has only just been updated.
+func TestFix_NeedsMoreWhileOpen(t *testing.T) {
+	w := newWorld(t)
+	first := w.ready()
+	c, err := w.propose(w.Fixer, "somebody", first.Version)
+	require.NoError(t, err)
+	reason, _, ok := strings.Cut(w.git.Body(1), "\n\n## ")
+	require.True(t, ok)
+	signal := func(kills, memory float64) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.signals["oom_kills"], w.signals["oom_events"], w.signals["oom_memory"] = kills, kills, memory
+	}
+
+	// Less would be enough.
+	commits, body := w.git.Commits(), w.git.Body(1)
+	signal(0, 0)
+	w.analyze()
+	assert.Equal(t, commits, w.git.Commits())
+	assert.Equal(t, body, w.git.Body(1))
+
+	// It was killed with what the fix has.
+	signal(1, 615<<20)
+	w.analyze()
+	require.Equal(t, commits+1, w.git.Commits())
+	assert.Contains(t, limitOf(w.file()), "memory: 738Mi")
+	assert.True(t, strings.HasPrefix(w.git.Body(1), reason), w.git.Body(1))
+	assert.NotContains(t, w.git.Body(1), "can be closed")
+	w.analyze()
+	assert.Equal(t, commits+1, w.git.Commits(), "it isn't raised twice")
+
+	x := w.fix()
+	assert.Equal(t, AlreadyOpen, x.State, x.Message)
+	assert.Equal(t, c.ID, x.Change)
+	now, err := w.change(t.Context(), c.ID)
+	require.NoError(t, err)
+	assert.Equal(t, c.Record.Fix, now.Record.Fix)
+	assert.Len(t, w.git.PullRequests(), 1)
+	assert.Equal(t, provider.StateOpen, w.git.PullRequests()[0].State)
+}
+
+// TestFix_AfterMoreWasNeeded asks for a fix when the pull request was raised to more already.
+func TestFix_AfterMoreWasNeeded(t *testing.T) {
+	w := newWorld(t, func(w *world) { w.signals["oom_kills"], w.signals["oom_events"] = 0, 0 })
+	w.analyze()
+	require.Len(t, w.git.PullRequests(), 1)
+	w.mu.Lock()
+	w.signals["oom_kills"], w.signals["oom_events"], w.signals["oom_memory"] = 1, 1, 615<<20
+	w.mu.Unlock()
+	w.analyze()
+	require.Contains(t, limitOf(w.file()), "memory: 738Mi")
+	commits := w.git.Commits()
+
+	w.mu.Lock()
+	w.signals["oom_memory"] = 512 << 20
+	w.mu.Unlock()
+	x := w.again()
+	assert.Equal(t, "615Mi", x.After[0].Limits.Memory.String())
+	assert.Equal(t, AlreadyOpen, x.State, x.Message)
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	assert.Equal(t, commits, w.git.Commits())
+	assert.Contains(t, limitOf(w.file()), "memory: 738Mi")
+	assert.Len(t, w.git.PullRequests(), 1)
+}
+
 func TestFix_Closed(t *testing.T) {
 	for name, tt := range map[string]struct {
 		labels []string

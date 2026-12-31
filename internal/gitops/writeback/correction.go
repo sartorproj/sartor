@@ -146,7 +146,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	result.Outcome, result.PR, result.CommitSHA, result.Autoscalers = OutcomeUpdated, open, sha, r.autoscalers
 
 	plan, noop, small := pullRequestPlan(req.Change, short.Corrections, req.MinChangePercent)
-	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil
+	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil && !req.hasFix()
 	req.Updates, req.Current = plan.Updates, plan.Current
 	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	if noop && req.converted() == nil && !req.hasFix() {

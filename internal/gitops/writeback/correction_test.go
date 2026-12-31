@@ -347,3 +347,18 @@ func TestCorrectOpen_RaisesToWhatIsNeeded(t *testing.T) {
 		}
 	}
 }
+
+// Somebody asked for the values because of an alert, so Sartor doesn't say that they can go.
+func TestCorrectOpen_FixStaysOpen(t *testing.T) {
+	for _, fix := range []*autoscalingv1alpha1.ChangeFix{nil, {}} {
+		p, req := openShrinking(t, autoscalingv1alpha1.WriteBackTypeRaw, rawExample)
+		req.NoShrink, req.MinChangePercent, req.Change.Fix = nil, 20, fix
+		req.Needed = map[string]writer.ResourceUpdate{"api": {
+			Requests: &writer.ResourceValues{CPU: q("450m"), Memory: q("1Gi")}, Limits: &writer.ResourceValues{Memory: q("1Gi")},
+		}}
+		res, err := CorrectOpen(t.Context(), p, req, describe)
+		require.NoError(t, err)
+		assert.Equal(t, fix == nil, res.Shortfall.CanClose)
+		assert.Equal(t, fix == nil, strings.Contains(p.Body(1), "can be closed"), p.Body(1))
+	}
+}
