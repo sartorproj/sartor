@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -262,13 +263,17 @@ func (f *Fleet) Forecasts(ctx context.Context, workloads []policies.Workload) (m
 	if len(workloads) == 0 {
 		return out, nil
 	}
+	versions, err := f.kedaVersions(ctx, slices.Compact(slices.Sorted(slices.Values(columns[0]))))
+	if err != nil {
+		return nil, err
+	}
 	now := f.Now()
 	// rec is the status of the Tailoring the forecast is for, as the last analysis left
 	// it. so and ans are its ScaledObject and what its agent answers in the cluster of
 	// the workload, which can be another one.
 	scaledName := `COALESCE(NULLIF(f.served->>'scaledObject', ''), NULLIF(f.data->>'scaledObject', ''),
 		NULLIF(rec.status::jsonb->'forecastTrigger'->>'scaledObject', ''))`
-	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
 		var w policies.Workload
 		var reportJSON, dataJSON, servedJSON, status, scaledContent, answerContent []byte
 		var address string
@@ -290,7 +295,7 @@ func (f *Fleet) Forecasts(ctx context.Context, workloads []policies.Workload) (m
 				return fmt.Errorf("a forecast can't be read: %w", err)
 			}
 		}
-		facts, err := triggerFactsOf(w, status, scaledContent, answerContent, address, scaledUpdatedAt)
+		facts, err := triggerFactsOf(w, status, scaledContent, answerContent, address, versions[w.Cluster], scaledUpdatedAt)
 		if err != nil {
 			return err
 		}

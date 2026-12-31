@@ -60,6 +60,15 @@ type TriggerWish struct {
 	MinReplicas int32
 	// LiveHas and LiveOnly are of the ScaledObject in the cluster.
 	LiveHas, LiveOnly bool
+	// NoFallback is true for a KEDA that may scale to a fallback too early, and
+	// DropFallback for one that surely does.
+	NoFallback, DropFallback bool
+	// FallbackProblem says why the trigger can't be next to a fallback, with NoFallback.
+	FallbackProblem string
+	// LiveFallback is whether the ScaledObject in the cluster has any fallback.
+	LiveFallback bool
+	// TooOld is set when the trigger has to go because of FallbackProblem.
+	TooOld bool
 	// Reason and Message are set with Nothing.
 	Reason, Message string
 	// What the pull request text says, from the last check of the forecast.
@@ -85,6 +94,9 @@ type TriggerSeen struct {
 	// LastReadAt is when KEDA last read it, at most 5 minutes late.
 	LastReadAt *time.Time
 }
+
+// ReasonKedaTooOld is for a trigger that can't be next to the fallback of a ScaledObject.
+const ReasonKedaTooOld = "KedaTooOld"
 
 // triggerReadWithin is how long KEDA may take to read a trigger for the first time.
 const triggerReadWithin = 10 * time.Minute
@@ -227,6 +239,15 @@ func (e *Engine) forecastTriggerStep(
 	}
 	if e.handRemoved(t, c, wish, rec, base, open, hasOpen, setReason) {
 		return
+	}
+	if wish.Want != TriggerRemove && wish.DropFallback {
+		values := req.TriggerPlace(autoscalingv1alpha1.AutoscalerKindScaledObject, wish.ScaledObject).IsHelmValues()
+		others := func(state writer.TriggerState) bool {
+			return state.Found && (state.HasFallback && !ownFallback(rec, state) || values && wish.LiveFallback)
+		}
+		if others(base) || others(open) {
+			wish.Want, wish.TooOld = TriggerRemove, true
+		}
 	}
 	if wish.Want == TriggerRemove {
 		e.removeTrigger(ctx, t, c, req, wish, rec, base, open, hasOpen, setReason, logger)
@@ -377,7 +398,9 @@ func (e *Engine) removeTrigger(
 	wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger,
 	base, open writer.TriggerState, hasOpen bool, setReason func(reason, message string), logger logr.Logger,
 ) {
-	if wants, err := e.otherWantsTrigger(ctx, t, c, req, wish); err != nil {
+	if wish.TooOld {
+		setReason(ReasonKedaTooOld, wish.FallbackProblem)
+	} else if wants, err := e.otherWantsTrigger(ctx, t, c, req, wish); err != nil {
 		logger.Error(err, "Could not check whether another Tailoring wants the trigger")
 		setReason("GitUnavailable", err.Error())
 		return
@@ -436,6 +459,10 @@ func (e *Engine) keepTrigger(
 	case hasOpen && !base.Found:
 		state, onOpen = open, true
 	}
+	if !state.Found && state.HasFallback && wish.NoFallback && (!wish.DropFallback || !ownFallback(rec, state)) {
+		setReason(ReasonKedaTooOld, wish.FallbackProblem)
+		return
+	}
 	change, needed := desiredChange(req, wish, rec, state)
 	if !needed {
 		e.recordFromState(t, wish, rec, state, onOpen)
@@ -446,7 +473,8 @@ func (e *Engine) keepTrigger(
 
 // desiredChange returns what the file needs so that it has the trigger from
 // wish: the address, and Sartor's fallback while the other triggers are cpu
-// or memory. Somebody else's fallback, and one that was taken out, stay.
+// or memory and KEDA is new enough. Somebody else's fallback, and one that was taken
+// out, stay.
 func desiredChange(
 	req writeback.Request, wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger, state writer.TriggerState,
 ) (writer.TriggerChange, bool) {
@@ -454,12 +482,12 @@ func desiredChange(
 	ours := ownFallback(rec, state)
 	if !req.TriggerPlace(autoscalingv1alpha1.AutoscalerKindScaledObject, wish.ScaledObject).IsHelmValues() {
 		switch {
-		case ours && !state.Only:
+		case ours && (!state.Only || wish.DropFallback):
 			change.RemoveFallback = true
 		case ours && *rec.FallbackReplicas != wish.MinReplicas:
 			fallback := wish.MinReplicas
 			change.Fallback = &fallback
-		case !state.HasFallback && state.Only && rec.FallbackReplicas == nil:
+		case !state.HasFallback && state.Only && rec.FallbackReplicas == nil && !wish.NoFallback:
 			fallback := wish.MinReplicas
 			change.Fallback = &fallback
 		}
@@ -633,6 +661,10 @@ func triggerEdit(
 			object + ". KEDA scales on its other triggers alone again, and Sartor no longer sends it a forecast.\n\n" +
 			"To turn it back on, set `autoscaling.forecast: write` again; Sartor then proposes the trigger in a new " +
 			wording.Name + ".\n"
+		if wish.TooOld {
+			section = "### Forecast of the cpu load\n\nThis " + wording.Name + " takes Sartor's trigger out of the " +
+				object + ". " + wish.FallbackProblem + ".\n"
+		}
 	} else {
 		switch {
 		case !found:
@@ -680,11 +712,16 @@ func forecastSection(
 	if wish.ErrorPercent != nil {
 		fmt.Fprintf(&b, "- The forecast was wrong by at most %.0f%% of the load in the checks.\n", *wish.ErrorPercent)
 	}
-	if change.Fallback != nil {
-		fmt.Fprintf(&b, "- If the agent doesn't answer, KEDA falls back to %d pods after 3 failed reads. "+
-			"Without the fallback, nothing would scale down either.\n", *change.Fallback)
+	switch {
+	case change.Fallback != nil:
+		fmt.Fprintf(&b, "- If the agent doesn't answer, KEDA counts the forecast as %d pods after 3 failed reads. "+
+			"Without this fallback, nothing would scale down.\n", *change.Fallback)
+	case wish.NoFallback && wish.LiveOnly:
+		b.WriteString("- If the agent doesn't answer, the other triggers still add pods, but nothing scales down until it answers " +
+			"again. KEDA before 2.17 can't have a fallback for that, because it would scale to the fallback after one failed read, " +
+			"however much load there is. Sartor adds one after an update of KEDA.\n")
 	}
-	b.WriteString("- If the agent or the server is down, KEDA gets the last forecast for up to a day, and after " +
+	b.WriteString("- If the server is down, KEDA gets the last forecast for up to a day, and after " +
 		"that 0 pods from it; the other triggers still scale. If KEDA is down, pods are added on the cpu trigger, " +
 		"and nothing scales down.\n")
 	b.WriteString("- To turn it off, set `autoscaling.forecast` to `show` or `off` and merge the " + name +

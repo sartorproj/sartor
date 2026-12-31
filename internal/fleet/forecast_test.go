@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -857,6 +858,50 @@ func TestForecast_Trigger(t *testing.T) {
 	require.NotNil(t, trigger.Answer)
 	assert.Equal(t, forecast.AnswerOff, trigger.Answer.Reason)
 	assert.Zero(t, trigger.Answer.Pods)
+}
+
+// KEDA before 2.17 scales to a fallback after one failed read, so there Sartor adds none,
+// and no trigger next to one.
+func TestForecast_TriggerOldKEDA(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	c.Set(t, "forecast_address = $2, capabilities = ARRAY['"+agentlink.CapabilityForecast+"']", "http://sartor-forecast.sartor-system.svc:8082")
+	autoscaler := func(name, version string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+			"metadata": map[string]any{"namespace": appNamespace, "name": name, "labels": map[string]any{"app.kubernetes.io/version": version}},
+		}}
+	}
+	ownVersion := set("1.0", "metadata", "labels", "app.kubernetes.io/version")
+	fallback := set(map[string]any{"failureThreshold": int64(3), "replicas": int64(5)}, "spec", "fallback")
+	for name, tt := range map[string]struct {
+		objects []client.Object
+		want    engine.TriggerWant
+		no      bool
+		code    forecast.Code
+	}{
+		"old":               {[]client.Object{scaledObjectFor("api"), autoscaler("keda-hpa-api", "2.16.1")}, engine.TriggerAdd, true, forecast.NotAnalyzed},
+		"new":               {[]client.Object{scaledObjectFor("api"), autoscaler("keda-hpa-api", "2.17.0")}, engine.TriggerAdd, false, forecast.NotAnalyzed},
+		"unknown":           {[]client.Object{scaledObjectFor("api")}, engine.TriggerAdd, true, forecast.NotAnalyzed},
+		"another name":      {[]client.Object{scaledObjectFor("api", set("mine", "status", "hpaName")), autoscaler("mine", "2.21.2")}, engine.TriggerAdd, false, forecast.NotAnalyzed},
+		"own version":       {[]client.Object{scaledObjectFor("api", ownVersion), autoscaler("keda-hpa-api", "9.1.0")}, engine.TriggerAdd, true, forecast.NotAnalyzed},
+		"version of others": {[]client.Object{scaledObjectFor("api", ownVersion), autoscaler("keda-hpa-api", "1.0"), scaledObjectFor("web"), autoscaler("keda-hpa-web", "2.17.2")}, engine.TriggerAdd, false, forecast.NotAnalyzed},
+		"old with fallback": {[]client.Object{scaledObjectFor("api", fallback), autoscaler("keda-hpa-api", "2.14.0")}, engine.TriggerNothing, true, forecast.KedaTooOld},
+		"new with fallback": {[]client.Object{scaledObjectFor("api", fallback), autoscaler("keda-hpa-api", "2.21.2")}, engine.TriggerAdd, false, forecast.NotAnalyzed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.Send(t, append([]client.Object{api, deployment("api")}, tt.objects...)...)
+			wish, err := f.server.forecastWish(t.Context(), nil, "east", api, autoscalingv1alpha1.ForecastWrite)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, wish.Want, wish.Message)
+			assert.Equal(t, tt.no, wish.NoFallback)
+			assert.Equal(t, strings.HasPrefix(name, "old"), wish.DropFallback)
+			assert.Equal(t, tt.code, f.report("api").Trigger.Reason.Code)
+		})
+	}
 }
 
 // Another request or target counts only after an analysis with it, which comes soon.

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/version"
 )
 
 const (
@@ -37,6 +38,21 @@ const (
 
 // ForecastTrigger is the name of the trigger in a ScaledObject that is Sartor's.
 const ForecastTrigger = "sartor-forecast"
+
+// FallsBackLate reports whether this KEDA waits for the failureThreshold of a fallback,
+// and still scales on cpu and memory then. Before 2.17, it sets the workload to the pods
+// of the fallback after a single failed read, however much load there is. An unknown
+// version counts as an old one.
+func FallsBackLate(keda string) bool {
+	v, err := version.ParseGeneric(keda)
+	return err == nil && v.AtLeast(version.MajorMinor(2, 17))
+}
+
+// FallsBackEarly reports whether this KEDA surely doesn't. It is false for an unknown one.
+func FallsBackEarly(keda string) bool {
+	_, err := version.ParseGeneric(keda)
+	return err == nil && !FallsBackLate(keda)
+}
 
 // KindForecastAnswer is the kind of the objects with what KEDA gets for a ScaledObject.
 // They have its name.

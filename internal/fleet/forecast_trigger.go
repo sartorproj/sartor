@@ -65,11 +65,13 @@ func (f *Fleet) forecastWish(
 	}
 	wish := &engine.TriggerWish{ScaledObject: name}
 	fillWish(wish, made, f.Now())
-	live, liveFound, address, err := f.liveScaled(ctx, workload, name)
+	live, liveFound, keda, address, err := f.liveScaled(ctx, workload, name)
 	if err != nil {
 		return nil, err
 	}
 	wish.LiveHas, wish.LiveOnly, wish.MinReplicas = live.Reads, live.Only, live.Min
+	wish.NoFallback, wish.DropFallback = !agentlink.FallsBackLate(keda), agentlink.FallsBackEarly(keda)
+	wish.LiveFallback, wish.FallbackProblem = live.Fallback, oldKedaMessage(keda)
 	if liveFound && address != "" {
 		wish.URL = strings.TrimSuffix(address, "/") + "/v1/" + live.Workload.Namespace + "/" + name
 	}
@@ -113,8 +115,21 @@ func (f *Fleet) forecastWish(
 		}
 		return nothing(reason, message)
 	}
+	if !live.Reads && live.Fallback && wish.NoFallback {
+		return nothing(engine.ReasonKedaTooOld, wish.FallbackProblem)
+	}
 	wish.Want = engine.TriggerAdd
 	return wish, nil
+}
+
+// oldKedaMessage is about ScaledObjects that have a fallback already.
+func oldKedaMessage(keda string) string {
+	which := "it is " + keda + " here"
+	if !agentlink.FallsBackEarly(keda) {
+		which = "Sartor can't tell which one runs here"
+	}
+	return "The ScaledObject has a fallback. KEDA before 2.17 would scale to it as soon as the agent doesn't answer once, " +
+		"however much load there is, and " + which + ". Sartor adds the trigger with a newer KEDA, or without the fallback"
 }
 
 // fillWish copies what the pull request text says about the forecast.
@@ -135,33 +150,34 @@ func fillWish(wish *engine.TriggerWish, made *madeForecast, now time.Time) {
 	}
 }
 
-// liveScaled returns the ScaledObject as the agent sent it and the address
-// where its agent answers KEDA.
+// liveScaled returns the ScaledObject as the agent sent it, the version of its KEDA and
+// the address where its agent answers KEDA.
 func (f *Fleet) liveScaled(
 	ctx context.Context, w policies.Workload, name string,
-) (live agentlink.Scaled, found bool, address string, err error) {
+) (live agentlink.Scaled, found bool, keda, address string, err error) {
 	if name != "" {
 		content, err := f.scaledObjectContent(ctx, w, name)
 		if err != nil {
-			return live, false, "", err
+			return live, false, "", "", err
 		}
 		if content != nil {
 			if live, err = agentlink.ScaledOf(w.Namespace, content); err != nil {
-				return live, false, "", err
+				return live, false, "", "", err
 			}
 			found = true
 		}
 	}
 	places, err := f.Clusters.Places(ctx)
 	if err != nil {
-		return live, found, "", err
+		return live, found, "", "", err
 	}
 	for _, p := range places {
 		if p.Name == w.Cluster {
 			address = p.ForecastAddress
 		}
 	}
-	return live, found, address, nil
+	versions, err := f.kedaVersions(ctx, []string{w.Cluster})
+	return live, found, versions[w.Cluster], address, err
 }
 
 // triggerSeen returns what the agent last sent about a ScaledObject and its answers.
@@ -212,11 +228,36 @@ func (f *Fleet) resolveForecast(
 	return resolved.Forecast(), nil
 }
 
+// kedaVersions returns the version of KEDA in each of these clusters, the oldest when
+// there are several. KEDA notes it on the autoscalers that it makes, but the labels of
+// a ScaledObject replace that, so those with an own version don't count.
+func (f *Fleet) kedaVersions(ctx context.Context, clusters []string) (map[string]string, error) {
+	out := map[string]string{}
+	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
+		var cluster, keda string
+		if err := rows.Scan(&cluster, &keda); err != nil {
+			return err
+		}
+		if before, ok := out[cluster]; !ok || agentlink.FallsBackLate(before) {
+			out[cluster] = keda
+		}
+		return nil
+	}, `SELECT DISTINCT c.name, h.content->'metadata'->'labels'->>'app.kubernetes.io/version'
+		FROM clusters c
+		JOIN cluster_objects so ON so.cluster_id = c.id AND so.api_group = 'keda.sh' AND so.kind = 'ScaledObject'
+		JOIN cluster_objects h ON h.cluster_id = c.id AND h.api_group = 'autoscaling' AND h.kind = 'HorizontalPodAutoscaler'
+			AND h.namespace = so.namespace
+			AND h.name = COALESCE(NULLIF(so.content->'status'->>'hpaName', ''), 'keda-hpa-' || so.name)
+		WHERE c.name = ANY($1) AND so.content->'metadata'->'labels'->>'app.kubernetes.io/version' IS NULL
+			AND h.content->'metadata'->'labels'->>'app.kubernetes.io/version' IS NOT NULL`, clusters)
+	return out, err
+}
+
 // scaledObjectContent returns the ScaledObject as the agent sent it, or nil.
 func (f *Fleet) scaledObjectContent(ctx context.Context, w policies.Workload, name string) (content []byte, err error) {
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&content) },
-		`SELECT o.content FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id
-		WHERE c.name = $1 AND o.api_group = 'keda.sh' AND o.kind = 'ScaledObject' AND o.namespace = $2 AND o.name = $3`,
+		`SELECT so.content FROM cluster_objects so JOIN clusters c ON c.id = so.cluster_id
+		WHERE c.name = $1 AND so.api_group = 'keda.sh' AND so.kind = 'ScaledObject' AND so.namespace = $2 AND so.name = $3`,
 		w.Cluster, w.Namespace, name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -242,12 +283,13 @@ type triggerFacts struct {
 	scaled          *agentlink.Scaled
 	scaledUpdatedAt *time.Time
 	answer          *agentlink.ForecastAnswer
+	keda            string
 }
 
-func triggerFactsOf(w policies.Workload, status, scaledContent, answerContent []byte, address string,
+func triggerFactsOf(w policies.Workload, status, scaledContent, answerContent []byte, address, keda string,
 	scaledUpdatedAt *time.Time,
 ) (triggerFacts, error) {
-	facts := triggerFacts{address: address, scaledUpdatedAt: scaledUpdatedAt}
+	facts := triggerFacts{address: address, keda: keda, scaledUpdatedAt: scaledUpdatedAt}
 	if status != nil {
 		var s autoscalingv1alpha1.TailoringStatus
 		if err := json.Unmarshal(status, &s); err != nil {
@@ -387,6 +429,9 @@ func notAddedReason(report forecast.Report, facts triggerFacts) *forecast.Reason
 			message = report.Reasons[0].Message
 		}
 		return &forecast.Reason{Code: forecast.ForecastNotReady, Message: message}
+	}
+	if facts.scaled != nil && facts.scaled.Fallback && !agentlink.FallsBackLate(facts.keda) {
+		return &forecast.Reason{Code: forecast.KedaTooOld, Message: oldKedaMessage(facts.keda)}
 	}
 	return &forecast.Reason{Code: forecast.NotAnalyzed,
 		Message: "No analysis has proposed the trigger yet. It comes with the next one"}

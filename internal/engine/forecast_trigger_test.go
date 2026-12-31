@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,67 @@ func TestForecastTriggerStep_AddsAndKeeps(t *testing.T) {
 	assert.Nil(t, tl.Status.ForecastTrigger)
 	content, _ = p.File(tl.Status.BranchName, triggerPath)
 	assert.Equal(t, triggeredFile, content)
+}
+
+// KEDA before 2.17 scales to a fallback after one failed read.
+func TestForecastTriggerStep_OldKEDA(t *testing.T) {
+	ctx := t.Context()
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	wish := addWish()
+	wish.NoFallback = true
+	e, tl, c := triggerEngine(t, p, nil, wish)
+	fallback := func() bool {
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "type: metrics-api")
+		return strings.Contains(content, "fallback:")
+	}
+
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	assert.False(t, fallback())
+	assert.Nil(t, tl.Status.ForecastTrigger.FallbackReplicas)
+	assert.Contains(t, p.PullRequests()[0].Body, "KEDA before 2.17 can't have a fallback")
+
+	wish.NoFallback = false
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	assert.True(t, fallback(), "after an update of KEDA")
+
+	wish.NoFallback = true
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	assert.True(t, fallback(), "it stays while the version isn't known")
+
+	wish.DropFallback = true
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	assert.False(t, fallback(), "and out again with the older one")
+}
+
+// Such a KEDA would also scale to somebody else's fallback, so the trigger isn't next to it.
+func TestForecastTriggerStep_OldKEDAWithFallback(t *testing.T) {
+	ctx := t.Context()
+	theirs := strings.Replace(triggeredFile, "  minReplicaCount", "  fallback:\n    failureThreshold: 5\n    replicas: 7\n  minReplicaCount", 1)
+	require.NotEqual(t, triggeredFile, theirs)
+	p := gfake.New("main", map[string]string{triggerPath: theirs})
+	wish := addWish()
+	wish.NoFallback, wish.DropFallback, wish.FallbackProblem = true, true, "The KEDA is too old"
+	e, tl, c := triggerEngine(t, p, nil, wish)
+
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	assert.Empty(t, p.PullRequests())
+	require.NotNil(t, tl.Status.ForecastTrigger)
+	assert.Equal(t, ReasonKedaTooOld, tl.Status.ForecastTrigger.Reason)
+
+	// With a new one it is added, and it goes again after a downgrade.
+	wish.NoFallback, wish.DropFallback = false, false
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	content, _ := p.File(tl.Status.BranchName, triggerPath)
+	assert.Contains(t, content, "type: metrics-api")
+	assert.Contains(t, content, "replicas: 7")
+
+	wish.NoFallback, wish.DropFallback = true, true
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	content, _ = p.File(tl.Status.BranchName, triggerPath)
+	assert.NotContains(t, content, "type: metrics-api")
+	assert.Contains(t, content, "replicas: 7", "their fallback stays")
+	assert.Contains(t, p.PullRequests()[0].Body, "The KEDA is too old")
 }
 
 func TestForecastTriggerStep_HandRemoved(t *testing.T) {

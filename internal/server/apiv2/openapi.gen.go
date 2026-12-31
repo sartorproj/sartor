@@ -2804,7 +2804,7 @@ type ForecastReason struct {
 	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. Those of a
 	// `trigger` are `ForecastNotReady`, `NoAddress`, `AgentTooOld`, `WriteBackOff`,
 	// `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
-	// `NotDeployed`, `NeverRead` or `NotReadAnyMore`. There can be new ones.
+	// `KedaTooOld`, `NotDeployed`, `NeverRead` or `NotReadAnyMore`. There can be new ones.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
