@@ -149,7 +149,11 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil
 	req.Updates, req.Current = plan.Updates, plan.Current
 	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
-	if noop && req.converted() == nil {
+	if section := forecastSection(open.Body); section != "" {
+		// While the trigger is in it, this pull request can do more than change
+		// requests, so the texts below must not say it can be closed.
+		text = withForecastSection(text, section)
+	} else if noop && req.converted() == nil {
 		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
 	} else if short.CanClose {
 		text += fmt.Sprintf("What this %s still changes is less than %d%%, so it can be closed.\n", req.wording().Name, req.MinChangePercent)

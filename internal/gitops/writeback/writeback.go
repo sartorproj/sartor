@@ -122,6 +122,9 @@ type Request struct {
 	// VPABounds are the recommended VPA bounds by VPA name and container,
 	// applied by raw write-back.
 	VPABounds map[string]map[string]writer.VPABounds
+	// Trigger is what ApplyTrigger does besides the requests; Apply leaves
+	// it alone, because the engine writes it in its own step.
+	Trigger *TriggerEdit
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -418,7 +421,10 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+conversionSection(req)+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
+	text := req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	// The trigger step wrote its section here; a new description must keep it.
+	text = withForecastSection(text, forecastSection(open.Body))
+	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
 	if err != nil {
 		return nil, err
 	}

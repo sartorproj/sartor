@@ -49,6 +49,12 @@ The agent measures Deployments and StatefulSets that a ScaledObject scales. Only
 
 To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.yaml`, and add `--measure-pod-starts` to the arguments of the agent. The role lets it read all pods.
 
+### Answering KEDA with the forecast
+
+With `--forecast-bind-address`, the agent answers KEDA with the [forecast of the load](configuration.md#scaling-on-the-forecast) for workloads with `forecast: write`. The server sends each forecast once; the agent keeps them in ConfigMaps, so a restart answers from the last ones, and every replica of the agent answers, while only one writes. An answer is always `200`, with 0 pods when there is no usable forecast, so that the other triggers still scale down. It is off by default.
+
+To turn it on, uncomment `forecast.yaml` in `config/agent/kustomization.yaml`, which holds the permissions for the ConfigMaps and the service that KEDA reads from, and add `--forecast-bind-address=:8082` to the arguments of the agent. If the service has another address than the agent's default, set `--forecast-address` to it as well. KEDA has to reach the service, so a NetworkPolicy between them must allow it.
+
 ## Prepare the server
 
 The server needs a [database](database.md) and a certificate authority, which signs its own certificate and those of the agents.

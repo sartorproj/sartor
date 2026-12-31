@@ -70,13 +70,14 @@ func (e *Engine) Run(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logg
 	e.recordAnalysis(ctx, t, c, a, logger)
 
 	d := e.decide(ctx, t, c, a, logger)
-	if d.git != gitUntouched && e.EnableGitWriteBack {
+	if (d.git != gitUntouched || e.ForecastTrigger != nil) && e.EnableGitWriteBack {
 		if same, err := e.Store.Unchanged(ctx, read); err != nil || !same {
 			logger.Info("The Tailoring was changed during the analysis, starting over", "name", t.Name, "namespace", t.Namespace)
 			return time.Second, err
 		}
 	}
 	e.carryOut(ctx, t, c, a, d, logger)
+	e.forecastTriggerStep(ctx, t, c, logger)
 
 	if err := e.Store.SaveAnalysis(ctx, t, read); err != nil {
 		logger.Error(err, "Failed to update status")

@@ -151,6 +151,8 @@ func forecastArgs(w policies.Workload, more ...any) []any {
 }
 
 func (j *forecastJob) save(ctx context.Context, report forecast.Report, data forecastData, day dayCheck) error {
+	wasReady := j.last != nil && j.last.report.Mode == autoscalingv1alpha1.ForecastWrite &&
+		j.last.report.State == forecast.StateReady
 	served := j.serve(&report, &data)
 	var servedJSON *string
 	if served != nil {
@@ -192,6 +194,10 @@ func (j *forecastJob) save(ctx context.Context, report forecast.Report, data for
 	})
 	if err == nil {
 		j.last = &madeForecast{report, data, served}
+	}
+	if err == nil && j.mode == autoscalingv1alpha1.ForecastWrite && report.State == forecast.StateReady && !wasReady {
+		// The trigger can go into Git now; don't wait for the next analysis.
+		_ = j.fleet.analyzeNow(ctx, j.lease.Key, j.now)
 	}
 	return err
 }

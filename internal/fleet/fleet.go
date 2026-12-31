@@ -513,6 +513,11 @@ func (f *Fleet) prepare(
 		}
 		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
+		run.engine.ForecastTrigger = func(
+			ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode,
+		) (*engine.TriggerWish, error) {
+			return f.forecastWish(ctx, run, home.Name, t, mode)
+		}
 		if lease != nil {
 			if err := git.findUnfinished(ctx, t); err != nil {
 				return nil, nil, err

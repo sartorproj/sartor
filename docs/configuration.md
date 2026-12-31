@@ -747,7 +747,7 @@ Compare `containers` and `savings` in `autoscaling` of the workload with its rec
 
 #### Forecasting the load
 
-An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales.
+An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales. With `forecast: write` it also lets KEDA scale on it, see [below](#scaling-on-the-forecast).
 
 It works for workloads in clusters with an [agent](agent.md), on a server with `--enable-analysis`. Turn it on in the Tailoring, or for many workloads with a [policy](policies.md):
 
@@ -792,6 +792,18 @@ A forecast that is `ready` stays so for small changes. It becomes `paused` when 
 **While there isn't enough usage yet,** Sartor looks every hour whether it is there now, for example because you corrected the cluster label or connected another Prometheus. That takes one query for one hour of usage. How many days there are is counted once a day.
 
 **When the usage can't be read,** the last forecast stays for up to a day. A change of the clocks can make the forecast worse for up to two weeks, when the times of the load move with it.
+
+#### Scaling on the forecast
+
+With `forecast: write`, Sartor also lets KEDA scale on the forecast. It can only add pods: pods start before the load arrives, and the other triggers scale as before. It needs write-back to Git and an agent that answers KEDA (see [agent](agent.md#answering-keda-with-the-forecast)).
+
+Once the forecast is `ready`, a pull request adds a trigger named `sartor-forecast` to the ScaledObject, at the end of its triggers. The other triggers stay as they are. The trigger reads how many pods are needed, and has no other effect. When all other triggers are for cpu or memory, the pull request also adds a fallback with `minReplicaCount` pods, so that KEDA scales down to the minimum when the agent doesn't answer; in Helm values Sartor adds no fallback, because the chart decides. If the forecast stops being `ready`, the trigger stays, and the agent answers 0 pods from the forecast until it is `ready` again.
+
+Turning the mode back to `show` or `off` makes Sartor propose taking the trigger, with its fallback, out again. If somebody takes the trigger out of Git by hand, Sartor doesn't add it again until the mode goes through `show` or `off` and back to `write`. A paused Tailoring keeps the trigger as it is.
+
+**When something is down,** the agent answers from the last forecast it stored, for up to a day, and after that 0 pods. The server doesn't have to be reachable for that. If the agent is down and there is a fallback, KEDA uses it after a few failed reads, and only the other triggers scale. If KEDA is down, pods are added on the cpu trigger alone, and nothing scales down.
+
+Take the trigger out before uninstalling Sartor, and before removing the agent's service that it reads from, or KEDA keeps asking an address that isn't there.
 
 ### WriteBackConfig
 

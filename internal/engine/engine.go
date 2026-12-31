@@ -101,6 +101,11 @@ type Engine struct {
 	// those of the Store.
 	Others func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error)
 
+	// ForecastTrigger says what to do in Git about the trigger that lets KEDA
+	// scale on the forecast. Only a server sets it; without it, the trigger
+	// step does nothing.
+	ForecastTrigger ForecastTriggerFunc
+
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
 	// Jitter returns the spread offset of a Tailoring in [0, 1); defaults to

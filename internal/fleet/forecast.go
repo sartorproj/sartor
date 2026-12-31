@@ -419,7 +419,14 @@ func (j *forecastJob) changeMode(ctx context.Context) error {
 	}
 	report := j.last.report
 	report.Mode = j.mode
-	return j.save(ctx, report, j.last.data, untested)
+	if err := j.save(ctx, report, j.last.data, untested); err != nil {
+		return err
+	}
+	if j.mode == autoscalingv1alpha1.ForecastWrite || j.tailoring.Status.ForecastTrigger != nil {
+		// The wish changed with the mode; the next analysis takes it out or puts it in.
+		_ = j.fleet.analyzeNow(ctx, j.lease.Key, j.now)
+	}
+	return nil
 }
 
 // confirmFor is how long analyses are made due for new requests or another target. A

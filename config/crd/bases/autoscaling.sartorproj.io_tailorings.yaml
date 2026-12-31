@@ -1095,6 +1095,39 @@ spec:
                   successful one; retries back off exponentially.
                 format: int32
                 type: integer
+              forecastTrigger:
+                description: |-
+                  ForecastTrigger records the trigger that lets KEDA scale on the
+                  forecast: where it stands in Git and what Sartor wrote for it.
+                properties:
+                  fallbackReplicas:
+                    description: |-
+                      FallbackReplicas is the number of pods of the fallback that Sartor
+                      wrote, so it can tell it from one somebody else wrote.
+                    format: int32
+                    type: integer
+                  message:
+                    type: string
+                  prNumber:
+                    description: PRNumber and PRUrl are of the pull request while
+                      it is proposed.
+                    type: integer
+                  prUrl:
+                    type: string
+                  reason:
+                    description: Reason and Message say why the trigger isn't there,
+                      or isn't touched.
+                    type: string
+                  scaledObject:
+                    description: ScaledObject is the one that has the trigger.
+                    type: string
+                  state:
+                    description: State is proposed, inGit or removed.
+                    type: string
+                  url:
+                    description: URL is where KEDA reads the forecast.
+                    type: string
+                type: object
               gitOps:
                 description: |-
                   GitOps tells which GitOps tools deploy the target, as of the last analysis.

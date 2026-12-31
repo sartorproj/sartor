@@ -30,6 +30,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
+const (
+	cpuTrigger    = "cpu"
+	memoryTrigger = "memory"
+)
+
 // ForecastTrigger is the name of the trigger in a ScaledObject that is Sartor's.
 const ForecastTrigger = "sartor-forecast"
 
@@ -58,9 +63,11 @@ func ForecastAnswerKey(namespace, scaledObject string) Key {
 // Scaled is what a ScaledObject says about its workload and Sartor's trigger.
 type Scaled struct {
 	Workload Key
-	Max      int32
+	Min, Max int32
 	// Reads is true when it has the trigger, and Fallback when it has a fallback.
 	Reads, Fallback bool
+	// Only is true when all other triggers are for cpu or memory.
+	Only bool
 	// URL is the one of the trigger.
 	URL string
 }
@@ -74,8 +81,10 @@ func ScaledOf(namespace string, content []byte) (Scaled, error) {
 				Kind       string `json:"kind"`
 				Name       string `json:"name"`
 			} `json:"scaleTargetRef"`
+			MinReplicaCount *int32 `json:"minReplicaCount"`
 			MaxReplicaCount *int32 `json:"maxReplicaCount"`
 			Triggers        []struct {
+				Type     string `json:"type"`
 				Name     string `json:"name"`
 				Metadata struct {
 					URL string `json:"url"`
@@ -91,14 +100,20 @@ func ScaledOf(namespace string, content []byte) (Scaled, error) {
 	group, _, _ := strings.Cut(cmp.Or(ref.APIVersion, "apps/v1"), "/")
 	out := Scaled{
 		Workload: Key{Group: group, Kind: cmp.Or(ref.Kind, "Deployment"), Namespace: namespace, Name: ref.Name},
-		Max:      100, Fallback: o.Spec.Fallback != nil,
+		Min:      1, Max: 100, Only: true, Fallback: o.Spec.Fallback != nil,
+	}
+	if m := o.Spec.MinReplicaCount; m != nil {
+		out.Min = *m
 	}
 	if m := o.Spec.MaxReplicaCount; m != nil {
 		out.Max = *m
 	}
 	for _, t := range o.Spec.Triggers {
-		if t.Name == ForecastTrigger {
+		switch {
+		case t.Name == ForecastTrigger:
 			out.Reads, out.URL = true, t.Metadata.URL
+		case t.Type != cpuTrigger && t.Type != memoryTrigger:
+			out.Only = false
 		}
 	}
 	return out, nil
@@ -132,7 +147,7 @@ func ScalingInputs(scaledObject, workload []byte) (string, error) {
 	}
 	parts := []string{}
 	for _, t := range scaled.Spec.Triggers {
-		if t.Type == "cpu" {
+		if t.Type == cpuTrigger {
 			parts = append(parts, "trigger", t.MetricType, t.Metadata.Type, t.Metadata.Value, t.Metadata.ContainerName)
 		}
 	}

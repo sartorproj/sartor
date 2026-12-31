@@ -54,7 +54,7 @@ func (f *Fleet) decide(
 	without := store.WithoutTailoring(t)
 
 	resolved := policies.Resolve(in)
-	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy()}
+	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast()}
 	decided := resolved.Decided()
 	settle(d, decided)
 	if without {
