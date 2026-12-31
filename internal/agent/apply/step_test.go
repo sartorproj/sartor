@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // sim is a workload with its pods, and does what Kubernetes and the kubelet would do.
@@ -45,6 +46,7 @@ type sim struct {
 	m      *memory
 	paused bool
 	busy   bool
+	limits podvalues.Limits
 	// problem is what the agent has found out about its policy and permissions.
 	problem *autoscalingv1alpha1.AppliedNotice
 	// full makes the kubelet put off every raise.
@@ -59,7 +61,7 @@ type sim struct {
 
 func newSim(t *testing.T, pods int, from, to string) *sim {
 	t.Helper()
-	s := &sim{t: t, every: 5 * time.Second, now: time.Date(2027, 1, 4, 8, 0, 0, 0, time.UTC), m: &memory{}}
+	s := &sim{t: t, every: 5 * time.Second, now: time.Date(2027, 1, 4, 8, 0, 0, 0, time.UTC), m: &memory{}, limits: podvalues.Unlimited}
 	s.w = &workload{kind: kindDeployment, namespace: "shop", name: "cart", uid: "u", wanted: int32(pods),
 		template: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: resourcesOf(from)}}}}
 	s.e = autoscalingv1alpha1.AppliedWorkload{
@@ -151,7 +153,7 @@ func (s *sim) resizeBy(p *corev1.Pod, manager string, v values) {
 
 func (s *sim) step() {
 	s.t.Helper()
-	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, problem: s.problem, slot: !s.busy})
+	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, problem: s.problem, slot: !s.busy, limits: s.limits})
 	s.check(&d)
 	if d.entry.Phase != s.e.Phase {
 		s.phases = append(s.phases, d.entry.Phase)
@@ -374,12 +376,14 @@ func TestStep_Checking(t *testing.T) {
 		"too late":        {func(s *sim) { s.now = s.now.Add(24 * time.Hour) }, failed, reasonExpired},
 		"forbidden":       {func(s *sim) { s.w.obstacle = &obstacle{final: true, reason: "OptedOut"} }, failed, "OptedOut"},
 		"limit range":     {func(s *sim) { s.w.ranges = []corev1.LimitRange{rangeOf("min", "150m//0/0")} }, failed, reasonLimitRange},
+		"stricter limits": {func(s *sim) { s.limits.Floor = resourcesOf("150m//0/0").Requests }, failed, reasonLimits},
+		"less at once":    {func(s *sim) { s.limits.MaxDecreasePercent = 30 }, failed, reasonLimits},
 		"limit range max": {func(s *sim) { s.w.ranges = []corev1.LimitRange{rangeOf("max", "///200Mi")} }, failed, reasonLimitRange},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSim(t, 3, "200m//256Mi/256Mi", "120m//256Mi/256Mi")
 			tt.change(s)
-			d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, slot: !s.busy})
+			d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, slot: !s.busy, limits: s.limits})
 			assert.Equal(t, tt.phase, d.entry.Phase, d.entry.Message)
 			assert.Equal(t, tt.reason, d.entry.Reason)
 			assert.False(t, d.entry.Active)
@@ -494,7 +498,7 @@ func TestStep_Worse(t *testing.T) {
 		"resize error": {func(s *sim, p *corev1.Pod) {
 			setCondition(p, corev1.PodCondition{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError, LastTransitionTime: metav1.NewTime(s.now)})
 		}, 2*time.Minute + 5*time.Second, reasonResizeError},
-		"no new pods": {func(s *sim, _ *corev1.Pod) { s.w.missing = true }, 2*time.Minute + 5*time.Second, reasonRejected},
+		"no new pods": {func(s *sim, _ *corev1.Pod) { s.w.missing, s.w.rejectedReason = true, "minimum cpu usage is 150m" }, 2*time.Minute + 5*time.Second, reasonRejected},
 		"rejected": {func(s *sim, _ *corev1.Pod) {
 			s.w.rejected, s.w.rejectedReason = s.now, "minimum cpu usage per Container is 150m"
 		}, 2*time.Minute + 5*time.Second, reasonRejected},
@@ -1003,9 +1007,11 @@ func TestStep_RejectedLater(t *testing.T) {
 			happens func(s *sim)
 			reason  string
 		}{
-			"rejected": {"120m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "minimum cpu usage is 150m" }, reasonRejected},
-			"missing":  {"120m//256Mi/256Mi", func(s *sim) { s.w.missing = true }, reasonRejected},
-			"quota":    {"300m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }, reasonRejected},
+			"rejected":                   {"120m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "minimum cpu usage is 150m" }, reasonRejected},
+			"missing":                    {"120m//256Mi/256Mi", func(s *sim) { s.w.missing, s.w.rejectedReason = true, "minimum cpu usage is 150m" }, reasonRejected},
+			"quota":                      {"300m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }, reasonRejected},
+			"missing for a quota":        {"300m//256Mi/256Mi", func(s *sim) { s.w.missing, s.w.rejectedReason = true, "exceeded quota" }, reasonRejected},
+			"missing for no known cause": {"300m//256Mi/256Mi", func(s *sim) { s.w.missing = true }, reasonRejected},
 			"limit range": {"120m//256Mi/256Mi", func(s *sim) {
 				s.w.ranges = []corev1.LimitRange{rangeOf("min", "150m//0/0")}
 			}, reasonLimitRange},
@@ -1031,8 +1037,11 @@ func TestStep_RejectedLater(t *testing.T) {
 		to      string
 		happens func(s *sim)
 	}{
-		"a quota that less doesn't fill": {"120m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }},
-		"a webhook":                      {"300m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, `failed calling webhook "x"` }},
+		"a quota that less doesn't fill":             {"120m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, "exceeded quota" }},
+		"missing for a quota that less doesn't fill": {"120m//256Mi/256Mi", func(s *sim) { s.w.missing, s.w.rejectedReason = true, "exceeded quota" }},
+		"missing for a webhook":                      {"300m//256Mi/256Mi", func(s *sim) { s.w.missing, s.w.rejectedReason = true, `failed calling webhook "x"` }},
+		"missing for no known cause":                 {"120m//256Mi/256Mi", func(s *sim) { s.w.missing = true }},
+		"a webhook":                                  {"300m//256Mi/256Mi", func(s *sim) { s.w.rejected, s.w.rejectedReason = s.now, `failed calling webhook "x"` }},
 		"a rule that the workload breaks too": {"120m//256Mi/256Mi", func(s *sim) {
 			s.w.ranges = []corev1.LimitRange{rangeOf("min", "250m//0/0")}
 		}},
@@ -1144,7 +1153,10 @@ func TestStep_Random(t *testing.T) {
 			func(*corev1.Pod) { s.full = !s.full },
 			func(*corev1.Pod) { s.paused = !s.paused },
 			func(*corev1.Pod) { s.w.rolling = !s.w.rolling },
-			func(*corev1.Pod) { s.w.missing = !s.w.missing },
+			func(*corev1.Pod) {
+				s.w.missing = !s.w.missing
+				s.w.rejectedReason = []string{"", "minimum cpu usage is 150m", "exceeded quota", `failed calling webhook "x"`}[r.IntN(4)]
+			},
 			func(*corev1.Pod) { s.m = &memory{} }, // The agent starts again.
 			func(*corev1.Pod) { // Another change, if there can be one now.
 				c := s.e.Containers["app"]

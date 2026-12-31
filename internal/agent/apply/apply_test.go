@@ -42,6 +42,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
@@ -1001,6 +1002,125 @@ func TestApplier_Rejected(t *testing.T) {
 	assert.Equal(t, reasonRejected, e.Reason)
 	assert.Contains(t, e.Message, "more than the rule allows")
 	assert.False(t, e.Active)
+}
+
+// Why a StatefulSet lacks a pod is only in the events. When others are the reason, the values stay.
+func TestApplier_RejectedStatefulSet(t *testing.T) {
+	const quota = `create Pod cart-1 in StatefulSet cart failed error: pods "cart-1" is forbidden: exceeded quota: all`
+	const rule = `create Pod cart-1 in StatefulSet cart failed error: pods "cart-1" is forbidden: minimum cpu usage per Container is 150m`
+	type event struct {
+		ago     time.Duration
+		reason  string
+		message string
+		other   bool
+	}
+	for name, tt := range map[string]struct {
+		to     string
+		events []event
+		hidden bool
+		undone string
+	}{
+		"a full quota":              {to: "120m//256Mi/256Mi", events: []event{{reason: "FailedCreate", message: quota}}},
+		"a full quota and more":     {to: "300m//256Mi/256Mi", events: []event{{reason: "FailedCreate", message: quota}}, undone: "exceeded quota"},
+		"a rule":                    {to: "120m//256Mi/256Mi", events: []event{{reason: "FailedCreate", message: rule}}, undone: "minimum cpu"},
+		"first a quota, now a rule": {to: "120m//256Mi/256Mi", events: []event{{reason: "FailedCreate", message: rule}, {ago: time.Minute, reason: "FailedCreate", message: quota}}, undone: "minimum cpu"},
+		"first a rule, now a quota": {to: "120m//256Mi/256Mi", events: []event{{ago: time.Minute, reason: "FailedCreate", message: rule}, {reason: "FailedCreate", message: quota}}},
+		"others have a rule":        {to: "120m//256Mi/256Mi", events: []event{{reason: "FailedCreate", message: rule, other: true}, {reason: "FailedDelete", message: rule}}},
+		"nothing known":             {to: "120m//256Mi/256Mi"},
+		"nothing known and more":    {to: "300m//256Mi/256Mi", undone: "doesn't create new ones"},
+		"events can't be read":      {to: "120m//256Mi/256Mi", events: []event{{reason: "FailedCreate", message: quota}}, hidden: true, undone: "can't find out why"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.client()
+			if tt.hidden {
+				c = interceptor.NewClient(c, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := l.(*corev1.EventList); ok {
+						return apierrors.NewForbidden(schema.GroupResource{Resource: "events"}, "", nil)
+					}
+					return c.List(ctx, l, opts...)
+				}})
+			}
+			a := w.applier(c)
+			w.run(a)
+
+			p := podOf("shop", kindStatefulSet, "cart", "app="+before)
+			o := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "cart"}, Spec: appsv1.StatefulSetSpec{
+				Replicas: new(int32(2)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "cart"}},
+				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "cart"}}, Spec: p.Spec},
+			}}
+			require.NoError(t, w.admin.Create(t.Context(), o))
+			have := func(n int32) {
+				o.Status = appsv1.StatefulSetStatus{ObservedGeneration: o.Generation, Replicas: n, ReadyReplicas: n, CurrentRevision: "a", UpdateRevision: "a"}
+				require.NoError(t, w.admin.Status().Update(t.Context(), o))
+			}
+			have(2)
+			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: kindStatefulSet, Name: "cart", UID: o.UID, Controller: new(true)}}
+			p.Spec.NodeName = "n"
+			second := p.DeepCopy()
+			second.Name, second.Labels["statefulset.kubernetes.io/pod-name"] = "cart-1", "cart-1"
+			require.NoError(t, w.admin.Create(t.Context(), p))
+			require.NoError(t, w.admin.Create(t.Context(), second))
+			w.settled()
+
+			m := change(&appsv1.Deployment{ObjectMeta: o.ObjectMeta, Spec: appsv1.DeploymentSpec{Template: o.Spec.Template}}, 1, before, tt.to)
+			m.Workload.Kind = kindStatefulSet
+			require.NoError(t, a.Apply(t.Context(), m))
+			entry := func() autoscalingv1alpha1.AppliedWorkload { return w.record("shop").Workloads["StatefulSet/cart"] }
+			require.Eventually(t, func() bool { return entry().Phase == done }, 30*time.Second, 20*time.Millisecond)
+
+			for i, e := range tt.events {
+				uid := o.UID
+				if e.other {
+					uid = "another"
+				}
+				require.NoError(t, w.admin.Create(t.Context(), &corev1.Event{
+					ObjectMeta:     metav1.ObjectMeta{Namespace: "shop", Name: fmt.Sprint("cart.", i)},
+					InvolvedObject: corev1.ObjectReference{Kind: kindStatefulSet, Namespace: "shop", Name: "cart", UID: uid},
+					Reason:         e.reason, Message: e.message, LastTimestamp: metav1.NewTime(time.Now().Add(-e.ago)),
+				}))
+			}
+			w.kill(second)
+			have(1)
+			if tt.undone == "" {
+				time.Sleep(a.timing.missing + 3*time.Second)
+				assert.Equal(t, done, entry().Phase, entry().Message)
+				assert.True(t, entry().Active)
+				return
+			}
+			require.Eventually(t, func() bool { return entry().Phase == undoneP }, 30*time.Second, 20*time.Millisecond)
+			assert.Equal(t, reasonRejected, entry().Reason)
+			assert.Contains(t, entry().Message, tt.undone)
+			assert.False(t, entry().Active)
+		})
+	}
+}
+
+// Whoever starts the agent again with stricter limits means the changes that wait too. One that
+// has begun goes on, because half of the pods would have other values otherwise.
+func TestApplier_StricterLimits(t *testing.T) {
+	const after = "120m//256Mi/256Mi"
+	w := newWorld(t)
+	a := w.applier(w.client())
+	stop := w.run(a)
+	begun := w.deploy("shop", "begun", 8, before)
+	require.NoError(t, a.Apply(t.Context(), change(begun, 1, before, after)))
+	w.until("begun", batches)
+	stop()
+	waits := w.deploy("shop", "waits", 2, before)
+	require.NoError(t, a.Apply(t.Context(), change(waits, 1, before, after)))
+
+	b := w.applier(w.client())
+	b.Limits.Floor, _ = podvalues.ParseResources("cpu=150m")
+	w.run(b)
+	w.until("waits", failed)
+	e := w.entry("waits")
+	assert.Equal(t, reasonLimits, e.Reason)
+	assert.Contains(t, e.Message, "150m")
+	assert.False(t, e.Active)
+	assert.Equal(t, []string{before, before}, w.values("waits"))
+	w.until("begun", done)
+	assert.Equal(t, slices.Repeat([]string{after}, 8), w.values("begun"))
 }
 
 // A second change while the first one waits for new pods, and then a pod that runs out of

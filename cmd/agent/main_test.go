@@ -289,6 +289,7 @@ func TestPermissions_Apply(t *testing.T) {
 		},
 		{APIGroups: applied, Resources: []string{"appliedresources"}, Verbs: []string{"list", "watch"}},
 		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}},
+		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list"}},
 		{APIGroups: []string{""}, Resources: []string{"pods/resize"}, Verbs: []string{"patch"}},
 		{
 			APIGroups: applied, Resources: []string{"appliedresources"},

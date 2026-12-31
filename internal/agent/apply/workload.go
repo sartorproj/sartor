@@ -55,14 +55,15 @@ type workload struct {
 	wanted int32
 	// rolling is true while a new version of it is rolled out.
 	rolling bool
-	// rejected says since when pods can't be created, and why.
-	rejected       time.Time
-	rejectedReason string
-	// missing is true when there are fewer pods than there should be, and nothing is
-	// known to be in their way.
+	// rejected says since when pods can't be created. Only a Deployment has it.
+	rejected time.Time
+	// missing is true when a StatefulSet or DaemonSet has fewer pods than it should, and none
+	// of them is on its way.
 	missing bool
-	pods    []corev1.Pod
-	ranges  []corev1.LimitRange
+	// rejectedReason is why Kubernetes refused a pod, for all kinds.
+	rejectedReason string
+	pods           []corev1.Pod
+	ranges         []corev1.LimitRange
 	// failing are nodes that don't work, as far as the agent can see them.
 	failing map[string]bool
 	// quotas are only read before a change begins.
@@ -199,6 +200,26 @@ func (r reader) readPods(ctx context.Context, w *workload) error {
 	w.pods = slices.DeleteFunc(list.Items, func(p corev1.Pod) bool { return !w.owns(&p) || finished(&p) || p.DeletionTimestamp != nil })
 	slices.SortFunc(w.pods, func(a, b corev1.Pod) int { return comparePods(a.Name, b.Name) })
 	return nil
+}
+
+// readRejected returns why Kubernetes didn't create the last pod that w lacks, or nothing if it
+// didn't refuse any. Only a Deployment has that in its status.
+func (r reader) readRejected(ctx context.Context, w *workload) (string, error) {
+	var list corev1.EventList
+	err := r.List(ctx, &list, client.InNamespace(w.namespace), client.MatchingFields{
+		"involvedObject.uid": string(w.uid), "reason": "FailedCreate",
+	})
+	if err != nil {
+		return "", err
+	}
+	var last corev1.Event
+	at := func(e *corev1.Event) time.Time { return latest(e.LastTimestamp.Time, e.EventTime.Time) }
+	for i := range list.Items {
+		if e := &list.Items[i]; last.Message == "" || at(e).After(at(&last)) {
+			last = *e
+		}
+	}
+	return last.Message, nil
 }
 
 func finished(p *corev1.Pod) bool {
