@@ -95,9 +95,31 @@ func checkRef(r *agentv1.WorkloadRef) error {
 	return nil
 }
 
-// Apply stores a change, and answers before anything happens. The server isn't trusted
-// more than necessary: all that can be checked here is checked again.
+// errOtherValues means that a change can't be the one that is there with the same id.
+var errOtherValues = errors.New("the change is there already, with other values")
+
+// Apply stores a change, and answers before anything happens. When the answer got lost, the
+// server asks again. An error then would say that the agent doesn't have the change, so there is
+// none, whatever has happened since.
 func (a *Applier) Apply(ctx context.Context, m *agentv1.ApplyChange) error {
+	err := a.apply(ctx, m)
+	if err == nil || errors.Is(err, errOtherValues) || a.forUs(m.GetClusterUid(), m.GetWorkload().GetNamespace()) != nil {
+		return err
+	}
+	ref := m.GetWorkload()
+	record, failed := a.record(ctx, ref.GetNamespace())
+	if failed != nil {
+		return err
+	}
+	if e := record.Workloads[key(ref.GetKind(), ref.GetName())]; e.UID == ref.GetUid() && e.Change == m.GetChange() && e.Revision == m.GetRevision() && e.Change != "" {
+		return nil
+	}
+	return err
+}
+
+// apply is Apply for a change that is new. The server isn't trusted more than necessary: all
+// that can be checked here is checked again.
+func (a *Applier) apply(ctx context.Context, m *agentv1.ApplyChange) error {
 	ref := m.GetWorkload()
 	if err := errors.Join(a.forUs(m.GetClusterUid(), ref.GetNamespace()), checkRef(ref)); err != nil {
 		return err
@@ -213,7 +235,7 @@ func (a *Applier) containers(w *workload, changes []*agentv1.ContainerChange) (c
 // repeated is the answer to a change that is there already.
 func repeated(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
 	if old.Phase != autoscalingv1alpha1.AppliedUndoing && old.Phase != autoscalingv1alpha1.AppliedUndone && !sameContainers(old.Containers, entry.Containers) {
-		return errors.New("the change is there already, with other values")
+		return errOtherValues
 	}
 	return nil
 }

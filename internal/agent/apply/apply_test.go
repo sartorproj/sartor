@@ -471,6 +471,13 @@ func TestApplier_Revisions(t *testing.T) {
 	w.until("cart", done)
 	assert.Equal(t, []string{"150m//256Mi/256Mi"}, w.values("cart"))
 	require.NoError(t, a.Apply(t.Context(), change(d, 5, before, "150m//256Mi/256Mi")), "again, long after")
+	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_STOP, "b1")))
+	late := change(d, 5, before, "150m//256Mi/256Mi")
+	late.StartBefore = timestamppb.New(time.Now().Add(-time.Minute))
+	assert.NoError(t, a.Apply(t.Context(), late), "the server has to know that the agent has the change, although it wouldn't take it now")
+	assert.ErrorContains(t, a.Apply(t.Context(), change(d, 6, before, "150m//256Mi/256Mi")), "stopped")
+	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_NONE, "b2")))
+	w.until("cart", done)
 	assert.Equal(t, done, w.entry("cart").Phase)
 
 	assert.NoError(t, a.Apply(t.Context(), change(d, 6, "150m//256Mi/256Mi", "100m//256Mi/256Mi")))
