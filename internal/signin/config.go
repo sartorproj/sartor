@@ -279,7 +279,7 @@ func readRecoveryKey(dir string) ([]byte, error) {
 }
 
 // chosen are texts that people write, and that no random key has.
-var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "123456", "abcdef"}
+var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty"}
 
 // random is false for a key that somebody has obviously made up.
 func random(key string) bool {

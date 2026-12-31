@@ -412,6 +412,15 @@ func TestReadRecoveryKey(t *testing.T) {
 			assert.NotContains(t, err.Error(), key)
 		}
 	}
+	// Random hex keys can contain 123456 or abcdef by chance.
+	for _, key := range []string{
+		"8f4c1a9e2b7d0356c4123456e9a0f7b382d51c6e4a9b0f273851d6c9e4a2b701",
+		"d3a791c50e84b62f19abcdef7048c2e5a169f3b8d042e7c5a913f6b804d2e7a1",
+	} {
+		got, err := read(key)
+		require.NoError(t, err, key)
+		require.Equal(t, key, string(got))
+	}
 	for range 1000 {
 		b := make([]byte, 32)
 		_, _ = rand.Read(b)
