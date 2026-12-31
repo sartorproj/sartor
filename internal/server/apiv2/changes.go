@@ -231,7 +231,7 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 		}
 	}
 	return GetChange200JSONResponse{
-		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
+		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
 		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
@@ -303,6 +303,9 @@ func (h *handler) changeOf(c history.Change) Change {
 		for i := range a.Targets {
 			change.Autoscaling.Targets = append(change.Autoscaling.Targets, targetOf(&a.Targets[i]))
 		}
+	}
+	if w := c.Withdrawn; w != nil {
+		change.Message = optional(w.Reason)
 	}
 	if w := c.WaitingFor; w != nil {
 		change.WaitingFor = &ChangeWait{Code: w.Code, Message: w.Message, Until: w.Until}

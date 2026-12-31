@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -55,6 +56,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -266,6 +268,7 @@ type Agents struct {
 	mu sync.Mutex
 	// metrics has the address of the metrics backend of each cluster.
 	metrics map[string]string
+	runners map[string]clickhouse.Runner
 	results map[string][]*agentv1.TailoringStatus
 	refuse  error
 	// secured is how often Secure was called for each cluster.
@@ -275,7 +278,10 @@ type Agents struct {
 
 // NewAgents returns agents without a connection.
 func NewAgents() *Agents {
-	return &Agents{metrics: map[string]string{}, results: map[string][]*agentv1.TailoringStatus{}, secured: map[string]int{}}
+	return &Agents{
+		metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{},
+		secured: map[string]int{},
+	}
 }
 
 // Connect connects the agent of a cluster, with the address of its metrics
@@ -286,11 +292,41 @@ func (a *Agents) Connect(cluster, metricsURL string) {
 	a.metrics[cluster] = metricsURL
 }
 
+// ConnectClickHouse connects the agent of a cluster that has a ClickHouse.
+func (a *Agents) ConnectClickHouse(cluster string, runner clickhouse.Runner) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.metrics[cluster], a.runners[cluster] = "", runner
+}
+
+// ClickHouse implements fleet.Agents.
+func (a *Agents) ClickHouse(cluster string, _ bool) clickhouse.Runner {
+	return runner(func(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+		a.mu.Lock()
+		r, prometheus := a.runners[cluster], a.metrics[cluster]
+		a.mu.Unlock()
+		if r == nil && prometheus != "" {
+			return 0, nil, agents.ErrNoCapability
+		}
+		if r == nil {
+			return 0, nil, agents.ErrNotConnected
+		}
+		return r.RunQuery(ctx, q)
+	})
+}
+
+type runner func(context.Context, clickhouse.Query) (int, []byte, error)
+
+func (r runner) RunQuery(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+	return r(ctx, q)
+}
+
 // Disconnect ends the connection of a cluster.
 func (a *Agents) Disconnect(cluster string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.metrics, cluster)
+	delete(a.runners, cluster)
 }
 
 // RefuseResults lets every agent answer a result with this error, or none.
@@ -338,7 +374,14 @@ func (a *Agents) Connected(capability string) []string {
 	defer a.mu.Unlock()
 	var out []string
 	for name, metricsURL := range a.metrics {
-		if capability != agentlink.CapabilityPromQL || metricsURL != "" {
+		can := true
+		switch capability {
+		case agentlink.CapabilityPromQL:
+			can = metricsURL != ""
+		case agentlink.CapabilityClickHouse:
+			can = a.runners[name] != nil
+		}
+		if can {
 			out = append(out, name)
 		}
 	}
@@ -374,6 +417,38 @@ func (a *Agents) Transport(cluster string, _ bool) http.RoundTripper {
 		r = r.Clone(r.Context())
 		r.URL.Scheme, r.URL.Host, r.Host = target.Scheme, target.Host, target.Host
 		return http.DefaultTransport.RoundTrip(r)
+	})
+}
+
+// ClickHouse is a Prometheus for agents with a ClickHouse. Before gets the SQL.
+type ClickHouse Prometheus
+
+// Start serves it until the test ends and returns what runs queries there like an agent.
+func (c *ClickHouse) Start(t testing.TB) clickhouse.Runner {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.FormValue("query")
+		if c.Before != nil && c.Before(w, query) || !strings.Contains(query, "AS cpu_p95") {
+			return
+		}
+		for _, name := range c.Containers {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"container": name, "cpu_p95": c.CPU, "cpu_p99": c.CPU, "mem_p95": c.Memory, "mem_p99": c.Memory,
+				"oldest_sample": time.Now().Add(-30 * 24 * time.Hour).Unix(),
+			})
+		}
+	}))
+	t.Cleanup(server.Close)
+	e, err := clickhouse.NewExecutor(clickhouse.Config{URL: server.URL}, "")
+	require.NoError(t, err)
+	return runner(func(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+		status, body, err := e.Run(ctx, q)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer func() { _ = body.Close() }()
+		data, err := io.ReadAll(body)
+		return status, data, err
 	})
 }
 

@@ -58,6 +58,8 @@ prometheus:
 
 Usage can be read from ClickHouse instead of Prometheus, from the tables of the OpenTelemetry collector's [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/clickhouseexporter). ClickStack (HyperDX) uses the same tables, and the preset `signoz` reads those of SigNoz.
 
+A ClickHouse that only a cluster with an agent can reach is configured [at the agent](agent.md#clickhouse).
+
 ```yaml
 metricsSource:
   type: clickhouse              # Or prometheus, the default

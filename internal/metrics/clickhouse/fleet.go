@@ -32,6 +32,8 @@ var _ metrics.FleetReader = (*Client)(nil)
 // workloads.
 const workloadsTable = "workloads"
 
+var workloadsColumns = []string{columnCluster, "namespace", "kind", "name", "container"}
+
 type fleetUsageRow struct {
 	TS  number `json:"ts"`
 	CPU number `json:"cpu"`
@@ -113,7 +115,7 @@ func (c *Client) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*met
 // fleetParams returns the parameters of the fleet queries, all but the
 // lookback, and the table of the selected workloads.
 func (c *Client) fleetParams(q metrics.FleetQuery) (params, externalTable, error) {
-	table := externalTable{name: workloadsTable, columns: []string{columnCluster, "namespace", "kind", "name", "container"}}
+	table := externalTable{name: workloadsTable, columns: workloadsColumns}
 	if c.config.ClusterAttribute == "" && len(q.Clusters) > 0 {
 		return nil, table, errors.New("clusters are given but the Atelier sets no metricsSource.clickhouse.clusterAttribute")
 	}
