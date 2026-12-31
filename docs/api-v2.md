@@ -91,7 +91,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
-| 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: the recovery key was tried too often |
+| 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: too many wrong recovery keys within a minute |
 | 500 | `internal_error`, also when the metrics backend fails |
 | 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`: this server isn't set up for it |
 | 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |

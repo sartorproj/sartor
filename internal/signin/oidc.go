@@ -25,7 +25,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -76,7 +75,8 @@ type provider struct {
 	client   *http.Client
 	now      func() time.Time
 
-	mu     sync.Mutex
+	// asking has room for the one that uses the fields below.
+	asking chan struct{}
 	found  *discovered
 	failed error
 	since  time.Time
@@ -115,14 +115,18 @@ func newClient() *http.Client {
 }
 
 func newProvider(c ProviderConfig, publicURL string, client *http.Client, now func() time.Time) *provider {
-	return &provider{ProviderConfig: c, callback: publicURL + "/api/v2/auth/callback/" + c.ID, client: client, now: now}
+	return &provider{ProviderConfig: c, callback: publicURL + "/api/v2/auth/callback/" + c.ID, client: client, now: now, asking: make(chan struct{}, 1)}
 }
 
 // discover returns what the provider says about itself. While it doesn't answer, what it
 // said last counts.
 func (p *provider) discover(ctx context.Context) (*discovered, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	select {
+	case p.asking <- struct{}{}:
+		defer func() { <-p.asking }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	age := p.now().Sub(p.since)
 	if p.found != nil && age < discoverEvery || p.failed != nil && age < discoverAgain {
 		return p.found, p.failed

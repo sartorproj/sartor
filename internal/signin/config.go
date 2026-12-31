@@ -212,10 +212,37 @@ func readKey(dir, name string) ([]byte, error) {
 // readRecoveryKey returns nil when there is none.
 func readRecoveryKey(dir string) ([]byte, error) {
 	key, err := readKey(dir, RecoveryKeyFile)
-	if errors.Is(err, os.ErrNotExist) {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
 		return nil, nil
+	case err == nil && !random(string(key)):
+		return nil, fmt.Errorf(`%s isn't random. "openssl rand -hex 32" makes a random key`, filepath.Join(dir, RecoveryKeyFile))
 	}
 	return key, err
+}
+
+// chosen are texts that people write, and that no random key has.
+var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "123456", "abcdef"}
+
+// random is false for a key that somebody has obviously made up.
+func random(key string) bool {
+	different, inOrder := map[byte]bool{}, 0
+	for i := range len(key) {
+		different[key[i]] = true
+		if i > 0 {
+			if step := int(key[i]) - int(key[i-1]); -1 <= step && step <= 1 {
+				inOrder++
+			}
+		}
+	}
+	for n := 1; n <= len(key)/2; n++ {
+		if key[n:] == key[:len(key)-n] {
+			return false // The first n characters again and again.
+		}
+	}
+	lower := strings.ToLower(key)
+	return len(different) >= 8 && inOrder*3 < len(key)*2 &&
+		!slices.ContainsFunc(chosen, func(text string) bool { return strings.Contains(lower, text) })
 }
 
 func (c *Config) check() error {

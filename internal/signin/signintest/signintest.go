@@ -22,6 +22,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -50,6 +51,12 @@ const (
 	// CookieKey is the key for the cookies.
 	CookieKey = "a-cookie-key-with-more-than-32-characters"
 )
+
+// RandomKey returns what looks like a random key, and is always the same for the same name.
+func RandomKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
+}
 
 // Provider is an identity provider.
 type Provider struct {

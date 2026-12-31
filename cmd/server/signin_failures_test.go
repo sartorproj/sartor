@@ -112,7 +112,7 @@ func (u *unsteady) copyOf(b *signintest.Browser) *signintest.Browser {
 // with one event, and what was ended is no longer good for anything.
 func TestAttack_SignIn_HalfDone(t *testing.T) {
 	u := newUnsteady(t)
-	key := strings.Repeat("r", 32)
+	key := signintest.RandomKey("recovery")
 	u.settings.Write(t, "recovery-key", key)
 	alice, bob := u.as(admins), u.as(map[string]any{"sub": "bob", "name": "Bob"})
 	id := *u.session(bob).Caller.Subject.ID
@@ -159,7 +159,7 @@ func TestAttack_SignIn_HalfDone(t *testing.T) {
 		{name: "sign in for the first time", browser: signintest.NewBrowser(u), send: signIn(map[string]any{"sub": "carol", "name": "Carol"}),
 			refused: []string{"INSERT ON users", "INSERT ON sessions", "INSERT ON audit_events"}, event: audit.SessionCreate},
 		{name: "sign in again", browser: alice, send: signIn(admins), event: audit.SessionCreate, ends: []func(*signintest.Browser) bool{session},
-			refused: []string{"DELETE ON sessions", "UPDATE ON users", "INSERT ON sessions", "INSERT ON audit_events"}},
+			refused: []string{"UPDATE ON users", "DELETE ON sessions", "INSERT ON sessions", "INSERT ON audit_events"}},
 		{name: "read the session", browser: alice, send: send(http.MethodGet, "/auth/session", "")},
 		{name: "list the tokens", browser: alice, send: send(http.MethodGet, "/auth/tokens", "")},
 		{name: "list the people", browser: alice, send: send(http.MethodGet, "/users", "")},
@@ -177,7 +177,7 @@ func TestAttack_SignIn_HalfDone(t *testing.T) {
 			refused: []string{"DELETE ON sessions", "DELETE ON personal_tokens", "INSERT ON audit_events"}, event: audit.UserEndSessions,
 			ends: []func(*signintest.Browser) bool{withToken(bobsToken.Token), func(*signintest.Browser) bool { return session(bobsSession) }}},
 		{name: "recover", browser: alice, send: send(http.MethodPost, "/auth/recovery", `{"key": "`+key+`"}`), event: audit.SessionRecover,
-			refused: []string{"INSERT ON recovery_attempts", "DELETE ON sessions", "INSERT ON sessions", "INSERT ON audit_events"},
+			refused: []string{"DELETE ON sessions", "INSERT ON sessions", "INSERT ON audit_events"},
 			ends:    []func(*signintest.Browser) bool{session}},
 		{name: "read the recovered session", browser: alice, send: send(http.MethodGet, "/auth/session", "")},
 		{name: "log out", browser: alice, send: send(http.MethodPost, "/auth/logout", ""), event: audit.SessionEnd,
@@ -243,7 +243,7 @@ func TestAttack_EndAll_HalfDone(t *testing.T) {
 		var said bytes.Buffer
 		return runSessions(t.Context(), []string{"end-all"}, u.proxy.URL, &said), said.String()
 	}
-	for _, statement := range []string{"DELETE ON sessions", "DELETE ON personal_tokens", "INSERT ON audit_events"} {
+	for _, statement := range []string{"UPDATE ON sign_in", "DELETE ON sessions", "DELETE ON personal_tokens", "INSERT ON audit_events"} {
 		allow := u.refuse(statement)
 		code, said := run()
 		assert.Equal(t, 1, code, statement)
@@ -252,7 +252,7 @@ func TestAttack_EndAll_HalfDone(t *testing.T) {
 		allow()
 	}
 	by := actor.Actor{Kind: actor.System, Name: "test"}
-	for n := 1; n <= 3; n++ {
+	for n := 1; n <= 5; n++ {
 		u.proxy.CutAt(n)
 		_, _, err := signin.EndAll(t.Context(), u.db, by)
 		u.proxy.Restore()

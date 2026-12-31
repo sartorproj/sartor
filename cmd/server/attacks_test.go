@@ -65,11 +65,14 @@ func newGuardedWith(t *testing.T, settings *signintest.Settings) *guarded {
 	return newGuardedOn(t, databasetest.New(t), settings, testKeys)
 }
 
+// otherPage may use the API with an API key of its own.
+const otherPage = "https://dashboard.example.com"
+
 // newGuardedOn returns one more server with the same database, and with these keys in its Secret.
 func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool) *guarded {
 	log := audit.NewLog(db, "home", logr.Discard())
 	options := handlerOptions{apiKeys: keys, clusterName: "home", enableMCP: true,
-		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1}
+		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1, corsOrigins: []string{otherPage}}
 	options.useDatabase(db, log, webhook.NewStore(db, nil, webhook.Networks{}))
 	if settings != nil {
 		var err error

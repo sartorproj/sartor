@@ -18,6 +18,9 @@ package signin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -363,6 +366,64 @@ func TestProvider_Discover(t *testing.T) {
 	long := p.logoutURL(t.Context(), p.callback, strings.Repeat("t", maxLogoutURL))
 	assert.Contains(t, long, srv.URL+"/logout?")
 	assert.NotContains(t, long, "id_token_hint")
+}
+
+// TestProvider_Waits has a provider that doesn't answer while somebody else also needs it.
+func TestProvider_Waits(t *testing.T) {
+	asked, answer := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(asked)
+		<-answer
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	p := newProvider(ProviderConfig{ID: "main", Issuer: srv.URL, ClientID: "sartor"}, "https://sartor.example.com", newClient(), time.Now)
+	first := make(chan error)
+	go func() {
+		_, err := p.discover(t.Context())
+		first <- err
+	}()
+	<-asked
+	began := time.Now()
+	assert.Empty(t, p.logoutURL(t.Context(), p.callback, ""))
+	assert.Less(t, time.Since(began), logoutPeriod+2*time.Second)
+	short, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	_, err := p.discover(short)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	close(answer)
+	assert.Error(t, <-first)
+}
+
+func TestReadRecoveryKey(t *testing.T) {
+	dir := t.TempDir()
+	read := func(key string) ([]byte, error) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, RecoveryKeyFile), []byte(key+"\n"), 0o600))
+		return readRecoveryKey(dir)
+	}
+	for _, key := range []string{
+		strings.Repeat("a", 40), strings.Repeat("0123456789", 4), strings.Repeat("q7Xz9", 8), strings.Repeat("4f1c0b7a9e2d3685", 2),
+		"abcdefghijklmnopqrstuvwxyz0123456789", "zyxwvutsrqponmlkjihgfedcba9876543210", "1212334421213344212133442121334421",
+		"my-very-long-password-for-the-server", "ThisIsTheRecoveryKeyOfOurInstallation", "CHANGEME-CHANGEME-CHANGEME-CHANGE",
+	} {
+		got, err := read(key)
+		assert.Nil(t, got, key)
+		if assert.ErrorContains(t, err, "isn't random", key) {
+			assert.NotContains(t, err.Error(), key)
+		}
+	}
+	for range 1000 {
+		b := make([]byte, 32)
+		_, _ = rand.Read(b)
+		for _, key := range []string{hex.EncodeToString(b), base64.StdEncoding.EncodeToString(b), hex.EncodeToString(b[:16])} {
+			got, err := read(key)
+			require.NoError(t, err, key)
+			require.Equal(t, key, string(got))
+		}
+	}
+	got, err := read("orbit velvet cactus mumble thirteen lagoon")
+	assert.NoError(t, err)
+	assert.NotEmpty(t, got)
 }
 
 // TestService_KeepsProviders changes only the group of the admins, so the provider isn't asked again.
