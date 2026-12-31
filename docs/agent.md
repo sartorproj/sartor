@@ -169,6 +169,7 @@ It doesn't find, among others:
 
 - names of people, postal addresses, phone numbers, customer numbers and IP addresses
 - a password without a name in front of it, such as one in a sentence, in the path of an address, or after `mysql -p`
+- a secret in the query of an address without `https://`, such as in an access log, when its name says nothing. `code`, `sig` and names such as `token` are known
 - a secret in a format of your own, or one that is encoded, for example in base64
 - a secret on another line than its name, when a program puts each line into JSON or other lines come in between
 - the rest of a line of more than 8 KiB, when several other lines come before it or the log file was rotated there
@@ -217,9 +218,9 @@ To turn it off, remove both flags and delete what you applied: `logs_role.yaml`,
 
 **What is read.** The server asks once, when an alert about a known workload fires, for the 20 minutes before and up to 10 minutes after its start. Nobody can choose a pod over the API. It reads at most 3 pods, 200 lines and 64 KiB for an alert. The pods are those in the labels of the alert if their names fit the workload. Without them it takes those that the agent sent with `--record-changes` or `--collect-nodes`.
 
-**What the agent enforces.** It can't know which alerts there are, so a server that somebody else controls could ask for any pod in the allowed namespaces. These limits are in the agent, whatever the server asks for: only the namespaces of the list, a time of at most 30 minutes that began in the last 24 hours, 200 lines and 64 KiB for each container, 2 KiB for each line, 20 seconds, 2 at a time, and 30 in a minute after the first 120. It reads at most 8 MiB of a log and cleans at most 256 KiB of its newest lines, so that a container that floods its log can't keep the agent busy until nothing comes back. It also stops cleaning when most of the 20 seconds are over. When it leaves lines out for that, `truncated` is true for that container. Each one is in the log of the agent, without what was read.
+**What the agent enforces.** It can't know which alerts there are, so a server that somebody else controls could ask for any pod in the allowed namespaces. These limits are in the agent, whatever the server asks for: only the namespaces of the list, a time of at most 30 minutes that began in the last 24 hours, 200 lines and 64 KiB for each container, 2 KiB for each line, 20 seconds, 2 at a time, and 30 in a minute after the first 120. It reads at most 8 MiB of a log at once and cleans at most the last 256 KiB of what it read, so that a container that floods its log can't keep the agent busy until nothing comes back. When 8 MiB don't reach the start of the alert, it reads the log once more, from 2 minutes before the start. That counts as another read. When this doesn't reach the start either, the lines are from before the alert, `status` is `partial`, and `message` names the container. It also stops cleaning when most of the 20 seconds are over. When it leaves lines out for that, `truncated` is true for that container. Each one is in the log of the agent, without what was read.
 
-**Who can read them.** Only API keys with the role `operator` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
+**Who can read them.** Only those with the role `operator`, `approver` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
 
 **How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again.
 
@@ -227,8 +228,8 @@ When something is missing, `status` and `message` in the answer say why:
 
 | Status | Meaning |
 |--------|---------|
-| `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started, also not again after a restart |
-| `partial` | `message` says what is missing |
+| `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started again after a restart |
+| `partial` | `message` says what is missing. A container can have no log yet because it hasn't started, or write so much that all its lines are from before the alert |
 | `pending` | The server hasn't asked yet |
 | `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
 | `notAllowed` | The agent lacks the permission |
