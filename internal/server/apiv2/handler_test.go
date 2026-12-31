@@ -48,6 +48,9 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
 	assert.Equal(t, string(openapi.V2), rec.Body.String())
 	c.answered["getSpecification"] = true
+	assert.Contains(t, c.spec.Components.Schemas["Guardrails"].Value.Properties, "maxForecastErrorPercent")
+	assert.Contains(t, c.spec.Components.Schemas["Guardrails"].Value.Properties, "maxForecastExtraPodHoursPercent")
+	assert.NotContains(t, c.spec.Components.Schemas["ApprovalRule"].Value.Properties, "maxForecastErrorPercent")
 
 	var info ServerInfo
 	c.get("/server-info", &info)

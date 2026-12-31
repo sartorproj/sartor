@@ -67,7 +67,7 @@ func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *O
 	if o != nil {
 		add(Edit{At: o.Revision.UpdatedAt, By: o.Revision.UpdatedBy})
 	}
-	rows, err := tx.Query(ctx, `SELECT policy, scope, edited_at, edited_by, edited_at > now() - $2::interval, replaced_at, replaced_by, deleted FROM former_rules
+	rows, err := tx.Query(ctx, `SELECT policy, scope, edited_at, edited_by, replaced_at, replaced_by, deleted FROM former_rules
 		WHERE replaced_at > now() - $2::interval AND (workload IS NULL OR workload = $1) ORDER BY id DESC`, w, editsCount)
 	if err != nil {
 		return nil, err
@@ -76,8 +76,7 @@ func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *O
 	for rows.Next() {
 		var scope *Scope
 		var before, after Edit
-		var lately bool
-		if err := rows.Scan(&before.Policy, &scope, &before.At, &before.By, &lately, &after.At, &after.By, &after.Deleted); err != nil {
+		if err := rows.Scan(&before.Policy, &scope, &before.At, &before.By, &after.At, &after.By, &after.Deleted); err != nil {
 			return nil, err
 		}
 		if scope != nil && !scope.Matches(w) {
@@ -85,9 +84,7 @@ func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *O
 		}
 		after.Policy = before.Policy
 		add(after)
-		if lately {
-			add(before)
-		}
+		add(before)
 	}
 	return edits, rows.Err()
 }
