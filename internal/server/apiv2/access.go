@@ -59,6 +59,13 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		if err := h.unavailable(operation, needed); err != nil {
 			return nil, err
 		}
+		switch needed.Action {
+		case access.SignIn:
+			return next(ctx, w, r, request)
+		case access.Own:
+			return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeSessionRequired,
+				Detail: "Only somebody who is signed in with a browser can do this"}
+		}
 		caller := auth.CallerOf(ctx)
 		can := caller.Scope(needed.Action)
 		scope := needed.Within(can)
