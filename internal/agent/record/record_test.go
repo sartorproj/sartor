@@ -184,6 +184,42 @@ func TestRecorder_StartsDuringRollout(t *testing.T) {
 	assert.Equal(t, []string{"rollout web Completed 1 availableReplicas=>2 replicas=2>2"}, r.lines())
 }
 
+// The images of a rollout that hasn't started when the agent does aren't those before it.
+func TestRecorder_StartsBeforeRollout(t *testing.T) {
+	for _, waiting := range []*unstructured.Unstructured{
+		edit(t, web, "generation: 1, c", "generation: 2, c"),
+		edit(t, web, "replicas: 2\n", "replicas: 2\n  paused: true\n"),
+	} {
+		r := newTester(t, false)
+		r.listed(waiting)
+		waiting.SetAnnotations(map[string]string{revisionAnnotation: "2"})
+		r.see(waiting)
+		require.NotEmpty(t, r.buffer.changes)
+		assert.Equal(t, "rollout web Started 2 image=>example.com/web:1 replicas=2>2", r.lines()[0])
+	}
+}
+
+func TestTextOf(t *testing.T) {
+	for _, message := range []string{
+		`Error: secret "db-login" not found`,
+		`MountVolume.SetUp failed for volume "login" : secret "db-login" not found`,
+		`Error: couldn't find key password in Secret shop/db-login`,
+		`Unable to attach or mount volumes: unmounted volumes=[db-secret], unattached volumes=[db-secret]: timed out waiting for the condition`,
+		`FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-login); attempting to pull the image may not succeed.`,
+		`Failed to pull image "example.com/web@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08": not found`,
+		`Readiness probe failed: HTTP probe failed with statuscode: 503`,
+	} {
+		assert.Equal(t, message, textOf(message))
+	}
+	for _, message := range []string{
+		"Liveness probe failed: password=hunter2", `Liveness probe failed: {"api_key": "hunter2"}`,
+		"Back-off: postgres://app:hunter2@db/shop", "Readiness probe failed: no mailbox hunter2@example.com",
+	} {
+		assert.NotContains(t, textOf(message), "hunter2")
+	}
+	assert.LessOrEqual(t, len(textOf(strings.Repeat("é", 1000))), maxText)
+}
+
 // Nothing that can be a credential is in any message.
 func TestRecorder_SendsNoValues(t *testing.T) {
 	const config = `{apiVersion: v1, kind: ConfigMap, metadata: {name: settings, namespace: shop}, data: {image: hunter2, replicas: "7", same: hunter2}, binaryData: {image: aHVudGVyMg==, type: YQ==}}`

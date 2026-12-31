@@ -78,7 +78,7 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 	if err != nil {
 		return nil, err
 	}
-	gaps, err := clusterchanges.Gaps(ctx, h.Database, q.Clusters, h.Cluster, q.Types, q.Since, q.Before, now)
+	gaps, err := clusterchanges.Gaps(ctx, h.Database, q, h.Cluster, now)
 	if err != nil {
 		return nil, err
 	}
