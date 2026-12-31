@@ -330,6 +330,10 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return result, nil
 	}
 
+	if higher {
+		r.notes = append(r.notes, "Git has some of these values already, or higher ones. This "+req.wording().Name+" doesn't change those.")
+	}
+
 	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{StartSHA: base})
 	if err != nil {
 		return nil, err

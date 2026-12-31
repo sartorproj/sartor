@@ -380,6 +380,10 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 		return p.nothingToWrite(ctx, p.last.Content)
 	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
 		content := p.last.Content
+		if content.OnlyRaises && content.FileChanges != nil && writeback.OtherFields(content.FileChanges, p.known.edits) {
+			// Its text doesn't name all of that. The alert offers a fix that does.
+			return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, lowerInGit, p.closeLow), lowerInGit)
+		}
 		content.FileChanges = p.known.edits
 		why := "The files in Git changed, so it would write something else"
 		if p.last.Content.FileChanges == nil { // It is from a version that didn't have them.
@@ -405,6 +409,9 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 	}
 	return out, nil
 }
+
+// lowerInGit is why a request for the fix of an alert ends that would raise more than it says.
+const lowerInGit = "Git has lower values than when somebody asked for the fix, so it would change more than was shown"
 
 // ask makes a new request, also for those who asked for the last one, which ends because of why.
 func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters, why string) (gate, error) {

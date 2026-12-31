@@ -46,6 +46,13 @@ var (
 	ErrBusy = errors.New("sartor is still sending the fix to Git: look at the alert again in a minute")
 )
 
+// errLowerInGit means that Git has less than when the fix was worked out, so that more would be
+// written than people have seen.
+var errLowerInGit = errors.New("the values in Git are lower by now")
+
+// lowerInGit says that to people.
+const lowerInGit = "Git has lower values than when Sartor worked out the fix"
+
 // errElsewhere means that the server with the agent of the cluster sends the fix.
 var errElsewhere = errors.New("another server sends the fix")
 
@@ -266,22 +273,31 @@ func (r *row) refuse(why *engine.NotAllowedError) string {
 // higherInGit is why there is nothing to propose.
 const higherInGit = fleet.NothingToRaise + ", and they aren't live yet"
 
+// unchanged returns an error when now, which is about to be written, isn't what people have seen in r.
+func (r *row) unchanged(now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult) error {
+	p := &r.proposal
+	if now.Blocked != nil {
+		return nil // The error says so.
+	}
+	version, err := versionOf(now.Raised, targetOf(&now.Request), p.Why, p.Shown)
+	if err != nil {
+		return err
+	}
+	if version != r.version || newer(p, last) {
+		return fleet.ErrFixChanged
+	}
+	if len(p.Shown) > 0 && now.Raising != nil && !covers(p.Shown, onlyIn(p.After, *now.Raising)) {
+		return errLowerInGit
+	}
+	return nil
+}
+
 // send writes the fix in r to Git for who asked for it, and keeps what became of it. The
 // error says why there is no change.
 func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, error) {
 	p := &r.proposal
-	written, err := f.Fleet.WriteFix(ctx, *p.For, p.Basis, p.Live, p.Why, func(ctx context.Context, now *engine.Raised, last *autoscalingv1alpha1.AnalysisResult) error {
-		if now.Blocked != nil {
-			return nil // The error says so.
-		}
-		version, err := versionOf(now, targetOf(&now.Request), p.Why)
-		if err != nil {
-			return err
-		}
-		if version != r.version || newer(p, last) {
-			return fleet.ErrFixChanged
-		}
-		return nil
+	written, err := f.Fleet.WriteFix(ctx, *p.For, p.Basis, p.Live, p.Why, func(_ context.Context, now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult) error {
+		return r.unchanged(now, last)
 	})
 	// What became of it has to be kept, also when there is no time left.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -323,6 +339,12 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 			if a := r.proposal.Asked; a != nil && a.Until == nil {
 				a.Until = new(a.At.Add(retried))
 			}
+		})
+	case errors.Is(err, errLowerInGit):
+		err = ErrChanged
+		keep(func(r *row) {
+			*r = row{state: Pending, message: lowerInGit + ", so it looks into it again",
+				proposal: proposal{Generation: r.proposal.Generation, Place: r.proposal.Place, Ended: lowerInGit}}
 		})
 	case errors.Is(err, fleet.ErrFixChanged) || why != nil:
 		// The next one is worked out from what is there now.

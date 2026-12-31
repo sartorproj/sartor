@@ -89,6 +89,15 @@ func NotCovered(approved, edits []FileEdit) *FileEdit {
 	return nil
 }
 
+// OtherFields tells whether edits change a field of the workload that isn't among shown, with any value.
+func OtherFields(shown, edits []FileEdit) bool {
+	return slices.ContainsFunc(edits, func(e FileEdit) bool {
+		return e.OtherObject == nil && !slices.ContainsFunc(shown, func(o FileEdit) bool {
+			return o.OtherObject == nil && e.Path == o.Path && e.Field == o.Field && ptr.Equal(e.Object, o.Object)
+		})
+	})
+}
+
 // editsOf returns every value that changes replace in files.
 func (r Request) editsOf(files map[string][]byte, changes []provider.FileChange) ([]FileEdit, error) {
 	out := []FileEdit{}

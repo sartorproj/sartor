@@ -19,8 +19,10 @@ package alertfix
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
 const (
@@ -408,7 +411,7 @@ func TestFix_LowerCPUBesides(t *testing.T) {
 	assert.Contains(t, a.git.Comments(1)[0], "cpu")
 	assert.NotContains(t, a.git.Comments(1)[0], "memory", "that is the fix")
 
-	const says = "Sartor closed the pull request with an earlier fix, because other values in it were too low by then. "
+	const says = "Sartor closed the pull request with an earlier fix, because values in it were too low by then. "
 	assert.Contains(t, a.fix().Message, says)
 	next(map[string]float64{"throttled_percent": 0, "oom_kills": 1, "oom_events": 1})
 	for range 2 {
@@ -617,4 +620,231 @@ func TestFix_ApprovalOfNewPolicy(t *testing.T) {
 	assert.NotEqual(t, r.Digest, a.request().Digest, "it was asked for under other rules")
 	assert.Zero(t, a.git.Commits())
 	a.offersAgain("The policies or the override of the workload changed")
+}
+
+// signal changes what the metrics say.
+func (w *world) signal(signals map[string]float64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.Copy(w.signals, signals)
+}
+
+// TestFix_RolloutWhileFixWaits has an alert that fires again because of a rollout, while the fix of the last
+// start waits or is in an open pull request.
+func TestFix_RolloutWhileFixWaits(t *testing.T) {
+	check := func(t *testing.T, w *world, change string) {
+		t.Helper()
+		w.refire()
+		cause := func(kind troubleshoot.CauseKind, c troubleshoot.Confidence, says string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			e := *w.evidence
+			e.Cause = troubleshoot.Cause{Kind: kind, Confidence: c, Summary: says}
+			w.evidence = &e
+		}
+		before := w.evidence.Cause
+		cause(troubleshoot.Rollout, troubleshoot.Likely, "It was rolled out")
+		for range 2 {
+			x := w.again()
+			assert.Equal(t, NotPossible, x.State)
+			assert.Equal(t, "OtherCause", x.Reason)
+			assert.Contains(t, x.Message, "It was rolled out")
+		}
+		cause(before.Kind, before.Confidence, before.Summary)
+		x := w.again()
+		assert.Equal(t, AlreadyOpen, x.State, "%s: %s", x.Reason, x.Message)
+		assert.Equal(t, change, x.Change)
+	}
+	t.Run("waits", func(t *testing.T) {
+		a := newApproving(t)
+		check(t, a.world, a.ask(person(ann)).ID)
+	})
+	t.Run("open", func(t *testing.T) {
+		w := newWorld(t)
+		c, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+		require.NoError(t, err)
+		check(t, w, c.ID)
+	})
+}
+
+// TestFix_LowerThanLive has a container that was killed with the values of the fix, and has more by now.
+func TestFix_LowerThanLive(t *testing.T) {
+	a := newApproving(t)
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	a.workload.Spec.Template.Spec.Containers[0].Resources = deployment("738Mi").Spec.Template.Spec.Containers[0].Resources
+	a.east.Send(t, a.objects()...)
+	a.signal(map[string]float64{"oom_memory": 615 << 20})
+	a.analyze()
+	require.Len(t, a.git.PullRequests(), 1)
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State, "merging it takes memory away")
+	assert.Contains(t, a.git.Comments(1)[0], "- the memory limit of container app is 615Mi and should be 738Mi")
+}
+
+// limitInGit has a higher memory limit in Git, and the same request as in the cluster.
+func limitInGit() string {
+	requests, limits, _ := strings.Cut(manifest, "limits:")
+	return requests + "limits:" + strings.ReplaceAll(limits, "memory: 512Mi", "memory: 2Gi")
+}
+
+// TestFix_LessInGit has a memory limit in Git that the fix needn't raise, until somebody lowers it.
+func TestFix_LessInGit(t *testing.T) {
+	const high = "high enough in Git already"
+	raisesBoth := func(t *testing.T, x *Fix) {
+		t.Helper()
+		assert.Equal(t, Ready, x.State)
+		assert.NotContains(t, x.Message, high)
+		require.Len(t, x.After, 1)
+		assert.Equal(t, "615Mi", x.After[0].Limits.Memory.String())
+		assert.Equal(t, "615Mi", x.After[0].Requests.Memory.String())
+	}
+	for name, approved := range map[string]bool{"before the approval": false, "after the approval": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t)
+			a.git.SetFile("main", "web.yaml", limitInGit())
+			assert.Contains(t, a.ready().Message, high)
+			a.ask(person(ann))
+			require.Len(t, changesOf(a.request()), 1)
+			assert.NotContains(t, a.request().Content.Texts.Why, high)
+			if approved {
+				require.NoError(t, a.decide(bob, true))
+			}
+			a.git.SetFile("main", "web.yaml", manifest)
+			if approved {
+				a.apply()
+			} else {
+				a.analyze()
+			}
+			assert.Zero(t, a.git.Commits(), "nobody has seen that")
+			const why = "Git has lower values than when somebody asked for the fix, so it would change more than was shown"
+			a.saysEnded(why)
+			x := a.ready()
+			raisesBoth(t, x)
+			assert.Contains(t, x.Message, why)
+			a.ask(person(ann))
+			assert.Len(t, changesOf(a.request()), 2)
+			require.NoError(t, a.decide(bob, true))
+			a.apply()
+			assert.Equal(t, 2, strings.Count(a.file(), "memory: 615Mi"), a.file())
+			assert.NotContains(t, a.git.Body(1), "Git has some of these values")
+		})
+	}
+	t.Run("without a rule", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		w.git.SetFile("main", "web.yaml", limitInGit())
+		x := w.ready()
+		w.git.SetFile("main", "web.yaml", manifest)
+		_, err := w.propose(w.Fixer, "somebody", x.Version)
+		require.ErrorIs(t, err, ErrChanged)
+		assert.Zero(t, w.git.Commits())
+		assert.Zero(t, w.number("SELECT count(*) FROM change_proposals"))
+		assert.Contains(t, w.fix().Message, "Git has lower values")
+		x = w.ready()
+		raisesBoth(t, x)
+		assert.Contains(t, x.Message, "Git has lower values than when Sartor worked out the fix. ")
+		_, err = w.propose(w.Fixer, "somebody", x.Version)
+		require.NoError(t, err)
+		assert.Equal(t, 2, strings.Count(w.file(), "memory: 615Mi"), w.file())
+		assert.NotContains(t, w.fix().Message, "lower values")
+	})
+	t.Run("more instead", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		x := w.ready()
+		w.git.SetFile("main", "web.yaml", limitInGit())
+		_, err := w.propose(w.Fixer, "somebody", x.Version)
+		require.NoError(t, err)
+		assert.Contains(t, limitOf(w.file()), "memory: 2Gi")
+		assert.Contains(t, w.git.Body(1), "Git has some of these values already, or higher ones. This pull request doesn't change those.")
+	})
+}
+
+// TestFix_OpenedAgain has a pull request that Sartor closed. A person opens it again, and closes it later.
+func TestFix_OpenedAgain(t *testing.T) {
+	a := newApproving(t)
+	next := func(signals map[string]float64) {
+		a.signal(signals)
+		a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+		a.analyze()
+	}
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	next(map[string]float64{"oom_kills": 0, "oom_events": 0})
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	next(map[string]float64{"throttled_percent": 60})
+	require.Contains(t, a.fix().Message, "Sartor closed the pull request")
+	for _, state := range []string{provider.StateOpen, provider.StateClosed} {
+		a.git.SetPRState(1, state, false)
+		a.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+		a.track(state)
+	}
+	a.signal(map[string]float64{"throttled_percent": 0, "oom_kills": 1, "oom_events": 1})
+	assert.NotContains(t, a.ready().Message, "Sartor closed")
+}
+
+// noCommits is a Git provider that goes away when something is written to it.
+type noCommits struct{ faulty }
+
+func (p *noCommits) Commit(ctx context.Context, req provider.CommitRequest) (string, error) {
+	if err := p.get(); err != nil {
+		return "", err
+	}
+	return p.Provider.Commit(ctx, req)
+}
+
+func (p *noCommits) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	return p.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+func (p *noCommits) FindOpenPullRequest(ctx context.Context, repository, head, base string) (*provider.PullRequest, error) {
+	return p.Provider.FindOpenPullRequest(ctx, repository, head, base)
+}
+
+func (p *noCommits) GetPullRequestByBranch(ctx context.Context, repository, branch string) (*provider.PullRequest, error) {
+	return p.Provider.GetPullRequestByBranch(ctx, repository, branch)
+}
+
+// TestFix_FiresAgainAfterApproval has an alert that fires again before the approved fix is written.
+func TestFix_FiresAgainAfterApproval(t *testing.T) {
+	var git *noCommits
+	a := newApproving(t, func(w *world) { git = &noCommits{faulty{Provider: w.git}}; w.provider = git })
+	c := a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	links := func() {
+		t.Helper()
+		x := a.again()
+		assert.Equal(t, AlreadyOpen, x.State, "%s: %s", x.Reason, x.Message)
+		assert.Equal(t, c.ID, x.Change)
+	}
+	a.refire()
+	links()
+	// The first write fails, and the alert fires once more.
+	git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
+	until := func(done func() bool) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(a.Context())
+		over := make(chan struct{})
+		go func() { defer close(over); a.Fleet.Run(ctx) }()
+		assert.Eventually(t, func() bool {
+			a.exec("UPDATE approvals SET try_at = now()")
+			return done()
+		}, 20*time.Second, 100*time.Millisecond)
+		cancel()
+		<-over
+	}
+	until(func() bool {
+		return a.number("SELECT count(*) FROM approvals a JOIN change_proposals p ON p.id = a.change_id WHERE a.state = 'used' AND p.waiting_for IS NOT NULL") == 1
+	})
+	a.refire()
+	links()
+	git.set(nil)
+	until(func() bool { return a.number("SELECT count(*) FROM change_proposals") == 0 && a.git.Commits() > 0 })
+	links()
+	assert.Equal(t, 1, a.git.Commits())
+	assert.Equal(t, 1, a.number("SELECT count(*) FROM approvals"))
 }

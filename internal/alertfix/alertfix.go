@@ -537,8 +537,8 @@ func (f *Fixer) change(ctx context.Context, id string) (*history.Change, error) 
 }
 
 // versionOf is another one for every other fix.
-func versionOf(r *engine.Raised, target *Target, why string) (string, error) {
-	data, err := json.Marshal([]any{r.Before, r.After, target, why})
+func versionOf(r *engine.Raised, target *Target, why string, shown []autoscalingv1alpha1.ContainerResourcesRecord) (string, error) {
+	data, err := json.Marshal([]any{r.Before, r.After, target, why, shown})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:16]), err
 }

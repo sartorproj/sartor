@@ -270,6 +270,18 @@ func TestCloseLow_Values(t *testing.T) {
 		assert.Contains(t, p.Comments(1)[0], "- the cpu request of container api is 300m and should be 400m")
 		assert.NotContains(t, p.Comments(1)[0], "cpu limit")
 	})
+	t.Run("a fix below the live values", func(t *testing.T) {
+		_, req := setup(t)
+		req.Updates = nil
+		req.Change.Fix = &autoscalingv1alpha1.ChangeFix{Values: []autoscalingv1alpha1.ContainerResourcesRecord{record("300m", "500m")}}
+		req.NoShrink = map[string]NoShrink{"api": {CPU: "it was throttled"}}
+		live := record("300m", "500m")
+		req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": live.ResourceRequirements}
+		assert.False(t, OpenTooLow(req, 10))
+		live = record("300m", "600m")
+		req.Live["api"] = live.ResourceRequirements
+		assert.True(t, OpenTooLow(req, 10))
+	})
 	t.Run("the values are gone", func(t *testing.T) {
 		p, req := setup(t)
 		req.Updates = cpuUpdate("400m")

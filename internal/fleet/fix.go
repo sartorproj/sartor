@@ -201,8 +201,9 @@ type Written struct {
 }
 
 // WriteFix sends the fix to Git that basis was made for. check sees what would be written
-// now and the last analysis, and can refuse it, while nobody else writes for the workload.
-func (f *Fleet) WriteFix(ctx context.Context, x FixFor, basis *engine.Basis, live, why string, check func(context.Context, *engine.Raised, *autoscalingv1alpha1.AnalysisResult) error) (*Written, error) {
+// now, with what Git doesn't have yet if it can be asked, and the last analysis. It can refuse
+// that, while nobody else writes for the workload.
+func (f *Fleet) WriteFix(ctx context.Context, x FixFor, basis *engine.Basis, live, why string, check func(context.Context, *Fix, *autoscalingv1alpha1.AnalysisResult) error) (*Written, error) {
 	for attempt := 1; ; attempt++ {
 		out, err := f.writeFix(ctx, x, basis, live, why, check)
 		// Git had a pull request that wasn't known here, and it is now.
@@ -214,7 +215,7 @@ func (f *Fleet) WriteFix(ctx context.Context, x FixFor, basis *engine.Basis, liv
 }
 
 func (f *Fleet) writeFix(
-	ctx context.Context, x FixFor, basis *engine.Basis, live, why string, check func(context.Context, *engine.Raised, *autoscalingv1alpha1.AnalysisResult) error,
+	ctx context.Context, x FixFor, basis *engine.Basis, live, why string, check func(context.Context, *Fix, *autoscalingv1alpha1.AnalysisResult) error,
 ) (*Written, error) {
 	home, err := f.home(ctx, x.Home)
 	if err != nil {
@@ -244,7 +245,12 @@ func (f *Fleet) writeFix(
 		if err != nil {
 			return err
 		}
-		if err := check(ctx, raised, last.LastAnalysis); err != nil {
+		now := &Fix{Raised: raised, Basis: basis, Live: live}
+		if raised.Blocked == nil && log.gitLog != nil {
+			// Without an answer, the write below says what is wrong with Git.
+			now.Raising, _ = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, raised.Request)
+		}
+		if err := check(ctx, now, last.LastAnalysis); err != nil {
 			return err
 		}
 		if raised.Blocked != nil {

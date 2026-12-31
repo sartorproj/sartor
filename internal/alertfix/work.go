@@ -205,8 +205,9 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 		if unavailable && a.current() && (a.row.proposal.Higher || a.row.state != NotPossible && a.row.state != Pending) {
 			return soon, nil
 		}
-		// The fix can be live before Sartor has seen that it was merged.
-		if open {
+		// The fix can be live before Sartor has seen that it was merged. After a new start, only
+		// what can be over soon, or says the same, leaves the fix of the last one there.
+		if open && (a.current() || unavailable || slices.Contains([]string{"TooEarly", alreadyInGit, "Unavailable"}, why.Reason)) {
 			return soon, nil
 		}
 		r, err = &row{state: NotPossible, reason: why.Reason, message: why.Message}, nil
@@ -314,6 +315,8 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	}
 	parts := explain(s, fix.Basis, &changes)
 	cost, text := f.costOf(ctx, fix, &changes)
+	// Git can have something else by the time that this is written, so only the alert says what it has now.
+	why := strings.Join(append(slices.Clone(parts), text), "\n- ")
 	parts = append(append(parts, inGit(fix.After, changes.After)...), text)
 	r = &row{state: Ready, reason: s.reason, message: strings.Join(parts, ". "), proposal: proposal{
 		Before: fix.Before, After: fix.After, Shown: shown, Cost: cost, Target: targetOf(&fix.Request), Reason: s.reason,
@@ -323,8 +326,8 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 		return r, false, nil
 	}
 	p := &r.proposal
-	p.For, p.Basis, p.Live, p.Why = &x, fix.Basis, fix.Live, "### Why\n\nThis raises resources because of an alert.\n\n- "+strings.Join(parts, "\n- ")+"\n\n"
-	if r.version, err = versionOf(fix.Raised, p.Target, p.Why); err != nil {
+	p.For, p.Basis, p.Live, p.Why = &x, fix.Basis, fix.Live, "### Why\n\nThis raises resources because of an alert.\n\n- "+why+"\n\n"
+	if r.version, err = versionOf(fix.Raised, p.Target, p.Why, p.Shown); err != nil {
 		return nil, false, err
 	}
 	r.compared = fix.Raising != nil && fix.PullRequest == nil
@@ -346,7 +349,7 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 }
 
 // waiting returns the change of a workload for which somebody has asked for these values, and which
-// still waits for an approval, or "".
+// still waits for an approval or for being written, or "".
 func (f *Fixer) waiting(ctx context.Context, x fleet.FixFor, after []autoscalingv1alpha1.ContainerResourcesRecord) (string, error) {
 	p, err := f.Fleet.ProposalFor(ctx, x)
 	if err != nil || p == nil {
@@ -356,11 +359,11 @@ func (f *Fixer) waiting(ctx context.Context, x fleet.FixFor, after []autoscaling
 	if err != nil {
 		return "", err
 	}
-	if r := asked[p.ID]; r == nil || !r.Open() || !r.Content.OnlyRaises {
+	if r := asked[p.ID]; r == nil || !r.Open() && r.State != approval.Used || !r.Content.OnlyRaises {
 		return "", nil
 	}
 	c, err := f.change(ctx, p.ID)
-	if err != nil || c == nil || !undecided(c) || !coversBut(c.Record.Written, after, near) {
+	if err != nil || c == nil || c.Phase() != history.Proposed || !coversBut(c.Record.Written, after, near) {
 		return "", err
 	}
 	return c.ID, nil

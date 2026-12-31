@@ -143,6 +143,9 @@ func RecordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Merged. The next analysis checks whether the values are live.",
 		}
 	}
+	if pr.State == provider.StateOpen && record.Fix != nil {
+		record.Fix.ClosedBecause = "" // Somebody has opened it again.
+	}
 	record.State, record.MergedAt, record.MergeCommitSHA = pr.State, mergedAt, pr.MergeCommitSHA
 }
 
