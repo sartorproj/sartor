@@ -1,0 +1,67 @@
+name: Integrations
+
+# Tests against the real tools in a test cluster. Every Monday also with their
+# newest releases: a failure there means that a tool changed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+  - cron: 0 5 * * 1
+  workflow_dispatch:
+    inputs:
+      newest:
+        description: Test the newest releases instead of the pinned versions
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    if: github.event_name != 'schedule' || github.repository == 'sartorproj/sartor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {part: metrics, name: "Prometheus, Alertmanager and ClickHouse"}
+        - {part: kargo, name: Kargo with Argo CD}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Use the newest releases
+        if: github.event_name == 'schedule' || inputs.newest
+        run: |
+          ./test/integration-env/newest.sh
+          git diff test/integration-env/versions.env
+
+      - name: Create the test cluster
+        run: make integration-cluster
+
+      - name: Install the tools
+        run: make integration-${{ matrix.part }}
+
+      - name: Test
+        run: make test-integration-${{ matrix.part }}
+
+      - name: Show the state of the cluster
+        if: failure()
+        run: ./test/integration-env/logs.sh
+        env:
+          SARTOR_INTEGRATION_KUBECONFIG: bin/integration.kubeconfig
