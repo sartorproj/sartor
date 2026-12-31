@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // withSidecar returns a Deployment and its manifest. The container app has the given
@@ -194,4 +195,15 @@ func TestOpenPullRequest_WaitingTarget(t *testing.T) {
 	content, _ := s.git.File(status.BranchName, "east.yaml")
 	assert.Contains(t, content, "cpu: 120m")
 	assert.Equal(t, 1, s.git.Commits())
+	warning := service.PullRequestOf(&autoscalingv1alpha1.Tailoring{Status: *status}).Warning
+	assert.Contains(t, warning, "Check pull request #1 before merging it: it lowers the cpu request of container app from 200m to 120m. "+
+		"Sartor can't tell now whether that is enough and doesn't raise it. The reason: ")
+	assert.Contains(t, readyCondition(t, status).Message, warning)
+
+	s.hpa.Spec.Metrics[0].Resource.Target.AverageUtilization = new(int32(50))
+	s.east.Send(t, s.objects()...)
+	status = s.after(7*time.Hour, "still waiting", func(s *autoscalingv1alpha1.TailoringStatus) bool {
+		return conversionTarget(t, s).State == autoscalingv1alpha1.TargetConverted
+	})
+	assert.Empty(t, service.PullRequestOf(&autoscalingv1alpha1.Tailoring{Status: *status}).Warning)
 }

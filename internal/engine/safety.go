@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -33,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/recommender/scaling"
 )
 
 const (
@@ -45,6 +48,12 @@ const (
 	// from a container that ran short of them, or because the confidence is
 	// too low to lower anything.
 	ReasonWriteBackSkipped = "WriteBackSkipped"
+
+	// ConditionTypePRNeedsCheck is only there while the open pull request has values
+	// that are or may be too low, and Sartor leaves them as they are.
+	ConditionTypePRNeedsCheck = "PRNeedsCheck"
+	// ReasonValuesTooLow is its reason.
+	ReasonValuesTooLow = "ValuesTooLow"
 )
 
 // setProvisioning records whether the workload has too much or too little.
@@ -114,12 +123,74 @@ func (e *Engine) withholdWriteBack(
 		if ex := tailoring.Status.LastAnalysis.Explanation; ex == nil || len(noShrink(ex)) == 0 {
 			problem = "some of its values may be too low by now"
 		}
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed,
-			fmt.Sprintf("Check %s before merging it: %s, and it could not be corrected: %v",
-				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), problem, err))
+		problem = fmt.Sprintf("Check %s before merging it: %s, and it could not be corrected: %v",
+			PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), problem, err)
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed, problem)
+		e.setNeedsCheck(tailoring, problem)
 		return
 	}
-	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
+	e.setReady(tailoring, reason, message, result, string(atelier.Spec.GitProvider.Type))
+}
+
+// setReady sets the Ready condition after the open pull request was looked at. What to
+// check in it is a condition of its own as well, which is shown next to the pull request.
+func (e *Engine) setReady(t *autoscalingv1alpha1.Tailoring, reason, message string, result *writeback.Result, providerType string) {
+	check := checkText(result, providerType) + unknownText(t)
+	e.setCondition(t, ConditionTypeReady, metav1.ConditionTrue, reason, message+correctedText(result, providerType)+check)
+	e.setNeedsCheck(t, strings.TrimPrefix(check, ". "))
+}
+
+func (e *Engine) setNeedsCheck(t *autoscalingv1alpha1.Tailoring, message string) {
+	if message == "" {
+		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypePRNeedsCheck)
+		return
+	}
+	e.setCondition(t, ConditionTypePRNeedsCheck, metav1.ConditionTrue, ReasonValuesTooLow, message)
+}
+
+// unknownText names the requests that the open pull request lowers while their scaling
+// target waits. Until that is over, nothing says how much the workload needs.
+func unknownText(t *autoscalingv1alpha1.Tailoring) (text string) {
+	s := &t.Status
+	open := openChange(s)
+	if open == nil || s.LastAnalysis == nil {
+		return ""
+	}
+	for _, target := range conversionOf(t) {
+		if target.State != autoscalingv1alpha1.TargetWaiting {
+			continue
+		}
+		var lowered []string
+		for _, w := range open.Written {
+			i := slices.IndexFunc(s.LastAnalysis.Containers, func(c autoscalingv1alpha1.ContainerRecommendation) bool { return c.Name == w.Name })
+			if i < 0 || target.Container != "" && target.Container != w.Name {
+				continue
+			}
+			written, live := valueOf(w.Requests, target.Resource), valueOf(s.LastAnalysis.Containers[i].Current.Requests, target.Resource)
+			if below(written, live) {
+				lowered = append(lowered, fmt.Sprintf("the %s request of container %s from %s to %s", target.Resource, w.Name, live, written))
+			}
+		}
+		if len(lowered) == 0 {
+			continue
+		}
+		text += fmt.Sprintf(". Check %s before merging it: it lowers %s. Sartor can't tell now whether that is enough and doesn't raise it",
+			PullRequestWording(s).Numbered(s.PRNumber), strings.Join(lowered, " and "))
+		if why := strings.TrimSuffix(target.Message, "."); why != "" {
+			text += ". The reason: " + why
+		}
+	}
+	return text
+}
+
+func valueOf(v *autoscalingv1alpha1.ResourceValues, res string) *resource.Quantity {
+	switch {
+	case v == nil:
+		return nil
+	case res == scaling.ResourceCPU:
+		return v.CPU
+	}
+	return v.Memory
 }
 
 // correctOpenPullRequest sets the values the open pull request lowers for
@@ -237,6 +308,10 @@ func needed(t *autoscalingv1alpha1.Tailoring, plan writeback.Plan) map[string]wr
 // ShortfallText continues a message with what was done about an open pull
 // request with values that are too low; empty when it has none.
 func ShortfallText(result *writeback.Result, providerType string) string {
+	return correctedText(result, providerType) + checkText(result, providerType)
+}
+
+func correctedText(result *writeback.Result, providerType string) string {
 	if result == nil || result.PR == nil || result.Shortfall == nil {
 		return ""
 	}
@@ -252,6 +327,15 @@ func ShortfallText(result *writeback.Result, providerType string) string {
 			text += ". What it still changes is less than minChangePercent, so it can be closed"
 		}
 	}
+	return text
+}
+
+// checkText says which low values were left as they are.
+func checkText(result *writeback.Result, providerType string) string {
+	if result == nil || result.PR == nil || result.Shortfall == nil {
+		return ""
+	}
+	text, wording := "", provider.WordingFor(providerType)
 	if len(result.Shortfall.Edited) > 0 {
 		text += fmt.Sprintf(". Check %s before merging it: it sets %s. Somebody else changed this, so Sartor left it as it is",
 			wording.Numbered(result.PR.Number), strings.Join(result.Shortfall.Edited, "; "))

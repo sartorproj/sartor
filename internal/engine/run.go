@@ -347,6 +347,9 @@ func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	if d.log != "" {
 		logger.Info(d.log, d.details...)
 	}
+	if openChange(&t.Status) == nil {
+		e.setNeedsCheck(t, "")
+	}
 	switch d.git {
 	case gitUntouched:
 		e.setCondition(t, ConditionTypeReady, d.status, d.reason, d.message)

@@ -602,7 +602,12 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 The `Ready` condition and the pull request description name the raised values. Sartor doesn't close the pull request. When nothing is left to change, or only less than `minChangePercent`, both say that it can be closed. Requests, limits and scaling targets of other containers and workloads stay as they are.
 
-Commits other people pushed to the branch are kept: Sartor commits on top of them, and only raises values that are still the ones it wrote. A low value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition, so check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected. While a [scaling target waits](api-reference.md#fixed-scaling-targets), the cpu request isn't raised, because it isn't known yet how much the workload needs.
+Commits other people pushed to the branch are kept: Sartor commits on top of them, and only raises values that are still the ones it wrote. A low value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+
+**What to check yourself:** some low values stay in the pull request, and Sartor names them with the reason in the `Ready` condition. They are also in the condition `PRNeedsCheck`, which is only there while there is something to check, and in `pullRequest.warning` of [API v2](api-v2.md). These are:
+
+- Values that somebody else changed.
+- A cpu request that the pull request lowers while its [scaling target can't be compared with Git](api-reference.md#fixed-scaling-targets), for example because the target is different there. Sartor can't tell then how much cpu the workload needs, so it doesn't raise the request. It does so once the target is the same again.
 
 **Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`. Workloads whose [confidence](#confidence) is low are not made smaller anymore until it rises.
 

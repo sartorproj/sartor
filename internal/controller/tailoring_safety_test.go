@@ -35,6 +35,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // guarded adds a guard for container api to the last analysis.
@@ -408,8 +409,13 @@ func TestReconcile_KeepsWhatAPersonSet(t *testing.T) {
 		assert.Equal(t, edited, fx.openFile())
 		assert.Contains(t, condition(tl, ConditionTypeReady).Message, "Check pull request #1 before merging it: it sets the memory request of container app to 150Mi, "+
 			"but 234Mi is recommended. Somebody else changed this, so Sartor left it as it is")
+		assert.Contains(t, service.PullRequestOf(tl).Warning, "it sets the memory request of container app to 150Mi, but 234Mi is recommended")
 		fx.now = fx.now.Add(7 * time.Hour)
 	}
+
+	fx.git.SetFile(mmBranch, mmPath, strings.Replace(edited, "memory: 150Mi", "memory: 240Mi", 1))
+	_, tl := fx.reconcile(t, "web")
+	assert.Empty(t, service.PullRequestOf(tl).Warning)
 }
 
 // TestReconcile_RaisedButNotSaved loses the status after the commit, as when the
