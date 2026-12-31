@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -148,10 +147,10 @@ func (a *Alerts) List(ctx context.Context, scope visible.Scope, f Filter) (list 
 		c.add("a.api_group = %s", *f.Group)
 	}
 	c.common(f, "a.opened_at")
-	return a.alerts(ctx, c, f)
+	return a.alerts(ctx, scope, c, f)
 }
 
-func (a *Alerts) alerts(ctx context.Context, c *conditions, f Filter) (list []Alert, total int, err error) {
+func (a *Alerts) alerts(ctx context.Context, scope visible.Scope, c *conditions, f Filter) (list []Alert, total int, err error) {
 	from := " FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id WHERE "
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&total) }, "SELECT count(*)"+from+c.String(), c.args...)
 	if err != nil {
@@ -170,7 +169,33 @@ func (a *Alerts) alerts(ctx context.Context, c *conditions, f Filter) (list []Al
 			a.kind, a.name, a.unmatched, a.generation, a.opened_at, a.last_seen_at, a.ended_at,
 			(SELECT count(*) FROM alert_signals WHERE alert_id = a.id)`+from+c.String()+
 		" ORDER BY a.opened_at DESC, a.id LIMIT "+c.argument(f.Limit), c.args...)
-	return list, total, err
+	if err != nil {
+		return nil, 0, err
+	}
+	return list, total, a.countVisible(ctx, scope, list)
+}
+
+// countVisible lets the numbers of signals be of those in scope only.
+func (a *Alerts) countVisible(ctx context.Context, scope visible.Scope, list []Alert) error {
+	if scope.All() || len(list) == 0 {
+		return nil
+	}
+	of, ids := map[string]*Alert{}, make([]string, 0, len(list))
+	for i := range list {
+		of[list[i].ID], ids = &list[i], append(ids, list[i].ID)
+		list[i].SignalCount = 0
+	}
+	return a.DB.Query(ctx, func(rows pgx.Rows) error {
+		var id string
+		var labels map[string]string
+		if err := rows.Scan(&id, &labels); err != nil {
+			return err
+		}
+		if a.sees(scope, *of[id], labels) {
+			of[id].SignalCount++
+		}
+		return nil
+	}, "SELECT alert_id, labels FROM alert_signals WHERE alert_id = ANY($1)", ids)
 }
 
 // Get returns an alert in scope, or ErrNotFound.
@@ -178,7 +203,7 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 	c := &conditions{}
 	c.list = append(c.list, scope.SQL("c.name", "a.namespace", c.argument))
 	c.add("a.id = %s", id)
-	list, _, err := a.alerts(ctx, c, Filter{Limit: 1})
+	list, _, err := a.alerts(ctx, scope, c, Filter{Limit: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -189,16 +214,16 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var s Signal
 		err := rows.Scan(&s.Fingerprint, &s.State, &s.Severity, &s.Title, &s.Description, &s.SourceURL, &s.Labels, &s.StartsAt, &s.EndsAt, &s.LastSeenAt, &s.SeenCount)
-		d.Signals = append(d.Signals, s)
+		if err == nil && len(d.Signals) < maxShown && a.sees(scope, d.Alert, s.Labels) {
+			d.Signals = append(d.Signals, s)
+		}
 		return err
 	}, `SELECT fingerprint, state, severity, title, description, source_url, labels, starts_at, ends_at, last_seen_at, seen_count
 		FROM alert_signals WHERE alert_id = $1
-		ORDER BY state = 'firing' DESC, array_position(ARRAY['critical', 'warning', 'unknown', 'info'], severity), starts_at DESC, fingerprint
-		LIMIT $2`, id, maxShown)
+		ORDER BY state = 'firing' DESC, array_position(ARRAY['critical', 'warning', 'unknown', 'info'], severity), starts_at DESC, fingerprint`, id)
 	if err != nil {
 		return nil, err
 	}
-	d.Signals = slices.DeleteFunc(d.Signals, func(s Signal) bool { return !a.sees(scope, d.Alert, s) })
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var m Message
 		err := rows.Scan(&m.Integration, &m.Destination, &m.State, &m.Error, &m.At)
@@ -210,18 +235,18 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 	return d, err
 }
 
-// sees tells whether a signal of an alert in scope is in scope too. One that ended before
+// sees tells whether a signal with these labels, of an alert in scope, is in scope too. One that ended before
 // it was known what its alert is about can be from another cluster or namespace.
-func (a *Alerts) sees(scope visible.Scope, of Alert, s Signal) bool {
+func (a *Alerts) sees(scope visible.Scope, of Alert, labels map[string]string) bool {
 	if scope.All() {
 		return true
 	}
 	if door := a.doors[of.Receiver]; door != nil {
-		if l, ok := door.receiver.(Locator); ok && l.ClusterOf(s.Labels) != of.Cluster {
+		if l, ok := door.receiver.(Locator); ok && l.ClusterOf(labels) != of.Cluster {
 			return false
 		}
 	}
-	return scope.Includes(of.Cluster, "") || subjectOf(s.Labels).namespace == of.Namespace
+	return scope.Includes(of.Cluster, "") || subjectOf(labels).namespace == of.Namespace
 }
 
 // Incidents returns one page of the incidents, the one that started last first. They have
