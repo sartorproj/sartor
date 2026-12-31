@@ -642,8 +642,9 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 |-------|---------|-------------|
 | `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't make the workload scale earlier. **This can raise the recommendation**, see [below](#converting-can-recommend-more) |
 | `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
+| `forecast` | `off` | `show`: forecast the cpu load of a workload that KEDA scales, and show whether that could start pods early enough. **Nothing scales on it.** See [below](#forecasting-the-load) |
 
-A [policy](policies.md) can set both for many workloads.
+A [policy](policies.md) can set them for many workloads.
 
 By default nothing is converted, and [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets) and the API v2 only show what would be.
 
@@ -730,6 +731,52 @@ A target that stays fixed keeps working with `keep`. Limits still leave room abo
 **Workloads that were sized with `keep` before:** an open pull request gets the new values, so it can go from `258m` up to `350m` in the example. A merged one isn't undone. When `500m` was lowered to `258m`, pods are added at `181m` since then, and that is what `convert` fixes. To get the earlier scaling back, raise the request first, or set the fixed value by hand. A single container can get a higher request when a target is for the whole pod, but the pod doesn't.
 
 Compare `containers` and `savings` in `autoscaling` of the workload with its recommendation and savings before you turn it on. `cpuRequestFloor: usage` allows a lower request with the same scaling, but pods can then use more cpu than they are guaranteed before others are added.
+
+#### Forecasting the load
+
+An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales.
+
+It works for workloads in clusters with an [agent](agent.md), on a server with `--enable-analysis`. Turn it on in the Tailoring, or for many workloads with a [policy](policies.md):
+
+```json
+{"priority": 50, "scope": {"include": [{"clusters": ["prod-*"]}]}, "settings": {"autoscaling": {"forecast": "show"}}}
+```
+
+- **Every hour** Sartor forecasts the cpu usage of all pods together for the next 24 hours, and how many pods that needs.
+- **Once a day** it goes through the last week, and compares what would have happened with and without the forecast: in how many minutes there were too few pods, and how many pod hours it took.
+
+The [API v2](api-v2.md) shows the result in `autoscaling.forecast` of a workload, with these states:
+
+| `state` | Meaning |
+|---------|---------|
+| `checking` | It was just turned on |
+| `waiting` | Something is missing for now, such as two weeks of cpu usage. `reasons` says what |
+| `ready` | The forecast would have helped, and kept the limits |
+| `notGoodEnough` | It wouldn't have helped, or didn't keep the limits |
+| `paused` | It was `ready` before, and is now far above a limit, or doesn't help any more |
+| `notCovered` | The workload can't have a forecast, see below |
+
+**`ready`** needs all of these, tested on the last week:
+
+- Without the forecast there were too few pods for at least 30 minutes, and with it for at least a quarter less.
+- The forecast was off by at most 20% on average, and needed at most 15% more pod hours. The guardrails `maxForecastErrorPercent` and `maxForecastExtraPodHoursPercent` of a policy change these limits.
+- The load repeats every day or every week.
+
+A forecast that is `ready` stays so for small changes. It becomes `paused` when it is **more than 10 percentage points above a limit**, so by default above 30% error or above 25% more pod hours. It is `ready` again when it passes everything.
+
+**Not covered** are:
+
+- Workloads without a ScaledObject, also those with a HorizontalPodAutoscaler of their own, and those with several autoscalers
+- ScaledObjects without a cpu trigger, with a formula in `scalingModifiers`, or that are paused
+- ScaledObjects that can scale to zero. `minReplicaCount` has to be set to at least 1, because KEDA's default is 0, and `idleReplicaCount` must not be set
+- Containers that are throttled or run out of memory, because their usage doesn't show what they need
+- Pods that take more than about an hour to be ready
+
+**How early pods have to start** is measured by the agent with [`--measure-pod-starts`](agent.md#start-times-of-pods). Until then, or with fewer than 5 starts in 30 days, Sartor assumes 15 minutes.
+
+**Metrics:** a workload needs two weeks of cpu usage, and three are better, so keep at least 21 days in Prometheus. Prometheus keeps 15 days by default. The first forecast reads up to three weeks in three queries. After that, each hour needs one query for the last hour, and each daily test another one for the third week. The server keeps two weeks of usage in memory, 16 KiB for each workload, so after a restart it reads them again. A test takes about half a second of cpu time. The server tests one workload of a cluster at a time, so 2,000 workloads take about 15 minutes a day.
+
+**When the usage can't be read,** the last forecast stays for up to a day. A change of the clocks can make the forecast worse for up to two weeks, when the times of the load move with it.
 
 ### WriteBackConfig
 

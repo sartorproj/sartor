@@ -216,7 +216,11 @@ func (j *forecastJob) do(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	if not != nil {
-		return forecast.Every, j.notNow(ctx, *not, nil, nil)
+		next := forecast.Every
+		if not.State == forecast.StateWaiting {
+			next = forecastAgain
+		}
+		return next, j.notNow(ctx, *not, nil, nil)
 	}
 	src, err := j.run.source(ctx, atelier)
 	if err != nil {
@@ -416,15 +420,30 @@ func (j *forecastJob) addStarts(ctx context.Context, data *forecastData) error {
 		if err := json.Unmarshal(content, &sent); err != nil {
 			return fmt.Errorf("the starts of the pods can't be read: %w", err)
 		}
-		data.Starts = append(slices.Clone(data.Starts), sent.Starts...)
+		data.Starts = mergeStarts(data.Starts, sent.Starts)
 		return nil
 	}, "SELECT content FROM cluster_objects WHERE cluster_id = $1 AND api_group = $2 AND kind = $3 AND namespace = $4 AND name = $5",
 		j.run.place.ID, k.Group, k.Kind, k.Namespace, k.Name)
-	slices.SortFunc(data.Starts, func(a, b agentlink.PodStart) int {
-		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Seconds, b.Seconds))
-	})
-	data.Starts = slices.CompactFunc(data.Starts, func(a, b agentlink.PodStart) bool { return a.At.Equal(b.At) && a.Seconds == b.Seconds })
 	data.Starts = slices.DeleteFunc(data.Starts, func(s agentlink.PodStart) bool { return s.At.Before(j.now.Add(-forecast.StartsKept)) })
 	data.Starts = data.Starts[max(0, len(data.Starts)-maxStarts):]
 	return err
+}
+
+// mergeStarts returns kept with what is new in sent, sorted by time. The agent sends each
+// start several times, but pods that were added together can also have equal ones.
+func mergeStarts(kept, sent []agentlink.PodStart) []agentlink.PodStart {
+	type start struct{ at, seconds int64 }
+	of := func(s agentlink.PodStart) start { return start{s.At.UnixNano(), s.Seconds} }
+	known := map[start]int{}
+	for _, s := range kept {
+		known[of(s)]++
+	}
+	out := slices.Clone(kept)
+	for _, s := range sent {
+		if known[of(s)]--; known[of(s)] < 0 {
+			out = append(out, s)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b agentlink.PodStart) int { return a.At.Compare(b.At) })
+	return out
 }

@@ -466,7 +466,7 @@ func TestForecast_Starts(t *testing.T) {
 
 	// The agent forgets old ones, but the server doesn't, and it counts none twice.
 	f.later(time.Hour)
-	send(200, 2*time.Hour, 0, time.Minute)
+	send(200, 2*time.Hour, time.Minute, time.Minute)
 	f.forecastAll()
 	assert.Equal(t, forecast.Lead{Minutes: 5, Source: forecast.LeadMeasured, Pods: 5}, *f.report("api").Lead)
 
