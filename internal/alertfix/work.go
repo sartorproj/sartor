@@ -146,10 +146,10 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		if err != nil {
 			return err
 		}
-		if c != nil && (c.Record.MergedAt != nil && carries(&c.Record, a.row.proposal.After) || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
+		if c != nil && (c.Record.MergedAt != nil && a.row.proposal.in(&c.Record) || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
 			return nil // What became of it is read from the change.
 		}
-		open = c != nil && c.Phase() == history.Opened && carries(&c.Record, a.row.proposal.After)
+		open = c != nil && c.Phase() == history.Opened && a.row.proposal.in(&c.Record)
 	}
 	next, err := f.workOut(ctx, a, open)
 	if next > 0 {
@@ -176,7 +176,7 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open bool) (time.Duration
 	r, unavailable, err := f.compute(ctx, a, e)
 	if why := asNoRaise(err); why != nil {
 		// What was worked out before is better than nothing.
-		if unavailable && a.current() && a.row.state != NotPossible && a.row.state != Pending {
+		if unavailable && a.current() && (a.row.proposal.Higher || a.row.state != NotPossible && a.row.state != Pending) {
 			return soon, nil
 		}
 		// The fix can be live before Sartor has seen that it was merged.
@@ -195,6 +195,12 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open bool) (time.Duration
 	next := time.Duration(0)
 	if unavailable {
 		next = soon
+	}
+	if p := &r.proposal; a.current() && r.state == Ready && (open || a.row.reason == alreadyInGit && a.row.proposal.Live == r.proposal.Live) {
+		// Git has as much as was sent before, or more. That is only asked when it is sent.
+		if old := &a.row.proposal; old.Higher && (covers(old.After, p.After) || alike(p, old)) {
+			return next, nil
+		}
 	}
 	if a.current() && r.state == a.row.state && r.version != "" && a.row.version != "" && r.change == a.row.change && alike(&r.proposal, &a.row.proposal) && r.proposal.Live == a.row.proposal.Live {
 		return next, nil
@@ -353,7 +359,7 @@ func (f *Fixer) goOn(ctx context.Context, a *alert) (time.Duration, error) {
 		if c != nil {
 			switch phase := c.Phase(); {
 			case phase == history.Proposed, phase == history.Withdrawn:
-			case phase == history.Closed, phase == history.Ignored, carries(&c.Record, p.After):
+			case phase == history.Closed, phase == history.Ignored, p.in(&c.Record):
 				return 0, f.settle(ctx, a.id, a.row.version, func(r *row) { r.proposal.Asked = nil })
 			}
 			if w := c.WaitingFor; w != nil && w.Until != nil && a.now.Before(*w.Until) {

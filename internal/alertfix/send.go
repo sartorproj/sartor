@@ -240,6 +240,15 @@ func (f *Fixer) proposed(ctx context.Context, p *proposal) (*history.Change, err
 	return f.change(ctx, found.ID)
 }
 
+// writtenIn returns the values that Sartor has written in a change.
+func (f *Fixer) writtenIn(ctx context.Context, change string) ([]autoscalingv1alpha1.ContainerResourcesRecord, error) {
+	c, err := f.change(ctx, change)
+	if err != nil || c == nil {
+		return nil, err
+	}
+	return c.Record.Written, nil
+}
+
 // send writes the fix in r to Git for who asked for it, and keeps what became of it. The
 // error says why there is no change.
 func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, error) {
@@ -268,14 +277,22 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 		message := "Git has these values already, or higher ones, and they aren't live yet"
 		err = &NotPossibleError{message}
 		keep(func(r *row) {
-			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, "AlreadyInGit", message, "", nil
+			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, alreadyInGit, message, "", nil
+			r.proposal.Higher = true
 		})
 	case written != nil && written.Result != nil && written.Result.PR != nil:
 		if err != nil {
 			f.Log.Error(err, "A fix is in Git, but not everything about it was saved", "alert", id)
 			err = nil
 		}
-		keep(func(r *row) { r.state, r.change, r.proposal.Asked = AlreadyOpen, written.Change, nil })
+		var values []autoscalingv1alpha1.ContainerResourcesRecord
+		if written.Result.Higher {
+			values, err = f.writtenIn(ctx, written.Change)
+		}
+		keep(func(r *row) {
+			r.state, r.change, r.proposal.Asked = AlreadyOpen, written.Change, nil
+			r.proposal.Higher, r.proposal.Written = written.Result.Higher, values
+		})
 	case written != nil && written.Wait != nil && temporary(written.Wait):
 		err = nil
 		keep(func(r *row) {

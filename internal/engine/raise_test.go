@@ -149,3 +149,23 @@ func TestPlanRaise_Blocked(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanRaise_OnlyTheContainer(t *testing.T) {
+	r, err := raised(t, func(tl *autoscalingv1alpha1.Tailoring, b *Basis, _ *Short) {
+		b.Scaling = &autoscalingv1alpha1.ScalingSummary{VPA: []autoscalingv1alpha1.VPARecommendation{{Name: "web", Containers: []autoscalingv1alpha1.VPAContainerBounds{
+			{Name: "app", MinAllowed: values("100m", "100Mi"), MaxAllowed: values("1", "1Gi")},
+		}}}}
+	})
+	require.NoError(t, err)
+	assert.Nil(t, r.Request.VPABounds)
+	assert.Nil(t, r.Request.Autoscaler)
+	assert.Nil(t, r.Request.AlignedResources)
+}
+
+func TestPlanRaise_CPUWithUnknownKill(t *testing.T) {
+	r, err := raised(t, func(_ *autoscalingv1alpha1.Tailoring, b *Basis, s *Short) { s.CPU, b.KilledAt = true, nil })
+	require.NoError(t, err)
+	assert.Equal(t, "750m", r.After[0].Limits.CPU.String())
+	assert.Nil(t, r.After[0].Limits.Memory, "nobody knows what it had")
+	assert.Nil(t, r.After[0].Requests)
+}

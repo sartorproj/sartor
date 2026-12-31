@@ -70,6 +70,9 @@ type RawOptions struct {
 	// VPABounds holds recommended minAllowed/maxAllowed by VPA name and
 	// container. They are applied to VPAs whose updateMode is not Off.
 	VPABounds map[string]map[string]VPABounds
+	// OnlyRaise leaves everything alone that would be lowered: minAllowed of a VPA, and the
+	// percentages of a ScaledObject.
+	OnlyRaise bool
 }
 
 // VPABounds are recommended VPA container policy bounds.
@@ -144,13 +147,13 @@ func adjustAutoscalers(f *yamlFile, target ManifestTarget, before, after podRequ
 		spec := findKey(doc, "spec")
 		switch {
 		case kind == KindVerticalPodAutoscaler && refMatches(findKey(spec, "targetRef"), target, ""):
-			note, err := adjustVPA(f, spec, name, before.all, after.all, opts.VPABounds[name])
+			note, err := adjustVPA(f, spec, name, before.all, after.all, opts.VPABounds[name], opts.OnlyRaise)
 			if err != nil {
 				return nil, fmt.Errorf("VerticalPodAutoscaler %s: %w", name, err)
 			}
 			notes = append(notes, note)
 		case kind == KindScaledObject && refMatches(findKey(spec, "scaleTargetRef"), target, "Deployment"):
-			notes = append(notes, adjustScaledObject(f, spec, name, before.containers, after.containers, opts.KeepUtilizationTargets))
+			notes = append(notes, adjustScaledObject(f, spec, name, before.containers, after.containers, opts.KeepUtilizationTargets, opts.OnlyRaise))
 		}
 	}
 
@@ -246,7 +249,7 @@ func requestChanged(before, after map[string]*ResourceValues, container, res str
 
 // adjustVPA applies the recommended bounds, then widens minAllowed/maxAllowed
 // so every changed request stays in bounds.
-func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, bounds map[string]VPABounds) (AutoscalerNote, error) {
+func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, bounds map[string]VPABounds, onlyRaise bool) (AutoscalerNote, error) {
 	note := AutoscalerNote{Kind: KindVerticalPodAutoscaler, Name: name}
 	mode := scalarValue(findKey(findKey(spec, "updatePolicy"), "updateMode"))
 	if mode == "" {
@@ -269,6 +272,14 @@ func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[stri
 		return note, nil
 	}
 
+	type bound struct {
+		name string
+		sign int
+	}
+	widened, already := []bound{{"minAllowed", -1}, {"maxAllowed", 1}}, "bounds already contain the new requests"
+	if onlyRaise {
+		widened, already = widened[1:], "no maxAllowed is below the new requests"
+	}
 	named := map[string]bool{}
 	for _, p := range policies.Content {
 		if n := scalarValue(findKey(p, "containerName")); n != "" && n != "*" {
@@ -299,11 +310,8 @@ func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[stri
 				if req == nil || !requestChanged(before, after, container, res) {
 					continue
 				}
-				for _, w := range []struct {
-					bound string
-					sign  int
-				}{{"minAllowed", -1}, {"maxAllowed", 1}} {
-					if d := widen(f, p, w.bound, res, req, w.sign); d != "" {
+				for _, w := range widened {
+					if d := widen(f, p, w.name, res, req, w.sign); d != "" {
 						note.Adjusted = true
 						note.Details = append(note.Details, fmt.Sprintf("%s (container %s)", d, container))
 					}
@@ -312,7 +320,7 @@ func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[stri
 		}
 	}
 	if !note.Adjusted {
-		note.Details = append(note.Details, fmt.Sprintf("updateMode %s: bounds already contain the new requests", mode))
+		note.Details = append(note.Details, fmt.Sprintf("updateMode %s: %s", mode, already))
 	}
 	return note, nil
 }
@@ -450,7 +458,7 @@ func widen(f *yamlFile, policy *yaml.Node, bound, res string, req *resource.Quan
 
 // adjustScaledObject rescales cpu/memory Utilization triggers so the absolute
 // scaling point stays where it was.
-func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, keep []string) AutoscalerNote {
+func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, keep []string, onlyRaise bool) AutoscalerNote {
 	note := AutoscalerNote{Kind: KindScaledObject, Name: name}
 	triggers := findKey(spec, "triggers")
 	if triggers == nil || triggers.Kind != yaml.SequenceNode {
@@ -504,6 +512,13 @@ func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after
 		next := int64(math.Max(1, math.Round(value*oldReq/newReq)))
 		oldValue, newValue := scalarValue(valueNode), strconv.FormatInt(next, 10)
 		if newValue == oldValue {
+			continue
+		}
+		if onlyRaise && next < int64(math.Ceil(value)) {
+			tracked--
+			untracked++
+			note.Details = append(note.Details, fmt.Sprintf("%s: Utilization stays at %s%%, because values are only raised here. "+
+				"It stands for more usage with the higher request, so pods are added later than now", label, oldValue))
 			continue
 		}
 		f.setScalar(meta, valueKey, newValue)

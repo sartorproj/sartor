@@ -28,32 +28,40 @@ import (
 )
 
 // Raise makes a request leave every value alone that is as high in Git already,
-// also when somebody else wrote it.
+// also when somebody else wrote it. Such a request has no VPABounds, Autoscaler or
+// AlignedResources.
 type Raise struct {
 	// Describe renders the description from everything that the pull request changes. The
 	// request has only a part of that when one is open already.
 	Describe func(Plan) string
 }
 
-// onlyRaising returns r without the values that the file has as high or higher.
-func (r Request) onlyRaising(content []byte) (Request, error) {
+// onlyRaising returns r without the values that the file has as high or higher, and whether
+// there are any.
+func (r Request) onlyRaising(content []byte) (_ Request, higher bool, err error) {
 	if r.Raise == nil || len(r.Updates) == 0 {
-		return r, nil
+		return r, false, nil
 	}
 	inFile, err := r.inFile(content)
 	if err != nil {
-		return r, fmt.Errorf("%s: %w", r.Path, err)
+		return r, false, fmt.Errorf("%s: %w", r.Path, err)
 	}
 	var updates []writer.ResourceUpdate
 	for _, u := range r.Updates {
 		file, err := inFile(u.ContainerName)
 		if err != nil {
-			return r, fmt.Errorf("%s: %w", r.Path, err)
+			return r, false, fmt.Errorf("%s: %w", r.Path, err)
 		}
 		requests, limits := copied(u.Requests), copied(u.Limits)
 		have, haveLimits := copied(file.Requests), copied(file.Limits)
+		wantRequests, wantLimits := *requests, *limits
 		requests.CPU, limits.CPU = raise(requests.CPU, limits.CPU, have.CPU, haveLimits.CPU)
 		requests.Memory, limits.Memory = raise(requests.Memory, limits.Memory, have.Memory, haveLimits.Memory)
+		for _, v := range [][2]*resource.Quantity{
+			{wantRequests.CPU, requests.CPU}, {wantRequests.Memory, requests.Memory}, {wantLimits.CPU, limits.CPU}, {wantLimits.Memory, limits.Memory},
+		} {
+			higher = higher || v[0] != nil && v[1] == nil
+		}
 		u.Requests, u.Limits = nil, nil
 		if requests.CPU != nil || requests.Memory != nil {
 			u.Requests = requests
@@ -66,8 +74,10 @@ func (r Request) onlyRaising(content []byte) (Request, error) {
 		}
 	}
 	r.Updates = updates
-	return r, nil
+	return r, higher, nil
 }
+
+func (r Request) nothingToRaise() bool { return r.Raise != nil && len(r.Updates) == 0 }
 
 // raise returns the request and limit that are higher than those in the file. Together
 // with what stays there, the request is never above the limit.

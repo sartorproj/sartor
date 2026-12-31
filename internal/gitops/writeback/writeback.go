@@ -151,6 +151,8 @@ type Result struct {
 	Shortfall *Shortfall
 	// Raised are the updates that a request with Raise wrote, or that Git has already.
 	Raised []writer.ResourceUpdate
+	// Higher is set when Git has some of the values of such a request already, or higher ones.
+	Higher bool
 	// ChangeID is the id for the record of the change if it is new, or "".
 	ChangeID string
 }
@@ -279,6 +281,10 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err := req.CheckContainers(); err != nil {
 		return nil, err
 	}
+	if req.Raise != nil {
+		// What they hold can be lower than what Git has.
+		req.VPABounds, req.Autoscaler, req.AlignedResources = nil, nil, nil
+	}
 	return retryMoved(func() (*Result, error) { return apply(ctx, p, req) })
 }
 
@@ -300,14 +306,18 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
-	if req, err = req.onlyRaising(files[req.Path]); err != nil {
+	req, higher, err := req.onlyRaising(files[req.Path])
+	if err != nil {
 		return nil, err
+	}
+	if req.nothingToRaise() {
+		return &Result{Outcome: OutcomeUnchanged, Higher: higher}, nil
 	}
 	r, err := render(files, req, req.Updates)
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised()}
+	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		return result, nil
 	}
@@ -396,8 +406,12 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	if req, err = req.onlyRaising(files[req.Path]); err != nil {
+	req, higher, err := req.onlyRaising(files[req.Path])
+	if err != nil {
 		return nil, err
+	}
+	if req.nothingToRaise() {
+		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher}, nil
 	}
 	short, err := inspect(files[req.Path], req, open)
 	if err != nil {
@@ -407,7 +421,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised()}
+	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
@@ -455,6 +469,7 @@ func renderResources(content []byte, req Request, updates []writer.ResourceUpdat
 		SkipMissingContainers:  req.LiveFromPods,
 		KeepUtilizationTargets: req.AlignedResources,
 		VPABounds:              req.VPABounds,
+		OnlyRaise:              req.Raise != nil,
 	}
 	if req.Definition != nil && (req.Type == autoscalingv1alpha1.WriteBackTypeRaw || req.Type == autoscalingv1alpha1.WriteBackTypeKustomize) {
 		res, err := writer.UpdateDefined(content, target, updates, writer.DefinedOptions{

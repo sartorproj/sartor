@@ -207,6 +207,13 @@ func TestShortOf_Patched(t *testing.T) {
 	require.NotNil(t, s)
 	require.Len(t, s.short(), 1)
 	assert.Equal(t, "512Mi", s.short()[0].Patched.String())
+
+	// Git can have what an earlier patch wrote.
+	s = shortOf(&alert{started: time.Now().Add(-time.Minute)}, outOfMemory(killed), []clusterchanges.Change{patch(90*time.Minute, "128Mi")})
+	require.Len(t, s.short(), 1)
+	assert.Nil(t, s.short()[0].Patched)
+	s = shortOf(&alert{started: time.Now().Add(-time.Minute)}, outOfMemory(killed), []clusterchanges.Change{patch(0, "512Mi"), patch(90*time.Minute, "128Mi")})
+	assert.Equal(t, "512Mi", s.short()[0].Patched.String())
 }
 
 func TestGapText(t *testing.T) {

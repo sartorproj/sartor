@@ -22,6 +22,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -731,6 +732,123 @@ func TestFix_AlreadyInGit(t *testing.T) {
 	assert.Equal(t, "AlreadyInGit", w.fix().Reason)
 	assert.Zero(t, w.git.Commits())
 	assert.Zero(t, w.number("SELECT count(*) FROM changes"))
+
+	assert.Equal(t, "AlreadyInGit", w.again().Reason, "it isn't offered again")
+	_, err = w.propose(w.Fixer, "somebody", x.Version)
+	require.ErrorAs(t, err, &not)
+
+	// Something else was deployed, and the container still has too little.
+	w.workload.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}
+	w.east.Send(t, w.objects()...)
+	x = w.again()
+	assert.Equal(t, Ready, x.State, "%s: %s", x.Reason, x.Message)
+}
+
+// TestFix_HigherInPullRequest has an open pull request in which somebody wrote more.
+func TestFix_HigherInPullRequest(t *testing.T) {
+	for name, tt := range map[string]struct{ request, limit string }{
+		"all of it":     {"2Gi", "2Gi"},
+		"the limit":     {"512Mi", "2Gi"},
+		"exactly as is": {"615Mi", "615Mi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, func(w *world) { w.signals["oom_kills"], w.signals["oom_events"] = 0, 0 })
+			w.analyze()
+			require.Len(t, w.git.PullRequests(), 1)
+			before, after, _ := strings.Cut(w.file(), "limits:")
+			set := func(s, to string) string {
+				return regexp.MustCompile(`memory: \S+`).ReplaceAllString(s, "memory: "+to)
+			}
+			w.git.SetFile(branch, "web.yaml", set(before, tt.request)+"limits:"+set(after, tt.limit))
+			w.mu.Lock()
+			w.signals["oom_kills"], w.signals["oom_events"] = 1, 1
+			w.mu.Unlock()
+
+			x := w.ready()
+			c, err := w.propose(w.Fixer, "somebody", x.Version)
+			require.NoError(t, err)
+			assert.Contains(t, limitOf(w.file()), "memory: "+tt.limit)
+			for _, x := range []*Fix{w.fix(), w.again(), w.again()} {
+				assert.Equal(t, AlreadyOpen, x.State, x.Message)
+				assert.Equal(t, c.ID, x.Change)
+			}
+			commits := w.git.Commits()
+			_, err = w.propose(w.Fixer, "another", w.fix().Version)
+			require.NoError(t, err)
+			assert.Equal(t, commits, w.git.Commits())
+
+			w.git.SetPRState(1, provider.StateClosed, false)
+			w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+			w.track("closed")
+			assert.Equal(t, Ready, w.fix().State)
+			assert.Equal(t, Ready, w.again().State)
+		})
+	}
+}
+
+// TestFix_PodTooLarge has a container that fits on the node, in a pod that doesn't.
+func TestFix_PodTooLarge(t *testing.T) {
+	request := func(memory string) corev1.ResourceRequirements {
+		return corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}}
+	}
+	always := corev1.ContainerRestartPolicyAlways
+	for name, tt := range map[string]struct {
+		change func(*corev1.PodSpec)
+		// added is what only the pods have.
+		added func(*corev1.PodSpec)
+		state State
+	}{
+		"alone": {state: Ready},
+		"another container": {change: func(s *corev1.PodSpec) {
+			s.Containers = append(s.Containers, corev1.Container{Name: "proxy", Resources: request("450Mi")})
+		}, state: NotPossible},
+		"a small one": {change: func(s *corev1.PodSpec) {
+			s.Containers = append(s.Containers, corev1.Container{Name: "proxy", Resources: request("100Mi")})
+		}, state: Ready},
+		"a sidecar with only a limit": {change: func(s *corev1.PodSpec) {
+			s.InitContainers = []corev1.Container{{Name: "proxy", RestartPolicy: &always, Resources: corev1.ResourceRequirements{Limits: request("450Mi").Requests}}}
+		}, state: NotPossible},
+		"an init container, which has ended by then": {change: func(s *corev1.PodSpec) {
+			s.InitContainers = []corev1.Container{{Name: "setup", Resources: request("450Mi")}}
+		}, state: Ready},
+		"overhead": {added: func(s *corev1.PodSpec) { s.Overhead = request("450Mi").Requests }, state: NotPossible},
+		"an injected container": {added: func(s *corev1.PodSpec) {
+			s.Containers = append(s.Containers, corev1.Container{Name: "mesh", Resources: request("450Mi")})
+		}, state: NotPossible},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, func(w *world) {
+				if tt.change != nil {
+					tt.change(&w.workload.Spec.Template.Spec)
+				}
+			})
+			pod := corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: shop, Name: "web-0", UID: "p", OwnerReferences: []metav1.OwnerReference{
+					{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", UID: "d", Controller: new(true)},
+				}},
+				Spec: *w.workload.Spec.Template.Spec.DeepCopy(), Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			}
+			pod.Spec.NodeName = "a"
+			if tt.added != nil {
+				tt.added(&pod.Spec)
+			}
+			api := collecttest.New(t)
+			api.Nodes(corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "a"}, Status: corev1.NodeStatus{
+				Allocatable: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1000Mi"), corev1.ResourceCPU: resource.MustParse("4")},
+				Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			}})
+			api.Pods(pod)
+			w.east.SendNodes(t, api, time.Now())
+			x := w.again()
+			assert.Equal(t, tt.state, x.State, "%s: %s", x.Reason, x.Message)
+			if tt.state == NotPossible {
+				assert.Equal(t, "NodeTooSmall", x.Reason)
+				assert.Contains(t, x.Message, "A pod would need 1065Mi of memory with all its containers, and the largest node has only 1000Mi")
+			}
+		})
+	}
 }
 
 func TestFix_Closed(t *testing.T) {

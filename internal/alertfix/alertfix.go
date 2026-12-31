@@ -32,6 +32,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -135,6 +136,17 @@ type proposal struct {
 
 	// Asked is who asked for it, until it is a pull request or was given up.
 	Asked *asked `json:"asked,omitempty"`
+
+	// Higher is set when Git had some of the values already, or higher ones, when the fix was
+	// sent. Sartor didn't write those, so the record of the change doesn't have them. Written
+	// is what it had then: Higher is void once Sartor writes something else there.
+	Higher  bool                                           `json:"higher,omitempty"`
+	Written []autoscalingv1alpha1.ContainerResourcesRecord `json:"written,omitempty"`
+}
+
+// in tells whether a change has what the fix raises, or more.
+func (p *proposal) in(c *autoscalingv1alpha1.ChangeRecord) bool {
+	return carries(c, p.After) || p.Higher && equality.Semantic.DeepEqual(p.Written, c.Written)
 }
 
 type asked struct {
@@ -187,6 +199,8 @@ const (
 
 	// sending is the reason while somebody waits for the pull request.
 	sending = "Sending"
+	// alreadyInGit is the reason when somebody else has written as much, or more.
+	alreadyInGit = "AlreadyInGit"
 
 	// near is how far apart two values are that are the same to people.
 	near = 0.05
@@ -280,7 +294,7 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		return true
 	}
 	phase := c.Phase()
-	if phase != history.Proposed && phase != history.Ignored && !carries(&c.Record, r.proposal.After) {
+	if phase != history.Proposed && phase != history.Ignored && !r.proposal.in(&c.Record) {
 		return false
 	}
 	switch phase {
@@ -297,6 +311,9 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		}
 		return link(AlreadyOpen, "Waiting", text)
 	case history.Opened:
+		if !carries(&c.Record, r.proposal.After) {
+			return link(AlreadyOpen, alreadyInGit, "The open pull request has these values already, or higher ones that somebody else set there")
+		}
 		return link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), r.message)
 	case history.Closed, history.Withdrawn:
 		return false
@@ -375,7 +392,7 @@ func (f *Fixer) change(ctx context.Context, id string) (*history.Change, error) 
 
 // versionOf is another one for every other fix.
 func versionOf(r *engine.Raised, target *Target, why string) (string, error) {
-	data, err := json.Marshal([]any{r.Before, r.After, target, r.Request.Autoscaler, why})
+	data, err := json.Marshal([]any{r.Before, r.After, target, why})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:16]), err
 }

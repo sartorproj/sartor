@@ -27,12 +27,15 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	podresource "k8s.io/component-helpers/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
@@ -43,6 +46,7 @@ import (
 	"github.com/sartorproj/sartor/internal/nodes"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
+	"github.com/sartorproj/sartor/internal/workload"
 )
 
 // FixFor names what a fix is for: a Tailoring, or what is used instead of one, and the
@@ -150,7 +154,7 @@ func (f *Fleet) AnalyzeFix(ctx context.Context, x FixFor) (fix *Fix, unavailable
 			fix.PullRequest = &t.Status.Changes[i]
 		}
 	}
-	return fix, false, run.checkNodes(ctx, raised)
+	return fix, false, run.checkNodes(ctx, t, basis.Pod, raised)
 }
 
 // Written is what became of a fix.
@@ -303,8 +307,9 @@ func liveOf(o metav1.Object) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// checkNodes returns a *engine.NoRaise when a container would need more than any node has.
-func (a *analysis) checkNodes(ctx context.Context, r *engine.Raised) error {
+// checkNodes returns a *engine.NoRaise when a container, or its pod as a whole, would need
+// more than any node has. pod has the containers as they are now.
+func (a *analysis) checkNodes(ctx context.Context, t *autoscalingv1alpha1.Tailoring, pod *corev1.PodSpec, r *engine.Raised) error {
 	snapshot, err := a.fleet.Clusters.Nodes(ctx, a.place.Name)
 	if err != nil || snapshot == nil {
 		return err
@@ -322,27 +327,104 @@ func (a *analysis) checkNodes(ctx context.Context, r *engine.Raised) error {
 			largest[name] = max(largest[name], v)
 		}
 	}
-	for _, c := range r.After {
-		for _, v := range []struct {
-			name, what string
-			values     []*resource.Quantity
-			show       func(int64) *resource.Quantity
-			amount     func(*resource.Quantity) int64
-		}{
-			{"memory", "memory", quantities(&c, func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.Memory }),
-				func(n int64) *resource.Quantity { return resource.NewQuantity(n>>20<<20, resource.BinarySI) }, (*resource.Quantity).Value},
-			{"cpu", "CPU", quantities(&c, func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.CPU }),
-				func(n int64) *resource.Quantity { return resource.NewMilliQuantity(n, resource.DecimalSI) }, (*resource.Quantity).MilliValue},
-		} {
-			for _, q := range v.values {
-				if most := largest[v.name]; most > 0 && v.amount(q) > most {
+	now, then := podRequests(pod, nil), podRequests(pod, r.After)
+	for _, v := range []struct {
+		name corev1.ResourceName
+		what string
+		of   func(*autoscalingv1alpha1.ResourceValues) *resource.Quantity
+		show func(int64) *resource.Quantity
+	}{
+		{corev1.ResourceMemory, "memory", func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.Memory },
+			func(n int64) *resource.Quantity { return resource.NewQuantity(n>>20<<20, resource.BinarySI) }},
+		{corev1.ResourceCPU, "CPU", func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.CPU },
+			func(n int64) *resource.Quantity { return resource.NewMilliQuantity(n, resource.DecimalSI) }},
+	} {
+		most := largest[string(v.name)]
+		if most <= 0 {
+			continue
+		}
+		for _, c := range r.After {
+			for _, q := range quantities(&c, v.of) {
+				if amount(v.name, *q) > most {
 					return &engine.NoRaise{Reason: "NodeTooSmall", Message: fmt.Sprintf(
 						"The container %s would need %s of %s, and the largest node has only %s for pods", c.Name, strings.TrimSpace(q.String()), v.what, v.show(most))}
 				}
 			}
 		}
+		before, after := amount(v.name, now[v.name]), amount(v.name, then[v.name])
+		if after <= before {
+			continue
+		}
+		if whole := after + addedToPods(facts, t, string(v.name), before); whole > most {
+			return &engine.NoRaise{Reason: "NodeTooSmall", Message: fmt.Sprintf(
+				"A pod would need %s of %s with all its containers, and the largest node has only %s for pods", v.show(whole), v.what, v.show(most))}
+		}
 	}
 	return nil
+}
+
+// amount returns q in the units of Node.allocatable.
+func amount(name corev1.ResourceName, q resource.Quantity) int64 {
+	if name == corev1.ResourceCPU {
+		return q.MilliValue()
+	}
+	return q.Value()
+}
+
+// podRequests returns what Kubernetes reserves on a node for a pod, with the raised values.
+func podRequests(spec *corev1.PodSpec, raised []autoscalingv1alpha1.ContainerResourcesRecord) corev1.ResourceList {
+	pod := &corev1.Pod{Spec: *spec.DeepCopy()}
+	for _, list := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for i := range list {
+			c := &list[i].Resources
+			set := func(to *corev1.ResourceList, v *autoscalingv1alpha1.ResourceValues) {
+				if *to == nil {
+					*to = corev1.ResourceList{}
+				}
+				if v != nil && v.CPU != nil {
+					(*to)[corev1.ResourceCPU] = *v.CPU
+				}
+				if v != nil && v.Memory != nil {
+					(*to)[corev1.ResourceMemory] = *v.Memory
+				}
+			}
+			var more autoscalingv1alpha1.ResourceRequirements
+			if at := slices.IndexFunc(raised, func(r autoscalingv1alpha1.ContainerResourcesRecord) bool { return r.Name == list[i].Name }); at >= 0 {
+				more = raised[at].ResourceRequirements
+			}
+			set(&c.Requests, more.Requests)
+			set(&c.Limits, more.Limits)
+			// A limit without a request is the request as well.
+			for name, limit := range c.Limits {
+				if _, ok := c.Requests[name]; !ok {
+					c.Requests[name] = limit
+				}
+			}
+		}
+	}
+	return podresource.PodRequests(pod, podresource.PodResourcesOptions{})
+}
+
+// addedToPods returns how much more the pods of the workload request than their template
+// says: the overhead of a RuntimeClass, and containers that something injects. It is the
+// least of all pods, because some can still be from an older template.
+func addedToPods(facts *agentv1.NodeFacts, t *autoscalingv1alpha1.Tailoring, name string, template int64) int64 {
+	added := int64(-1)
+	of := workload.MetricsOf(t)
+	for _, p := range facts.GetPods() {
+		owner, shape := int(p.GetOwner()), int(p.GetShape())
+		if p.GetNamespace() != t.Namespace || p.GetDeleted() != 0 || owner < 1 || owner > len(facts.GetOwners()) || shape < 1 || shape > len(facts.GetShapes()) {
+			continue
+		}
+		if o := facts.GetOwners()[owner-1]; o.GetWorkloadKind() != of.Kind || !slices.Contains(of.Names(), o.GetWorkloadName()) {
+			continue
+		}
+		more := max(0, facts.GetShapes()[shape-1].GetRequests()[name]-template)
+		if added < 0 || more < added {
+			added = more
+		}
+	}
+	return max(0, added)
 }
 
 func quantities(c *autoscalingv1alpha1.ContainerResourcesRecord, of func(*autoscalingv1alpha1.ResourceValues) *resource.Quantity) (out []*resource.Quantity) {

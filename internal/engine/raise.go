@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -54,6 +55,22 @@ type Basis struct {
 	// cpu limit at which they were slowed down. Those of which it isn't known are missing.
 	KilledAt    map[string]*resource.Quantity `json:"killedAt,omitempty"`
 	ThrottledAt map[string]*resource.Quantity `json:"throttledAt,omitempty"`
+	// Pod has the containers and resources of the pod template, as far as they are known.
+	Pod *corev1.PodSpec `json:"-"`
+}
+
+func kubeResources(r autoscalingv1alpha1.ResourceRequirements) corev1.ResourceRequirements {
+	list := func(v *autoscalingv1alpha1.ResourceValues) corev1.ResourceList {
+		out := corev1.ResourceList{}
+		if v != nil && v.CPU != nil {
+			out[corev1.ResourceCPU] = *v.CPU
+		}
+		if v != nil && v.Memory != nil {
+			out[corev1.ResourceMemory] = *v.Memory
+		}
+		return out
+	}
+	return corev1.ResourceRequirements{Requests: list(r.Requests), Limits: list(r.Limits)}
 }
 
 // use makes t have the analysis.
@@ -106,6 +123,10 @@ func (e *Engine) AnalyzeForRaise(ctx context.Context, t *autoscalingv1alpha1.Tai
 	basis = &Basis{
 		Analysis: a.Analysis, Scaling: a.Scaling, Autoscalers: t.Status.Autoscalers, Live: c.view.Current,
 		KilledAt: map[string]*resource.Quantity{}, ThrottledAt: map[string]*resource.Quantity{},
+	}
+	basis.Pod = &corev1.PodSpec{Containers: c.view.Containers, InitContainers: c.view.InitContainers}
+	if r := kubeResources(c.view.PodResources); len(r.Requests)+len(r.Limits) > 0 {
+		basis.Pod.Resources = &r
 	}
 	for name, s := range a.Signals {
 		if v := s.OOMKillMemory; v != nil && *v > 0 {
@@ -175,6 +196,8 @@ func (e *Engine) PlanRaise(
 		p.Notes = plan.Notes
 		return why + buildPRBody(t, p, req.TargetName(), req.Provider)
 	}
+	// The bounds and scaling targets are for all containers, and can be lower than now.
+	req.VPABounds, req.Autoscaler, req.AlignedResources = nil, nil, nil
 	req.Raise = &writeback.Raise{Describe: describe}
 	req.Body = describe(writeback.Plan{Updates: req.Updates, Current: plan.Current, CurrentLimits: plan.CurrentLimits})
 	req.CommitMessage = fmt.Sprintf("chore(sartor): raise resources of %s %s/%s, which ran short", req.Target.Kind, req.Target.Namespace, req.Target.Name)
@@ -234,8 +257,9 @@ func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, basis *Basis, short
 				if !s.CPU {
 					continue
 				}
+			} else {
+				c.Recommended.Requests.Memory, c.Recommended.Limits.Memory = memoryIn(want.Requests), memoryIn(want.Limits)
 			}
-			c.Recommended.Requests.Memory, c.Recommended.Limits.Memory = memoryIn(want.Requests), memoryIn(want.Limits)
 		}
 		if s.CPU {
 			switch {

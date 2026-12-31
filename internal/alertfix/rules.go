@@ -178,25 +178,30 @@ func shortOf(a *alert, e *troubleshoot.Evidence, changes []clusterchanges.Change
 				killed(c.Container, &c.Signals.LastOOMKill.Time)
 			}
 		}
-		// The oldest patch has the limit that Git still has, so it comes last here.
-		for i := range changes {
-			c := &changes[i]
-			if c.Kind != clusterchanges.OOMPatch {
-				continue
-			}
-			for _, field := range c.Fields {
-				name, what := fieldOf(field.Path)
-				if what != "resources.limits.memory" {
+		patches := func(do func(container string, at time.Time, before *string)) {
+			for _, c := range changes {
+				if c.Kind != clusterchanges.OOMPatch {
 					continue
 				}
-				killed(name, &c.At)
-				if r := found[name]; r != nil && field.Before != nil {
-					if q, err := resource.ParseQuantity(*field.Before); err == nil {
-						r.patched = &q
+				for _, field := range c.Fields {
+					if name, what := fieldOf(field.Path); what == "resources.limits.memory" {
+						do(name, c.At, field.Before)
 					}
 				}
 			}
 		}
+		patches(func(name string, at time.Time, _ *string) { killed(name, &at) })
+		// Git can have what an earlier patch wrote. Of those for this kill, the oldest has the
+		// limit that Git still has, so it comes last here.
+		patches(func(name string, at time.Time, before *string) {
+			r := found[name]
+			if r == nil || before == nil || at.Sub(r.killed).Abs() > killedBefore {
+				return
+			}
+			if q, err := resource.ParseQuantity(*before); err == nil {
+				r.patched = &q
+			}
+		})
 		for _, r := range found {
 			if r.killed.After(s.until) {
 				s.until = r.killed

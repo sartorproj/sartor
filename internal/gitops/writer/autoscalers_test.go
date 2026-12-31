@@ -519,3 +519,42 @@ func TestUpdate_ScaledObjectKeepUtilizationTargets(t *testing.T) {
 	assert.True(t, note.KeepsScalingPoint)
 	assert.Contains(t, strings.Join(note.Details, "\n"), "sized for")
 }
+
+// A higher request would lower minAllowed.memory, and the percentages.
+func TestUpdate_OnlyRaise(t *testing.T) {
+	vpa := `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: web
+spec:
+  targetRef:
+    kind: Deployment
+    name: web
+  resourcePolicy:
+    containerPolicies:
+      - containerName: app
+        minAllowed:
+          memory: 1Gi
+        maxAllowed:
+          cpu: 600m
+`
+	policy := []string{"spec", "resourcePolicy", "containerPolicies", "0"}
+	res := updateWebWith(t, webDeployment+vpa, appUpdate("1", "512Mi"), RawOptions{OnlyRaise: true})
+	out := string(res.Content)
+	assert.Equal(t, "512Mi", lookup(t, out, 0, "spec", "template", "spec", "containers", "0", "resources", "requests", "memory"))
+	assert.Equal(t, "1Gi", lookup(t, out, 1, append(policy, "minAllowed", "memory")...))
+	assert.Equal(t, "1", lookup(t, out, 1, append(policy, "maxAllowed", "cpu")...))
+	res = updateWebWith(t, webDeployment+vpa, appUpdate("500m", "512Mi"), RawOptions{OnlyRaise: true})
+	assert.False(t, res.Autoscalers[0].Adjusted)
+	assert.Contains(t, res.Autoscalers[0].Details[0], "no maxAllowed is below")
+
+	res = updateWebWith(t, webDeployment+scaledObject, appUpdate("1", "256Mi"), RawOptions{OnlyRaise: true})
+	out = string(res.Content)
+	assert.Equal(t, "60", lookup(t, out, 1, "spec", "triggers", "0", "metadata", "value"))
+	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"))
+	note := res.Autoscalers[0]
+	assert.False(t, note.Adjusted)
+	assert.False(t, note.KeepsScalingPoint)
+	assert.Contains(t, strings.Join(note.Details, "\n"), "trigger 0 (cpu): Utilization stays at 60%")
+}

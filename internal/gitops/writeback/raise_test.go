@@ -105,3 +105,65 @@ func TestApply_RaiseUnreadable(t *testing.T) {
 		assert.Zero(t, p.Commits())
 	}
 }
+
+// The bounds, targets and containers of a normal change can be lower than what Git has.
+func TestApply_RaiseOnlyResources(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests:
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: api
+spec:
+  targetRef:
+    kind: Deployment
+    name: api
+  resourcePolicy:
+    containerPolicies:
+      - containerName: api
+        minAllowed:
+          memory: 200Mi
+`
+	request := func(limit string) Request {
+		req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "web.yaml", "")
+		req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Limits: &writer.ResourceValues{Memory: q(limit)}}}
+		req.VPABounds = map[string]map[string]writer.VPABounds{"api": {"api": {MinAllowed: &writer.ResourceValues{Memory: q("100Mi")}}}}
+		req.Raise = &Raise{Describe: func(Plan) string { return "" }}
+		return req
+	}
+	p := fake.New("main", map[string]string{"web.yaml": manifest})
+	result, err := Apply(t.Context(), p, request("154Mi"))
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeUnchanged, result.Outcome)
+	assert.True(t, result.Higher)
+	assert.Empty(t, p.PullRequests())
+	assert.Zero(t, p.Commits())
+
+	result, err = Apply(t.Context(), p, request("300Mi"))
+	require.NoError(t, err)
+	assert.False(t, result.Higher)
+	content, _ := p.File("sartor/default/api", "web.yaml")
+	assert.Contains(t, content, "memory: 300Mi")
+	assert.Contains(t, content, "memory: 200Mi")
+
+	commits := p.Commits()
+	result, err = Apply(t.Context(), p, request("280Mi"))
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeUnchanged, result.Outcome)
+	assert.True(t, result.Higher)
+	require.NotNil(t, result.PR)
+	assert.Equal(t, commits, p.Commits())
+}
