@@ -635,19 +635,23 @@ func (c *conversion) unusable(res string, points []point, recs map[string]*strat
 	if q := valueOf(c.in.View.PodResources.Requests, res); q != nil && wholePod {
 		return ReasonNotLowered, fmt.Sprintf("The pod as a whole requests %s of %s, which Sartor doesn't change.", policy.FormatQuantity(q), res)
 	}
-	before, after := 0.0, 0.0
+	before, after, sized := 0.0, 0.0, false
 	for _, name := range c.managed {
 		if !wholePod && !slices.ContainsFunc(points, func(p point) bool { return p.container == name }) {
 			continue
 		}
 		rec, request := recs[name], requestOf(recs[name].Requests, res)
+		now := 0.0
 		if q := c.pods.requests[res][name]; q != nil {
-			before += q.AsApproximateFloat64()
+			now = q.AsApproximateFloat64()
 		}
-		if request != nil {
-			after += request.AsApproximateFloat64()
+		before += now
+		if request == nil {
+			after += now
+			continue
 		}
-		if floor := cpuFloors[name]; res == scaling.ResourceCPU && floor != nil && request != nil && request.Cmp(*floor) < 0 {
+		after, sized = after+request.AsApproximateFloat64(), true
+		if floor := cpuFloors[name]; res == scaling.ResourceCPU && floor != nil && request.Cmp(*floor) < 0 {
 			return ReasonLimitTooLow, fmt.Sprintf("A LimitRange or safety rail keeps the cpu request of container %s at %s, below the %s it can use before pods are added.",
 				name, policy.FormatQuantity(request), policy.FormatQuantity(floor))
 		}
@@ -656,6 +660,9 @@ func (c *conversion) unusable(res string, points []point, recs map[string]*strat
 			return ReasonLimitTooLow, fmt.Sprintf("A LimitRange or safety rail keeps the %s limit of container %s at %s, below the %s it needs to have room until pods are added.",
 				res, name, policy.FormatQuantity(limit), policy.FormatQuantity(&floor.Limit))
 		}
+	}
+	if !sized {
+		return ReasonNotLowered, fmt.Sprintf("There is no %s recommendation yet.", res)
 	}
 	if after >= before {
 		return ReasonNotLowered, fmt.Sprintf("The %s request wouldn't go down, so the target can stay.", res)

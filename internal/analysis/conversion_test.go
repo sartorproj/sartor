@@ -328,6 +328,11 @@ func TestConversion_Reasons(t *testing.T) {
 	}{
 		{name: "above 100%", metrics: []scaling.Metric{measured(percent("cpu", 150), "1")}, state: "notConvertible", reason: ReasonNotLowered},
 		{name: "request too small already", metrics: cpu(), containers: []scaledContainer{tight}, state: "notConvertible", reason: ReasonNotLowered},
+		{name: "no usage yet", metrics: cpu(), state: "notConvertible", reason: ReasonNotLowered, change: func(src *metricstest.Source, _ *Input) {
+			src.GetContainerMetricsFunc = func(context.Context, string, metricsapi.Workload, time.Duration) ([]metricsapi.ContainerMetrics, error) {
+				return []metricsapi.ContainerMetrics{{ContainerName: "app", P95Memory: q("400Mi"), P99Memory: q("400Mi")}}, nil
+			}
+		}},
 		{name: "container without request", metrics: cpu(), containers: []scaledContainer{app(), noRequest}, state: "notConvertible", reason: ReasonContainerWithoutRequest},
 		{name: "VPA", metrics: cpu(), state: "notConvertible", reason: ReasonVPAActive, change: func(_ *metricstest.Source, in *Input) {
 			in.View.Autoscalers = append(in.View.Autoscalers, autoscalingv1alpha1.DetectedAutoscaler{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web", UpdateMode: "Auto"})
