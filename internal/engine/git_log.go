@@ -196,6 +196,7 @@ func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now
 			},
 		})
 	}
+	addFix(&r, req)
 	if req.Autoscaler != nil {
 		r.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}

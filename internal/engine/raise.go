@@ -198,7 +198,7 @@ func (e *Engine) PlanRaise(
 	}
 	// The bounds and scaling targets are for all containers, and can be lower than now.
 	req.VPABounds, req.Autoscaler, req.AlignedResources = nil, nil, nil
-	req.Raise = &writeback.Raise{Describe: describe}
+	req.Raise = &writeback.Raise{Describe: describe, Why: why}
 	req.Body = describe(writeback.Plan{Updates: req.Updates, Current: plan.Current, CurrentLimits: plan.CurrentLimits})
 	req.CommitMessage = fmt.Sprintf("chore(sartor): raise resources of %s %s/%s, which ran short", req.Target.Kind, req.Target.Namespace, req.Target.Name)
 	if c := req.Workload.Component; c != "" {

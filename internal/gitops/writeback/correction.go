@@ -125,7 +125,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	plan, noop := pullRequestPlan(req.Change, short.Corrections)
 	req.Updates, req.Current = plan.Updates, plan.Current
 	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
-	if noop && req.converted() == nil {
+	if noop && req.converted() == nil && !req.hasFix() {
 		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
 	}
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)

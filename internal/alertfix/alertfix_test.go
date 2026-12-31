@@ -851,6 +851,34 @@ func TestFix_PodTooLarge(t *testing.T) {
 	}
 }
 
+// TestFix_StaysInPullRequest has an analysis that recommends less than the fix.
+func TestFix_StaysInPullRequest(t *testing.T) {
+	w := newWorld(t)
+	c, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	require.NotNil(t, c.Record.Fix)
+	reason, _, ok := strings.Cut(w.git.Body(1), "\n\n## ")
+	require.True(t, ok)
+	require.Contains(t, reason, "### Why")
+
+	w.mu.Lock()
+	w.signals["oom_kills"], w.signals["oom_events"] = 0, 0
+	w.mu.Unlock()
+	w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+	commits := w.git.Commits()
+	w.analyze()
+	assert.Greater(t, w.git.Commits(), commits, "it lowers the cpu request")
+	content := w.file()
+	assert.Contains(t, content, "cpu: 250m")
+	assert.Contains(t, limitOf(content), "memory: 615Mi")
+	assert.Len(t, w.git.PullRequests(), 1)
+	assert.True(t, strings.HasPrefix(w.git.Body(1), reason), "the reason stays")
+	assert.Contains(t, w.git.Body(1), "The fix for an alert in this pull request stays")
+	x := w.again()
+	assert.Equal(t, AlreadyOpen, x.State, x.Message)
+	assert.Equal(t, c.ID, x.Change)
+}
+
 func TestFix_Closed(t *testing.T) {
 	for name, tt := range map[string]struct {
 		labels []string

@@ -227,6 +227,7 @@ func (e *Engine) prepareWriteBack(
 		req.Change = nil
 	}
 	leaveWaiting(tailoring, &plan)
+	keepFix(tailoring, &plan, req.SharedValues())
 	req.Updates = plan.Updates
 	req.Autoscaler = autoscalerEdit(tailoring, req.AutoscalerPath(), plan)
 	backInItsFile(tailoring, &req)
@@ -240,7 +241,7 @@ func (e *Engine) prepareWriteBack(
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
-	req.Body = buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
+	req.Body = fixReason(tailoring) + buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
 	return req, plan, nil
 }
 

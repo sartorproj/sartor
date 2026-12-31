@@ -34,6 +34,8 @@ type Raise struct {
 	// Describe renders the description from everything that the pull request changes. The
 	// request has only a part of that when one is open already.
 	Describe func(Plan) string
+	// Why is the reason in that description.
+	Why string
 }
 
 // onlyRaising returns r without the values that the file has as high or higher, and whether
@@ -140,3 +142,6 @@ func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
 	r.Body = r.Raise.Describe(plan)
 	return r
 }
+
+// hasFix tells whether somebody asked for values in the open pull request because of an alert.
+func (r Request) hasFix() bool { return r.Change != nil && r.Change.Fix != nil }

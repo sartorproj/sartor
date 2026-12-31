@@ -57,6 +57,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	}
 
 	updates := req.Updates
+	addFix(record, req)
 	if req.Raise != nil {
 		updates = result.Raised
 	}
