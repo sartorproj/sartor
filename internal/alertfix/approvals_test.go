@@ -284,6 +284,31 @@ func TestFix_ApprovalOfNothing(t *testing.T) {
 	assert.Zero(t, a.number("SELECT count(*) FROM approvals"))
 }
 
+// TestFix_ApprovalInsteadOfNormal has a request of Sartor itself when somebody asks for the fix.
+func TestFix_ApprovalInsteadOfNormal(t *testing.T) {
+	a := newApproving(t)
+	a.analyze()
+	normal := a.request()
+	require.False(t, normal.Content.OnlyRaises)
+	require.True(t, normal.None())
+	require.Equal(t, Ready, a.ready().State, "nobody has asked for the fix")
+
+	a.ask(person(ann))
+	r := a.request()
+	assert.True(t, r.Content.OnlyRaises)
+	assert.True(t, r.Include(ann))
+	assert.Equal(t, 1, a.number("SELECT count(*) FROM approvals WHERE state = 'pending'"))
+	for range 2 {
+		a.analyze()
+		assert.Equal(t, r.ID, a.request().ID)
+	}
+	assert.Equal(t, "WaitingForApproval", a.again().Reason)
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	assert.Equal(t, 2, strings.Count(a.file(), "cpu: 500m"), "it raises only:\n%s", a.file())
+	assert.Contains(t, a.git.Body(1), "because of an alert")
+}
+
 func TestFix_Rejected(t *testing.T) {
 	a := newApproving(t)
 	a.ask(person(ann))
