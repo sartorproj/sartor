@@ -83,6 +83,15 @@ func NewClient(networks Networks, resolver *net.Resolver, userAgent string) *Cli
 	return c
 }
 
+// NewClientVia returns a client that sends everything through transport instead of to
+// the address in the URL. Nothing checks addresses then, so it is only for tests.
+func NewClientVia(transport http.RoundTripper, userAgent string) *Client {
+	client := &http.Client{Timeout: Timeout, Transport: transport, CheckRedirect: noRedirect}
+	return &Client{
+		userAgent: userAgent, clients: map[string]*http.Client{schemeHTTP: client, schemeHTTPS: client}, limits: map[string]*rate.Limiter{},
+	}
+}
+
 // Limit makes requests to the host wait, so that there are never more than this. The
 // host is as in the URL, with its port if it has one.
 func (c *Client) Limit(host string, perSecond float64, burst int) {

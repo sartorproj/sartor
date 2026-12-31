@@ -123,3 +123,21 @@ func TestRetryAfter(t *testing.T) {
 func TestError_KeepsNothingElse(t *testing.T) {
 	assert.NoError(t, known(errors.New("secret")))
 }
+
+func TestNewClientVia(t *testing.T) {
+	asked := []string{}
+	c := NewClientVia(roundTrip(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.URL.String()+" "+r.Header.Get("User-Agent"))
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://other.example.com"}}, Body: http.NoBody}, nil
+	}), "sartor/test")
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example.com/x", nil)
+	require.NoError(t, err)
+	answer, err := c.Do(r)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusFound, answer.Status)
+	assert.Equal(t, []string{"https://api.example.com/x sartor/test"}, asked, "it doesn't follow redirects")
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

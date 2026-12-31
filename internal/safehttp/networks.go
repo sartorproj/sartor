@@ -173,11 +173,10 @@ func (n Networks) HTTPClient(scheme string, resolver *net.Resolver) *http.Client
 }
 
 func newClient(transport *http.Transport) *http.Client {
-	return &http.Client{
-		Timeout: Timeout, Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return &http.Client{Timeout: Timeout, Transport: transport, CheckRedirect: noRedirect}
 }
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (n Networks) transport(scheme string, resolver *net.Resolver) *http.Transport {
 	dialer := &net.Dialer{Resolver: resolver, Control: func(_, address string, _ syscall.RawConn) error {
