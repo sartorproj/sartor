@@ -36,6 +36,10 @@ jobs:
         # The oldest version that Sartor's trigger can be used with, and the newest.
         keda: ["2.14.0", "2.21.2"]
         test: [TestKEDAForecastTrigger, TestBeforeTheLoad, TestOutages, TestBlockedAndOff, TestVersions, TestTwoClusters]
+        include:
+          # The first version where Sartor adds a fallback.
+          - {keda: "2.17.0", test: TestOutages}
+          - {keda: "2.17.0", test: TestKEDAForecastTrigger}
     services:
       postgres:
         image: postgres:18

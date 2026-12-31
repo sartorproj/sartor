@@ -76,10 +76,12 @@ func TestBeforeTheLoad(t *testing.T) {
 }
 
 // Each part that can be away is, one after the other. The forecast is 5 pods. cart and
-// mails need 3 for their load, as twin does. orders needs 1, and its fallback has 2.
+// mails need 3 for their load, as twin does. orders needs 1, and its fallback has 2,
+// if KEDA is new enough for one.
 func TestOutages(t *testing.T) {
 	east := openCluster(t, "east", eastEnv)
 	w := newWorld(t, options{clusters: []*cluster{east}, peak: time.Now().Add(-12 * time.Hour)})
+	w.wantVersion(east)
 	normalWith5 := func(t *testing.T) {
 		t.Helper()
 		w.t, east.t = t, t
@@ -106,6 +108,7 @@ func TestOutages(t *testing.T) {
 	}
 
 	step("server and agent restart", func(t *testing.T) {
+		w.storedForecast(east, 5, 24*time.Hour)
 		w.stopServer()
 		defer w.startServer()
 		east.kubectl("-n", agentNamespace, "delete", "pod", "-l", "app.kubernetes.io/name=sartor-agent")
@@ -138,9 +141,7 @@ func TestOutages(t *testing.T) {
 	})
 	step("agent", func(t *testing.T) {
 		east.kubectl("-n", agentNamespace, "scale", "deployment/sartor-agent", "--replicas=0")
-		w.wantPods(east, "only the load counts", cart, 3, 3)
-		w.wantPods(east, "the fallback, which is above the minimum", orders, ownFallback, ownFallback)
-		w.keepsPods("no pod is removed without a fallback", time.Minute, 5, 5, mails)
+		w.wantAgentAway(east)
 		w.setLoad(busy, cart, mails, twin)
 		w.wantPods(east, "pods are still added", cart, 6, 8)
 		w.wantPods(east, "pods are still added", mails, 6, 8)
@@ -240,9 +241,7 @@ func TestBlockedAndOff(t *testing.T) {
 
 	east.apply(blockAll)
 	blocked := time.Now()
-	w.wantPods(east, "blocked, so only the load counts", cart, 3, 3)
-	w.wantPods(east, "blocked, so the fallback counts", orders, ownFallback, ownFallback)
-	w.keepsPods("no pod is removed without a fallback", time.Minute, 5, 5, mails)
+	w.wantAgentAway(east)
 	w.wantTrigger(east, cart, "notRead", 20*time.Minute)
 	t.Logf("the API noticed it after %s", time.Since(blocked).Round(time.Second))
 
@@ -265,7 +264,11 @@ func TestBlockedAndOff(t *testing.T) {
 	w.wantPods(east, "off isn't a failure, so the fallback doesn't count", orders, 1, 1)
 
 	w.changeAgent(east, agentNew, false)
-	w.wantPods(east, "the agent doesn't serve forecasts any more, so the fallback counts", orders, ownFallback, ownFallback)
+	if east.noFallback() {
+		w.keepsPods("only the load counts", time.Minute, 1, 1, orders)
+	} else {
+		w.wantPods(east, "the agent doesn't serve forecasts any more, so the fallback counts", orders, ownFallback, ownFallback)
+	}
 	w.keepsPods("only the load counts", time.Minute, 3, 4, cart)
 	w.neverFewer(start, cart, mails)
 }
@@ -284,8 +287,7 @@ func TestVersions(t *testing.T) {
 	// An older agent doesn't know the flag, so it goes back with the image.
 	w.changeAgent(east, agentOld, false)
 	w.wantConnected(east)
-	w.wantPods(east, "the older agent has no forecasts, so only the load counts", cart, 3, 3)
-	w.wantPods(east, "the older agent has no forecasts, so the fallback counts", orders, ownFallback, ownFallback)
+	w.wantAgentAway(east) // The older one has no forecasts.
 	w.changeAgent(east, agentNew, true)
 	east.wantAnswer("Forecast", 5, forecasted...)
 	for _, name := range forecasted {
@@ -293,14 +295,7 @@ func TestVersions(t *testing.T) {
 	}
 
 	// An older server has a database of its own, because it can't use a newer one.
-	w.forecast(east, 5, 6*time.Minute)
-	eventually(t, "the agent has the short forecast", time.Minute, func() error {
-		a, err := east.answer(cart)
-		if err == nil && (a.ValidUntil == nil || time.Until(*a.ValidUntil) > 7*time.Minute) {
-			err = fmt.Errorf("it is valid until %s", a.ValidUntil)
-		}
-		return err
-	})
+	w.storedForecast(east, 5, 8*time.Minute)
 	w.stopServer()
 	w.program = binaries.serverOld
 	w.createDatabase("keda_test_old")

@@ -48,7 +48,8 @@ import (
 )
 
 const (
-	// cart has the trigger as Sartor writes it, with a fallback to its minimum.
+	// cart has the trigger as Sartor writes it, with a fallback to its minimum. A KEDA
+	// before 2.17 gets none, see noFallback.
 	cart = "cart"
 	// orders already had a fallback, which is above its minimum.
 	orders = "orders"
@@ -361,7 +362,7 @@ spec:
   selector: {app: %[1]s}
   ports: [{port: 8080, nodePort: %[4]d}]
 `, name, shop, appImage, 30100+i))
-		c.apply(w.scaledObject(name))
+		c.apply(w.scaledObject(c, name))
 		if name != twin {
 			c.apply(tailoring(name, "write"))
 		}
@@ -392,10 +393,10 @@ func (w *world) nodeAddress(c *cluster) string {
 
 // scaledObject returns one to which the code that edits files in Git has added the
 // trigger and the fallback.
-func (w *world) scaledObject(name string) string {
+func (w *world) scaledObject(c *cluster, name string) string {
 	w.t.Helper()
 	more := ""
-	if name == orders {
+	if name == orders && !c.noFallback() {
 		more = fmt.Sprintf("\n  fallback: {failureThreshold: 3, replicas: %d}", ownFallback)
 	}
 	text := fmt.Sprintf(`apiVersion: keda.sh/v1alpha1
@@ -434,7 +435,7 @@ spec:
 	}
 	place := writer.AutoscalerPlace{Kind: "ScaledObject", Name: name, Namespace: shop, Workload: writer.ManifestTarget{Kind: "Deployment", Name: name}}
 	change := writer.TriggerChange{URL: fmt.Sprintf("http://sartor-forecast.%s.svc:8082/v1/%s/%s", agentNamespace, shop, name)}
-	if name == cart {
+	if name == cart && !c.noFallback() {
 		change.Fallback = new(int32(lowest))
 	}
 	result, err := writer.SetTrigger([]byte(text), place, agentlink.ForecastTrigger, change)
@@ -516,6 +517,48 @@ func (w *world) forecast(c *cluster, pods int, validFor time.Duration) {
 		c.name, now.Truncate(5*time.Minute).Format(time.RFC3339), now.Add(validFor).Format(time.RFC3339), pods)
 	require.NoError(w.t, err)
 	require.EqualValues(w.t, len(forecasted), changed.RowsAffected())
+}
+
+// storedForecast is forecast that also waits until the agent has stored it. While only
+// the numbers change, it does that once an hour, and after a minute when a forecast
+// counts again.
+func (w *world) storedForecast(c *cluster, pods int, validFor time.Duration) {
+	w.t.Helper()
+	_, err := w.db.Exec(w.t.Context(), `UPDATE forecasts SET updated_at = clock_timestamp(),
+		served = (served::jsonb || '{"withheld": "NotAccurate"}')::json WHERE cluster = $1`, c.name)
+	require.NoError(w.t, err)
+	c.wantAnswer("NotAccurate", 0, forecasted...)
+	w.forecast(c, pods, validFor)
+	c.wantAnswer("Forecast", pods, forecasted...)
+	time.Sleep(100 * time.Second)
+}
+
+// wantAgentAway checks the pods while KEDA gets no answer, after 5 from the forecast. The
+// load of cart and mails needs 3, and that of orders 1.
+func (w *world) wantAgentAway(c *cluster) {
+	w.t.Helper()
+	if c.noFallback() {
+		w.keepsPods("no pod is removed without a fallback", 2*time.Minute, 5, 5, forecasted...)
+		return
+	}
+	w.wantPods(c, "only the load counts", cart, 3, 3)
+	w.wantPods(c, "the fallback, which is above the minimum", orders, ownFallback, ownFallback)
+	w.keepsPods("no pod is removed without a fallback", time.Minute, 5, 5, mails)
+}
+
+// wantVersion checks that the server finds the version of KEDA where the agent sends it.
+func (w *world) wantVersion(c *cluster) {
+	w.t.Helper()
+	eventually(w.t, "the server knows the version of KEDA", time.Minute, func() error {
+		var versions []string
+		err := w.db.QueryRow(w.t.Context(), `SELECT COALESCE(array_agg(DISTINCT h.content->'metadata'->'labels'->>'app.kubernetes.io/version'), '{}')
+			FROM cluster_objects h JOIN clusters c ON c.id = h.cluster_id
+			WHERE c.name = $1 AND h.kind = 'HorizontalPodAutoscaler' AND h.name LIKE 'keda-hpa-%'`, c.name).Scan(&versions)
+		if err == nil && (len(versions) != 1 || versions[0] != c.keda) {
+			err = fmt.Errorf("it has %q instead of %s", versions, c.keda)
+		}
+		return err
+	})
 }
 
 // load sends requests to a workload.

@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/agentlink"
 )
 
 const (
@@ -51,7 +53,13 @@ type cluster struct {
 	name, kubeconfig string
 	// host is the address under which pods reach the machine that runs the tests.
 	host, node string
+	// keda is the version of KEDA.
+	keda string
 }
+
+// noFallback is true for a KEDA that scales to a fallback after one failed read, so
+// Sartor adds none, and no trigger next to one.
+func (c *cluster) noFallback() bool { return !agentlink.FallsBackLate(c.keda) }
 
 func openCluster(t *testing.T, name, env string) *cluster {
 	t.Helper()
@@ -61,6 +69,8 @@ func openCluster(t *testing.T, name, env string) *cluster {
 	}
 	c := &cluster{t: t, name: name, kubeconfig: path}
 	c.node = c.kubectl("get", "nodes", "-o", "jsonpath={.items[0].metadata.name}")
+	c.keda = c.kubectl("-n", "keda", "get", "deployment", "keda-operator", "-o", `jsonpath={.metadata.labels.app\.kubernetes\.io/version}`)
+	require.NotEmpty(t, c.keda)
 	c.host = run(t, "", "docker", "network", "inspect", "kind", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}")
 	for _, address := range strings.Fields(c.host) {
 		if strings.Contains(address, ".") {

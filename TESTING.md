@@ -138,7 +138,7 @@ The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use 
 
 ### Scaling on the Forecast with KEDA
 
-`test/keda` runs the server, the agent and a real KEDA, and `.github/workflows/keda.yml` runs it with the oldest supported KEDA and the newest:
+`test/keda` runs the server, the agent and a real KEDA, and `.github/workflows/keda.yml` runs it with the oldest supported KEDA and the newest, and the outages also with 2.17.0, the first version where Sartor adds a fallback:
 
 | Test | What it tests |
 |------|---------------|
