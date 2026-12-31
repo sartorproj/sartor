@@ -87,8 +87,8 @@ Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working ne
 
 | Role | Can |
 |------|-----|
-| `viewer` | Read everything |
-| `operator` | Also start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
+| `viewer` | Read everything except [logs for alerts](agent.md#logs-for-alerts) |
+| `operator` | Also read [logs for alerts](agent.md#logs-for-alerts), and start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
 | `admin` | Also change [policies](policies.md), read the [audit events](webhooks.md#audit-events), manage [webhooks](webhooks.md), clusters and [access rules](#access-rules) |
 
 The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):
@@ -113,7 +113,7 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
 - **The last admin key** isn't revoked unless you add `--allow-no-admin`, because nobody could manage access over the API then. If it has leaked, create another one first, or use the flag: `server keys create` works without a key. This counts keys in the database with the role `admin` for all clusters, not those in the Secret, which the command doesn't know.
-- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. The API v1 answers `403`, and so do costs, which OpenCost knows by other names.
+- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. The API v1 answers `403`, and so do costs, which OpenCost knows by other names. For a key for some namespaces, so does [what keeps nodes from being removed](consolidation.md).
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.
 
@@ -160,5 +160,5 @@ EOF
 - **`/api-keys`** has the ids of the keys, never the keys. Those in the Secret have no id and aren't in it.
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
-- **The role `approver`** can be given, but an API key can never approve anything.
+- **The role `approver`** can be given, and can also read [logs for alerts](agent.md#logs-for-alerts), but an API key can never approve anything.
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).

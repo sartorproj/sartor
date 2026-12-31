@@ -1168,10 +1168,11 @@ func TestDashboardStats(t *testing.T) {
 }
 
 func TestAtelierSummary(t *testing.T) {
+	connected := true
 	summary := AtelierSummary{
 		Name:                 "default",
 		PrometheusURL:        "http://prometheus:9090",
-		PrometheusConnected:  true,
+		PrometheusConnected:  &connected,
 		GitProviderType:      "github",
 		GitProviderConnected: true,
 		ArgoCDEnabled:        true,

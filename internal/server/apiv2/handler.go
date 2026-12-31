@@ -35,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -49,6 +50,7 @@ import (
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -79,6 +81,8 @@ type Options struct {
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
+	// AlertLogs is nil without a database too.
+	AlertLogs *alertlogs.Store
 	// Integrations are those that this server has settings for, or nil if none are known.
 	Integrations *checks.Checks
 	// Alerts are those that the receivers got, or nil without a database.
@@ -97,6 +101,9 @@ type handler struct {
 	policies *policies.Store
 	// messages is nil without a database.
 	messages *messages.Store
+	// troubleshooter and alertRoutes are nil without a database.
+	troubleshooter *troubleshoot.Troubleshooter
+	alertRoutes    *troubleshoot.Routes
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
@@ -122,6 +129,8 @@ func newHandler(o Options) *handler {
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
+		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Logs: logsOf(o.AlertLogs), Log: logr.Discard()})
+		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
 	}
 	return h

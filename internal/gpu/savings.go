@@ -25,16 +25,12 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/packing"
 	"github.com/sartorproj/sartor/internal/pricing"
 )
 
-const (
-	// roomShare is the part of the free room of a node that other pods may
-	// take, because the scheduler doesn't always pack pods that tightly.
-	roomShare = 0.9
-	// machineMemory is the part of the nominal memory a machine reports.
-	machineMemory = 0.95
-)
+// machineMemory is the part of the nominal memory a machine reports.
+const machineMemory = 0.95
 
 // Outcome is what happens to a node once the recommendations are applied.
 type Outcome string
@@ -462,8 +458,8 @@ func (a *assessment) outcomes(hours []*Recommendation) Savings {
 	})
 	room := slices.Clone(a.s.Room)
 	for i := range room {
-		room[i].Free.CPUCores *= roomShare
-		room[i].Free.MemoryBytes = int64(roomShare * float64(room[i].Free.MemoryBytes))
+		room[i].Free.CPUCores *= packing.RoomShare
+		room[i].Free.MemoryBytes = int64(packing.RoomShare * float64(room[i].Free.MemoryBytes))
 	}
 
 	byWorkload := map[metrics.GPUWorkloadRef]*WorkloadResult{}
@@ -562,22 +558,22 @@ func (a *assessment) decide(st *nodeState, r *NodeResult, room []metrics.NodeRoo
 // move puts pods into the free room of other nodes.
 func move(pods []unit, room []metrics.NodeRoom) ([]metrics.NodeRoom, bool) {
 	room = slices.Clone(room)
-	for _, u := range largestFirst(pods) {
-		i := slices.IndexFunc(room, func(n metrics.NodeRoom) bool { return holds(n.Free, u.requests) })
-		if i < 0 {
-			return nil, false
+	missing := packing.PlaceAll(largestFirst(pods), packing.Places(len(room)), func(u unit, i int) bool {
+		if !holds(room[i].Free, u.requests) {
+			return false
 		}
 		room[i].Free = minus(room[i].Free, u.requests)
+		return true
+	})
+	if missing >= 0 {
+		return nil, false
 	}
 	return room, true
 }
 
 func largestFirst(units []unit) []unit {
-	return slices.SortedStableFunc(slices.Values(units), func(x, y unit) int {
-		return cmp.Or(
-			cmp.Compare(y.gpus, x.gpus), cmp.Compare(y.requests.MemoryBytes, x.requests.MemoryBytes),
-			cmp.Compare(y.requests.CPUCores, x.requests.CPUCores), strings.Compare(x.name, y.name),
-		)
+	return packing.LargestFirst(units, func(u unit) packing.Size {
+		return packing.Size{GPUs: int64(u.gpus), MemoryBytes: u.requests.MemoryBytes, CPUCores: u.requests.CPUCores, Name: u.name}
 	})
 }
 

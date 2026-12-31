@@ -29,13 +29,15 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
 | `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
 | `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/consolidation`, `/consolidation/blockers`, `/consolidation/nodes` | [What keeps nodes from being removed](consolidation.md), and what they cost, for clusters whose agent has `--collect-nodes` |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
 | `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
 | `/promotion-stages`, `/promotions` | What [Kargo](agent.md#kargo) promoted, for which workloads, and what is in each stage. Needs an agent with `--collect-kargo` |
-| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
+| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows |
+| `/alerts/{alert}/logs` | [Logs around the start of an alert](agent.md#logs-for-alerts). Needs the role `operator` |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
@@ -43,12 +45,15 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
-| `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
 | `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
 | `/incidents`, `/incidents/{incident}` | Incidents that Sartor was told about |
+| `/alerts/{alert}/evidence` | [What happened around the start of an alert](alerts.md#evidence), and its likely cause |
+| `/alert-routes` | [Which chat gets which alerts](alerts.md#routes). Needs a key for all clusters, and the role `admin` to change them |
+| `/cluster-changes` | [What changed in the clusters](agent.md#recorded-changes), whoever changed it. Needs an agent with `--record-changes` |
 | `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
+| `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
 
-The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/logs`, `/alerts/{alert}/fix`, `/alert-routes` and `/cluster-changes`. They answer `501` until they are in `features` of `/server-info`.
+The document also describes `/alerts/{alert}/logs` and `/alerts/{alert}/fix`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -65,6 +70,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 - **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
 - **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
 - **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters or namespaces get `403`.
+- **Nodes** have workloads of any namespace, so `/consolidation` and what is below it need rights for whole clusters, and leave out the others. Keys for some namespaces get `403`.
 - **Scans** need `--auto-discover`. They cover the cluster the server runs in and, with `--enable-analysis`, all clusters with an agent. The `state` of others is `off`. `--auto-discover-namespaces` counts for all of them. After a failed scan the last result stays, and `failedAt` is set.
 - **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Keys for some namespaces** see only the policies and Fit Profiles that matter for these, without the names of other places. In totals, `coverage` has the number of clusters and namespaces they are for.
@@ -101,4 +107,4 @@ When the database is away, `/clusters` still answers, but without what the datab
 
 ## Without a database
 
-Everything works, except for `/alerts`, `/incidents`, `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/alerts`, `/alert-routes`, `/cluster-changes`, `/incidents`, `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

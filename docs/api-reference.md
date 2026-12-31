@@ -55,10 +55,11 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 |-------|-------------|
 | `metricsSource.type` | `prometheus` or `clickhouse` |
 | `metricsSource.url` | Address of the backend |
-| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
+| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed. When the server analyzes and not a controller, the server or the agents check it, and it's absent as long as nobody knows |
+| `metricsSource.checkedBy`, `metricsSource.checkedAt`, `metricsSource.clusters` | Only when the server analyzes: `server` or `agents`, when, and the same for each cluster with an agent, as in the [API v2](api-v2.md) |
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
-| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
+| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend, and absent when `metricsSource.connected` is |
 | `gitProviderType`, `gitProviderConnected` | `spec.gitProvider.type`, and whether the last connection check succeeded; `false` until the first check |
 | `gitProviderReason`, `gitProviderMessage` | Why Git is not connected, or what needs attention although it is, such as `TokenExpiresSoon`: the reason and the message of the `GitProviderConnected` condition, without credentials and URL query strings. Absent when connected without anything to report, until the first check, and after a change of the spec until the next check |
 | `fluxEnabled` | `spec.flux.enabled` |
@@ -800,6 +801,10 @@ For nodes with NVIDIA GPUs, Sartor ships the price of the whole machine instead,
 | Google Cloud | `a2`, `a3`, `g2`, `g4`; `a2` and `a3` in `us-central1` only, because the price page has no on-demand price for them elsewhere |
 
 A machine type or region that is not in the table has no price. Sartor doesn't use the price of another region or type for it. When the machine type of a node is unknown, the price is that of the machine with the same GPUs whose CPUs and memory are closest. For your own prices, set [`spec.pricing.gpus`](configuration.md#pricingconfig).
+
+#### Node machines
+
+For [nodes that can't be removed](consolidation.md#prices), Sartor ships the price of whole machines of nearly all machine types: on-demand Linux list prices in USD for each region, read on 2026-12-31 from the [EC2 price list](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html), the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) and Google Cloud's [machine type pricing](https://cloud.google.com/products/compute/pricing). Most are stored as one price per family, such as `m7i.*`, times the size of the machine. That is at most 1% off; a type that is further away has its own price. They don't change the CPU and memory prices above.
 
 ## Workload Savings
 

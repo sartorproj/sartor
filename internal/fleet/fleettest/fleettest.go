@@ -57,6 +57,8 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
+	nodecollect "github.com/sartorproj/sartor/internal/nodes/collect"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -81,6 +83,8 @@ type Cluster struct {
 	scheme  *runtime.Scheme
 	// sent are the objects of the cluster.
 	sent []*unstructured.Unstructured
+	// objects and nodes say what the agent can read.
+	objects, nodes []clusters.Collector
 }
 
 // NewCluster creates a cluster that has these objects.
@@ -102,7 +106,9 @@ func NewCluster(t testing.TB, db *database.DB, name string, objects ...client.Ob
 	require.NoError(t, err)
 	c.session, err = store.Open(t.Context(), clusters.SessionStart{
 		Certificate: r.Certificate, ClusterUID: name, Instance: "one",
-		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus, agentlink.CapabilityMark},
+		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus, agentlink.CapabilityMark,
+			agentlink.CapabilityNodes,
+		},
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&c.ID) },
@@ -173,6 +179,44 @@ func (c *Cluster) Results(t testing.TB, tailorings ...*autoscalingv1alpha1.Tailo
 	}
 }
 
+// SendNodes sends the nodes and pods of api as if the agent had read them at this
+// time, or that it doesn't collect them if api is nil.
+func (c *Cluster) SendNodes(t testing.TB, api *collecttest.API, at time.Time) {
+	t.Helper()
+	store := clusters.NewStore(c.db)
+	c.nodes = nil
+	if api == nil {
+		require.NoError(t, store.SetReport(t.Context(), c.session, clusters.Report{Collectors: c.objects}))
+		return
+	}
+	reader, err := nodecollect.NewReader(api.Config())
+	require.NoError(t, err)
+	kinds := reader.Check(t.Context())
+	snapshot, err := reader.Read(t.Context(), kinds)
+	require.NoError(t, err)
+	states := map[agentv1.CollectorState]string{
+		agentv1.CollectorState_COLLECTOR_STATE_ACTIVE: clusters.CollectorActive, agentv1.CollectorState_COLLECTOR_STATE_FORBIDDEN: clusters.CollectorForbidden,
+		agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED: clusters.CollectorNotInstalled, agentv1.CollectorState_COLLECTOR_STATE_FAILED: clusters.CollectorFailed,
+	}
+	for _, k := range kinds {
+		c.nodes = append(c.nodes, clusters.Collector{
+			Capability: agentlink.CapabilityNodes, Group: k.Group, Kind: k.Kind, Version: k.Version, State: states[k.State], Message: k.Message,
+		})
+	}
+	require.NoError(t, store.SetReport(t.Context(), c.session, clusters.Report{Collectors: slices.Concat(c.objects, c.nodes)}))
+	if snapshot != nil {
+		snapshot.CollectedAt = at
+		require.NoError(t, store.SetNodes(t.Context(), c.session, snapshot))
+	}
+}
+
+// BlockedSince changes since when the server has seen the blockers of the nodes.
+func (c *Cluster) BlockedSince(t testing.TB, at time.Time) {
+	t.Helper()
+	_, err := c.db.Exec(t.Context(), "UPDATE consolidation_blockers SET first_seen = $2 WHERE cluster_id = $1", c.ID, at)
+	require.NoError(t, err)
+}
+
 // Restored tells the server that the agent keeps a mark that isn't in the database.
 func (c *Cluster) Restored(t testing.TB) {
 	t.Helper()
@@ -191,7 +235,8 @@ func (c *Cluster) store(t testing.TB, states []clusters.Collector, objects []clu
 	t.Helper()
 	session := c.session
 	store := clusters.NewStore(c.db)
-	require.NoError(t, store.SetReport(t.Context(), session, clusters.Report{Collectors: states}))
+	c.objects = states
+	require.NoError(t, store.SetReport(t.Context(), session, clusters.Report{Collectors: slices.Concat(states, c.nodes)}))
 	hashes, err := store.Hashes(t.Context(), session)
 	require.NoError(t, err)
 	for _, o := range objects {

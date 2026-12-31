@@ -55,6 +55,8 @@ type InterceptorConfig struct {
 	MaxMemory *resource.Quantity
 	// Enabled indicates if the interceptor is active.
 	Enabled bool
+	// Patched is called after a workload was patched. It can be nil.
+	Patched func(event OOMEvent, newLimit *resource.Quantity)
 }
 
 // Interceptor watches for OOMKilled events and patches workloads.
@@ -245,6 +247,10 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 			Success: false,
 			Message: fmt.Sprintf("Failed to patch workload: %v", err),
 		}, err
+	}
+
+	if i.config.Patched != nil {
+		i.config.Patched(event, newLimit)
 	}
 
 	return &PatchResult{

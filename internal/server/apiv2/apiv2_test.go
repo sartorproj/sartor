@@ -44,6 +44,7 @@ import (
 
 	"github.com/sartorproj/sartor/api/openapi"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -125,6 +126,9 @@ func newTesterFor(t *testing.T, o Options, c client.Client) *tester {
 	if o.Database != nil {
 		keys.Database = apikey.NewStore(o.Database)
 		o.Audit = audit.NewLog(o.Database, home, logr.Discard())
+		if o.AlertLogs == nil {
+			o.AlertLogs = alertlogs.New(alertlogs.Options{DB: o.Database, Log: logr.Discard()})
+		}
 		if o.Webhooks == nil {
 			o.Webhooks = webhook.NewStore(o.Database, testSealer(t), webhook.Networks{})
 		}

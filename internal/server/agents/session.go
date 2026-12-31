@@ -22,20 +22,24 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/nodes"
@@ -79,6 +83,8 @@ type session struct {
 
 	calls calls
 	state storedState
+	// recorder is for an agent that can record changes, and nil for others.
+	recorder *agentv1.RecorderSettings
 
 	// mark is what the agent keeps. marking has room for the one that changes it.
 	mark    string
@@ -184,8 +190,25 @@ func (h *Hub) open(ctx context.Context, start clusters.SessionStart, log logr.Lo
 		h.close(stored, log)
 		return refuse(err)
 	}
+	var recorder *agentv1.RecorderSettings
+	if slices.Contains(start.Capabilities, agentlink.CapabilityChanges) {
+		recorder = &agentv1.RecorderSettings{}
+		var known *time.Time
+		err := h.options.Store.InSession(ctx, stored, func(tx pgx.Tx, cluster int64) (err error) {
+			known, err = clusterchanges.KnownUntil(ctx, tx, cluster)
+			return err
+		})
+		if err != nil {
+			h.close(stored, log)
+			return refuse(err)
+		}
+		if known != nil {
+			recorder.KnownUntil = timestamppb.New(*known)
+		}
+	}
 	s := &session{
-		hub: h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
+		recorder: recorder,
+		hub:      h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
 		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan *agentv1.ConnectRequest, agentlink.MaxUnacknowledged+maxOptional),
 		state: newStoredState(hashes), mark: start.Mark, marking: make(chan struct{}, 1),
 	}
@@ -256,6 +279,9 @@ func (s *session) run(stream stream, incoming <-chan *agentv1.ConnectRequest) {
 	s.out <- &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_Settings{Settings: &agentv1.Settings{
 		CertificateAuthorities: s.hub.options.Authority.Trusted(),
 	}}}
+	if s.recorder != nil {
+		s.out <- &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_RecorderSettings{RecorderSettings: s.recorder}}
+	}
 	sent := make(chan struct{})
 	var wg sync.WaitGroup
 	start := func(fn func()) {
@@ -361,7 +387,7 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 		case *agentv1.ConnectRequest_CertificateRequest:
 			s.storeOptional(m) // The agent asks again when it gets no answer.
 		case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects,
-			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_NodeSnapshot:
+			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_NodeSnapshot, *agentv1.ConnectRequest_ChangeBatch:
 			select {
 			case s.toStore <- m:
 			default:
@@ -472,6 +498,8 @@ func (s *session) store(m *agentv1.ConnectRequest) (last *agentv1.ConnectRespons
 		return s.snapshotEnd()
 	case *agentv1.ConnectRequest_NodeSnapshot:
 		return s.nodeSnapshot(v.NodeSnapshot)
+	case *agentv1.ConnectRequest_ChangeBatch:
+		return s.changes(v.ChangeBatch)
 	}
 	return nil, false
 }
@@ -580,6 +608,36 @@ func (s *session) nodeSnapshot(part *agentv1.NodeSnapshot) (last *agentv1.Connec
 		return nil, false
 	}
 	return s.write(func(ctx context.Context) error { return s.hub.options.Store.SetNodes(ctx, s.stored, snapshot) })
+}
+
+// changes stores what an agent recorded.
+func (s *session) changes(m *agentv1.ChangeBatch) (last *agentv1.ConnectResponse, done bool) {
+	batch := clusterchanges.BatchOf(m, time.Now())
+	save := func(ctx context.Context, b *clusterchanges.Batch) error {
+		return s.hub.options.Store.InSession(ctx, s.stored, func(tx pgx.Tx, cluster int64) error { return b.Save(ctx, tx, cluster) })
+	}
+	return s.write(func(ctx context.Context) error {
+		err := save(ctx, &batch)
+		if !database.Refused(err) {
+			return err
+		}
+		// The database can't keep something of it, so only that is left out.
+		left := 0
+		for i := range batch.Changes {
+			one := batch
+			one.Changes = batch.Changes[i : i+1]
+			switch err := save(ctx, &one); {
+			case database.Refused(err):
+				left++
+			case err != nil:
+				return err
+			}
+		}
+		s.log.Error(errors.New("the database can't keep their content"), "Changes were left out", "count", left)
+		one := batch
+		one.Changes = nil
+		return save(ctx, &one)
+	})
 }
 
 // apply changes the objects in the database and then in the state.

@@ -1,6 +1,6 @@
 # Alertmanager
 
-Alertmanager can send its alerts to Sartor. Sartor stores them, puts those that belong together into one, and finds out which workload they are about. You can read them in the [API v2](api-v2.md). Nothing in Alertmanager changes: it goes on sending to all its other receivers.
+Alertmanager can send its alerts to Sartor. Sartor stores them, puts those that belong together into one, and finds out which workload they are about. It then [says what happened around it](alerts.md) and can send that to a chat. You can read them in the [API v2](api-v2.md). Nothing in Alertmanager changes: it goes on sending to all its other receivers.
 
 You need Sartor's server with a [database](database.md), and Alertmanager has to reach the port of the API. Sartor never connects to Alertmanager.
 
@@ -95,6 +95,7 @@ A cluster [with an agent](agent.md) has all its workloads. In others, Sartor onl
 - **Again.** When it fires again within 30 minutes after its end, it is the same alert with a higher `generation`. Later it is a new one.
 - **Lost.** Alertmanager repeats an alert while it fires (`repeat_interval`). When that stops without a word, the alert is `lost` after twice the longest pause so far, and at least 24 hours.
 - **Watchdog.** The alert `Watchdog`, which always fires, isn't stored. When it stops coming, Sartor opens the alert `The alert Watchdog has stopped`.
+- **Labels.** Up to 64 of a signal are kept, first those that say what it is about. With 64 or more and none that names the cluster, API keys for some clusters or namespaces don't see the signal in the alert, and it isn't matched again later.
 - **Kept** are ended alerts for 90 days. There can be 5000 open alerts.
 
 `alert.fired` and `alert.resolved` are [audit events](webhooks.md#audit-events), which webhooks can send.

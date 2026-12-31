@@ -48,21 +48,19 @@ import (
 
 // What isn't there yet says so, and isn't in the features of the server.
 func TestNotYet(t *testing.T) {
-	c := newTesterWithKey(t, Options{Database: databasetest.New(t)}, atelier(prometheus(t)))
-	for _, path := range []string{
-		"/alerts/a/evidence", "/alerts/a/logs",
-		"/alert-routes", "/alert-routes/a", "/cluster-changes?type=rollout&cluster=a&namespace=b",
-	} {
-		c.problem(path, http.StatusNotImplemented, auth.CodeInternal)
-	}
+	c := newTester(t, Options{}, atelier(prometheus(t)))
 	c.problem("/cluster-changes?status=x", http.StatusBadRequest, auth.CodeInvalidParameter)
+	c.problemOf(c.sendBody(http.MethodPost, "/alerts/a/fix", `{"version": "x"}`, "Content-Type", "application/json"), "/alerts/a/fix", http.StatusNotImplemented, auth.CodeInternal)
+
+	for _, path := range []string{"/alerts/a/evidence", "/alerts/a/logs", "/alert-routes", "/alert-routes/a"} {
+		c.problem(path, http.StatusNotImplemented, auth.CodeDatabaseRequired)
+	}
 	for _, r := range [][3]string{
-		{http.MethodPost, "/alerts/a/fix", `{"version": "x"}`},
 		{http.MethodPut, "/alert-routes/a", `{"position": 1, "destinations": []}`},
 		{http.MethodDelete, "/alert-routes/a", ""},
 		{http.MethodPost, "/alert-routes/a/test", ""},
 	} {
-		c.problemOf(c.sendBody(r[0], r[1], r[2], "Content-Type", "application/json"), r[1], http.StatusNotImplemented, auth.CodeInternal)
+		c.problemOf(c.sendBody(r[0], r[1], r[2], "Content-Type", "application/json"), r[1], http.StatusNotImplemented, auth.CodeDatabaseRequired)
 	}
 }
 

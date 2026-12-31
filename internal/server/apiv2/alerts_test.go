@@ -253,3 +253,28 @@ func TestAlerts(t *testing.T) {
 		c.problem("/incidents/none", http.StatusForbidden, auth.CodeForbidden, key...)
 	}
 }
+
+func TestIncidents(t *testing.T) {
+	db := databasetest.New(t)
+	c := alertTester(t, db, senderToken)
+	_, err := db.Exec(t.Context(), `INSERT INTO incidents (id, receiver, external_id, state, severity, title, started_at, last_seen_at)
+		SELECT 'i' || i, 'example', 'e' || i, CASE i WHEN 1 THEN 'resolved' ELSE 'firing' END, 'critical', 'n' || i, now() - i * interval '1 hour', now() FROM generate_series(1, 3) i`)
+	require.NoError(t, err)
+	key := newKey(t, db, access.Viewer)
+	var list IncidentList
+	c.get("/incidents?pageSize=2", &list, key...)
+	require.Len(t, list.Items, 2)
+	assert.Equal(t, 3, list.Total)
+	assert.Equal(t, "i1", list.Items[0].ID)
+	c.get("/incidents?pageSize=2&pageToken="+*list.NextPageToken, &list, key...)
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "i3", list.Items[0].ID)
+	c.get("/incidents?state=resolved", &list, key...)
+	assert.Equal(t, 1, list.Total)
+	var one Incident
+	c.get("/incidents/i2", &one, key...)
+	assert.Equal(t, []string{"n2", "e2", "firing"}, []string{one.Title, *one.ExternalID, string(one.State)})
+	for _, path := range []string{"/incidents?pageSize=0", "/incidents?pageToken=x", "/alerts?pageSize=0"} {
+		assert.Equal(t, http.StatusBadRequest, c.send(http.MethodGet, path, key...).Code, path)
+	}
+}

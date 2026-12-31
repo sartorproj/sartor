@@ -19,6 +19,7 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -71,6 +72,57 @@ func (e AgentState) Valid() bool {
 	case AgentUnreachable:
 		return true
 	case AgentWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertCauseConfidence.
+const (
+	CauseLikely   AlertCauseConfidence = "likely"
+	CausePossible AlertCauseConfidence = "possible"
+	CauseUnknown  AlertCauseConfidence = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the AlertCauseConfidence enum.
+func (e AlertCauseConfidence) Valid() bool {
+	switch e {
+	case CauseLikely:
+		return true
+	case CausePossible:
+		return true
+	case CauseUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertCauseKind.
+const (
+	CauseCPUThrottling AlertCauseKind = "cpuThrottling"
+	CauseOutOfMemory   AlertCauseKind = "outOfMemory"
+	CausePodsFail      AlertCauseKind = "podsFail"
+	CauseRollout       AlertCauseKind = "rollout"
+	CauseSartorChange  AlertCauseKind = "sartorChange"
+	CauseSettings      AlertCauseKind = "settings"
+)
+
+// Valid indicates whether the value is a known member of the AlertCauseKind enum.
+func (e AlertCauseKind) Valid() bool {
+	switch e {
+	case CauseCPUThrottling:
+		return true
+	case CauseOutOfMemory:
+		return true
+	case CausePodsFail:
+		return true
+	case CauseRollout:
+		return true
+	case CauseSartorChange:
+		return true
+	case CauseSettings:
 		return true
 	default:
 		return false
@@ -347,6 +399,39 @@ func (e ClusterChangeType) Valid() bool {
 	case ClusterChangeRollout:
 		return true
 	case ClusterChangeSpec:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ConsolidationState.
+const (
+	ConsolidationDisconnected ConsolidationState = "disconnected"
+	ConsolidationFailed       ConsolidationState = "failed"
+	ConsolidationNoAgent      ConsolidationState = "noAgent"
+	ConsolidationNoPermission ConsolidationState = "noPermission"
+	ConsolidationOff          ConsolidationState = "off"
+	ConsolidationPending      ConsolidationState = "pending"
+	ConsolidationReady        ConsolidationState = "ready"
+)
+
+// Valid indicates whether the value is a known member of the ConsolidationState enum.
+func (e ConsolidationState) Valid() bool {
+	switch e {
+	case ConsolidationDisconnected:
+		return true
+	case ConsolidationFailed:
+		return true
+	case ConsolidationNoAgent:
+		return true
+	case ConsolidationNoPermission:
+		return true
+	case ConsolidationOff:
+		return true
+	case ConsolidationPending:
+		return true
+	case ConsolidationReady:
 		return true
 	default:
 		return false
@@ -743,6 +828,48 @@ func (e Aggregation) Valid() bool {
 	}
 }
 
+// Defines values for BlockerSort.
+const (
+	BlockerSortNodes  BlockerSort = "nodes"
+	BlockerSortSaving BlockerSort = "saving"
+	BlockerSortSince  BlockerSort = "since"
+)
+
+// Valid indicates whether the value is a known member of the BlockerSort enum.
+func (e BlockerSort) Valid() bool {
+	switch e {
+	case BlockerSortNodes:
+		return true
+	case BlockerSortSaving:
+		return true
+	case BlockerSortSince:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeSort.
+const (
+	NodeSortName   NodeSort = "name"
+	NodeSortPrice  NodeSort = "price"
+	NodeSortSaving NodeSort = "saving"
+)
+
+// Valid indicates whether the value is a known member of the NodeSort enum.
+func (e NodeSort) Valid() bool {
+	switch e {
+	case NodeSortName:
+		return true
+	case NodeSortPrice:
+		return true
+	case NodeSortSaving:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CostGroup.
 const (
 	Controller CostGroup = "controller"
@@ -1012,6 +1139,37 @@ type Alert struct {
 	Workload *WorkloadIdentity `json:"workload,omitempty"`
 }
 
+// AlertCause defines model for AlertCause.
+type AlertCause struct {
+	// Change The `id` of the one of `changes` that it is about.
+	Change *string `json:"change,omitempty"`
+
+	// Confidence - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+	// - `possible`: it is only near in time, or a hint.
+	// - `unknown`: nothing was found, which doesn't mean that all is well.
+	Confidence AlertCauseConfidence `json:"confidence"`
+
+	// Kind What it is about. Absent when it is `unknown`. There can be more of them later.
+	Kind *AlertCauseKind `json:"kind,omitempty"`
+
+	// Missing What couldn't be looked at, so that another cause can be hidden there.
+	Missing []string `json:"missing"`
+
+	// Reasons What speaks for it.
+	Reasons []string `json:"reasons"`
+
+	// Summary One sentence.
+	Summary string `json:"summary"`
+}
+
+// AlertCauseConfidence - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+// - `possible`: it is only near in time, or a hint.
+// - `unknown`: nothing was found, which doesn't mean that all is well.
+type AlertCauseConfidence string
+
+// AlertCauseKind What it is about. Absent when it is `unknown`. There can be more of them later.
+type AlertCauseKind string
+
 // AlertDetail defines model for AlertDetail.
 type AlertDetail struct {
 	// Cluster Absent when it isn't known.
@@ -1065,6 +1223,7 @@ type AlertDetail struct {
 
 // AlertEvidence defines model for AlertEvidence.
 type AlertEvidence struct {
+	Cause   AlertCause     `json:"cause"`
 	Changes ChangeEvidence `json:"changes"`
 
 	// Complete Whether nothing is `pending` any more.
@@ -1230,6 +1389,9 @@ type AlertRoute struct {
 	// Revision The number in the `ETag`.
 	Revision  int64     `json:"revision"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	// UpdatedBy Who made or last changed it.
+	UpdatedBy *AuditActor `json:"updatedBy,omitempty"`
 }
 
 // AlertRouteInput defines model for AlertRouteInput.
@@ -1698,7 +1860,8 @@ type ChangeEvidence struct {
 	CollectedAt *time.Time     `json:"collectedAt,omitempty"`
 	Gaps        *[]RecorderGap `json:"gaps,omitempty"`
 
-	// Items What changed in the 2 hours before the alert, the nearest first. At most 50.
+	// Items What changed from 2 hours before the alert to 15 minutes after its start,
+	// the nearest first. At most 50.
 	Items   []ClusterChange `json:"items"`
 	Message *string         `json:"message,omitempty"`
 
@@ -1860,6 +2023,25 @@ type ClusterChangeList struct {
 // - `node`: a node came, went or has a problem.
 type ClusterChangeType string
 
+// ClusterConsolidation `state` is about collecting now, and the rest about the last report. So a cluster
+// whose agent is away still has its last report, and `collectedAt` is its age.
+type ClusterConsolidation struct {
+	Cluster string `json:"cluster"`
+
+	// Message Why nothing new is known, and what to do. Absent with `ready`.
+	Message *string `json:"message,omitempty"`
+
+	// Report The last report on a cluster. Absent when there is none.
+	Report *ConsolidationReport `json:"report,omitempty"`
+
+	// State `ready` when the nodes are collected, and `pending` when they are but there is no
+	// report yet. `off` when the agent doesn't collect them, because it is turned off
+	// or the agent is too old. `noPermission` when it may not list pods or nodes, and
+	// `failed` when that or the report failed. `disconnected` when the agent is away, and
+	// `noAgent` when the cluster has none.
+	State ConsolidationState `json:"state"`
+}
+
 // ClusterDiscovery All but `cluster`, `state`, `message` and `failedAt` are absent until a scan has finished.
 type ClusterDiscovery struct {
 	Cluster string `json:"cluster"`
@@ -1949,6 +2131,144 @@ type ConfidenceSummary struct {
 	Level string `json:"level"`
 	Score int32  `json:"score"`
 }
+
+// Consolidation defines model for Consolidation.
+type Consolidation struct {
+	Items []ClusterConsolidation `json:"items"`
+}
+
+// ConsolidationAutoscaler defines model for ConsolidationAutoscaler.
+type ConsolidationAutoscaler = consolidation.Autoscaler
+
+// ConsolidationAutoscalerInfo defines model for ConsolidationAutoscalerInfo.
+type ConsolidationAutoscalerInfo = consolidation.AutoscalerInfo
+
+// ConsolidationBlocker defines model for ConsolidationBlocker.
+type ConsolidationBlocker = consolidation.Blocker
+
+// ConsolidationBlockerCode - `pdbNeverAllows`: a PodDisruptionBudget needs all of its pods, so none can move.
+// - `pdbNotNow`: it allows nothing at the moment, for example during a rollout.
+// - `pdbSyncFailed`: Kubernetes can't work out what it allows.
+// - `severalPDBs`: pods have more than one, and then can't be evicted.
+// - `doNotDisrupt`: pods have `karpenter.sh/do-not-disrupt`.
+// - `notSafeToEvict`: pods have `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`.
+// - `localStorage`: pods have an `emptyDir` or `hostPath` volume.
+// - `podWithoutController`: nothing would create the pod again.
+// - `customController`: the pods belong directly to an operator.
+// - `systemPod`: pods in `kube-system` have no PodDisruptionBudget.
+// - `nodeAnnotation`: the node has `karpenter.sh/do-not-disrupt` or `cluster-autoscaler.kubernetes.io/scale-down-disabled`.
+// - `consolidationOff`: the NodePool or the Cluster Autoscaler removes no nodes.
+// - `onlyEmptyNodes`: the NodePool only removes nodes without pods.
+// - `budgetZero`: a budget of the NodePool allows no disruption.
+// - `staticPool`: the NodePool has a fixed number of nodes.
+// - `pinnedToNode`: a node selector or affinity of the pods only fits this node.
+// - `volumeOnNode`: a volume of the pods can only be mounted there.
+// - `outdatedAnnotation`: pods have `karpenter.sh/do-not-evict`, which has no effect since Karpenter 1.0.
+type ConsolidationBlockerCode = consolidation.Code
+
+// ConsolidationBlockerList defines model for ConsolidationBlockerList.
+type ConsolidationBlockerList struct {
+	Items []ConsolidationBlocker `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many there are on all pages.
+	Total int `json:"total"`
+}
+
+// ConsolidationBlockerRef A blocker without its details. `blocker` of `GET /consolidation/nodes` takes its `id`.
+type ConsolidationBlockerRef = consolidation.BlockerRef
+
+// ConsolidationEffect `blocks` until somebody changes something. `temporary` blockers go by themselves.
+// `mayBlock` depends on a setting that can't be read. `none` has no effect, although
+// somebody seems to expect one.
+type ConsolidationEffect = consolidation.Effect
+
+// ConsolidationNode defines model for ConsolidationNode.
+type ConsolidationNode = consolidation.Node
+
+// ConsolidationNodeList defines model for ConsolidationNodeList.
+type ConsolidationNodeList struct {
+	Items []ConsolidationNode `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many there are on all pages.
+	Total int `json:"total"`
+}
+
+// ConsolidationObject defines model for ConsolidationObject.
+type ConsolidationObject = consolidation.Object
+
+// ConsolidationOutcome - `removable`: could go without its blockers. It is in the total.
+// - `goesAnyway`: nothing holds it, so the autoscaler can remove it by itself.
+// - `noRoom`: the pods fit nowhere else, so the node is needed.
+// - `tooBusy`: the pods request more than the threshold of the Cluster Autoscaler.
+// - `poolMinimum`: the pool can't get smaller.
+// - `temporary`: a blocker that goes by itself.
+// - `recent`: the node or a blocker isn't a day old.
+// - `job`: the node becomes free when a job is done.
+// - `notSure`: something about it can't be judged, as `message` says.
+// - `notManaged`: no autoscaler removes this node.
+type ConsolidationOutcome = consolidation.Outcome
+
+// ConsolidationPricing Where the prices of the nodes come from: `own` or `openCost` for the prices of the
+// Atelier, or `list` for the built-in list prices, without discounts. All amounts of
+// a cluster are in one currency.
+type ConsolidationPricing = consolidation.Pricing
+
+// ConsolidationReason Why `alone` has no amount. Absent when it has one.
+//
+// - `recent`: the blocker or its nodes aren't a day old.
+// - `otherBlockers`: other blockers, as in `otherBlockers`, hold the same nodes. `together` is what all of them cost.
+// - `noRoom`: the pods fit nowhere else.
+// - `tooBusy`: the Cluster Autoscaler leaves nodes alone whose pods request more than its threshold.
+// - `poolMinimum`: the pool can't get smaller.
+// - `temporary`: it goes by itself.
+// - `job`: the nodes become free when a job is done.
+// - `notSure`: something about the nodes can't be judged.
+// - `noPrice`: the nodes could go, but have no price.
+// - `noEffect`: it doesn't block.
+type ConsolidationReason = consolidation.Reason
+
+// ConsolidationReport The last report on a cluster. Absent when there is none.
+type ConsolidationReport struct {
+	// Autoscalers What removes nodes in the cluster. When it is empty nothing does, and there are no amounts.
+	Autoscalers []ConsolidationAutoscalerInfo `json:"autoscalers"`
+
+	// CollectedAt When the agent read the nodes and pods.
+	CollectedAt time.Time `json:"collectedAt"`
+
+	// Missing The kinds that the agent couldn't read, such as `PersistentVolume`.
+	Missing *[]string `json:"missing,omitempty"`
+	Notes   *[]string `json:"notes,omitempty"`
+
+	// Partial True when something is missing, as `missing` and `notes` say.
+	Partial bool `json:"partial"`
+
+	// Pricing Where the prices of the nodes come from: `own` or `openCost` for the prices of the
+	// Atelier, or `list` for the built-in list prices, without discounts. All amounts of
+	// a cluster are in one currency.
+	Pricing ConsolidationPricing `json:"pricing"`
+
+	// Totals Every node counts once, so `removable` isn't the sum of the blockers.
+	Totals ConsolidationTotals `json:"totals"`
+}
+
+// ConsolidationSaving Nodes that could go as a whole, and what they cost.
+type ConsolidationSaving = consolidation.Saving
+
+// ConsolidationState `ready` when the nodes are collected, and `pending` when they are but there is no
+// report yet. `off` when the agent doesn't collect them, because it is turned off
+// or the agent is too old. `noPermission` when it may not list pods or nodes, and
+// `failed` when that or the report failed. `disconnected` when the agent is away, and
+// `noAgent` when the cluster has none.
+type ConsolidationState string
+
+// ConsolidationTotals Every node counts once, so `removable` isn't the sum of the blockers.
+type ConsolidationTotals = consolidation.Totals
 
 // ContainerAllocation defines model for ContainerAllocation.
 type ContainerAllocation struct {
@@ -2259,7 +2579,7 @@ type EvidencePoint struct {
 	At time.Time `json:"at"`
 
 	// Value Absent when there is no sample.
-	Value *float32 `json:"value,omitempty"`
+	Value *float64 `json:"value,omitempty"`
 }
 
 // EvidenceSizing defines model for EvidenceSizing.
@@ -2293,8 +2613,11 @@ type EvidenceUsage struct {
 	// Memory In GiB, of the pod that uses most.
 	Memory *[]EvidencePoint `json:"memory,omitempty"`
 
-	// Restarts How many there were since the point before, in all pods.
-	Restarts         *[]EvidencePoint `json:"restarts,omitempty"`
+	// Restarts How many there were since the point before, in all pods. Often there are
+	// only two points, the first one without a value.
+	Restarts *[]EvidencePoint `json:"restarts,omitempty"`
+
+	// ThrottledPercent In the time since the point before.
 	ThrottledPercent *[]EvidencePoint `json:"throttledPercent,omitempty"`
 }
 
@@ -2609,7 +2932,11 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `webhooks`, `policies` or `gitWriteback`. There can be others.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
+	// `auditEvents`, `accessRules`, `webhooks`, `policies`, `gitWriteback`,
+	// `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
+	// `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+	// be others.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -3021,7 +3348,8 @@ type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
 type SartorChangeEvidence struct {
 	CollectedAt *time.Time `json:"collectedAt,omitempty"`
 
-	// Items The changes of Sartor that went live before the alert, the last first. At most 5.
+	// Items The pull requests of Sartor that went live in the 24 hours before the alert,
+	// the last first, and those that are open or wait. At most 5.
 	Items   []Change `json:"items"`
 	Message *string  `json:"message,omitempty"`
 
@@ -3104,11 +3432,17 @@ type SettingValue = policies.Value
 // Settings defines model for Settings.
 type Settings struct {
 	// AnalysisWindow How much usage is analyzed by default, such as `168h`.
-	AnalysisWindow *string                      `json:"analysisWindow,omitempty"`
-	ArgoCD         Integration                  `json:"argoCD"`
-	Flux           Integration                  `json:"flux"`
-	GitProvider    GitProviderSettings          `json:"gitProvider"`
-	MetricsSource  service.MetricsSourceSummary `json:"metricsSource"`
+	AnalysisWindow *string             `json:"analysisWindow,omitempty"`
+	ArgoCD         Integration         `json:"argoCD"`
+	Flux           Integration         `json:"flux"`
+	GitProvider    GitProviderSettings `json:"gitProvider"`
+
+	// MetricsSource The metrics backend of the Atelier, and whether the metrics can be read.
+	// When a controller analyzes, it's the controller that finds out. When the
+	// server does, it is the server itself (`checkedBy: server`), or the agents
+	// if all metrics come from them (`checkedBy: agents`), who can have other
+	// backends than `type` and `url` say. `clusters` tells it for each.
+	MetricsSource service.MetricsSourceSummary `json:"metricsSource"`
 
 	// Name The name of the Atelier.
 	Name     string      `json:"name"`
@@ -3665,6 +3999,9 @@ type ClusterPath = string
 // ComponentQuery defines model for ComponentQuery.
 type ComponentQuery = string
 
+// ConsolidationAutoscalerFilter defines model for ConsolidationAutoscalerFilter.
+type ConsolidationAutoscalerFilter = []ConsolidationAutoscaler
+
 // ContainerQuery defines model for ContainerQuery.
 type ContainerQuery = string
 
@@ -3748,7 +4085,7 @@ type PutAlertRouteParams struct {
 
 // ListAlertsParams defines parameters for ListAlerts.
 type ListAlertsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace The namespace of the workload.
@@ -3780,7 +4117,7 @@ type ListAlertsParams struct {
 
 // GetFleetParams defines parameters for GetFleet.
 type GetFleetParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3799,7 +4136,7 @@ type FleetWindow string
 
 // GetSavingsParams defines parameters for GetSavings.
 type GetSavingsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3808,7 +4145,7 @@ type GetSavingsParams struct {
 
 // GetTopGainsParams defines parameters for GetTopGains.
 type GetTopGainsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3820,7 +4157,7 @@ type GetTopGainsParams struct {
 
 // GetVerifiedSavingsParams defines parameters for GetVerifiedSavings.
 type GetVerifiedSavingsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3915,7 +4252,7 @@ type AuditExportFormat string
 
 // ListChangesParams defines parameters for ListChanges.
 type ListChangesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace The namespace of the workload.
@@ -3951,7 +4288,7 @@ type ListChangesParamsPhase string
 
 // ListClusterChangesParams defines parameters for ListClusterChanges.
 type ListClusterChangesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace The namespace of the workload.
@@ -4074,6 +4411,97 @@ type GetRecommendationParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
 
+// GetConsolidationParams defines parameters for GetConsolidation.
+type GetConsolidationParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+}
+
+// ListConsolidationBlockersParams defines parameters for ListConsolidationBlockers.
+type ListConsolidationBlockersParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only blockers of an object or a workload in this namespace. Can be repeated.
+	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind Only blockers that are, or hold a pod of, an object of this kind, as `Kind` or
+	// `Kind.group`. Can be repeated. With `namespace` and `name` it finds the
+	// blockers of one workload.
+	Kind *[]string `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Name Only blockers of an object or a workload with exactly this name.
+	Name *string `form:"name,omitempty" json:"name,omitempty"`
+
+	// Search Part of the name of the object, a related object or a workload, in upper or lower
+	// case. It also finds workloads beyond the 20 that are listed.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Code Can be repeated.
+	Code *[]ConsolidationBlockerCode `form:"code,omitempty" json:"code,omitempty"`
+
+	// Autoscaler Only what is about this autoscaler. Can be repeated.
+	Autoscaler *ConsolidationAutoscalerFilter `form:"autoscaler,omitempty" json:"autoscaler,omitempty"`
+
+	// Effect Can be repeated.
+	Effect *[]ConsolidationEffect `form:"effect,omitempty" json:"effect,omitempty"`
+
+	// Resolved `true` lists the blockers that were gone in the last 30 days instead of those
+	// that are there. They have what was known when they were last seen. What was
+	// `temporary` isn't kept.
+	Resolved *bool `form:"resolved,omitempty" json:"resolved,omitempty"`
+
+	// Sort `saving` sorts by the amount of `alone`, then by that of `together` and the
+	// number of nodes. `since` sorts by when they were first seen. Amounts are compared
+	// as plain numbers and not converted, so with clusters in different currencies
+	// the order says nothing across them: use `cluster` to compare within one.
+	Sort     *BlockerSort `form:"sort,omitempty" json:"sort,omitempty"`
+	Order    *SortOrder   `form:"order,omitempty" json:"order,omitempty"`
+	PageSize *PageSize    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// BlockerSort defines parameters for ListConsolidationBlockers.
+type BlockerSort string
+
+// ListConsolidationNodesParams defines parameters for ListConsolidationNodes.
+type ListConsolidationNodesParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Autoscaler Only what is about this autoscaler. Can be repeated.
+	Autoscaler *ConsolidationAutoscalerFilter `form:"autoscaler,omitempty" json:"autoscaler,omitempty"`
+
+	// Outcome Can be repeated.
+	Outcome *[]ConsolidationOutcome `form:"outcome,omitempty" json:"outcome,omitempty"`
+
+	// Blocker Only nodes that the blocker with this `id` holds.
+	Blocker *string `form:"blocker,omitempty" json:"blocker,omitempty"`
+
+	// Blocked Whether the node has a blocker.
+	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
+
+	// Search Part of the name of the node or its pool, in upper or lower case.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Sort `saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come
+	// last in descending order. Amounts are compared as plain numbers and not converted,
+	// so with clusters in different currencies the order says nothing across them.
+	Sort     *NodeSort  `form:"sort,omitempty" json:"sort,omitempty"`
+	Order    *SortOrder `form:"order,omitempty" json:"order,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// NodeSort defines parameters for ListConsolidationNodes.
+type NodeSort string
+
 // GetCostsParams defines parameters for GetCosts.
 type GetCostsParams struct {
 	// Window A number of minutes, hours or days such as `90m`, `24h` or `7d`, or `today`,
@@ -4090,13 +4518,13 @@ type CostGroup string
 
 // GetDiscoveryParams defines parameters for GetDiscovery.
 type GetDiscoveryParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 }
 
 // ListSkippedWorkloadsParams defines parameters for ListSkippedWorkloads.
 type ListSkippedWorkloadsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -4113,7 +4541,7 @@ type ListSkippedWorkloadsParams struct {
 
 // ListDiscoveredWorkloadsParams defines parameters for ListDiscoveredWorkloads.
 type ListDiscoveredWorkloadsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -4141,7 +4569,7 @@ type ListDiscoveredWorkloadsParams struct {
 
 // ListFitProfilesParams defines parameters for ListFitProfiles.
 type ListFitProfilesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only Fit Profiles in this namespace. Can be repeated.
@@ -4182,7 +4610,7 @@ type ListMessagesParams struct {
 
 // ListOverridesParams defines parameters for ListOverrides.
 type ListOverridesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -4211,7 +4639,7 @@ type PutPolicyParams struct {
 
 // ListPromotionStagesParams defines parameters for ListPromotionStages.
 type ListPromotionStagesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace The namespace of the workload.
@@ -4231,7 +4659,7 @@ type ListPromotionStagesParams struct {
 
 // ListPromotionsParams defines parameters for ListPromotions.
 type ListPromotionsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace The namespace of the workload.
@@ -4273,7 +4701,7 @@ type ListWebhookDeliveriesParams struct {
 
 // ListWorkloadsParams defines parameters for ListWorkloads.
 type ListWorkloadsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -4469,6 +4897,15 @@ type ServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
+	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
+	// (GET /consolidation)
+	GetConsolidation(w http.ResponseWriter, r *http.Request, params GetConsolidationParams)
+	// ListConsolidationBlockers What keeps nodes from being removed
+	// (GET /consolidation/blockers)
+	ListConsolidationBlockers(w http.ResponseWriter, r *http.Request, params ListConsolidationBlockersParams)
+	// ListConsolidationNodes The nodes, and what holds each of them
+	// (GET /consolidation/nodes)
+	ListConsolidationNodes(w http.ResponseWriter, r *http.Request, params ListConsolidationNodesParams)
 	// GetCosts What the pods cost in a time window, from OpenCost
 	// (GET /costs)
 	GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams)
@@ -7116,6 +7553,378 @@ func (siw *ServerInterfaceWrapper) GetRecommendation(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetConsolidation operation middleware
+func (siw *ServerInterfaceWrapper) GetConsolidation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetConsolidationParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetConsolidation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListConsolidationBlockers operation middleware
+func (siw *ServerInterfaceWrapper) ListConsolidationBlockers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListConsolidationBlockersParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "code" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "code", r.URL.Query(), &params.Code, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "code"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "code", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "autoscaler" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "autoscaler", r.URL.Query(), &params.Autoscaler, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "autoscaler"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "autoscaler", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "effect" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "effect", r.URL.Query(), &params.Effect, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "effect"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "effect", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resolved" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resolved", r.URL.Query(), &params.Resolved, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resolved"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resolved", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListConsolidationBlockers(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListConsolidationNodes operation middleware
+func (siw *ServerInterfaceWrapper) ListConsolidationNodes(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListConsolidationNodesParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "autoscaler" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "autoscaler", r.URL.Query(), &params.Autoscaler, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "autoscaler"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "autoscaler", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "outcome" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "outcome", r.URL.Query(), &params.Outcome, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "outcome"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "outcome", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "blocker" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "blocker", r.URL.Query(), &params.Blocker, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocker"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocker", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "blocked" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "blocked", r.URL.Query(), &params.Blocked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocked"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocked", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListConsolidationNodes(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetCosts operation middleware
 func (siw *ServerInterfaceWrapper) GetCosts(w http.ResponseWriter, r *http.Request) {
 
@@ -8880,6 +9689,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery", wrapper.GetDiscovery)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery/workloads", wrapper.ListDiscoveredWorkloads)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery/skipped", wrapper.ListSkippedWorkloads)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/consolidation", wrapper.GetConsolidation)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/consolidation/blockers", wrapper.ListConsolidationBlockers)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/consolidation/nodes", wrapper.ListConsolidationNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/fit-profiles", wrapper.ListFitProfiles)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}", wrapper.GetFitProfile)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/strategies", wrapper.ListStrategies)
@@ -10736,6 +11548,123 @@ func (response GetRecommendationdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type GetConsolidationRequestObject struct {
+	Params GetConsolidationParams
+}
+
+type GetConsolidationResponseObject interface {
+	VisitGetConsolidationResponse(w http.ResponseWriter) error
+}
+
+type GetConsolidation200JSONResponse Consolidation
+
+func (response GetConsolidation200JSONResponse) VisitGetConsolidationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetConsolidationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetConsolidationdefaultApplicationProblemPlusJSONResponse) VisitGetConsolidationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationBlockersRequestObject struct {
+	Params ListConsolidationBlockersParams
+}
+
+type ListConsolidationBlockersResponseObject interface {
+	VisitListConsolidationBlockersResponse(w http.ResponseWriter) error
+}
+
+type ListConsolidationBlockers200JSONResponse ConsolidationBlockerList
+
+func (response ListConsolidationBlockers200JSONResponse) VisitListConsolidationBlockersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationBlockersdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListConsolidationBlockersdefaultApplicationProblemPlusJSONResponse) VisitListConsolidationBlockersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationNodesRequestObject struct {
+	Params ListConsolidationNodesParams
+}
+
+type ListConsolidationNodesResponseObject interface {
+	VisitListConsolidationNodesResponse(w http.ResponseWriter) error
+}
+
+type ListConsolidationNodes200JSONResponse ConsolidationNodeList
+
+func (response ListConsolidationNodes200JSONResponse) VisitListConsolidationNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationNodesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListConsolidationNodesdefaultApplicationProblemPlusJSONResponse) VisitListConsolidationNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetCostsRequestObject struct {
 	Params GetCostsParams
 }
@@ -12257,6 +13186,15 @@ type StrictServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
+	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
+	// (GET /consolidation)
+	GetConsolidation(ctx context.Context, request GetConsolidationRequestObject) (GetConsolidationResponseObject, error)
+	// ListConsolidationBlockers What keeps nodes from being removed
+	// (GET /consolidation/blockers)
+	ListConsolidationBlockers(ctx context.Context, request ListConsolidationBlockersRequestObject) (ListConsolidationBlockersResponseObject, error)
+	// ListConsolidationNodes The nodes, and what holds each of them
+	// (GET /consolidation/nodes)
+	ListConsolidationNodes(ctx context.Context, request ListConsolidationNodesRequestObject) (ListConsolidationNodesResponseObject, error)
 	// GetCosts What the pods cost in a time window, from OpenCost
 	// (GET /costs)
 	GetCosts(ctx context.Context, request GetCostsRequestObject) (GetCostsResponseObject, error)
@@ -13494,6 +14432,84 @@ func (sh *strictHandler) GetRecommendation(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetRecommendationResponseObject); ok {
 		if err := validResponse.VisitGetRecommendationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetConsolidation operation middleware
+func (sh *strictHandler) GetConsolidation(w http.ResponseWriter, r *http.Request, params GetConsolidationParams) {
+	var request GetConsolidationRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetConsolidation(ctx, request.(GetConsolidationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetConsolidation")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetConsolidationResponseObject); ok {
+		if err := validResponse.VisitGetConsolidationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListConsolidationBlockers operation middleware
+func (sh *strictHandler) ListConsolidationBlockers(w http.ResponseWriter, r *http.Request, params ListConsolidationBlockersParams) {
+	var request ListConsolidationBlockersRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListConsolidationBlockers(ctx, request.(ListConsolidationBlockersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListConsolidationBlockers")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListConsolidationBlockersResponseObject); ok {
+		if err := validResponse.VisitListConsolidationBlockersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListConsolidationNodes operation middleware
+func (sh *strictHandler) ListConsolidationNodes(w http.ResponseWriter, r *http.Request, params ListConsolidationNodesParams) {
+	var request ListConsolidationNodesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListConsolidationNodes(ctx, request.(ListConsolidationNodesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListConsolidationNodes")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListConsolidationNodesResponseObject); ok {
+		if err := validResponse.VisitListConsolidationNodesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

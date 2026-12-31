@@ -40,6 +40,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
@@ -89,6 +90,9 @@ type Options struct {
 	// never. Scan does that.
 	Discovery *service.DiscoveryOptions
 	Scan      Scan
+	// NodePrices says what nodes are priced with, given an Atelier or nil. Without it
+	// those are list prices.
+	NodePrices func(context.Context, *autoscalingv1alpha1.Atelier) consolidation.Prices
 	// Interval is the time between two analyses of a Tailoring.
 	Interval time.Duration
 	// WriteToGit opens pull requests, with NewGitProvider, which defaults to
@@ -118,7 +122,8 @@ type Fleet struct {
 	// places are the clusters as they were last read.
 	places atomic.Pointer[[]clusters.Place]
 
-	discoveries discoveries
+	discoveries    discoveries
+	consolidations consolidations
 	// atelierMissing is whether the last scan had no Atelier, which is logged once.
 	atelierMissing atomic.Bool
 	// late is whether the last checkLate found something.
@@ -160,8 +165,11 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "let Tailorings take over from deleted ones", syncEvery, f.handOver) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
+	running.Go(func() { f.repeat(ctx, "check the metrics backend", checkEvery, f.checkSource) })
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
+	running.Go(func() { f.repeat(ctx, "find the clusters with new nodes", syncEvery, f.syncConsolidations) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.checks()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
@@ -298,7 +306,7 @@ func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := f.queryable()
+	here := f.Queryable()
 	marking := f.Agents.Connected(agentlink.CapabilityMark)
 	var ids []int64
 	for _, p := range places {
@@ -617,8 +625,8 @@ func (f *Fleet) agentMetrics(place clusters.Place, ownerJoinOnly bool, watching 
 	return src, nil
 }
 
-// queryable returns the clusters whose metrics this server reaches through agents.
-func (f *Fleet) queryable() []string {
+// Queryable returns the clusters whose metrics this server reaches through agents.
+func (f *Fleet) Queryable() []string {
 	return append(f.Agents.Connected(agentlink.CapabilityPromQL), f.Agents.Connected(agentlink.CapabilityClickHouse)...)
 }
 
@@ -650,7 +658,7 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	here := f.queryable()
+	here := f.Queryable()
 	slots := make(chan struct{}, workers)
 	var checks sync.WaitGroup
 	errs := make([]error, len(places))
