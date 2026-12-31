@@ -30,6 +30,8 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 | `argocd.sync`, `argocd.refresh` | Argo CD was asked to do this over the API |
 | `recommendation.apply` | A recommendation was written to Git over MCP |
 | `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.test` | |
+| `policy.create`, `policy.update`, `policy.delete` | `details` has the policy, and `changed` names what is different |
+| `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
 

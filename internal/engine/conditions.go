@@ -50,6 +50,8 @@ const (
 	// ReasonAtelierNotFound is set on the Ready condition when there is no
 	// Atelier to analyze with.
 	ReasonAtelierNotFound = "AtelierNotFound"
+	// ReasonMetricsQueryError means that the metrics backend did not answer.
+	ReasonMetricsQueryError = "MetricsQueryError"
 
 	// ReasonTargetNotFound is set on the TargetFound and Ready conditions when
 	// the target workload could not be read.

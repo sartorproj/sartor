@@ -23,6 +23,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -141,13 +142,18 @@ func (e *Engine) correctOpenPullRequest(
 	if component := req.Workload.Component; component != "" {
 		req.CommitMessage += " (" + component + ")"
 	}
-	gitProvider, err := e.GitProvider(ctx, atelier)
-	if err != nil {
-		return nil, err
+	if req.Cluster != "" {
+		req.CommitMessage += " in " + req.Cluster
 	}
-	result, err := writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
-		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
+	result, err := e.writeToGit(ctx, tailoring, atelier, req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
+		return writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
+			return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
+		})
 	})
+	var refused *NotAllowedError
+	if errors.As(err, &refused) {
+		return nil, nil
+	}
 	if errors.Is(err, writeback.ErrOtherTarget) {
 		return nil, nil
 	}

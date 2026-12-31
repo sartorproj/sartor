@@ -270,6 +270,7 @@ func tailoring(cluster, namespace, name string) *autoscalingv1alpha1.Tailoring {
 		Spec: autoscalingv1alpha1.TailoringSpec{
 			Target:        autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name, Cluster: cluster},
 			FitProfileRef: autoscalingv1alpha1.FitProfileRef{Name: "balanced"},
+			WriteBack:     autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeRaw},
 		},
 	}
 }
@@ -399,7 +400,7 @@ func names(items []Workload) (out []string) {
 
 func numbers(items []Change) (out []int) {
 	for _, c := range items {
-		out = append(out, c.Number)
+		out = append(out, *c.Number)
 	}
 	return out
 }

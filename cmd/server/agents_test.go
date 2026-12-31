@@ -54,8 +54,12 @@ func TestAgentFlags(t *testing.T) {
 	assert.Nil(t, a, "nobody asked for agents")
 
 	assert.Nil(t, f.newFleet(a, fleet.Options{}))
-	_, err = (&agentFlags{analysis: true, interval: time.Hour}).start(nil, logr.Discard())
+	_, err = (&agentFlags{analysis: true, interval: time.Hour, checkInterval: time.Minute}).start(nil, logr.Discard())
 	require.ErrorContains(t, err, "--agent-ca-dir")
+	_, err = (&agentFlags{analysis: true, interval: time.Hour, checkInterval: time.Second}).start(nil, logr.Discard())
+	require.ErrorContains(t, err, "--pr-check-interval")
+	_, err = (&agentFlags{writeToGit: true}).start(nil, logr.Discard())
+	require.ErrorContains(t, err, "--enable-analysis")
 	_, err = (&agentFlags{analysis: true}).start(nil, logr.Discard())
 	require.ErrorContains(t, err, "--analysis-interval")
 

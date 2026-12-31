@@ -43,6 +43,9 @@ type agentFlags struct {
 	caDir, addr string
 	analysis    bool
 	interval    time.Duration
+	// writeToGit and checkInterval are only used with analysis.
+	writeToGit    bool
+	checkInterval time.Duration
 }
 
 func (f *agentFlags) bind(fs *flag.FlagSet) {
@@ -55,10 +58,14 @@ func (f *agentFlags) bind(fs *flag.FlagSet) {
 			"Agents can always connect with WebSocket on "+tunnel.Path+" of --addr. Only used with --agent-ca-dir.")
 	fs.BoolVar(&f.analysis, "enable-analysis", false,
 		"Analyze the Tailorings of the clusters with an agent, and keep the results in the database. "+
-			"It only recommends and never writes to Git. It needs --agent-ca-dir. "+
+			"It writes nothing to Git without --enable-git-writeback. It needs --agent-ca-dir. "+
 			"No controller may analyze the Tailorings of these clusters too.")
 	fs.DurationVar(&f.interval, "analysis-interval", engine.DefaultAnalysisInterval,
 		"The minimum time between two analyses of a Tailoring. Only used with --enable-analysis.")
+	fs.BoolVar(&f.writeToGit, "enable-git-writeback", false,
+		"Open pull requests with the recommendations for the clusters with an agent. It needs --enable-analysis.")
+	fs.DurationVar(&f.checkInterval, "pr-check-interval", engine.PRCheckInterval,
+		"How often the state of an open pull request is checked. At least 1m. Only used with --enable-analysis.")
 }
 
 // newFleet returns nil without --enable-analysis.
@@ -67,7 +74,9 @@ func (f *agentFlags) newFleet(a *agentServer, o fleet.Options) *fleet.Fleet {
 		return nil
 	}
 	o.Clusters, o.Agents, o.Interval = a.store, a.hub, f.interval
-	o.Log.Info("the Tailorings of clusters with an agent are analyzed here", "interval", f.interval)
+	o.WriteToGit, o.PRCheckInterval = f.writeToGit, f.checkInterval
+	o.Log.Info("the Tailorings of clusters with an agent are analyzed here", "interval", f.interval,
+		"writesToGit", f.writeToGit)
 	return fleet.New(o)
 }
 
@@ -90,6 +99,12 @@ const caWarning = 180 * 24 * time.Hour
 func (f *agentFlags) start(db *database.DB, log logr.Logger) (*agentServer, error) {
 	if f.analysis && f.interval <= 0 {
 		return nil, errors.New("--analysis-interval must be more than 0")
+	}
+	if f.analysis && f.checkInterval < engine.MinPRCheckInterval {
+		return nil, fmt.Errorf("--pr-check-interval must be at least %s", engine.MinPRCheckInterval)
+	}
+	if f.writeToGit && !f.analysis {
+		return nil, errors.New("--enable-git-writeback needs --enable-analysis")
 	}
 	if f.caDir == "" {
 		if f.analysis {

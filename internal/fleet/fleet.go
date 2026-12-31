@@ -31,6 +31,7 @@ import (
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,10 +42,13 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/snapshot"
@@ -82,7 +86,13 @@ type Options struct {
 	Scan      Scan
 	// Interval is the time between two analyses of a Tailoring.
 	Interval time.Duration
-	Log      logr.Logger
+	// WriteToGit opens pull requests, with NewGitProvider, which defaults to
+	// engine.DefaultGitProviderFactory. PRCheckInterval is the time between two checks
+	// of an open one, or 0 for engine.PRCheckInterval.
+	WriteToGit      bool
+	NewGitProvider  engine.GitProviderFactory
+	PRCheckInterval time.Duration
+	Log             logr.Logger
 
 	// Now and Jitter are those of the engine.
 	Now    func() time.Time
@@ -96,6 +106,8 @@ type Fleet struct {
 	started time.Time
 	// timeout and saving are analysisTimeout and savingTime, except in tests.
 	timeout, saving time.Duration
+
+	policies *policies.Store
 
 	list list
 	// places are the clusters as they were last read.
@@ -127,7 +139,7 @@ func New(o Options) *Fleet {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Fleet{Options: o, started: o.Now(), timeout: analysisTimeout, saving: savingTime}
+	return &Fleet{Options: o, policies: policies.NewStore(o.DB), started: o.Now(), timeout: analysisTimeout, saving: savingTime}
 }
 
 // Run analyzes until ctx ends.
@@ -138,6 +150,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })
@@ -170,23 +183,46 @@ func (f *Fleet) pool() jobs.Pool {
 
 func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.DefaultAnalysisInterval) }
 
-// syncJobs makes sure that there is one job for each Tailoring, except those that
-// a controller in their cluster analyzes. It is for the cluster whose agent it
-// needs: that of the workload, or without an agent there, that of the Tailoring.
+// syncJobs makes sure that there is one job for each Tailoring, and one for each pull
+// request that has to be checked. Those to analyze a Tailoring leave out what
+// a controller in its cluster analyzes. They are for the cluster whose agent they
+// need: that of the workload, or without an agent there, that of the Tailoring.
 // A job is due when its Tailoring was edited or a controller has written its status,
 // and then finds out whether that calls for an analysis.
 func (f *Fleet) syncJobs(ctx context.Context) error {
+	err := f.syncKind(ctx, analysisKind, `
+		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
+			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
+		FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
+			LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = '`+agentlink.KindTailoringStatus+`'
+				AND l.namespace = o.namespace AND l.name = o.name
+		WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
+			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
+	if err != nil {
+		return err
+	}
+	// A paused Tailoring has nothing to do with Git.
+	err = f.syncKind(ctx, trackingKind, `
+		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id, s.pull_request AS version `+tailoringsFrom+`
+			AND s.pull_request <> '' AND NOT COALESCE((o.content->'spec'->>'paused')::boolean, false)
+			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
+	if err != nil {
+		return err
+	}
+	// A Tailoring can be missing for a while, for example without a permission of
+	// the agent, and then needs its result again.
+	_, err = f.DB.Exec(ctx, `DELETE FROM tailoring_status s WHERE s.updated_at < now() - $1::interval AND NOT EXISTS (
+		SELECT FROM cluster_objects o WHERE o.cluster_id = s.cluster_id AND o.api_group = 'autoscaling.sartorproj.io' AND o.kind = 'Tailoring'
+			AND o.namespace = s.namespace AND o.name = s.name)`, max(keepResults, 2*f.interval()))
+	return err
+}
+
+// syncKind makes sure that there is a job of this kind for each row of the query wanted,
+// and no others.
+func (f *Fleet) syncKind(ctx context.Context, kind, wanted string) error {
 	_, err := f.DB.Exec(ctx, `WITH places AS (
 			SELECT c.id, c.name FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL
-		), wanted AS (
-			SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
-				encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
-			FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
-				LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = $3
-					AND l.namespace = o.namespace AND l.name = o.name
-			WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
-				AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)
-		), gone AS (
+		), wanted AS (`+wanted+`), gone AS (
 			DELETE FROM jobs WHERE id IN (SELECT id FROM jobs j
 				WHERE j.kind = $1 AND NOT EXISTS (SELECT FROM wanted w WHERE w.key = j.key) FOR UPDATE SKIP LOCKED)
 		)
@@ -196,15 +232,7 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 		ORDER BY w.key
 		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
 			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`,
-		analysisKind, clusters.ProblemControllerRunning, agentlink.KindTailoringStatus)
-	if err != nil {
-		return err
-	}
-	// A Tailoring can be missing for a while, for example without a permission of
-	// the agent, and then needs its result again.
-	_, err = f.DB.Exec(ctx, `DELETE FROM tailoring_status s WHERE s.updated_at < now() - $1::interval AND NOT EXISTS (
-		SELECT FROM cluster_objects o WHERE o.cluster_id = s.cluster_id AND o.api_group = 'autoscaling.sartorproj.io' AND o.kind = 'Tailoring'
-			AND o.namespace = s.namespace AND o.name = s.name)`, max(keepResults, 2*f.interval()))
+		kind, clusters.ProblemControllerRunning)
 	return err
 }
 
@@ -271,25 +299,24 @@ func (o objects) Memory(ctx context.Context, gk schema.GroupKind, key client.Obj
 	return m, o.interrupted.note(ctx, err)
 }
 
+// watchedLog notices when the agent or the database went away before a write to Git.
+type watchedLog struct {
+	*gitLog
+	interrupted *interruption
+}
+
+func (w watchedLog) Begin(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
+) (time.Time, error) {
+	unfinished, err := w.gitLog.Begin(ctx, t, req, correction)
+	return unfinished, w.interrupted.note(ctx, err)
+}
+
 // runJob analyzes one Tailoring if that is due.
 func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
-	cluster, key, err := parseKey(lease.Key)
-	if err != nil {
+	home, key, err := f.homeOf(ctx, lease)
+	if err != nil || home == nil {
 		return err
-	}
-	places, err := f.Clusters.Places(ctx)
-	if err != nil {
-		return err
-	}
-	find := func(is func(clusters.Place) bool) *clusters.Place {
-		if i := slices.IndexFunc(places, is); i >= 0 {
-			return &places[i]
-		}
-		return nil
-	}
-	home := find(func(p clusters.Place) bool { return p.ID == cluster })
-	if home == nil || home.Controller {
-		return nil // It was removed, or a controller has started there.
 	}
 	if home.LeftoverUnread {
 		lease.RunAgainIn(checkEvery)
@@ -307,6 +334,11 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		// status says so.
 		return ctx, cmp.Or(run.interrupted.err(), ctx.Err())
 	}
+	var git *gitLog
+	if f.WriteToGit {
+		git = &gitLog{fleet: f, results: results, job: history.JobRef{Kind: analysisKind, Key: lease.Key}, home: home.Name}
+	}
+	results.record = f.recorder(home.Name, git)
 	if err := results.takeOver(ctx, key); err != nil {
 		return err
 	}
@@ -321,10 +353,31 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		Metrics: run.source, MetricsCluster: func(string) string { return run.label },
 		AnalysisInterval: f.interval(), ControllerNamespace: f.Namespace, StartedAt: f.started, Now: f.Now, Jitter: f.Jitter,
 	}
+	run.engine.Decide = func(
+		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
+	) (*engine.Decided, error) {
+		objects := run.engine.Cluster
+		if run.engine.WorkloadSource == engine.WorkloadSourceMetrics {
+			objects = nil
+		}
+		if git != nil {
+			before := t.DeepCopy()
+			git.pause = f.pauseOf(atelier)
+			git.again = func(ctx context.Context) (*engine.Decided, error) {
+				return f.decide(ctx, results, objects, home.Name, before, atelier, object)
+			}
+		}
+		decided, err := f.decide(ctx, results, objects, home.Name, t, atelier, object)
+		return decided, run.interrupted.note(ctx, err)
+	}
 	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {
-		if target := find(func(p clusters.Place) bool { return p.Name == name }); target != nil {
-			run.place = *target
-			if run.engine.Cluster, err = run.open(ctx, target.ID); err != nil {
+		places, err := f.Clusters.Places(ctx)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(places, func(p clusters.Place) bool { return p.Name == name }); i >= 0 {
+			run.place = places[i]
+			if run.engine.Cluster, err = run.open(ctx, run.place.ID); err != nil {
 				return err
 			}
 		} else {
@@ -332,6 +385,12 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 			run.place = clusters.Place{Name: name, Label: name, Source: clusters.MetricsCentral}
 			run.engine.WorkloadSource = engine.WorkloadSourceMetrics
 		}
+	}
+
+	if git != nil {
+		git.target = run.place.Name
+		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
+		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
 	}
 
 	limited, cancel := context.WithTimeout(ctx, f.timeout-f.saving)

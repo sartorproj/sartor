@@ -92,7 +92,7 @@ func TestWriteBackRepositoryFollowsTheProviderType(t *testing.T) {
 			atelier.Spec.GitProvider.Type, atelier.Spec.GitProvider.BaseURL = tt.typ, tt.baseURL
 			tl := wbTailoring("130m")
 			tl.Spec.WriteBack.Repository = tt.repository
-			req, err := buildWriteBackRequest(tl, atelier)
+			req, err := buildWriteBackRequest(tl, atelier, "")
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return

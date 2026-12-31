@@ -123,6 +123,7 @@ spec:
 - [API Reference](docs/api-reference.md)
 - [Database](docs/database.md) - A longer history and API keys with roles
 - [Agents](docs/agent.md) - Connect more clusters to one server
+- [Policies](docs/policies.md) - How to size many workloads, and the limits to keep to
 
 ## Architecture
 

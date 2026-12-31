@@ -58,6 +58,9 @@ type Request struct {
 	// Flux selects the resource of Flux in the file; nil for its only one.
 	Flux   *autoscalingv1alpha1.FluxWriteBack
 	Target Target
+	// Cluster is that of the target when several clusters can be in the
+	// repository, or empty.
+	Cluster string
 	// Workload is the target as the Tailoring status records it.
 	Workload autoscalingv1alpha1.TargetIdentity
 	// Definition says where a resource other than a Deployment, StatefulSet or
@@ -151,7 +154,7 @@ type rendered struct {
 
 // TargetName returns the target as pull requests name it.
 func (r Request) TargetName() writer.TargetName {
-	t := writer.TargetName{Kind: r.Target.Kind, Name: r.Target.Name, Namespace: r.Target.Namespace, Component: r.Workload.Component}
+	t := writer.TargetName{Kind: r.Target.Kind, Name: r.Target.Name, Namespace: r.Target.Namespace, Component: r.Workload.Component, Cluster: r.Cluster}
 	if r.Definition != nil {
 		t.Group = r.Definition.Group
 	}
@@ -359,8 +362,7 @@ func findOpen(ctx context.Context, p provider.Provider, req Request) (*provider.
 			return nil, fmt.Errorf("%s changes %s: %w", req.wording().Numbered(open.Number), c.Target, ErrOtherTarget)
 		}
 	}
-	want := writer.TargetText(req.TargetName())
-	if got := writer.DescribedTarget(open.Body); got != "" && got != want {
+	if got := writer.DescribedTarget(open.Body); !writer.SameTarget(got, req.TargetName()) {
 		return nil, fmt.Errorf("%s changes %s: %w", req.wording().Numbered(open.Number), got, ErrOtherTarget)
 	}
 	return open, nil

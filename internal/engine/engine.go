@@ -81,6 +81,19 @@ type Engine struct {
 	// that of spec.target.cluster. Defaults to the same one.
 	MetricsCluster func(string) string
 
+	// Secrets reads the Git credentials; defaults to Cluster.
+	Secrets client.Reader
+	// GitLog is told about writes to Git. Nil for none.
+	GitLog GitLog
+	// ClusterName is the cluster of the target, for the texts and the branch of a
+	// pull request. It is empty when a controller writes to Git.
+	ClusterName string
+
+	// Decide returns what the policies of a server decide about the Tailoring. Nil
+	// means that there are none. An engine with it is for one Tailoring only.
+	Decide  DecideFunc
+	decided *Decided
+
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
 	// Jitter returns the spread offset of a Tailoring in [0, 1); defaults to
@@ -151,8 +164,7 @@ func (e *Engine) analysisInput(
 	profile resolvedFitProfile,
 ) (input analysis.Input, windowFallback string) {
 	window, windowFallback := analysis.ConfiguredWindow(tailoring, atelier)
-	safetyRails := SafetyRails(atelier)
-	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
+	safetyRails := e.rails(atelier, profile)
 	if target.Definition != nil {
 		safetyRails.RequireCPU()
 	}
@@ -170,7 +182,7 @@ func (e *Engine) analysisInput(
 		Parameters:          profile.params,
 		EnablePeakDetection: profile.enablePeakDetection,
 		EnableNormalization: profile.enableNormalization,
-		Policy:              recommendationPolicy(atelier, tailoring),
+		Policy:              e.recommendationPolicy(atelier, tailoring),
 		SafetyRails:         safetyRails,
 		MinChangePercent:    MinChangePercent(atelier),
 		Profile:             profileOptions(tailoring, profile),

@@ -1,0 +1,172 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
+)
+
+// GitLog is told about every write to Git. Servers that share the work use it to
+// agree on who writes, and to keep what they are about to do.
+type GitLog interface {
+	// Begin is called before Git is asked for anything, with correction when only an
+	// open pull request is corrected. After an error nothing is written; a
+	// *NotAllowedError says that this is how it should be. unfinished is
+	// when a write began of which nobody saw the end, or the zero time.
+	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool) (unfinished time.Time, err error)
+	// End is called with the error of Begin or of the write. It returns when to try again, or the zero time
+	// for the next analysis.
+	End(ctx context.Context, err error) time.Time
+}
+
+// NotAllowedError means that nothing may be written to Git any more.
+type NotAllowedError struct{ Blocked }
+
+func (e *NotAllowedError) Error() string { return e.Message }
+
+// ApplyToGit is writeback.Apply for the Git provider of the Atelier.
+func (e *Engine) ApplyToGit(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
+) (*writeback.Result, error) {
+	return e.writeToGit(ctx, t, atelier, req, false, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
+		if !unfinished.IsZero() {
+			if lost, err := lostPullRequest(ctx, p, t, req, unfinished); lost != nil || err != nil {
+				return lost, err
+			}
+		}
+		return writeback.Apply(ctx, p, req)
+	})
+}
+
+// clockSkew is how much the clocks of Git and of Sartor can differ.
+const clockSkew = time.Minute
+
+// lostPullRequest returns the pull request that was opened after since by a write
+// whose end nobody saw, if it isn't open any more. The status gets it like a new one, so that
+// what somebody decided about it counts.
+func lostPullRequest(
+	ctx context.Context, p provider.Provider, t *autoscalingv1alpha1.Tailoring, req writeback.Request, since time.Time,
+) (*writeback.Result, error) {
+	pr, err := p.GetPullRequestByBranch(ctx, req.Repository, req.Branch)
+	if err != nil && !errors.Is(err, provider.ErrNotFound) {
+		return nil, err
+	}
+	if err != nil || pr == nil || pr.State == provider.StateOpen ||
+		pr.CreatedAt == nil || pr.CreatedAt.Before(since.Add(-clockSkew)) || findChange(t.Status.Changes, pr.Number, pr.URL) != nil ||
+		!writer.SameTarget(writer.DescribedTarget(pr.Body), req.TargetName()) {
+		return nil, nil
+	}
+	return &writeback.Result{Outcome: writeback.OutcomeCreated, PR: pr}, nil
+}
+
+// writeToGit calls write, unless the GitLog refuses that.
+func (e *Engine) writeToGit(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, correction bool,
+	write func(p provider.Provider, unfinished time.Time) (*writeback.Result, error),
+) (*writeback.Result, error) {
+	attempt := func(unfinished time.Time) (*writeback.Result, error) {
+		p, err := e.GitProvider(ctx, atelier)
+		if err != nil {
+			return nil, err
+		}
+		return write(p, unfinished)
+	}
+	if e.GitLog == nil {
+		return attempt(time.Time{})
+	}
+	var result *writeback.Result
+	unfinished, err := e.GitLog.Begin(ctx, t, req, correction)
+	if err == nil {
+		result, err = attempt(unfinished)
+	}
+	if again := e.GitLog.End(ctx, err); !again.IsZero() {
+		if next := t.Status.NextAnalysisTime; next == nil || again.Before(next.Time) {
+			t.Status.NextAnalysisTime = &metav1.Time{Time: again}
+		}
+	}
+	return result, err
+}
+
+func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) bool {
+	var refused *NotAllowedError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	e.setCondition(t, ConditionTypeReady, metav1.ConditionTrue, refused.Reason, refused.Message)
+	return true
+}
+
+// ProposedChange returns the record of a change that has no pull request yet.
+func ProposedChange(req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
+	r := autoscalingv1alpha1.ChangeRecord{
+		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
+		Before: []autoscalingv1alpha1.ContainerResourcesRecord{}, Written: []autoscalingv1alpha1.ContainerResourcesRecord{},
+	}
+	for _, u := range req.Updates {
+		before := req.Live[u.ContainerName]
+		r.Before = append(r.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: *before.DeepCopy()})
+		r.Written = append(r.Written, autoscalingv1alpha1.ContainerResourcesRecord{
+			Name: u.ContainerName, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
+				Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits),
+			},
+		})
+	}
+	return r
+}
+
+const (
+	// maxBranch leaves room for the prefix. Git keeps branches in files, whose names
+	// can't be longer than 255 characters.
+	maxBranch  = 180
+	branchHash = 10
+)
+
+var (
+	notInBranch = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	badInBranch = regexp.MustCompile(`\.\.|\.lock$|\.$`)
+)
+
+// branchOf returns the branch for the workload t in a cluster, without the prefix
+// of the Atelier. The names in it can't have an underscore, so no two workloads
+// have the same one. One that Git would refuse is shortened and gets a hash.
+func branchOf(cluster string, t writer.TargetName) string {
+	parts := []string{cluster, t.Namespace, strings.ToLower(t.Kind), t.Name}
+	if t.Component != "" {
+		parts = append(parts, t.Component)
+	}
+	whole := strings.Join(parts, "_")
+	name := notInBranch.ReplaceAllString(whole, "-")
+	if name == whole && len(name) <= maxBranch && !badInBranch.MatchString(name) {
+		return name
+	}
+	sum := sha256.Sum256([]byte(whole))
+	name = strings.ReplaceAll(name[:min(len(name), maxBranch-branchHash-1)], "..", "-")
+	return name + "-" + hex.EncodeToString(sum[:])[:branchHash]
+}

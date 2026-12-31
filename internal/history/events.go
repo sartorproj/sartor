@@ -40,24 +40,39 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 	if err != nil {
 		return err
 	}
+	var by *string
+	if c.RequestedBy != nil {
+		encoded, err := json.Marshal(c.RequestedBy)
+		if err != nil {
+			return err
+		}
+		by = new(string(encoded))
+	}
 	var before *autoscalingv1alpha1.ChangeRecord
+	var requestedBy []byte
 	// The first part still sees the row as it was.
 	err = tx.QueryRow(ctx, `
 		WITH before AS (SELECT record FROM changes WHERE id = $1), saved AS (
-			INSERT INTO changes AS old (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
-			ON CONFLICT (id) DO UPDATE SET workload_id = excluded.workload_id, tailoring_cluster = excluded.tailoring_cluster, state = excluded.state,
+			INSERT INTO changes AS old (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record, requested_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+			ON CONFLICT (id) DO UPDATE SET requested_by = COALESCE(old.requested_by, excluded.requested_by), workload_id = excluded.workload_id, tailoring_cluster = excluded.tailoring_cluster, state = excluded.state,
 				created_at = excluded.created_at, record = excluded.record
 			WHERE (old.workload_id, old.record) IS DISTINCT FROM (excluded.workload_id, excluded.record)
-			RETURNING id
+			RETURNING id, requested_by
 		)
-		SELECT before.record FROM saved LEFT JOIN before ON true`,
-		c.ID, workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded)).Scan(&before)
+		SELECT before.record, saved.requested_by FROM saved LEFT JOIN before ON true`,
+		c.ID, workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded), by).Scan(&before, &requestedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // Nothing has changed.
 	}
 	if err != nil {
 		return err
+	}
+	c.RequestedBy = nil
+	if requestedBy != nil {
+		if err := json.Unmarshal(requestedBy, &c.RequestedBy); err != nil {
+			return err
+		}
 	}
 	if before == nil {
 		// Those from before there was an audit log are not news, and neither
@@ -90,8 +105,15 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 		}
 	}
 	add := func(action audit.Action, at *metav1.Time, more map[string]any) {
+		by := actor.Actor{Kind: actor.System, Name: "sartor"}
+		switch {
+		case c.RequestedBy == nil:
+			by.Origin = actor.OriginController
+		case action == audit.ChangeOpened:
+			by = *c.RequestedBy
+		}
 		e := audit.Event{
-			Actor: actor.Actor{Kind: actor.System, Name: "sartor", Origin: actor.OriginController}, Action: action,
+			Actor: by, Action: action,
 			Object: audit.Object{
 				Type: audit.TypeChange, ID: c.ID, Cluster: c.Workload.Cluster, Namespace: c.Workload.Namespace,
 				Group: c.Workload.Group, Kind: c.Workload.Kind, Name: c.Workload.Name, Component: c.Workload.Component,

@@ -28,6 +28,7 @@ import (
 // TestFake keeps the in-memory provider honest, on which most tests rely.
 func TestFake(t *testing.T) {
 	p := fake.New("main", Files())
+	p.ReportCreatedAt = true
 	Run(t, &Env{
 		Provider: p, Repository: "acme/gitops", Base: "main", Label: "sartor-ignore",
 		Branch: func(name string) string { return "sartor/" + name },

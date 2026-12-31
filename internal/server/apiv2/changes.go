@@ -21,6 +21,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -99,8 +100,19 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		kind := parseKind(*p.Kind)
 		filter.Kind, filter.Group = kind.kind, kind.group
 	}
+	var phases []history.Phase
+	pullRequests := true
+	for _, phase := range value(p.Phase, nil) {
+		if phase == AnyPhase {
+			phases, pullRequests = nil, false
+			break
+		}
+		phases = append(phases, history.Phase(phase))
+	}
 	// One more tells whether there is another page.
-	changes, err := h.changes(ctx, history.ChangeQuery{Filter: filter, State: string(value(p.State, "")), After: last, Limit: size + 1})
+	changes, err := h.changes(ctx, history.ChangeQuery{
+		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests, After: last, Limit: size + 1,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +144,7 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 			// The database can be behind the status, so it is not asked about any
 			// of these, also not about those that don't match.
 			q.Except = append(q.Except, c.ID)
-			if q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.After == nil || q.After.Before(c)) {
+			if q.Selects(&c) {
 				changes = append(changes, c)
 			}
 		}
@@ -145,21 +157,100 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 		changes = append(changes, saved...)
 	}
 	slices.SortFunc(changes, history.CompareChanges)
-	return changes[:min(len(changes), q.Limit)], nil
+	changes = changes[:min(len(changes), q.Limit)]
+	return changes, h.setRequestedBy(ctx, changes)
+}
+
+// setRequestedBy adds what only the database has.
+func (h *handler) setRequestedBy(ctx context.Context, changes []history.Change) error {
+	if h.history == nil || len(changes) == 0 {
+		return nil
+	}
+	ids := make([]string, len(changes))
+	for i := range changes {
+		ids[i] = changes[i].ID
+	}
+	by, err := h.history.RequestedBy(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range changes {
+		if a, ok := by[changes[i].ID]; ok {
+			changes[i].RequestedBy = &a
+		}
+	}
+	return nil
+}
+
+func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetChangeResponseObject, error) {
+	clusters, err := clustersOf(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Clusters: clusters}, ID: r.Change, Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) == 0 {
+		return nil, notFound("There is no such change")
+	}
+	c := h.changeOf(changes[0])
+	return GetChange200JSONResponse{
+		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
+		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
+		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
+		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0]),
+	}, nil
+}
+
+// eventsOf returns what the times in a change tell. That of closing it isn't known.
+func eventsOf(c history.Change) []ChangeEvent {
+	r := c.Record
+	first := history.Opened
+	if c.Proposed {
+		first = history.Proposed
+	}
+	events := []ChangeEvent{{Time: r.CreatedAt.UTC(), Phase: ChangePhase(first)}}
+	if r.MergedAt != nil {
+		events = append(events, ChangeEvent{Time: r.MergedAt.UTC(), Phase: ChangePhase(history.Merged)})
+	}
+	if r.RolledOutAt != nil {
+		events = append(events, ChangeEvent{Time: r.RolledOutAt.UTC(), Phase: ChangePhase(history.RolledOut)})
+	}
+	switch phase := c.Phase(); phase {
+	case history.Verified, history.Regressed, history.Inconclusive:
+		if at := r.Verification.CheckedAt; at != nil {
+			events = append(events, ChangeEvent{Time: at.UTC(), Phase: ChangePhase(phase), Message: optional(r.Verification.Message)})
+		}
+	}
+	for i := range events {
+		events[i].Actor = actor.From(context.Background())
+	}
+	if c.RequestedBy != nil {
+		events[0].Actor = *c.RequestedBy
+	}
+	return events
 }
 
 func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
 	change := Change{
 		ID: c.ID, Workload: identityOf(c.Workload),
-		Tailoring: service.TailoringRef{
+		Tailoring: &service.TailoringRef{
 			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
 		},
-		Provider: optional(r.Provider), Number: r.PRNumber, URL: optional(r.PRUrl), State: ChangeState(r.State),
+		Phase:    ChangePhase(c.Phase()),
+		Provider: optional(r.Provider), RequestedBy: c.RequestedBy,
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,
 		Before: append([]NamedResources{}, r.Before...), Written: append([]NamedResources{}, r.Written...),
 		Baseline: filled(r.Baseline), Verification: r.Verification,
+	}
+	if !c.Proposed {
+		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))
+	}
+	if w := c.WaitingFor; w != nil {
+		change.WaitingFor = &ChangeWait{Code: w.Code, Message: w.Message, Until: w.Until}
 	}
 	if w := r.BaselineWindow; w != nil {
 		change.BaselineWindow = optional(w.Duration.String())
