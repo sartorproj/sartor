@@ -327,13 +327,13 @@ func resign(t *testing.T, text string, key *rsa.PrivateKey, cert *x509.Certifica
 	t.Helper()
 	doc := etree.NewDocument()
 	require.NoError(t, doc.ReadFromString(text))
-	var assertion *etree.Element
+	var assertion, parent *etree.Element
 	var walk func(el *etree.Element)
 	walk = func(el *etree.Element) {
-		if el.Tag == "Assertion" {
-			assertion = el
-		}
 		for _, child := range el.ChildElements() {
+			if child.Tag == "Assertion" {
+				assertion, parent = child, el
+			}
 			walk(child)
 		}
 	}
@@ -347,9 +347,29 @@ func resign(t *testing.T, text string, key *rsa.PrivateKey, cert *x509.Certifica
 	change(assertion)
 	ctx, err := dsig.NewSigningContext(key, [][]byte{cert.Raw})
 	require.NoError(t, err)
+	ctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
 	require.NoError(t, ctx.SetSignatureMethod(dsig.RSASHA256SignatureMethod))
-	_, err = ctx.SignEnveloped(assertion)
+	signed, err := ctx.SignEnveloped(assertion)
 	require.NoError(t, err)
+	for i, child := range parent.Child {
+		if child == assertion {
+			parent.Child[i] = signed
+		}
+	}
+	// The response as a whole is signed too, over the assertion.
+	root := doc.Root()
+	for _, child := range root.ChildElements() {
+		if child.Tag == "Signature" {
+			root.RemoveChild(child)
+		}
+	}
+	signedRoot, err := ctx.SignEnveloped(root)
+	require.NoError(t, err)
+	for i, child := range doc.Child {
+		if child == root {
+			doc.Child[i] = signedRoot
+		}
+	}
 	out, err := doc.WriteToString()
 	require.NoError(t, err)
 	return out
@@ -370,7 +390,7 @@ func findTag(el *etree.Element, tag string) *etree.Element {
 var (
 	samlAssertionRE = regexp.MustCompile(`(?s)<(?:\w+:)?Assertion[\s>].*?</(?:\w+:)?Assertion>`)
 	samlIdentRE     = regexp.MustCompile(`InResponseTo="([^"]+)"`)
-	samlSignRE      = regexp.MustCompile(`(?s)<(?:\w+:)?Signature>.*?</(?:\w+:)?Signature>`)
+	samlSignRE      = regexp.MustCompile(`(?s)<(?:[\w.-]+:)?Signature(?:\s[^>]*)?>.*?</(?:[\w.-]+:)?Signature\s*>`)
 )
 
 // evilAssertion is an unsigned assertion for mallory, in the shape the tests expect.
@@ -494,7 +514,6 @@ func TestAttack_SAML(t *testing.T) {
 	same := newFakeSAML(t)
 	*same.idp = *s.f.idp
 	same.idp.Key, same.idp.Certificate = same.key, same.cert
-	same.idp.SSOURL = mustSAMLURL(t, same.srv.URL+"/sso")
 	same.spBase = s.srv.URL
 
 	t.Run("signed by another key", func(t *testing.T) {
@@ -508,7 +527,6 @@ func TestAttack_SAML(t *testing.T) {
 		*sha1.idp = *s.f.idp
 		sha1.idp.Key, sha1.idp.Certificate = s.f.key, s.f.cert
 		sha1.idp.SignatureMethod = dsig.RSASHA1SignatureMethod
-		sha1.idp.SSOURL = mustSAMLURL(t, sha1.srv.URL+"/sso")
 		sha1.spBase = s.srv.URL
 		client := samlClient(t)
 		form, acs := s.begin(t, client, "main", sha1)
@@ -714,4 +732,28 @@ func TestAttack_SAML(t *testing.T) {
 func samlID(assertion string) string {
 	m := regexp.MustCompile(`<(?:\w+:)?Assertion[^>]*\bID="([^"]+)"`).FindStringSubmatch(assertion)
 	return m[1]
+}
+
+// TestAttack_SAML_NoEvent has a database that can't store events, so a sign-in with SAML creates
+// no user and no session either.
+func TestAttack_SAML_NoEvent(t *testing.T) {
+	s := newSAMLServer(t)
+	client := samlClient(t)
+	_, err := s.g.db.Exec(t.Context(), `CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+			AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+		CREATE TRIGGER refuse BEFORE INSERT ON audit_events FOR EACH STATEMENT EXECUTE FUNCTION refuse()`)
+	require.NoError(t, err)
+	form, acs := s.begin(t, client, "main", s.f)
+	resp := s.post(t, client, acs, form)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, "the sign-in can't be stored")
+	resp.Body.Close()
+	assert.Equal(t, 0, s.usersWith(t, "alice-persistent-id"), "no user was created")
+	_, err = s.g.db.Exec(t.Context(), "DROP TRIGGER refuse ON audit_events")
+	require.NoError(t, err)
+	form, acs = s.begin(t, client, "main", s.f)
+	resp = s.post(t, client, acs, form)
+	samlSignedIn(t, resp)
+	assert.Equal(t, 1, s.usersWith(t, "alice-persistent-id"))
+	role, _ := s.callerOf2(t, client)
+	assert.Equal(t, "admin", role)
 }

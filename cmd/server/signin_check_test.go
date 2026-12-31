@@ -18,10 +18,17 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -84,6 +91,17 @@ func TestSignIn_Check(t *testing.T) {
 		"MCP without HTTPS": {replace("providers:",
 			"mcp: {provider: main, scope: sartor, resource: 'http://sartor.example.com/mcp'}\nproviders:"), 1, "mcp.resource"},
 		"empty client secret": {func(s signintest.Settings) { s.Write(t, "main-client-secret", "\n") }, 1, "is empty"},
+		"SAML":                {samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", ""), 0, "The server can start"},
+		"SAML from another issuer": {samlChange(t, "https://other.example.com/metadata", "https://idp.example.com/metadata", ""), 1,
+			"invalid identity provider metadata"},
+		"SAML without the metadata file": {func(s signintest.Settings) {
+			samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", "")(s)
+			s.Remove(t, "main-saml-metadata.xml")
+		}, 1, "main-saml-metadata.xml"},
+		"SAML with a client ID": {samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", ", clientID: sartor"), 1,
+			"clientID is only for oidc"},
+		"SAML without metadataFile": {samlChange(t, "https://idp.example.com/metadata", "https://idp.example.com/metadata", "", "{}"), 1,
+			"metadataFile must be"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p.Set(func(p *signintest.Provider) { p.Down = false })
@@ -109,4 +127,40 @@ func TestSignIn_Check(t *testing.T) {
 	assert.Equal(t, 2, runSignIn(t.Context(), nil, &said))
 	assert.Equal(t, 2, runSignIn(t.Context(), []string{"check", "--other"}, &said))
 	assert.Equal(t, 0, runSignIn(t.Context(), []string{"help"}, &said))
+}
+
+// samlMetadataExample is metadata of a fake identity provider with this entity ID.
+func samlMetadataExample(t *testing.T, entityID string) string {
+	t.Helper()
+	key := signintest.NewKey(t)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fake idp"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sso := `<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-%s" Location="https://idp.example.com/sso"/>`
+	return `<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="` +
+		entityID + `"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">` +
+		`<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>` +
+		base64.StdEncoding.EncodeToString(der) + `</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>` +
+		fmt.Sprintf(sso, "Redirect") + fmt.Sprintf(sso, "POST") +
+		`</md:IDPSSODescriptor></md:EntityDescriptor>`
+}
+
+// samlChange writes settings with one SAML provider, with extra added to its line,
+// or a whole other saml setting in place of the usual one.
+func samlChange(t *testing.T, entityID, issuer, extra string, saml ...string) func(signintest.Settings) {
+	t.Helper()
+	setting := "{metadataFile: main-saml-metadata.xml}"
+	if len(saml) > 0 {
+		setting = saml[0]
+	}
+	return func(s signintest.Settings) {
+		s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, entityID))
+		s.WriteFile(t, "publicURL: "+signintest.PublicURL+"\n"+
+			"adminGroup: {provider: main, id: platform-admins}\nproviders:\n"+
+			"  - {id: main, name: \"Login with main\", type: saml, issuer: \""+issuer+"\", saml: "+setting+extra+"}\n")
+	}
 }
