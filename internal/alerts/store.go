@@ -173,7 +173,7 @@ type previous struct {
 // cluster was added since, or its agent sent the workloads. It is never the other way
 // around, so that nothing goes back and forth when an agent is away.
 func (p previous) misplaced(s placed) bool {
-	return p.alert != nil && p.alert.ended == nil && s.State == integration.Firing &&
+	return p.alert != nil && s.State == integration.Firing &&
 		(p.noWorkload && s.workload.Name != "" || p.noCluster && s.cluster != nil)
 }
 
@@ -301,7 +301,8 @@ func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx
 	key := groupKey(u.receiver, s)
 	// A signal stays in its alert, also when its group or its workload is another one now.
 	if p.misplaced(s) {
-		changes.Queue("UPDATE alert_signals SET state = 'resolved', ends_at = $3, state_at = NULL WHERE alert_id = $1 AND fingerprint = $2",
+		changes.Queue(`UPDATE alert_signals SET state = 'resolved', ends_at = $3, state_at = NULL
+			WHERE alert_id = $1 AND fingerprint = $2 AND state = 'firing'`,
 			p.alert.id, s.Fingerprint, u.now)
 		u.touched[p.alert.id] = true
 	} else if p.alert != nil {

@@ -249,3 +249,19 @@ func TestMatch_KnownLater(t *testing.T) {
 	want["east/"] = "resolved 1"
 	assert.Equal(t, want, state())
 }
+
+func TestMatch_KnownWhenItFiresAgain(t *testing.T) {
+	f := newFixture(t)
+	about := labels("cluster", "east", "namespace", "shop", "deployment", "web")
+	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, firing}))
+	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, time.Hour}))
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	for range 2 {
+		f.alertmanager(amBody("g", amAlert{"f1", about, time.Minute, firing}))
+		list := f.list()
+		require.Len(t, list, 2)
+		assert.Equal(t, []string{"web", "firing", "", "resolved"}, []string{list[0].Name, list[0].State, list[1].Name, list[1].State})
+		assert.EqualValues(t, 1, list[1].Generation)
+	}
+}
