@@ -18,7 +18,6 @@ package apiv2
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +34,6 @@ import (
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/integration/slack"
 	"github.com/sartorproj/sartor/internal/server/auth"
-	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
 func TestAlertEvidence(t *testing.T) {
@@ -57,11 +55,7 @@ func TestAlertEvidence(t *testing.T) {
 	c.get(path, &e, admin...)
 	assert.False(t, e.Complete)
 	assert.Equal(t, EvidenceStatus("pending"), e.Changes.Status)
-	if slices.ContainsFunc(features, func(f feature) bool { return f.name == FeatureAlertLogs }) {
-		assert.NotEqual(t, troubleshoot.NoLogs, value(e.Logs.Message, ""), "troubleshoot.Options needs Logs in a version with "+FeatureAlertLogs)
-	} else {
-		assert.Equal(t, EvidenceStatus("off"), e.Logs.Status)
-	}
+	assert.Equal(t, EvidenceNotSupported, e.Logs.Status, "the cluster has no agent")
 	assert.Equal(t, AlertCauseConfidence("unknown"), e.Cause.Confidence)
 	c.problem(path, http.StatusNotFound, auth.CodeNotFound, west...)
 	c.problem("/alerts/b/evidence", http.StatusNotFound, auth.CodeNotFound, admin...)

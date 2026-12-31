@@ -37,6 +37,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
 | `/promotion-stages`, `/promotions` | What [Kargo](agent.md#kargo) promoted, for which workloads, and what is in each stage. Needs an agent with `--collect-kargo` |
 | `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
+| `/alerts/{alert}/logs` | [Logs around the start of an alert](agent.md#logs-for-alerts). Needs the role `operator` |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |

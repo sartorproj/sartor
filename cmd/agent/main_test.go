@@ -110,6 +110,12 @@ func TestFlags(t *testing.T) {
 	assert.NotNil(t, o.OuterCAs)
 	assert.True(t, o.OOMPatching)
 
+	f := parse(t, server, "--allow-pod-logs", "--pod-log-namespaces=shop,bank")
+	_, err = f.options()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"shop", "bank"}, f.logNamespaces)
+	assert.False(t, parse(t, server).podLogs)
+
 	clickhouse := filepath.Join(dir, "clickhouse.yaml")
 	require.NoError(t, os.WriteFile(clickhouse, []byte("url: http://clickhouse:8123"), 0o600))
 	o, err = parse(t, server, "--clickhouse-config="+clickhouse, "--clickhouse-credentials-dir="+dir).options()
@@ -128,6 +134,8 @@ func TestFlags(t *testing.T) {
 		"no identity":         {[]string{server, "--identity-secret="}, "--identity-secret is empty"},
 		"target kinds":        {[]string{server, "--" + targetkind.ConfigFlag + "=" + broken}, "--" + targetkind.ConfigFlag},
 		"prometheus":          {[]string{server, "--prometheus-url=prometheus:9090"}, "--prometheus-url: "},
+		"only namespaces":     {[]string{server, "--pod-log-namespaces=shop"}, "needs --allow-pod-logs"},
+		"no namespaces":       {[]string{server, "--allow-pod-logs", "--pod-log-namespaces=,"}, "it names no namespace"},
 		"clickhouse":          {[]string{server, "--clickhouse-config=" + broken}, "--clickhouse-config: "},
 		"both": {
 			[]string{server, "--clickhouse-config=" + clickhouse, "--prometheus-url=http://prometheus:9090"},
@@ -235,6 +243,13 @@ func TestPermissions_Nodes(t *testing.T) {
 		APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"},
 		ResourceNames: []string{"cluster-autoscaler-status"},
 	}}, rulesOf(t, "nodes_role.yaml", "Role"))
+}
+
+// With --allow-pod-logs, the agent can read logs, and nothing else of a pod.
+func TestPermissions_Logs(t *testing.T) {
+	assert.Equal(t, []rbacv1.PolicyRule{{
+		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"},
+	}}, rulesOf(t, "logs_role.yaml", "ClusterRole"))
 }
 
 // testNodes reads the nodes without and then with the permissions for it.

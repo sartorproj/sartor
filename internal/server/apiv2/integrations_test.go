@@ -49,11 +49,10 @@ import (
 // What isn't there yet says so, and isn't in the features of the server.
 func TestNotYet(t *testing.T) {
 	c := newTester(t, Options{}, atelier(prometheus(t)))
-	c.problem("/alerts/a/logs", http.StatusNotImplemented, auth.CodeInternal)
 	c.problem("/cluster-changes?status=x", http.StatusBadRequest, auth.CodeInvalidParameter)
 	c.problemOf(c.sendBody(http.MethodPost, "/alerts/a/fix", `{"version": "x"}`, "Content-Type", "application/json"), "/alerts/a/fix", http.StatusNotImplemented, auth.CodeInternal)
 
-	for _, path := range []string{"/alerts/a/evidence", "/alert-routes", "/alert-routes/a"} {
+	for _, path := range []string{"/alerts/a/evidence", "/alerts/a/logs", "/alert-routes", "/alert-routes/a"} {
 		c.problem(path, http.StatusNotImplemented, auth.CodeDatabaseRequired)
 	}
 	for _, r := range [][3]string{
