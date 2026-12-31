@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -184,70 +183,6 @@ func filled(v, template values) values {
 		CPURequest: take(v.CPURequest, template.CPURequest), CPULimit: take(v.CPULimit, template.CPULimit),
 		MemoryRequest: take(v.MemoryRequest, template.MemoryRequest), MemoryLimit: take(v.MemoryLimit, template.MemoryLimit),
 	}
-}
-
-// Limits are those of the agent. The server doesn't know them, and can't change them.
-type Limits struct {
-	// MaxDecreasePercent is how much less one change can give.
-	MaxDecreasePercent int
-	// Floor and Ceiling are for each container. They can miss a resource.
-	Floor, Ceiling corev1.ResourceList
-}
-
-// ParseResources reads amounts such as cpu=10m,memory=32Mi.
-func ParseResources(s string) (corev1.ResourceList, error) {
-	out := corev1.ResourceList{}
-	for part := range strings.SplitSeq(s, ",") {
-		if part = strings.TrimSpace(part); part == "" {
-			continue
-		}
-		name, amount, _ := strings.Cut(part, "=")
-		q, err := resource.ParseQuantity(amount)
-		if err != nil || q.Sign() <= 0 || name != string(corev1.ResourceCPU) && name != string(corev1.ResourceMemory) {
-			return nil, fmt.Errorf("%q isn't like cpu=10m or memory=32Mi", part)
-		}
-		out[corev1.ResourceName(name)] = q
-	}
-	return out, nil
-}
-
-// check returns why values are not allowed. Only what changes is looked at.
-func (l Limits) check(from, to values) error {
-	var errs []error
-	each := func(name corev1.ResourceName, from, to pair) {
-		if lessLimit(to.limit, to.request) && to.request != nil {
-			errs = append(errs, fmt.Errorf("the %s request is above the limit", name))
-		}
-		one := func(what string, from, to *resource.Quantity) {
-			if same(from, to) {
-				return
-			}
-			if to == nil {
-				errs = append(errs, fmt.Errorf("the %s %s has to stay, because it can't be removed from a pod", name, what))
-				return
-			}
-			if floor, ok := l.Floor[name]; ok && to.Cmp(floor) < 0 {
-				errs = append(errs, fmt.Errorf("the %s %s %s is below %s, the least this agent gives", name, what, to, &floor))
-			}
-			if ceiling, ok := l.Ceiling[name]; ok && to.Cmp(ceiling) > 0 {
-				errs = append(errs, fmt.Errorf("the %s %s %s is above %s, the most this agent gives", name, what, to, &ceiling))
-			}
-			if from != nil && to.AsApproximateFloat64() < from.AsApproximateFloat64()*float64(100-l.MaxDecreasePercent)/100 {
-				errs = append(errs, fmt.Errorf("the %s %s %s is more than %d%% below %s, which is more than one change can take away",
-					name, what, to, l.MaxDecreasePercent, from))
-			}
-		}
-		one("request", from.request, to.request)
-		one("limit", from.limit, to.limit)
-		// Without a limit a container can use all of the node, so any limit takes away more than
-		// can be measured.
-		if from.limit == nil && to.limit != nil {
-			errs = append(errs, fmt.Errorf("the container has no %s limit now, and this agent doesn't add one", name))
-		}
-	}
-	each(corev1.ResourceCPU, cpuOf(from), cpuOf(to))
-	each(corev1.ResourceMemory, memoryOf(from), memoryOf(to))
-	return errors.Join(errs...)
 }
 
 type containers = map[string]autoscalingv1alpha1.AppliedContainer

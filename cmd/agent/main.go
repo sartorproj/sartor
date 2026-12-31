@@ -54,6 +54,7 @@ import (
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -222,10 +223,10 @@ func (f *flags) apply(ownNamespace string) (o apply.Options, enabled bool, err e
 		return o, false, errors.New("--apply-max-decrease-percent has to be from 0 to 90")
 	}
 	o.Limits.MaxDecreasePercent = f.applyMaxDecrease
-	if o.Limits.Floor, err = apply.ParseResources(f.applyFloor); err != nil {
+	if o.Limits.Floor, err = podvalues.ParseResources(f.applyFloor); err != nil {
 		return o, false, fmt.Errorf("--apply-floor: %w", err)
 	}
-	if o.Limits.Ceiling, err = apply.ParseResources(f.applyCeiling); err != nil {
+	if o.Limits.Ceiling, err = podvalues.ParseResources(f.applyCeiling); err != nil {
 		return o, false, fmt.Errorf("--apply-ceiling: %w", err)
 	}
 	return o, true, nil
@@ -327,7 +328,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		if err := mgr.Add(applier); err != nil {
 			return err
 		}
-		o.Changes, held = applier, applier.Holds
+		o.Changes, o.ApplyLimits, held = applier, applyOptions.Limits.Message(), applier.Holds
 		setupLog.Info("Pods can be changed without Git", "namespaces", applyOptions.Namespaces)
 	}
 	if err := mgr.Add(agent.New(o)); err != nil {

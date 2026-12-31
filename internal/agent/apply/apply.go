@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 const (
@@ -72,7 +73,7 @@ type Options struct {
 	ClusterUID        string
 	KubernetesVersion string
 	Namespaces        []string
-	Limits            Limits
+	Limits            podvalues.Limits
 	Log               logr.Logger
 }
 

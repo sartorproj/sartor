@@ -257,7 +257,7 @@ func (a *Applier) containers(w *workload, changes []*agentv1.ContainerChange) (c
 			errs = append(errs, fmt.Errorf("container %s: pods get a value that the change doesn't name: %s", name, strings.Join(missing, ", ")))
 			continue
 		}
-		if err := a.Limits.check(from, to); err != nil {
+		if err := a.Limits.Check(from, to); err != nil {
 			errs = append(errs, fmt.Errorf("container %s: %w", name, err))
 		}
 		out[name] = autoscalingv1alpha1.AppliedContainer{Template: template, From: from, To: to}

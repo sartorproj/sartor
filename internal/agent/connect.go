@@ -137,7 +137,9 @@ func (a *Agent) connect(ctx context.Context) error {
 		late := time.AfterFunc(a.timing.dial+a.timing.start, func() { cancel(errors.New("the server did not answer in time")) })
 		stream, err := c.Connect(ctx)
 		if err == nil {
-			err = stream.Send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_Hello{Hello: &agentv1.Hello{Agent: a.describe(), Mark: a.identity.mark}}})
+			err = stream.Send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_Hello{Hello: &agentv1.Hello{
+				Agent: a.describe(), Mark: a.identity.mark, ApplyLimits: a.options.ApplyLimits,
+			}}})
 		}
 		if err != nil && stream == nil {
 			return err

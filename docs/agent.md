@@ -81,7 +81,7 @@ The agent may not change the policy, so it can't give itself more namespaces. It
 | `--apply-floor` | `cpu=10m,memory=32Mi` | The least a change can give a container |
 | `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
 
-The agent checks these limits itself, whatever the server says. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
 
 **See what was changed.** Each namespace has one `AppliedResources` with the name `applied`. It has the phase of every change, and under `notices` why pods don't have the values yet:
 
@@ -106,7 +106,7 @@ When a node has no room, the notice is `NoRoom`. The agent tries again every 30 
 
 **Values that need a restart**, for example because the container has `resizePolicy: RestartContainer`, come with the next new pod. **It changes nothing** for pods on Windows or with resources for the whole pod, for workloads with a VerticalPodAutoscaler that changes them, and where [an annotation](policies.md#who-may-write-to-git) stops writes. A quota or LimitRange that the values don't fit stops the change before it begins.
 
-If one of these is only added while a change is on its way, no more running pods are changed, and the notice says why. New pods still get the values, and the change can still be undone.
+If one of these is only added while a change is on its way, the change is held up, and the notice says why. No more running pods are changed. Those that were changed already keep their values, and new pods still get them, until somebody undoes the change.
 
 With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 

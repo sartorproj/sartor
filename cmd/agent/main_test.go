@@ -160,6 +160,7 @@ func TestFlags_Apply(t *testing.T) {
 	assert.Equal(t, 50, applied.Limits.MaxDecreasePercent)
 	assert.Equal(t, "32Mi", applied.Limits.Floor.Memory().String())
 	assert.Equal(t, "8", applied.Limits.Ceiling.Cpu().String())
+	assert.Equal(t, "8", applied.Limits.Message().GetCpuCeiling(), "the server gets to know it")
 	o, err = f.options()
 	require.NoError(t, err)
 	assert.Len(t, o.Collectors, without+1)

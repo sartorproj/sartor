@@ -51,6 +51,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/policies"
 )
 
@@ -154,11 +155,11 @@ func (w *world) applier(c client.Client, namespaces ...string) *Applier {
 	if len(namespaces) == 0 {
 		namespaces = []string{"shop"}
 	}
-	floor, _ := ParseResources("cpu=10m,memory=32Mi")
-	ceiling, _ := ParseResources("cpu=4,memory=8Gi")
+	floor, _ := podvalues.ParseResources("cpu=10m,memory=32Mi")
+	ceiling, _ := podvalues.ParseResources("cpu=4,memory=8Gi")
 	a := New(Options{
 		Client: c, ClusterUID: uidOfCluster, KubernetesVersion: "v1.37.0", Namespaces: namespaces,
-		Limits: Limits{MaxDecreasePercent: 50, Floor: floor, Ceiling: ceiling}, Log: funcr.New(w.logs.add, funcr.Options{}),
+		Limits: podvalues.Limits{MaxDecreasePercent: 50, Floor: floor, Ceiling: ceiling}, Log: funcr.New(w.logs.add, funcr.Options{}),
 	})
 	a.timing = fast
 	return a

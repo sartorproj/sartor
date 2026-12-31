@@ -46,6 +46,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // kubeconfigEnv names the kubeconfig of a cluster that can be thrown away. The tests
@@ -144,10 +145,10 @@ func (r *real) clean() {
 // runAgent starts an agent. The function that it returns stops it.
 func (r *real) runAgent() (stop func()) {
 	r.t.Helper()
-	floor, _ := ParseResources("cpu=10m,memory=32Mi")
+	floor, _ := podvalues.ParseResources("cpu=10m,memory=32Mi")
 	a := New(Options{
 		Client: r.client(), ClusterUID: uidOfCluster, KubernetesVersion: r.version, Namespaces: []string{"shop"},
-		Limits: Limits{MaxDecreasePercent: 50, Floor: floor}, Log: funcr.New(r.logs.add, funcr.Options{}),
+		Limits: podvalues.Limits{MaxDecreasePercent: 50, Floor: floor}, Log: funcr.New(r.logs.add, funcr.Options{}),
 	})
 	a.timing, r.agent = slower, a
 	return r.run(a)

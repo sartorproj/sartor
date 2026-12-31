@@ -103,6 +103,23 @@ message Hello {
   Agent agent = 1;
   // mark is that of the last SetMark the agent has stored, or empty.
   string mark = 2;
+  // apply_limits is what the agent allows for a change, so that the server asks nobody for
+  // one that would be refused. It is missing when the agent doesn't apply changes, or is
+  // older than this field.
+  ApplyLimits apply_limits = 3;
+}
+
+// ApplyLimits are the limits that the agent was started with. An amount that is empty has
+// no limit.
+message ApplyLimits {
+  // max_decrease_percent is how much less one change can give a container.
+  int32 max_decrease_percent = 1;
+  // cpu_floor and memory_floor are the least a change can give a container, and the
+  // ceilings are the most.
+  string cpu_floor = 2;
+  string memory_floor = 3;
+  string cpu_ceiling = 4;
+  string memory_ceiling = 5;
 }
 
 message Welcome {

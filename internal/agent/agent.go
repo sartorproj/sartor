@@ -82,6 +82,8 @@ type Options struct {
 	Status  StatusWriter
 	// Changes is nil unless the agent may change pods.
 	Changes Changes
+	// ApplyLimits are those of Changes, for the server.
+	ApplyLimits *agentv1.ApplyLimits
 	// Leases reads those of the controller, without a cache. Nil means that the
 	// agent doesn't look for a controller.
 	Leases client.Reader
