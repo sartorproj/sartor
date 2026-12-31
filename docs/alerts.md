@@ -16,7 +16,7 @@ Set `--public-url` of the server to the address of the UI, such as `https://sart
 >
 > **Likely cause:** Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert
 > - Containers fail again and again, first seen 3 minutes before the alert: Back-off restarting failed container app in pod web-7c9d8b6f5-x2x4z
-> - Containers were restarted 5 times around the alert
+> - Containers were restarted at least 5 times around the alert
 >
 > Cluster: east · Workload: Deployment shop/web · Since: 2026-01-01 10:04 UTC
 
