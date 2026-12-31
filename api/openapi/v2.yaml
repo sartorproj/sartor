@@ -438,8 +438,8 @@ paths:
       tags: [workloads]
       summary: The forecast of the cpu load of all pods, and the pods it needs
       description: |
-        For workloads whose setting `autoscaling.forecast` isn't `off`. It is only
-        shown: nothing scales on it. `/forecast` is about one container instead.
+        For workloads whose setting `autoscaling.forecast` isn't `off`. `/forecast` is
+        about one container instead.
       responses:
         "200":
           description: |
@@ -1974,19 +1974,22 @@ components:
                 Absent when there is no price.
     ForecastMode:
       type: string
-      enum: ["off", show]
+      enum: ["off", show, write]
       x-go-type: autoscalingv1alpha1.ForecastMode
       x-go-type-import: *types
       description: |
         `show` forecasts the cpu load of a workload that KEDA scales, and tests on
         past load whether pods would have been ready earlier. Nothing scales on it.
+        `write` also lets KEDA scale on it: once the forecast is `ready`, a pull request
+        adds a trigger to the ScaledObject. The forecast can only add pods.
     ScalingForecast:
       x-go-type: forecast.Report
       x-go-type-import: &forecast {path: github.com/sartorproj/sartor/internal/forecast}
       type: object
       description: |
         Whether a forecast of the cpu load could start pods early enough. Absent while
-        the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+        the setting `autoscaling.forecast` is `off`, unless the ScaledObject still has
+        the trigger. `trigger` says whether KEDA scales on it.
       required: [mode, state, reasons, limits]
       properties:
         mode: {$ref: "#/components/schemas/ForecastMode"}
@@ -2024,6 +2027,53 @@ components:
             maximum of the ScaledObject. Absent without a forecast for now.
         checkedAt: {type: string, format: date-time, description: When the forecast was last tested on past load. That happens once a day.}
         forecastAt: {type: string, format: date-time, description: When the last forecast was made. That happens once an hour.}
+        trigger: {$ref: "#/components/schemas/ForecastTrigger"}
+    ForecastTrigger:
+      type: object
+      description: |
+        The trigger `sartor-forecast` that lets KEDA scale on the forecast. Absent for
+        `show`, unless the ScaledObject or an open pull request still has it.
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [notAdded, proposed, starting, read, notRead, removed, leftOver]
+          description: |
+            - `notAdded`: Git doesn't have it. `reason` says why.
+            - `proposed`: the open pull request of the workload adds it.
+            - `starting`: the ScaledObject has it for less than 10 minutes, and KEDA hasn't read it yet.
+            - `read`: KEDA has read it in the last 10 minutes.
+            - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
+            - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
+              the setting was changed to `show` or `off` in between.
+            - `leftOver`: the setting isn't `write` any more. The agent answers 0, and a pull
+              request removes the trigger.
+        reason: {$ref: "#/components/schemas/ForecastReason"}
+        url: {type: string, description: The address in the cluster that KEDA reads. Absent when the agent has none.}
+        lastReadAt:
+          type: string
+          format: date-time
+          description: When KEDA last read it, at most 5 minutes late. Absent when it never did.
+        answer:
+          type: object
+          description: What the agent answers KEDA now, as far as the server knows. Absent when it has no address.
+          required: [pods, reason]
+          properties:
+            pods: {type: integer, format: int32, description: "0 leaves the decision to the other triggers."}
+            reason:
+              type: string
+              description: |
+                `Forecast`, or why it is 0: `NotReceived`, `Expired`, `Off`, `NotAccurate`
+                or `TargetChanged`. There can be new ones.
+            validUntil:
+              type: string
+              format: date-time
+              description: Until when the agent uses this forecast without the server.
+        fallback:
+          type: boolean
+          description: |
+            Whether the ScaledObject has a `fallback`. Without one, no pods are removed
+            while the agent is down. Absent until it is known.
     ForecastLimits:
       type: object
       description: |
@@ -2062,8 +2112,10 @@ components:
             `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
             `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
             `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
-            `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
-            be new ones.
+            `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. Those of a
+            `trigger` are `ForecastNotReady`, `NoAddress`, `AgentTooOld`, `WriteBackOff`,
+            `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
+            `NeverRead` or `NotReadAnyMore`. There can be new ones.
         message: {type: string}
     ForecastReplay:
       type: object
@@ -2811,6 +2863,14 @@ components:
             How many more pod hours a forecast can cost. 15 when no policy sets it. A
             forecast that is `ready` becomes `paused` when it is more than 10
             percentage points above this, so above 25 without a policy.
+        maxForecastAgeHours:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 24
+          description: |
+            How long KEDA uses a forecast when the server or the metrics are away. 24 when no
+            policy sets it. After that, the workload scales on live load alone.
     PolicyInput:
       x-go-type: policies.Content
       x-go-type-import: *policies

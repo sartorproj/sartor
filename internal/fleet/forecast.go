@@ -118,11 +118,11 @@ func (f *Fleet) syncForecasts(ctx context.Context) error {
 			encode(o.hash, 'hex') || ' ' || s.revisions || ' ' || COALESCE(w.revisions, '') AS version, now() AS run_at
 		FROM tailorings o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
 			CROSS JOIN (SELECT COALESCE(md5(string_agg(revision::text, ',' ORDER BY revision)), '') AS revisions,
-				COALESCE(bool_or(enabled AND settings->'autoscaling'->>'forecast' = 'show'), false) AS show FROM policies) s
+				COALESCE(bool_or(enabled AND settings->'autoscaling'->>'forecast' IN ('show', 'write')), false) AS show FROM policies) s
 			LEFT JOIN (SELECT name, string_agg(revision::text, ',' ORDER BY revision) AS revisions,
-				bool_or(settings->'autoscaling'->>'forecast' = 'show') AS show FROM workload_overrides GROUP BY name) w
+				bool_or(settings->'autoscaling'->>'forecast' IN ('show', 'write')) AS show FROM workload_overrides GROUP BY name) w
 				ON w.name = o.content->'spec'->'target'->>'name'
-		WHERE (s.show OR w.show OR o.content->'spec'->'autoscaling'->>'forecast' = 'show')
+		WHERE (s.show OR w.show OR o.content->'spec'->'autoscaling'->>'forecast' IN ('show', 'write'))
 			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
 		return err
@@ -165,6 +165,7 @@ type forecastJob struct {
 	now       time.Time
 
 	last   *madeForecast
+	mode   autoscalingv1alpha1.ForecastMode
 	limits forecast.Limits
 }
 
@@ -194,10 +195,10 @@ func (j *forecastJob) do(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	resolved := policies.Resolve(in)
-	if resolved.Forecast() == autoscalingv1alpha1.ForecastOff {
+	if j.mode = resolved.Forecast(); j.mode == autoscalingv1alpha1.ForecastOff {
 		return lookAgain, j.remove(ctx)
 	}
-	maxError, maxExtra := resolved.ForecastLimits()
+	maxError, maxExtra, _ := resolved.ForecastLimits()
 	j.limits = forecast.Limits{
 		MaxErrorPercent:         ptr.Deref(maxError, forecast.DefaultLimits.MaxErrorPercent),
 		MaxExtraPodHoursPercent: ptr.Deref(maxExtra, forecast.DefaultLimits.MaxExtraPodHoursPercent),

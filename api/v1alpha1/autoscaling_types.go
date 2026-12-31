@@ -44,7 +44,7 @@ const (
 )
 
 // ForecastMode says what happens with a forecast of the cpu load.
-// +kubebuilder:validation:Enum=off;show
+// +kubebuilder:validation:Enum=off;show;write
 type ForecastMode string
 
 const (
@@ -52,6 +52,8 @@ const (
 	ForecastOff ForecastMode = "off"
 	// ForecastShow makes a forecast and tests it, but nothing scales on it.
 	ForecastShow ForecastMode = "show"
+	// ForecastWrite also lets KEDA scale on it, with a trigger that a pull request adds.
+	ForecastWrite ForecastMode = "write"
 )
 
 // AutoscalingPolicy controls how autoscaled workloads are sized.
@@ -76,10 +78,11 @@ type AutoscalingPolicy struct {
 	// +optional
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor,omitempty"`
 
-	// Forecast is off (the default), or show to forecast the cpu load of a
+	// Forecast is off (the default), show to forecast the cpu load of a
 	// workload that KEDA scales, and to test on past load whether pods would
-	// have been ready earlier. Nothing scales on it. Only the server makes
-	// forecasts, for clusters with an agent.
+	// have been ready earlier, or write to also let KEDA scale on it. Once the
+	// tests pass, a pull request adds a trigger to the ScaledObject. It can only
+	// add pods. Only the server makes forecasts, for clusters with an agent.
 	// +optional
 	Forecast ForecastMode `json:"forecast,omitempty"`
 }

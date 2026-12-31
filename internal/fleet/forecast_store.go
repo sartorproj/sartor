@@ -92,7 +92,7 @@ func (a *analysis) scaledObject(ctx context.Context, key client.ObjectKey) (*sca
 // report returns one with what a check found.
 func (j *forecastJob) report(r forecast.Result) forecast.Report {
 	return forecast.Report{
-		Mode: autoscalingv1alpha1.ForecastShow, State: r.State, Reasons: append([]forecast.Reason{}, r.Reasons...),
+		Mode: j.mode, State: r.State, Reasons: append([]forecast.Reason{}, r.Reasons...),
 		Method: r.Method, ErrorPercent: r.ErrorPercent, Limits: j.limits, Replay: r.Replay,
 	}
 }

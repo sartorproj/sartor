@@ -326,6 +326,39 @@ func (e ForecastState) Valid() bool {
 	}
 }
 
+// Defines values for ForecastTriggerState.
+const (
+	LeftOver ForecastTriggerState = "leftOver"
+	NotAdded ForecastTriggerState = "notAdded"
+	NotRead  ForecastTriggerState = "notRead"
+	Proposed ForecastTriggerState = "proposed"
+	Read     ForecastTriggerState = "read"
+	Removed  ForecastTriggerState = "removed"
+	Starting ForecastTriggerState = "starting"
+)
+
+// Valid indicates whether the value is a known member of the ForecastTriggerState enum.
+func (e ForecastTriggerState) Valid() bool {
+	switch e {
+	case LeftOver:
+		return true
+	case NotAdded:
+		return true
+	case NotRead:
+		return true
+	case Proposed:
+		return true
+	case Read:
+		return true
+	case Removed:
+		return true
+	case Starting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MetricsSource.
 const (
 	MetricsAgent   MetricsSource = "agent"
@@ -692,7 +725,8 @@ type Autoscaling struct {
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
 
 	// Forecast Whether a forecast of the cpu load could start pods early enough. Absent while
-	// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+	// the setting `autoscaling.forecast` is `off`, unless the ScaledObject still has
+	// the trigger. `trigger` says whether KEDA scales on it.
 	Forecast *ScalingForecast `json:"forecast,omitempty"`
 
 	// Message Why nothing is converted although it is turned on, such as when write-back to Git is off.
@@ -1466,6 +1500,8 @@ type ForecastMethod string
 
 // ForecastMode `show` forecasts the cpu load of a workload that KEDA scales, and tests on
 // past load whether pods would have been ready earlier. Nothing scales on it.
+// `write` also lets KEDA scale on it: once the forecast is `ready`, a pull request
+// adds a trigger to the ScaledObject. The forecast can only add pods.
 type ForecastMode = autoscalingv1alpha1.ForecastMode
 
 // ForecastReason defines model for ForecastReason.
@@ -1474,8 +1510,10 @@ type ForecastReason struct {
 	// `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
 	// `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
 	// `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
-	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
-	// be new ones.
+	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. Those of a
+	// `trigger` are `ForecastNotReady`, `NoAddress`, `AgentTooOld`, `WriteBackOff`,
+	// `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
+	// `NeverRead` or `NotReadAnyMore`. There can be new ones.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -1517,6 +1555,56 @@ type ForecastCost struct {
 // it is more than 10 percentage points above one of the `limits`. Then it is
 // `paused`, until all checks pass again.
 type ForecastState string
+
+// ForecastTrigger The trigger `sartor-forecast` that lets KEDA scale on the forecast. Absent for
+// `show`, unless the ScaledObject or an open pull request still has it.
+type ForecastTrigger struct {
+	// Answer What the agent answers KEDA now, as far as the server knows. Absent when it has no address.
+	Answer *struct {
+		// Pods 0 leaves the decision to the other triggers.
+		Pods int32 `json:"pods"`
+
+		// Reason `Forecast`, or why it is 0: `NotReceived`, `Expired`, `Off`, `NotAccurate`
+		// or `TargetChanged`. There can be new ones.
+		Reason string `json:"reason"`
+
+		// ValidUntil Until when the agent uses this forecast without the server.
+		ValidUntil *time.Time `json:"validUntil,omitempty"`
+	} `json:"answer,omitempty"`
+
+	// Fallback Whether the ScaledObject has a `fallback`. Without one, no pods are removed
+	// while the agent is down. Absent until it is known.
+	Fallback *bool `json:"fallback,omitempty"`
+
+	// LastReadAt When KEDA last read it, at most 5 minutes late. Absent when it never did.
+	LastReadAt *time.Time      `json:"lastReadAt,omitempty"`
+	Reason     *ForecastReason `json:"reason,omitempty"`
+
+	// State - `notAdded`: Git doesn't have it. `reason` says why.
+	// - `proposed`: the open pull request of the workload adds it.
+	// - `starting`: the ScaledObject has it for less than 10 minutes, and KEDA hasn't read it yet.
+	// - `read`: KEDA has read it in the last 10 minutes.
+	// - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
+	// - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
+	//   the setting was changed to `show` or `off` in between.
+	// - `leftOver`: the setting isn't `write` any more. The agent answers 0, and a pull
+	//   request removes the trigger.
+	State ForecastTriggerState `json:"state"`
+
+	// URL The address in the cluster that KEDA reads. Absent when the agent has none.
+	URL *string `json:"url,omitempty"`
+}
+
+// ForecastTriggerState - `notAdded`: Git doesn't have it. `reason` says why.
+//   - `proposed`: the open pull request of the workload adds it.
+//   - `starting`: the ScaledObject has it for less than 10 minutes, and KEDA hasn't read it yet.
+//   - `read`: KEDA has read it in the last 10 minutes.
+//   - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
+//   - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
+//     the setting was changed to `show` or `off` in between.
+//   - `leftOver`: the setting isn't `write` any more. The agent answers 0, and a pull
+//     request removes the trigger.
+type ForecastTriggerState string
 
 // GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 type GitOps = autoscalingv1alpha1.GitOpsStatus
@@ -1854,7 +1942,8 @@ type SavingsCounts = service.SavingsCounts
 type SavingsGroup = service.SavingsGroup
 
 // ScalingForecast Whether a forecast of the cpu load could start pods early enough. Absent while
-// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+// the setting `autoscaling.forecast` is `off`, unless the ScaledObject still has
+// the trigger. `trigger` says whether KEDA scales on it.
 type ScalingForecast = forecast.Report
 
 // ScalingForecastSeries defines model for ScalingForecastSeries.

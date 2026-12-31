@@ -96,6 +96,7 @@ type Guardrails struct {
 	// These are for the forecast of the cpu load. Without them its defaults apply.
 	MaxForecastErrorPercent         *int32 `json:"maxForecastErrorPercent,omitempty"`
 	MaxForecastExtraPodHoursPercent *int32 `json:"maxForecastExtraPodHoursPercent,omitempty"`
+	MaxForecastAgeHours             *int32 `json:"maxForecastAgeHours,omitempty"`
 }
 
 // recommendationPolicyOf returns p with what is set in it.
@@ -217,7 +218,8 @@ func (s *Settings) check() error {
 			autoscalingv1alpha1.UtilizationTargetsKeep, autoscalingv1alpha1.UtilizationTargetsConvert),
 		oneOf("autoscaling.cpuRequestFloor", s.Autoscaling.CPURequestFloor,
 			autoscalingv1alpha1.CPURequestFloorScalingPoint, autoscalingv1alpha1.CPURequestFloorUsage),
-		oneOf("autoscaling.forecast", s.Autoscaling.Forecast, autoscalingv1alpha1.ForecastOff, autoscalingv1alpha1.ForecastShow),
+		oneOf("autoscaling.forecast", s.Autoscaling.Forecast,
+			autoscalingv1alpha1.ForecastOff, autoscalingv1alpha1.ForecastShow, autoscalingv1alpha1.ForecastWrite),
 		checkNames("excludeContainers", s.ExcludeContainers, 64, 63),
 		oneOf("recommendationPolicy.limits.memory", r.Limits.Memory,
 			autoscalingv1alpha1.MemoryLimitEqualsRequest, autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom),
@@ -288,6 +290,7 @@ func (g *Guardrails) check() error {
 		checkRange("maxChangePercent", g.MaxChangePercent, 1, 99),
 		checkRange(railForecastError, g.MaxForecastErrorPercent, 1, 50),
 		checkRange(railForecastExtra, g.MaxForecastExtraPodHoursPercent, 1, 100),
+		checkRange(railForecastAge, g.MaxForecastAgeHours, 1, 24),
 	)
 	if err != nil {
 		return err

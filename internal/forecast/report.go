@@ -72,6 +72,20 @@ const (
 	MetricsUnavailable  Code = "MetricsUnavailable"
 )
 
+// The reasons of a Trigger, besides AgentTooOld.
+const (
+	ForecastNotReady  Code = "ForecastNotReady"
+	NoAddress         Code = "NoAddress"
+	WriteBackOff      Code = "WriteBackOff"
+	NotInGit          Code = "NotInGit"
+	NotEditable       Code = "NotEditable"
+	SharedFile        Code = "SharedFile"
+	PullRequestClosed Code = "PullRequestClosed"
+	NotAnalyzed       Code = "NotAnalyzed"
+	NeverRead         Code = "NeverRead"
+	NotReadAnyMore    Code = "NotReadAnyMore"
+)
+
 // Reason says why a forecast isn't ready.
 type Reason struct {
 	Code    Code   `json:"code"`
@@ -147,6 +161,57 @@ type Report struct {
 	Pods         *int32                           `json:"pods,omitempty"`
 	CheckedAt    *time.Time                       `json:"checkedAt,omitempty"`
 	ForecastAt   *time.Time                       `json:"forecastAt,omitempty"`
+	Trigger      *Trigger                         `json:"trigger,omitempty"`
+}
+
+// TriggerState says where the trigger for KEDA stands.
+type TriggerState string
+
+// The states of a Trigger.
+const (
+	// TriggerNotAdded means that Git doesn't have it, see the reason.
+	TriggerNotAdded TriggerState = "notAdded"
+	// TriggerProposed means that the open pull request adds it.
+	TriggerProposed TriggerState = "proposed"
+	// TriggerStarting means that the cluster has it only since a few minutes.
+	TriggerStarting TriggerState = "starting"
+	TriggerRead     TriggerState = "read"
+	TriggerNotRead  TriggerState = "notRead"
+	// TriggerRemoved means that somebody has removed it from Git.
+	TriggerRemoved TriggerState = "removed"
+	// TriggerLeftOver means that it has to go, because the mode isn't write any more.
+	TriggerLeftOver TriggerState = "leftOver"
+)
+
+// Trigger is what is known about the trigger that lets KEDA scale on the forecast.
+type Trigger struct {
+	State      TriggerState `json:"state"`
+	Reason     *Reason      `json:"reason,omitempty"`
+	URL        string       `json:"url,omitempty"`
+	LastReadAt *time.Time   `json:"lastReadAt,omitempty"`
+	Answer     *Answer      `json:"answer,omitempty"`
+	Fallback   *bool        `json:"fallback,omitempty"`
+}
+
+// AnswerReason says why KEDA gets a number of pods.
+type AnswerReason string
+
+// The reasons of an Answer. All but the first come with 0 pods.
+const (
+	AnswerForecast      AnswerReason = "Forecast"
+	AnswerNotReceived   AnswerReason = "NotReceived"
+	AnswerExpired       AnswerReason = "Expired"
+	AnswerOff           AnswerReason = "Off"
+	AnswerNotAccurate   AnswerReason = "NotAccurate"
+	AnswerTargetChanged AnswerReason = "TargetChanged"
+)
+
+// Answer is what the agent answers KEDA. 0 pods leave the decision to the other
+// triggers.
+type Answer struct {
+	Pods       int32        `json:"pods"`
+	Reason     AnswerReason `json:"reason"`
+	ValidUntil *time.Time   `json:"validUntil,omitempty"`
 }
 
 // LoadPoint is the load at a time and the pods it needs.
