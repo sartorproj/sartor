@@ -39,6 +39,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -198,7 +199,8 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, recorder.Job(), sender.Job())
+			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog,
+				recorder.Job(), sender.Job(), clusterchanges.Job())
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)

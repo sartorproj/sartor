@@ -125,6 +125,11 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 	case old == nil:
 		next.revision, next.rolledOut = o.GetAnnotations()[revisionAnnotation], imagesOf(next.fields)
 		if !live {
+			// The end of a rollout that goes on is still to come.
+			updated, _, _ := unstructured.NestedInt64(o.Object, "status", "updatedReplicas")
+			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && all > updated {
+				next.rolling = next.revision
+			}
 			return
 		}
 		next.rolledOut = nil

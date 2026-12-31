@@ -122,7 +122,8 @@ func (f *flags) bind(fs *flag.FlagSet) {
 		"If set, record rollouts, changed settings of workloads and autoscalers, warnings of Kubernetes and what happens to "+
 			"nodes, and send it. Requires the permissions in recorder_role.yaml.")
 	fs.BoolVar(&f.recordConfig, "record-config", false,
-		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and the permissions in config_role.yaml.")
+		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and "+
+			"the permissions in config_role.yaml.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,

@@ -26,9 +26,11 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 )
 
+const isFalse = "False"
+
 // nodeConditions are those that are recorded, with what they are when all is well.
 var nodeConditions = [...]struct{ name, good string }{
-	{"Ready", "True"}, {"MemoryPressure", "False"}, {"DiskPressure", "False"}, {"PIDPressure", "False"}, {"NetworkUnavailable", "False"},
+	{"Ready", "True"}, {"MemoryPressure", isFalse}, {"DiskPressure", isFalse}, {"PIDPressure", isFalse}, {"NetworkUnavailable", isFalse},
 }
 
 // nodeState is what is kept of a node.
@@ -40,7 +42,7 @@ type nodeState struct {
 
 type nodes struct{ *Recorder }
 
-func nodeKey(name string) agentlink.Key { return agentlink.Key{Kind: "Node", Name: name} }
+func nodeKey(name string) agentlink.Key { return agentlink.Key{Kind: kindNode, Name: name} }
 
 func (w nodes) known(fn func(agentlink.Key)) {
 	for name := range w.nodes {

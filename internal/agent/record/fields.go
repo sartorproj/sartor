@@ -190,7 +190,7 @@ var (
 // freeForm are fields whose keys people choose, so a name in there means nothing.
 var freeForm = map[string]bool{
 	"annotations": true, "labels": true, "matchLabels": true, "nodeSelector": true, "config": true, "parameters": true, "data": true,
-	"attributes": true, "options": true, "volumeAttributes": true,
+	"attributes": true, "options": true, "volumeAttributes": true, "binaryData": true,
 }
 
 var numbers = map[string]bool{
@@ -212,7 +212,8 @@ var triggerNumbers = map[string]bool{
 // than is expected.
 func (f *flattener) sendable(names []string, v any) unique.Handle[string] {
 	n := len(names)
-	if n < 2 || slices.ContainsFunc(names[:n-1], func(name string) bool { return freeForm[name] }) {
+	// Of a ConfigMap nothing is sent but the names of its keys.
+	if n < 2 || f.kind == kindConfigMap || slices.ContainsFunc(names[:n-1], func(name string) bool { return freeForm[name] }) {
 		return withheld
 	}
 	last, parent := names[n-1], names[n-2]

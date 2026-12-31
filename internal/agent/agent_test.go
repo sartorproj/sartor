@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -245,7 +246,11 @@ func newCluster(t *testing.T, uid string, objects ...*unstructured.Unstructured)
 		t: t, uid: uid, token: filepath.Join(t.TempDir(), "token"), logs: &logBuffer{},
 		client: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&autoscalingv1alpha1.Tailoring{}).
 			WithIndex(&coordinationv1.Lease{}, "metadata.name", func(o client.Object) []string { return []string{o.GetName()} }).Build(),
-		dynamic: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{deployments: "DeploymentList"}),
+		dynamic: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+			deployments: "DeploymentList",
+			{Group: "apps", Version: "v1", Resource: "replicasets"}:         "ReplicaSetList",
+			{Group: "apps", Version: "v1", Resource: "controllerrevisions"}: "ControllerRevisionList",
+		}),
 	}
 	for _, o := range objects {
 		c.create(o)
@@ -298,7 +303,12 @@ func (c *cluster) run(o Options, t timing) *process {
 	}}}}
 	runner := collect.NewRunner(c.dynamic, disco, logr.Discard())
 	runner.Retry = 10 * time.Millisecond
-	wg.Go(func() { runner.Run(ctx, o.Collectors) })
+	collectors := o.Collectors
+	if o.Recorder != nil {
+		collectors = slices.Concat(collectors, o.Recorder.Collectors())
+		wg.Go(func() { o.Recorder.Run(ctx) })
+	}
+	wg.Go(func() { runner.Run(ctx, collectors) })
 	wg.Go(func() { assert.NoError(c.t, p.agent.Start(ctx)) })
 	p.stop = sync.OnceFunc(func() {
 		cancel()

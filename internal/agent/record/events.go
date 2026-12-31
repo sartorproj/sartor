@@ -58,7 +58,7 @@ func (w events) seen(o *unstructured.Unstructured, live bool) {
 		about.Group = group
 	}
 	workload := w.workloadOf(about)
-	if about.Kind != "Pod" && about.Kind != "Node" && workload == nil {
+	if about.Kind != "Pod" && about.Kind != kindNode && workload == nil {
 		return
 	}
 	at := time.Time{}

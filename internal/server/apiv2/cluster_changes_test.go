@@ -1,0 +1,227 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apiv2
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/server/auth"
+)
+
+// addAgent adds a cluster with an agent that has these capabilities.
+func addAgent(t *testing.T, db *database.DB, name string, capabilities ...string) (id int64) {
+	t.Helper()
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(), "INSERT INTO clusters (name) VALUES ($1) RETURNING id", name).Scan(&id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), "INSERT INTO agents (cluster_id, capabilities, registered_at, created_by) VALUES ($1, $2, now(), '{}')", id, append([]string{}, capabilities...))
+		return err
+	}))
+	return id
+}
+
+func save(t *testing.T, db *database.DB, cluster int64, b clusterchanges.Batch) {
+	t.Helper()
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return b.Save(t.Context(), tx, cluster) }))
+}
+
+func recordedChange(kind clusterchanges.Kind, namespace, name string, at time.Time) clusterchanges.Change {
+	c := clusterchanges.Change{ChangeID: uuid.NewString(), Kind: kind, Count: 1, Fields: []clusterchanges.Field{}, Position: clusterchanges.Position{At: at}}
+	c.Object = agentlink.Key{Group: "apps", Kind: "Deployment", Namespace: namespace, Name: name}
+	if kind == clusterchanges.Node {
+		c.Object = agentlink.Key{Kind: "Node", Name: name}
+	} else {
+		c.Workload = c.Object
+	}
+	return c
+}
+
+// gapsOf returns the gaps in short, with minutes before now.
+func gapsOf(list ClusterChangeList, now time.Time) (out []string) {
+	minutes := func(at *time.Time) string {
+		if at == nil {
+			return ""
+		}
+		return fmt.Sprint(int(now.Sub(*at).Round(time.Minute).Minutes()))
+	}
+	for _, g := range list.Gaps {
+		out = append(out, fmt.Sprintf("%s %s %s-%s", g.Cluster, g.Reason, minutes(g.From), minutes(g.To)))
+	}
+	return out
+}
+
+func TestClusterChanges(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ago := func(minutes int) time.Time { return now.Add(-time.Duration(minutes) * time.Minute) }
+	east := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	west := addAgent(t, db, "west", agentlink.CapabilityChanges)
+	addAgent(t, db, "old")
+	since := ago(3000)
+	before, after := "1Gi", "2Gi"
+	rollout := recordedChange(clusterchanges.Rollout, "shop", "web", ago(10))
+	rollout.Fields = []clusterchanges.Field{{Path: "a", Before: &before, After: &after}, {Path: "b", Withheld: true}}
+	rollout.Revision, rollout.Manager = "3", "kubectl"
+	save(t, db, east, clusterchanges.Batch{Since: &since, Received: now, Changes: []clusterchanges.Change{
+		rollout, recordedChange(clusterchanges.Spec, "bank", "api", ago(20)), recordedChange(clusterchanges.Node, "", "node-a", ago(30)),
+		recordedChange(clusterchanges.Spec, "shop", "web", ago(2000)),
+	}})
+	save(t, db, west, clusterchanges.Batch{Since: &since, Received: now, Changes: []clusterchanges.Change{recordedChange(clusterchanges.Spec, "shop", "web", ago(10))}})
+	list := func(query string, header ...string) (l ClusterChangeList) {
+		t.Helper()
+		c.get("/cluster-changes?"+query, &l, header...)
+		return l
+	}
+	names := func(l ClusterChangeList) (out []string) {
+		for _, i := range l.Items {
+			out = append(out, i.Cluster+"/"+i.Object.Name)
+		}
+		return out
+	}
+
+	l := list("cluster=east")
+	assert.Equal(t, []string{"east/web", "east/api", "east/node-a"}, names(l), "of the last 24 hours")
+	assert.Empty(t, l.Gaps)
+	first := l.Items[0]
+	assert.Equal(t, "3", *first.Revision)
+	assert.Equal(t, "2Gi", *(*first.Fields)[0].After)
+	assert.True(t, *(*first.Fields)[1].Withheld)
+	assert.Equal(t, &WorkloadIdentity{Cluster: "east", Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "web"}, first.Workload)
+	assert.Nil(t, l.Items[2].Workload)
+	assert.Nil(t, l.Items[2].Object.Namespace)
+	assert.Equal(t, []string{"east/web"}, names(list("cluster=east&namespace=shop&kind=Deployment.apps&name=web")))
+	assert.Equal(t, []string{"east/node-a"}, names(list("cluster=east&type=node")))
+	assert.Empty(t, names(list("cluster=east&kind=StatefulSet")))
+	assert.Len(t, list("cluster=east&since="+ago(2500).Format(time.RFC3339)).Items, 4)
+	assert.Equal(t, []string{"home noAgent -", "old agentTooOld -"}, gapsOf(list(""), now))
+	c.problem("/cluster-changes?since=2026-01-02T00:00:00Z&before=2026-01-01T00:00:00Z", http.StatusBadRequest, auth.CodeInvalidParameter)
+	c.problem("/cluster-changes?type=x", http.StatusBadRequest, auth.CodeInvalidParameter)
+
+	var all []string
+	for token := ""; ; {
+		l := list("pageSize=1" + token)
+		all = append(all, names(l)...)
+		assert.Len(t, l.Gaps, 2, "on every page")
+		if l.NextPageToken == nil {
+			break
+		}
+		token = "&pageToken=" + *l.NextPageToken
+	}
+	assert.ElementsMatch(t, []string{"west/web", "east/web", "east/api", "east/node-a"}, all)
+
+	key := newKey(t, db, "viewer", "west")
+	l = list("", key...)
+	assert.Equal(t, []string{"west/web"}, names(l))
+	assert.Empty(t, l.Gaps, "not those of other clusters")
+	c.problem("/cluster-changes?cluster=east", http.StatusForbidden, auth.CodeForbidden, key...)
+	newTester(t, Options{}).problem("/cluster-changes", http.StatusNotImplemented, auth.CodeDatabaseRequired)
+}
+
+func TestClusterChanges_Gaps(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ago := func(minutes int) *time.Time { at := now.Add(-time.Duration(minutes) * time.Minute); return &at }
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	gaps := func(query string) []string {
+		t.Helper()
+		var l ClusterChangeList
+		c.get("/cluster-changes?cluster=east"+query, &l)
+		return gapsOf(l, now)
+	}
+	assert.Equal(t, []string{"east agentAway -"}, gaps(""), "it hasn't said anything yet")
+	save(t, db, id, clusterchanges.Batch{Received: *ago(600)})
+	save(t, db, id, clusterchanges.Batch{Received: *ago(590)})
+	assert.Equal(t, []string{"east off -"}, gaps(""))
+	save(t, db, id, clusterchanges.Batch{Since: ago(500), Received: *ago(500)})
+	assert.Equal(t, []string{"east off -500", "east agentAway 500-"}, gaps(""))
+	save(t, db, id, clusterchanges.Batch{Since: ago(500), Received: *ago(400)})
+	save(t, db, id, clusterchanges.Batch{Since: ago(300), Received: *ago(300)})
+	full := clusterchanges.Batch{Since: ago(300), Received: *ago(200), Dropped: 7, From: *ago(250), To: *ago(240)}
+	save(t, db, id, full)
+	save(t, db, id, full)
+	save(t, db, id, clusterchanges.Batch{Received: *ago(190)})
+	save(t, db, id, clusterchanges.Batch{Since: ago(100), Received: now})
+	want := []string{"east off -500", "east agentAway 400-300", "east bufferFull 250-240", "east off 200-100"}
+	assert.Equal(t, want, gaps(""))
+	assert.Empty(t, gaps("&since="+ago(90).Format(time.RFC3339)))
+	assert.Equal(t, want[2:3], gaps("&since="+ago(280).Format(time.RFC3339)+"&before="+ago(230).Format(time.RFC3339)))
+	assert.Equal(t, "east expired -43200", gaps("&since=" + ago(50000).Format(time.RFC3339))[0])
+
+	_, err := db.Exec(t.Context(), "UPDATE agents SET capabilities = '{}'")
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), "UPDATE recorders SET last_batch_at = $1", ago(50))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"east agentTooOld 50-"}, gaps("&since="+ago(90).Format(time.RFC3339)))
+}
+
+func TestClusterChanges_Cleanup(t *testing.T) {
+	db := databasetest.New(t)
+	now := time.Now().UTC()
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	since := now.Add(-40 * 24 * time.Hour)
+	b := clusterchanges.Batch{Since: &since, Received: now}
+	for i := range 12 {
+		b.Changes = append(b.Changes, recordedChange(clusterchanges.Spec, "shop", "old", now.Add(-31*24*time.Hour-time.Duration(i)*time.Hour)))
+	}
+	for i := range 4 {
+		at := now.Add(-time.Duration(10-i) * time.Hour)
+		b.Changes = append(b.Changes, recordedChange(clusterchanges.Rollout, "shop", "rollout", at),
+			recordedChange(clusterchanges.Spec, "shop", "spec", at), recordedChange(clusterchanges.KubernetesEvent, "shop", "event", at))
+	}
+	save(t, db, id, b)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	job := clusterchanges.JobFor(5, 2)
+	run := job.Run
+	job.Run = func(ctx context.Context, lease *jobs.Lease) error {
+		defer cancel()
+		assert.NoError(t, run(ctx, lease))
+		return nil
+	}
+	jobs.NewRunner(db, logr.Discard()).Run(ctx, job)
+
+	c := newTester(t, Options{Database: db})
+	var l ClusterChangeList
+	c.get("/cluster-changes?cluster=east", &l)
+	counts := map[string]int{}
+	for _, i := range l.Items {
+		counts[i.Object.Name]++
+	}
+	assert.Equal(t, map[string]int{"rollout": 4, "spec": 1}, counts)
+	require.Len(t, l.Gaps, 1)
+	assert.Equal(t, "expired", l.Gaps[0].Reason)
+	assert.EqualValues(t, 7, *l.Gaps[0].Dropped)
+	assert.WithinDuration(t, now.Add(-7*time.Hour), *l.Gaps[0].To, time.Second)
+}

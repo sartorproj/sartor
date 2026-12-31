@@ -57,6 +57,7 @@ const (
 	kindHPA          = "HorizontalPodAutoscaler"
 	kindScaledObject = "ScaledObject"
 	kindConfigMap    = "ConfigMap"
+	kindNode         = "Node"
 )
 
 // The reasons of changes that Kubernetes has no word for.
@@ -68,9 +69,6 @@ const (
 const (
 	// alive is how often the server hears that nothing changed.
 	alive = time.Minute
-	// brokenFor is how long a watch can be away before the server is told. Most go on
-	// where they ended.
-	brokenFor = time.Minute
 )
 
 // Recorder records changes. Its collectors have to run, and Run too.
@@ -128,18 +126,17 @@ func New(client dynamic.Interface, others []*collect.Collector, configs bool, lo
 	}
 	r.add(targetkind.Object{Group: groupApps, Kind: "ControllerRevision", Resource: "controllerrevisions"}, "", revisions{r}, rollout)
 	r.add(targetkind.Object{Kind: "Event", Resource: "events"}, "type=Warning", events{r}, kubernetes)
-	r.add(targetkind.Object{Kind: "Node", Resource: "nodes"}, "", nodes{r}, node)
+	r.add(targetkind.Object{Kind: kindNode, Resource: "nodes"}, "", nodes{r}, node)
 	if configs {
 		r.add(targetkind.Object{Kind: kindConfigMap, Resource: "configmaps"}, "", configMaps{r}, config)
 	}
 	return r
 }
 
-func (r *Recorder) watch(c *collect.Collector, h handler, kinds ...agentv1.ChangeKind) *watched {
+func (r *Recorder) watch(c *collect.Collector, h handler, kinds ...agentv1.ChangeKind) {
 	w := &watched{r: r, collector: c, handler: h, kinds: kinds}
 	r.watches = append(r.watches, w)
 	c.Observe(w)
-	return w
 }
 
 func (r *Recorder) add(o targetkind.Object, selector string, h handler, kinds ...agentv1.ChangeKind) {
