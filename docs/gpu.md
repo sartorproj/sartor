@@ -60,7 +60,7 @@ The amounts include the CPU and memory of the nodes, so don't add them to the CP
 Sartor assumes that all recommendations with a medium or high confidence are applied. A node can need the changes of several workloads; the notes then name the others. A node only counts as free when its pods without GPUs have room elsewhere, and when no pod waits for a GPU, no job used it in the window and every pod on it has a controller. A node that stays although its workloads need less has the reason in the notes. A node is only replaced when that costs at least 20% less.
 
 > [!IMPORTANT]
-> Before you remove a node, check the minimum size of its node pool, PodDisruptionBudgets, local storage, node selectors and affinity, and the zones of volumes. Sartor can't see them.
+> Before you remove a node, check the minimum size of its node pool, PodDisruptionBudgets, local storage, node selectors and affinity, and the zones of volumes. This report can't see them. [Nodes that can't be removed](consolidation.md) can, for clusters where that is turned on.
 
 ### Recommendations
 

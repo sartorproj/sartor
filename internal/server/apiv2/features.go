@@ -77,6 +77,12 @@ var features = []feature{
 		}
 		return ""
 	}},
+	{"consolidation", func(h *handler) string {
+		if h.Fleet == nil {
+			return "What keeps nodes from being removed is only looked for in clusters with an agent, by a server with --enable-analysis"
+		}
+		return ""
+	}},
 	{FeatureIntegrations, func(*handler) string { return "" }},
 	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
 }

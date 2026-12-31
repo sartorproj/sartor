@@ -179,8 +179,14 @@ func (h *handler) integrations(ctx context.Context) ([]integrationEntry, error) 
 	if err != nil && !errors.As(err, &missing) {
 		return nil, err
 	}
+	var source service.MetricsSourceSummary
+	if atelier != nil {
+		if source, err = h.metricsSource(ctx, atelier); err != nil {
+			return nil, err
+		}
+	}
 	for _, b := range factory.Backends() {
-		m := metricsSource(b, atelier)
+		m := metricsSource(b, atelier, source)
 		if i := slices.IndexFunc(all, func(e integrationEntry) bool { return e.own != nil && e.own.ID == m.ID }); i >= 0 {
 			all[i].metrics = &m
 		} else {
@@ -248,8 +254,18 @@ func show(i *IntegrationStatus, r checks.Result, checkable bool) {
 	}
 }
 
-// metricsSource describes a kind of metrics source. atelier is nil without one.
-func metricsSource(b *factory.Backend, atelier *autoscalingv1alpha1.Atelier) IntegrationStatus {
+// metricsSource says what is known about the source of metrics in the Atelier. A controller
+// writes that to its status, and without one it's what the server and the agents found.
+func (h *handler) metricsSource(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (service.MetricsSourceSummary, error) {
+	if h.Fleet != nil {
+		return h.Fleet.MetricsSource(ctx, atelier, permitted(ctx))
+	}
+	return service.MetricsSourceSummaryOf(atelier), nil
+}
+
+// metricsSource describes a kind of metrics source. atelier is nil without one, and
+// otherwise summary is what is known about its source.
+func metricsSource(b *factory.Backend, atelier *autoscalingv1alpha1.Atelier, summary service.MetricsSourceSummary) IntegrationStatus {
 	i := IntegrationStatus{
 		ID: string(b.Type), Name: b.Name, DocsURL: b.DocsURL, ConfiguredBy: byAtelier, Kinds: []IntegrationKind{IntegrationMetrics},
 		State: IntegrationNotConfigured, Settings: []IntegrationSetting{},
@@ -262,14 +278,19 @@ func metricsSource(b *factory.Backend, atelier *autoscalingv1alpha1.Atelier) Int
 	if atelier == nil || atelier.Spec.MetricsSourceType() != b.Type {
 		return i
 	}
-	i.Testable = true
-	summary, status := service.MetricsSourceSummaryOf(atelier), atelier.Status
-	at := status.LastMetricsSourceCheck
-	if at == nil && b.Type == autoscalingv1alpha1.MetricsSourcePrometheus {
-		at = status.LastPrometheusCheck
+	// What only agents read doesn't have to be there for this server.
+	i.Testable = summary.CheckedBy != service.CheckedByAgents
+	status, at := atelier.Status, summary.CheckedAt
+	if summary.CheckedBy == "" {
+		switch {
+		case status.LastMetricsSourceCheck != nil:
+			at = &status.LastMetricsSourceCheck.Time
+		case b.Type == autoscalingv1alpha1.MetricsSourcePrometheus && status.LastPrometheusCheck != nil:
+			at = &status.LastPrometheusCheck.Time
+		}
 	}
 	switch {
-	case summary.Connected:
+	case value(summary.Connected, false):
 		i.State = IntegrationConnected
 	case summary.Message != "":
 		i.State, i.Message = IntegrationFailed, &summary.Message
@@ -278,7 +299,7 @@ func metricsSource(b *factory.Backend, atelier *autoscalingv1alpha1.Atelier) Int
 		return i
 	}
 	if at != nil {
-		i.CheckedAt = utc(at.Time)
+		i.CheckedAt = utc(*at)
 	}
 	return i
 }
@@ -287,6 +308,17 @@ func (h *handler) checkMetrics(ctx context.Context, i *IntegrationStatus) error 
 	atelier, err := h.Service.Atelier(ctx)
 	if err != nil {
 		return err
+	}
+	if h.Fleet != nil {
+		problem, err := h.Fleet.CheckSource(ctx, atelier)
+		if err != nil {
+			return err
+		}
+		i.State, i.Message, i.CheckedAt = IntegrationConnected, optional(problem), utc(time.Now())
+		if problem != "" {
+			i.State = IntegrationFailed
+		}
+		return nil
 	}
 	// The controller, which saves what it finds, may reach something else than this server.
 	asking, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -39,6 +39,7 @@ tags:
   - name: policies
   - name: analytics
   - name: discovery
+  - name: consolidation
   - name: settings
   - name: costs
   - name: access
@@ -819,6 +820,173 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/SkippedWorkloadList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /consolidation:
+    get:
+      operationId: getConsolidation
+      tags: [consolidation]
+      summary: What keeps nodes from being removed, and what that costs, per cluster
+      description: |
+        Lower requests only lower the bill when nodes go away. Karpenter and the
+        Cluster Autoscaler remove nodes whose pods fit elsewhere, unless something
+        keeps a node. This says what that is. Nothing is ever changed in a cluster.
+
+        **Amounts** are for whole nodes that could go. Don't add them to the
+        savings for CPU, memory or GPUs, because they can be about the same nodes.
+
+        **Rights** are needed for whole clusters here and for the blockers and nodes,
+        because a node has workloads of any namespace. Clusters of which the caller
+        only sees some namespaces are left out, and `403` is the answer without any other.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+      responses:
+        "200":
+          description: The clusters, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Consolidation"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /consolidation/blockers:
+    get:
+      operationId: listConsolidationBlockers
+      tags: [consolidation]
+      summary: What keeps nodes from being removed
+      description: |
+        One item is one thing to fix, which can hold several nodes. A cluster without
+        a report has no items: `GET /consolidation` says why, so that an empty list
+        isn't taken for good news.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - name: namespace
+          in: query
+          description: Only blockers of an object or a workload in this namespace. Can be repeated.
+          schema:
+            type: array
+            items: {type: string}
+        - name: kind
+          in: query
+          description: |
+            Only blockers that are, or hold a pod of, an object of this kind, as `Kind` or
+            `Kind.group`. Can be repeated. With `namespace` and `name` it finds the
+            blockers of one workload.
+          schema:
+            type: array
+            items: {type: string}
+        - name: name
+          in: query
+          description: Only blockers of an object or a workload with exactly this name.
+          schema: {type: string, maxLength: 253}
+        - name: search
+          in: query
+          description: |
+            Part of the name of the object, a related object or a workload, in upper or lower
+            case. It also finds workloads beyond the 20 that are listed.
+          schema: {type: string, maxLength: 253}
+        - name: code
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/ConsolidationBlockerCode"}
+        - $ref: "#/components/parameters/ConsolidationAutoscalerFilter"
+        - name: effect
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/ConsolidationEffect"}
+        - name: resolved
+          in: query
+          description: |
+            `true` lists the blockers that were gone in the last 30 days instead of those
+            that are there. They have what was known when they were last seen. What was
+            `temporary` isn't kept.
+          schema: {type: boolean, default: false}
+        - name: sort
+          in: query
+          description: |
+            `saving` sorts by the amount of `alone`, then by that of `together` and the
+            number of nodes. `since` sorts by when they were first seen. Amounts are compared
+            as plain numbers and not converted, so with clusters in different currencies
+            the order says nothing across them: use `cluster` to compare within one.
+          schema:
+            type: string
+            enum: [saving, nodes, since]
+            default: saving
+            x-go-type-name: BlockerSort
+            x-enum-varnames: [BlockerSortSaving, BlockerSortNodes, BlockerSortSince]
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+            x-go-type: SortOrder
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the blockers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConsolidationBlockerList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /consolidation/nodes:
+    get:
+      operationId: listConsolidationNodes
+      tags: [consolidation]
+      summary: The nodes, and what holds each of them
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/ConsolidationAutoscalerFilter"
+        - name: outcome
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/ConsolidationOutcome"}
+        - name: blocker
+          in: query
+          description: Only nodes that the blocker with this `id` holds.
+          schema: {type: string, maxLength: 64}
+        - name: blocked
+          in: query
+          description: Whether the node has a blocker.
+          schema: {type: boolean}
+        - name: search
+          in: query
+          description: Part of the name of the node or its pool, in upper or lower case.
+          schema: {type: string, maxLength: 253}
+        - name: sort
+          in: query
+          description: |
+            `saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come
+            last in descending order. Amounts are compared as plain numbers and not converted,
+            so with clusters in different currencies the order says nothing across them.
+          schema:
+            type: string
+            enum: [saving, price, name]
+            default: saving
+            x-go-type-name: NodeSort
+            x-enum-varnames: [NodeSortSaving, NodeSortPrice, NodeSortName]
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+            x-go-type: SortOrder
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the nodes
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConsolidationNodeList"}
         default: {$ref: "#/components/responses/Problem"}
 
   /fit-profiles:
@@ -1956,7 +2124,7 @@ components:
     ClusterFilter:
       name: cluster
       in: query
-      description: Only workloads in this cluster. Can be repeated.
+      description: Only this cluster. Can be repeated.
       schema:
         type: array
         items: {type: string}
@@ -1974,6 +2142,13 @@ components:
       schema:
         type: array
         items: {type: string}
+    ConsolidationAutoscalerFilter:
+      name: autoscaler
+      in: query
+      description: Only what is about this autoscaler. Can be repeated.
+      schema:
+        type: array
+        items: {$ref: "#/components/schemas/ConsolidationAutoscaler"}
     PageSize:
       name: pageSize
       in: query
@@ -2083,7 +2258,12 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `webhooks`, `policies` or `gitWriteback`. There can be others."
+          description: |
+            `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
+            `auditEvents`, `accessRules`, `webhooks`, `policies`, `gitWriteback`,
+            `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
+            `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+            be others.
         reason: {type: string}
     Caller:
       type: object
@@ -4320,6 +4500,358 @@ components:
         nextPageToken: {type: string, description: Absent on the last page.}
         total: {type: integer, description: How many there are on all pages.}
 
+    Consolidation:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ClusterConsolidation"}
+    ClusterConsolidation:
+      type: object
+      description: |
+        `state` is about collecting now, and the rest about the last report. So a cluster
+        whose agent is away still has its last report, and `collectedAt` is its age.
+      required: [cluster, state]
+      properties:
+        cluster: {type: string}
+        state: {$ref: "#/components/schemas/ConsolidationState"}
+        message:
+          type: string
+          description: Why nothing new is known, and what to do. Absent with `ready`.
+        report: {$ref: "#/components/schemas/ConsolidationReport"}
+    ConsolidationState:
+      type: string
+      description: |
+        `ready` when the nodes are collected, and `pending` when they are but there is no
+        report yet. `off` when the agent doesn't collect them, because it is turned off
+        or the agent is too old. `noPermission` when it may not list pods or nodes, and
+        `failed` when that or the report failed. `disconnected` when the agent is away, and
+        `noAgent` when the cluster has none.
+      enum: [ready, pending, "off", noPermission, failed, disconnected, noAgent]
+      x-enum-varnames:
+        - ConsolidationReady
+        - ConsolidationPending
+        - ConsolidationOff
+        - ConsolidationNoPermission
+        - ConsolidationFailed
+        - ConsolidationDisconnected
+        - ConsolidationNoAgent
+    ConsolidationReport:
+      type: object
+      description: The last report on a cluster. Absent when there is none.
+      required: [collectedAt, partial, autoscalers, pricing, totals]
+      properties:
+        collectedAt: {type: string, format: date-time, description: When the agent read the nodes and pods.}
+        partial: {type: boolean, description: "True when something is missing, as `missing` and `notes` say."}
+        missing:
+          type: array
+          description: The kinds that the agent couldn't read, such as `PersistentVolume`.
+          items: {type: string}
+        autoscalers:
+          type: array
+          description: What removes nodes in the cluster. When it is empty nothing does, and there are no amounts.
+          items: {$ref: "#/components/schemas/ConsolidationAutoscalerInfo"}
+        pricing: {$ref: "#/components/schemas/ConsolidationPricing"}
+        totals: {$ref: "#/components/schemas/ConsolidationTotals"}
+        notes:
+          type: array
+          items: {type: string}
+    ConsolidationAutoscaler:
+      type: string
+      enum: [karpenter, clusterAutoscaler]
+      x-go-type: consolidation.Autoscaler
+      x-go-type-import: &consolidation {path: github.com/sartorproj/sartor/internal/consolidation}
+    ConsolidationAutoscalerInfo:
+      type: object
+      required: [name, managed, nodes]
+      x-go-type: consolidation.AutoscalerInfo
+      x-go-type-import: *consolidation
+      properties:
+        name: {$ref: "#/components/schemas/ConsolidationAutoscaler"}
+        version: {type: string, description: Absent when it isn't known.}
+        managed:
+          type: boolean
+          description: True when the cloud provider runs it. Its settings can't be read then, so its documented defaults count.
+        nodes: {type: integer, description: How many nodes it manages.}
+    ConsolidationPricing:
+      type: object
+      description: |
+        Where the prices of the nodes come from: `own` or `openCost` for the prices of the
+        Atelier, or `list` for the built-in list prices, without discounts. All amounts of
+        a cluster are in one currency.
+      required: [source]
+      x-go-type: consolidation.Pricing
+      x-go-type-import: *consolidation
+      properties:
+        source: {type: string, enum: [own, openCost, list]}
+        currency: {type: string, description: Absent for own prices.}
+        asOf: {type: string, description: "The day of the oldest price that was used, as `2026-12-31`."}
+        note: {type: string}
+    ConsolidationTotals:
+      type: object
+      description: |
+        Every node counts once, so `removable` isn't the sum of the blockers.
+      required: [nodes, blocked, removable, outcomes]
+      x-go-type: consolidation.Totals
+      x-go-type-import: *consolidation
+      properties:
+        nodes: {type: integer}
+        blocked: {type: integer, description: "How many have a blocker with the effect `blocks`, `mayBlock` or `temporary`."}
+        removable: {$ref: "#/components/schemas/ConsolidationSaving"}
+        outcomes:
+          type: object
+          description: How many nodes have each outcome. Those without a node are absent.
+          additionalProperties: {type: integer}
+    ConsolidationSaving:
+      type: object
+      description: Nodes that could go as a whole, and what they cost.
+      required: [nodes, withoutPrice, perMonth]
+      x-go-type: consolidation.Saving
+      x-go-type-import: *consolidation
+      properties:
+        nodes: {type: integer}
+        withoutPrice: {type: integer, description: "How many of `nodes` have no price, such as spot nodes. They aren't in `perMonth`."}
+        perMonth: {type: number, description: Once the nodes are removed. A month has 730 hours.}
+    ConsolidationBlockerCode:
+      type: string
+      description: |
+        - `pdbNeverAllows`: a PodDisruptionBudget needs all of its pods, so none can move.
+        - `pdbNotNow`: it allows nothing at the moment, for example during a rollout.
+        - `pdbSyncFailed`: Kubernetes can't work out what it allows.
+        - `severalPDBs`: pods have more than one, and then can't be evicted.
+        - `doNotDisrupt`: pods have `karpenter.sh/do-not-disrupt`.
+        - `notSafeToEvict`: pods have `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`.
+        - `localStorage`: pods have an `emptyDir` or `hostPath` volume.
+        - `podWithoutController`: nothing would create the pod again.
+        - `customController`: the pods belong directly to an operator.
+        - `systemPod`: pods in `kube-system` have no PodDisruptionBudget.
+        - `nodeAnnotation`: the node has `karpenter.sh/do-not-disrupt` or `cluster-autoscaler.kubernetes.io/scale-down-disabled`.
+        - `consolidationOff`: the NodePool or the Cluster Autoscaler removes no nodes.
+        - `onlyEmptyNodes`: the NodePool only removes nodes without pods.
+        - `budgetZero`: a budget of the NodePool allows no disruption.
+        - `staticPool`: the NodePool has a fixed number of nodes.
+        - `pinnedToNode`: a node selector or affinity of the pods only fits this node.
+        - `volumeOnNode`: a volume of the pods can only be mounted there.
+        - `outdatedAnnotation`: pods have `karpenter.sh/do-not-evict`, which has no effect since Karpenter 1.0.
+      enum:
+        - pdbNeverAllows
+        - pdbNotNow
+        - pdbSyncFailed
+        - severalPDBs
+        - doNotDisrupt
+        - notSafeToEvict
+        - localStorage
+        - podWithoutController
+        - customController
+        - systemPod
+        - nodeAnnotation
+        - consolidationOff
+        - onlyEmptyNodes
+        - budgetZero
+        - staticPool
+        - pinnedToNode
+        - volumeOnNode
+        - outdatedAnnotation
+      x-go-type: consolidation.Code
+      x-go-type-import: *consolidation
+    ConsolidationEffect:
+      type: string
+      description: |
+        `blocks` until somebody changes something. `temporary` blockers go by themselves.
+        `mayBlock` depends on a setting that can't be read. `none` has no effect, although
+        somebody seems to expect one.
+      enum: [blocks, temporary, mayBlock, none]
+      x-go-type: consolidation.Effect
+      x-go-type-import: *consolidation
+    ConsolidationObject:
+      type: object
+      required: [kind, name]
+      x-go-type: consolidation.Object
+      x-go-type-import: *consolidation
+      properties:
+        group: {type: string, description: The API group. Absent for the core group.}
+        kind: {type: string}
+        namespace: {type: string, description: Absent for nodes and pools.}
+        name: {type: string}
+    ConsolidationBlockerRef:
+      type: object
+      description: A blocker without its details. `blocker` of `GET /consolidation/nodes` takes its `id`.
+      required: [id, code, effect, object]
+      x-go-type: consolidation.BlockerRef
+      x-go-type-import: *consolidation
+      properties:
+        id: {type: string}
+        code: {$ref: "#/components/schemas/ConsolidationBlockerCode"}
+        effect: {$ref: "#/components/schemas/ConsolidationEffect"}
+        object: {$ref: "#/components/schemas/ConsolidationObject"}
+    ConsolidationBlocker:
+      type: object
+      required: [cluster, id, code, autoscaler, effect, object, workloadCount, message, nodes, pods, alone, together, since]
+      x-go-type: consolidation.Blocker
+      x-go-type-import: *consolidation
+      properties:
+        cluster: {type: string}
+        id:
+          type: string
+          description: Stays the same as long as the blocker is there. Unique across all clusters.
+        code: {$ref: "#/components/schemas/ConsolidationBlockerCode"}
+        autoscaler: {$ref: "#/components/schemas/ConsolidationAutoscaler"}
+        effect: {$ref: "#/components/schemas/ConsolidationEffect"}
+        object:
+          allOf: [{$ref: "#/components/schemas/ConsolidationObject"}]
+          description: |
+            What to change: a PodDisruptionBudget, a workload, a Pod without a controller, a Node,
+            a NodePool, or the Deployment of the Cluster Autoscaler.
+        related:
+          type: array
+          description: Other objects it is about, such as the second PodDisruptionBudget.
+          items: {$ref: "#/components/schemas/ConsolidationObject"}
+        workloads:
+          type: array
+          description: |
+            The workloads whose pods can't move because of it, sorted by name, at most 20.
+            `workloadCount` says how many there are. Absent for settings of nodes and pools.
+          items: {$ref: "#/components/schemas/ConsolidationObject"}
+        workloadCount: {type: integer, description: "How many workloads it is about, also beyond the 20 in `workloads`. 0 for settings of nodes and pools."}
+        message: {type: string, description: "What is wrong, in a sentence."}
+        fix:
+          type: object
+          description: What somebody could do. Absent when it goes by itself.
+          required: [text]
+          x-go-type: consolidation.Fix
+          x-go-type-import: *consolidation
+          properties:
+            text: {type: string}
+            warning: {type: string, description: "What can go wrong with that. Some blockers are there on purpose."}
+        nodes: {type: integer, description: How many nodes it holds.}
+        pods: {type: integer, description: How many pods it is about.}
+        alone:
+          allOf: [{$ref: "#/components/schemas/ConsolidationSaving"}]
+          description: What could go if only this was fixed. Show this as the saving.
+        together:
+          allOf: [{$ref: "#/components/schemas/ConsolidationSaving"}]
+          description: |
+            Those of its nodes that are in `totals.removable`, which is what could go if all
+            blockers were fixed. Blockers of the same node all have it here, so don't add
+            them up.
+        currency: {type: string, description: "Of the amounts, as in `pricing`."}
+        reason: {$ref: "#/components/schemas/ConsolidationReason"}
+        otherBlockers:
+          type: array
+          description: |
+            With the reason `otherBlockers`, what else holds the same nodes, at most 20.
+            `otherBlockerCount` says how many there are.
+          items: {$ref: "#/components/schemas/ConsolidationBlockerRef"}
+        otherBlockerCount: {type: integer, description: "Absent without `otherBlockers`."}
+        since: {type: string, format: date-time, description: When it was first seen.}
+        resolvedAt:
+          type: string
+          format: date-time
+          description: "When it was found to be gone. Only with `resolved=true`."
+    ConsolidationReason:
+      type: string
+      description: |
+        Why `alone` has no amount. Absent when it has one.
+
+        - `recent`: the blocker or its nodes aren't a day old.
+        - `otherBlockers`: other blockers, as in `otherBlockers`, hold the same nodes. `together` is what all of them cost.
+        - `noRoom`: the pods fit nowhere else.
+        - `tooBusy`: the Cluster Autoscaler leaves nodes alone whose pods request more than its threshold.
+        - `poolMinimum`: the pool can't get smaller.
+        - `temporary`: it goes by itself.
+        - `job`: the nodes become free when a job is done.
+        - `notSure`: something about the nodes can't be judged.
+        - `noPrice`: the nodes could go, but have no price.
+        - `noEffect`: it doesn't block.
+      enum: [recent, otherBlockers, noRoom, tooBusy, poolMinimum, temporary, job, notSure, noPrice, noEffect]
+      x-go-type: consolidation.Reason
+      x-go-type-import: *consolidation
+    ConsolidationBlockerList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ConsolidationBlocker"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+        total: {type: integer, description: How many there are on all pages.}
+    ConsolidationOutcome:
+      type: string
+      description: |
+        - `removable`: could go without its blockers. It is in the total.
+        - `goesAnyway`: nothing holds it, so the autoscaler can remove it by itself.
+        - `noRoom`: the pods fit nowhere else, so the node is needed.
+        - `tooBusy`: the pods request more than the threshold of the Cluster Autoscaler.
+        - `poolMinimum`: the pool can't get smaller.
+        - `temporary`: a blocker that goes by itself.
+        - `recent`: the node or a blocker isn't a day old.
+        - `job`: the node becomes free when a job is done.
+        - `notSure`: something about it can't be judged, as `message` says.
+        - `notManaged`: no autoscaler removes this node.
+      enum: [removable, goesAnyway, noRoom, tooBusy, poolMinimum, temporary, recent, job, notSure, notManaged]
+      x-go-type: consolidation.Outcome
+      x-go-type-import: *consolidation
+    ConsolidationNode:
+      type: object
+      required: [cluster, name, spot, createdAt, pods, cpuRequested, memoryRequested, outcome, message, blockers, savingPerMonth]
+      x-go-type: consolidation.Node
+      x-go-type-import: *consolidation
+      properties:
+        cluster: {type: string}
+        name: {type: string}
+        autoscaler: {$ref: "#/components/schemas/ConsolidationAutoscaler"}
+        pool: {type: string, description: The NodePool of Karpenter or the node group. Absent when it isn't known.}
+        instanceType: {type: string}
+        region: {type: string}
+        zone: {type: string}
+        spot: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        pods: {type: integer, description: Without those that run on every node.}
+        cpuRequested: {type: number, description: "The part of the CPU that pods request, from 0 to 1."}
+        memoryRequested: {type: number}
+        outcome: {$ref: "#/components/schemas/ConsolidationOutcome"}
+        message: {type: string}
+        blockers:
+          type: array
+          description: All of its blockers, those with the effect `blocks` first. Empty when nothing holds it.
+          items: {$ref: "#/components/schemas/ConsolidationBlockerRef"}
+        price:
+          type: object
+          description: What the node costs. Absent when that isn't known.
+          required: [perMonth, basis]
+          x-go-type: consolidation.NodePrice
+          x-go-type-import: *consolidation
+          properties:
+            perMonth: {type: number}
+            basis:
+              type: string
+              description: |
+                `units` for own or OpenCost prices of CPU, memory and GPUs. `machineType` for the
+                list price of the machine type. `estimated` for average list prices of CPU and
+                memory, when the machine type has none.
+              enum: [units, machineType, estimated]
+            currency: {type: string}
+            asOf: {type: string, description: The day of the list price.}
+        noPrice:
+          type: string
+          description: "Why there is no price: `spot`, `unknown`, or `perPod` when the provider bills pods and not nodes."
+          enum: [spot, unknown, perPod]
+        savingPerMonth: {type: number, description: "The price if the node is in `totals.removable`, and otherwise 0."}
+        warnings:
+          type: array
+          description: What happens when the node goes, such as the loss of data on it.
+          items: {type: string}
+    ConsolidationNodeList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ConsolidationNode"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+        total: {type: integer, description: How many there are on all pages.}
+
     FitProfileList:
       type: object
       required: [items]
@@ -4401,26 +4933,79 @@ components:
         name: {type: string, description: The name of the Atelier.}
         metricsSource:
           type: object
-          required: [type, url, connected]
+          required: [type, url]
+          description: |
+            The metrics backend of the Atelier, and whether the metrics can be read.
+            When a controller analyzes, it's the controller that finds out. When the
+            server does, it is the server itself (`checkedBy: server`), or the agents
+            if all metrics come from them (`checkedBy: agents`), who can have other
+            backends than `type` and `url` say. `clusters` tells it for each.
           x-go-type: service.MetricsSourceSummary
           x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
           properties:
             type: {type: string, description: "`prometheus` or `clickhouse`."}
             url: {type: string, description: Without credentials.}
-            connected: {type: boolean}
+            connected:
+              type: boolean
+              description: |
+                Whether the last check worked, with `checkedBy: agents` that of all
+                clusters the caller can see. Absent when nobody knows, for example
+                before the first check: then it isn't disconnected. Only a controller
+                says `false` before its first check.
             message: {type: string, description: Why the last check of the connection failed.}
             preset: {type: string, description: The queries that are used with ClickHouse.}
+            checkedBy:
+              type: string
+              description: "`server` or `agents`. Absent when a controller checks it. There can be others."
+            checkedAt:
+              type: string
+              format: date-time
+              description: When it was checked last, or the oldest check of the agents. Absent when a controller checks it.
+            clusters:
+              type: array
+              description: |
+                The clusters with an agent that the caller can see, and whether the usage
+                of their workloads can be read. Absent when there are none, and when a
+                controller checks it.
+              items:
+                type: object
+                required: [cluster, source]
+                properties:
+                  cluster: {type: string}
+                  source: {type: string, description: "`agent` for the backend that the agent asks, `central` for that of the Atelier."}
+                  type: {type: string, description: "`prometheus` or `clickhouse`. Absent when the agent has no backend."}
+                  connected: {type: boolean, description: Absent when nobody knows.}
+                  message: {type: string, description: "Why it can't be read, or why nobody knows."}
+                  checkedAt: {type: string, format: date-time}
         gitProvider:
           type: object
-          required: [type, connected]
+          required: [type]
           x-go-type-name: GitProviderSettings
           properties:
             type: {type: string, description: "Such as `github` or `gitlab`."}
-            connected: {type: boolean}
-            reason: {type: string}
+            connected:
+              type: boolean
+              description: |
+                Whether the credentials work. Absent when nobody knows, for example before
+                the first check: then it isn't disconnected. Only a controller says `false`
+                before its first check.
+            reason:
+              type: string
+              description: |
+                `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+                server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+                (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+                pull requests need), `Unreachable`, and without a broken connection
+                `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+                see everything), `RateLimited` (requests go on by themselves) and
+                `WriteBackDisabled` (nothing is checked). There can be others.
             message:
               type: string
               description: Why it isn't connected, or what needs attention although it is.
+            checkedAt:
+              type: string
+              format: date-time
+              description: When a check or a real pull request last told. Absent when a controller checks it.
         argoCD: {$ref: "#/components/schemas/Integration"}
         flux: {$ref: "#/components/schemas/Integration"}
         openCost: {$ref: "#/components/schemas/Integration"}
@@ -5320,6 +5905,9 @@ components:
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/AuditActor"}
+        updatedBy:
+          allOf: [{$ref: "#/components/schemas/AuditActor"}]
+          description: Who made or last changed it.
     AlertRouteList:
       type: object
       required: [items]

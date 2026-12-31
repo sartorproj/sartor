@@ -349,6 +349,22 @@ gitProvider:
 
 When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition, and in `gitProviderReason` and `gitProviderMessage` of [`GET /api/v1/atelier`](api-reference.md#atelier-summary). Neither contains credentials.
 
+#### Without a controller
+
+When the server analyzes (`--enable-analysis`) and opens pull requests, it checks the connection itself: every 10 minutes, every minute after a failure, and soon after the Secret changes. GitHub doesn't count these requests, and GitLab gets one each time. Pull requests also tell whether it works. `gitProvider` in `/settings` of the [API v2](api-v2.md) and `gitProviderReason` in the API v1 have one of these reasons:
+
+| Reason | Connected | Meaning |
+|--------|-----------|---------|
+| `TokenExpired` | No | The token has expired. Replace it in the Secret |
+| `TokenRefused` | No | The token or key is invalid, expired or revoked. The provider doesn't say which |
+| `TokenNotAllowed` | No | The token works, but lacks a right that all pull requests need, such as the scope `api` on GitLab |
+| `Unreachable` | No | There is no answer, or the provider has a problem |
+| `ConnectionFailed`, `SecretNamespaceNotAllowed` | No | Another problem, for example with the Secret. The message says which |
+| `RepositoryNotAllowed` | Yes | A pull request failed because the token can't read or write to some repositories, or they don't exist. Only callers who can see everything are told, with the names. It goes away once a pull request works there, after the token changes, or 7 days after the last try |
+| `RateLimited` | As before | The provider wants fewer requests. Pull requests go on by themselves at the time in the message |
+| `TokenExpiresSoon` | Yes | The token expires within 14 days |
+| `WriteBackDisabled` | Unknown | This server opens no pull requests, so nothing is checked |
+
 #### GitLab
 
 On GitLab, Sartor opens merge requests. The Secret holds these keys:
