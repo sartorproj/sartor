@@ -167,6 +167,24 @@ func TestFix_NeedsApproval(t *testing.T) {
 	}
 }
 
+// TestFix_ApprovedNotWritten is worked out again between the approval and the pull request.
+func TestFix_ApprovedNotWritten(t *testing.T) {
+	a := newApproving(t)
+	c := a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	for range 2 {
+		x := a.again()
+		assert.Equal(t, AlreadyOpen, x.State, x.Message)
+		assert.Equal(t, c.ID, x.Change)
+		assert.Equal(t, "Sartor is writing the change to Git", x.Message)
+	}
+	a.apply()
+	x := a.again()
+	assert.Equal(t, AlreadyOpen, x.State)
+	assert.NotEmpty(t, x.Change)
+	assert.Len(t, a.git.PullRequests(), 1)
+}
+
 // TestFix_ApprovedLater has something else in Git by the time that somebody approves the fix.
 func TestFix_ApprovedLater(t *testing.T) {
 	t.Run("more", func(t *testing.T) {
@@ -299,6 +317,44 @@ func TestFix_ApprovalNotNeeded(t *testing.T) {
 		assert.NotContains(t, x.Message, "An earlier request", "it says so itself")
 	}
 	assert.Zero(t, a.git.Commits())
+}
+
+// TestFix_ApprovalOfTooLowPullRequest has as much in Git as the fix, but less in an open pull request.
+func TestFix_ApprovalOfTooLowPullRequest(t *testing.T) {
+	for name, edit := range map[string]struct {
+		by   string
+		says string
+	}{
+		"by Sartor":   {says: provider.StateClosed},
+		"by somebody": {by: "memory: 520Mi", says: provider.StateOpen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t)
+			a.exec("DELETE FROM policies")
+			a.signals["oom_memory"] = 450 << 20
+			a.analyze()
+			require.Len(t, a.git.PullRequests(), 1)
+			require.Contains(t, a.file(), "memory: 540Mi")
+			a.mu.Lock()
+			a.signals["oom_memory"] = 615 << 20
+			a.mu.Unlock()
+			a.policy(askFirst)
+			if edit.by != "" {
+				a.git.SetFile(branch, "web.yaml", strings.ReplaceAll(a.file(), "memory: 540Mi", edit.by))
+			}
+			x := a.ready()
+			a.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
+			_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+			var not *NotPossibleError
+			require.ErrorAs(t, err, &not)
+			assert.Contains(t, not.Message, "Git has these values already")
+			assert.Equal(t, "AlreadyInGit", a.again().Reason)
+			assert.Zero(t, a.number("SELECT count(*) FROM approvals"), "there is nothing to approve")
+			assert.Equal(t, edit.says, a.git.PullRequests()[0].State)
+			assert.Equal(t, edit.says == provider.StateClosed, strings.Contains(not.Message, "closed"), not.Message)
+		})
+	}
 }
 
 // TestFix_ApprovalInsteadOfNormal has a request of Sartor itself when somebody asks for the fix.

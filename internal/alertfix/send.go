@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -254,8 +255,8 @@ func (r *row) refuse(why *engine.NotAllowedError) string {
 	r.state, r.reason, r.message = Blocked, why.Reason, why.Message
 	if why.Reason == engine.ReasonPullRequestCurrent {
 		r.state, r.reason, r.message, r.proposal.Higher = NotPossible, alreadyInGit, "The open pull request has about these values already", true
-		if why.Message == fleet.NothingToRaise {
-			r.message = higherInGit
+		if more, ok := strings.CutPrefix(why.Message, fleet.NothingToRaise); ok {
+			r.message = higherInGit + more // It can say what became of the open pull request.
 		}
 	}
 	r.version, r.proposal.Asked = "", nil

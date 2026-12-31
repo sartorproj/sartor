@@ -166,12 +166,12 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 }
 
 // goesOn tells whether what comes of the fix is read from its change c, and nothing has to be worked
-// out: somebody has to decide about it, or it was merged. over is whether its request has ended.
+// out: it isn't written yet, or it was merged. over is whether its request has ended.
 func (r *row) goesOn(c *history.Change, over bool) bool {
 	if c.Record.MergedAt != nil && r.proposal.in(&c.Record) || c.Phase() == history.Ignored {
 		return true
 	}
-	return !over && c.Phase() == history.Proposed && (r.proposal.Asked != nil || undecided(c) && carries(&c.Record, r.proposal.After))
+	return !over && c.Phase() == history.Proposed && (r.proposal.Asked != nil || carries(&c.Record, r.proposal.After))
 }
 
 func (f *Fixer) forget(ctx context.Context, id string) error {
