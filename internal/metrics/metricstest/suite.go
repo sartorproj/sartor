@@ -20,6 +20,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,8 +46,10 @@ type SourceCase struct {
 // isn't an error, and that an error is never taken for nothing found or not supported,
 // because values would be recommended from it.
 func RunSource(t *testing.T, c SourceCase) {
-	answer := c.Empty
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(w, r) }))
+	// A source may ask several things at once, and leave some of it when one fails.
+	var answer atomic.Pointer[http.HandlerFunc]
+	answer.Store(&c.Empty)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*answer.Load())(w, r) }))
 	defer server.Close()
 	source := c.New(t, server.URL)
 
@@ -72,7 +75,7 @@ func RunSource(t *testing.T, c SourceCase) {
 		"hung up": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			answer = failure
+			answer.Store(&failure)
 			c.fails(t, source, t.Context())
 		})
 	}
