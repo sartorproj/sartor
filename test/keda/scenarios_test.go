@@ -134,7 +134,7 @@ func TestOutages(t *testing.T) {
 		})
 		w.stopServer()
 		defer w.startServer()
-		east.wantAnswer("Expired", 0, forecasted...)
+		east.wantAnswer("Expired", 1, forecasted...)
 		w.wantPods(east, "only the load counts", cart, 3, 3)
 		w.wantPods(east, "only the load counts", mails, 3, 3)
 		w.wantPods(east, "only the load counts, without a fallback", orders, 1, 1)
@@ -160,7 +160,7 @@ func TestOutages(t *testing.T) {
 	step("wrong clock", func(t *testing.T) {
 		w.changeAgent(east, agentWrongClock, true)
 		defer w.changeAgent(east, agentNew, true)
-		east.wantAnswer("ClockWrong", 0, forecasted...)
+		east.wantAnswer("ClockWrong", 1, forecasted...)
 		w.wantPods(east, "only the load counts", cart, 3, 3)
 		w.wantPods(east, "only the load counts, without a fallback", orders, 1, 1)
 	})
@@ -271,10 +271,19 @@ func TestBlockedAndOff(t *testing.T) {
 	for _, name := range forecasted {
 		east.apply(tailoring(name, "off"))
 	}
-	east.wantAnswer("Off", 0, forecasted...)
+	east.wantAnswer("Off", 1, forecasted...)
 	w.wantPods(east, "off, so only the load counts", cart, 3, 3)
 	w.wantPods(east, "off, so only the load counts", mails, 3, 3)
 	w.wantPods(east, "off isn't a failure, so the fallback doesn't count", orders, 1, 1)
+
+	// KEDA refuses a minimum of 0 with only a cpu trigger, but not with the one of the
+	// forecast next to it, and cpu doesn't count for whether the workload is active.
+	least := func(pods int) {
+		east.kubectl("-n", shop, "patch", "scaledobject", cart, "--type", "merge", "-p", fmt.Sprintf(`{"spec": {"minReplicaCount": %d, "cooldownPeriod": 20}}`, pods))
+	}
+	least(0)
+	w.keepsPods("the minimum is 0, but there is load", 2*time.Minute, 3, 4, cart)
+	least(lowest)
 
 	w.changeAgent(east, agentNew, false)
 	if east.noFallback() {
@@ -322,7 +331,7 @@ func TestVersions(t *testing.T) {
 	east.rollout(agentNamespace, "sartor-agent")
 	w.wantConnected(east)
 	east.wantAnswer("Forecast", 5, forecasted...)
-	east.wantAnswerWithin(10*time.Minute, "Expired", 0, forecasted...)
+	east.wantAnswerWithin(10*time.Minute, "Expired", 1, forecasted...)
 	w.wantPods(east, "the older server sends no forecasts, so only the load counts", cart, 3, 3)
 	w.wantPods(east, "the older server sends no forecasts, so only the load counts", mails, 3, 3)
 	w.neverFewer(start, cart, mails)
@@ -354,7 +363,7 @@ func TestTwoClusters(t *testing.T) {
 		w.wantPods(west, "its own forecast", name, 3, 3)
 	}
 	west.apply(tailoring(cart, "off"))
-	west.wantAnswer("Off", 0, cart)
+	west.wantAnswer("Off", 1, cart)
 	w.wantPods(west, "off in this cluster", cart, 1, 1)
 	west.wantAnswer("Forecast", 3, orders, mails)
 	east.wantAnswer("Forecast", 5, forecasted...)

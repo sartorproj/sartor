@@ -525,7 +525,7 @@ func (w *world) storedForecast(c *cluster, pods int, validFor time.Duration) {
 	_, err := w.db.Exec(w.t.Context(), `UPDATE forecasts SET updated_at = clock_timestamp(),
 		served = (served::jsonb || '{"withheld": "NotAccurate"}')::json WHERE cluster = $1`, c.name)
 	require.NoError(w.t, err)
-	c.wantAnswer("NotAccurate", 0, forecasted...)
+	c.wantAnswer("NotAccurate", 1, forecasted...)
 	w.forecast(c, pods, validFor)
 	c.wantAnswer("Forecast", pods, forecasted...)
 	time.Sleep(100 * time.Second)
