@@ -62,7 +62,7 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 | Nodes | When one came, went, was cordoned, or has a problem |
 | ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
 
-Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes. The exception is text that an admission policy or a webhook writes into a warning itself, such as why it refused something: the agent can't tell what of it is a value, so it can be sent unless it looks like a credential. The agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
 To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
 
