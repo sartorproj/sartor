@@ -66,7 +66,7 @@ func TestCPULoadMatchesPromQL(t *testing.T) {
 		t.Skip("promtool is not in PATH")
 	}
 	database := newDatabase(t, schemaOf(PresetPrometheusNames))
-	samples := loadSamples(otelNaming(PresetPrometheusNames))
+	samples := loadSamples(namings[slices.IndexFunc(namings, func(n naming) bool { return n.preset == PresetPrometheusNames })])
 	insert(t, database, samples)
 	get := func(s metrics.LoadReader, end time.Time) []metrics.TimeSeriesPoint {
 		points, err := s.GetCPULoad(t.Context(), "apps", exampleAPI, "", end.Add(-2*time.Hour), end)
@@ -77,7 +77,9 @@ func TestCPULoadMatchesPromQL(t *testing.T) {
 	fromProm := get(promRangeClient(t, promtool, samples, time.Hour), time.Now())
 	fromClickHouse := get(newTestClient(t, Config{Database: database, Preset: PresetPrometheusNames}), testNow)
 	for i := range fromProm {
-		assert.InDelta(t, fromProm[i].Value, fromClickHouse[i].Value, 0.02, "step %d", i)
+		// promtool gets the samples 20 seconds too early, which matters in the step in
+		// which the second pod starts.
+		assert.InDelta(t, fromProm[i].Value, fromClickHouse[i].Value, 0.6*20/300+1e-6, "step %d", i)
 	}
 }
 
