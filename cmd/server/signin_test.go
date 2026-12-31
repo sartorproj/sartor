@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
@@ -1186,4 +1188,46 @@ func TestSignIn_CreatedBy(t *testing.T) {
 	var owner string
 	require.NoError(t, s.db.Query(t.Context(), scanInto(&owner), "SELECT user_id FROM personal_tokens"))
 	assert.Equal(t, id, owner)
+}
+
+// TestAttack_Cookies_Secure looks at every cookie that the server sets or removes. Only a server that people
+// open on their own computer sends one without HTTPS, and no other address can be set without it.
+func TestAttack_Cookies_Secure(t *testing.T) {
+	const local = "http://localhost:8080"
+	for address, secure := range map[string]bool{signintest.PublicURL: true, local: false} {
+		t.Run(address, func(t *testing.T) {
+			main := signintest.NewProvider(t, "main")
+			settings := signintest.NewSettings(t, main)
+			settings.WriteFile(t, strings.Replace(signintest.Config(main), signintest.PublicURL, address, 1))
+			key := strings.Repeat("r", 32)
+			settings.Write(t, "recovery-key", key)
+			b := signintest.NewBrowser(newGuardedWith(t, &settings))
+			check := func(step string, rec *httptest.ResponseRecorder) {
+				t.Helper()
+				require.Less(t, rec.Code, 400, "%s: %s", step, rec.Body)
+				require.NotEmpty(t, rec.Result().Cookies(), step)
+				for _, c := range rec.Result().Cookies() {
+					assert.Equal(t, secure, c.Secure, "%s: %s", step, c.Name)
+					assert.Equal(t, secure, strings.HasPrefix(c.Name, "__Host-"), "%s: %s", step, c.Name)
+					assert.True(t, c.HttpOnly && c.SameSite == http.SameSiteLaxMode && c.Domain == "", "%s: %s", step, c.Name)
+				}
+			}
+			start := func() string {
+				rec := b.Send(http.MethodGet, "/api/v2/auth/login/main", "")
+				check("start", rec)
+				return strings.TrimPrefix(main.SignIn(t, rec.Header().Get("Location"), admins), address)
+			}
+			check("finish", b.Send(http.MethodGet, start(), "", "Sec-Fetch-Site", "cross-site"))
+			check("refused", b.Send(http.MethodGet, start()+"&error=access_denied", "", "Sec-Fetch-Site", "cross-site"))
+			check("log out", b.Send(http.MethodPost, "/api/v2/auth/logout", ""))
+			check("recover", b.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+key+`"}`))
+		})
+	}
+	settings := signintest.NewSettings(t, signintest.NewProvider(t, "main"))
+	content := signintest.Config(signintest.NewProvider(t, "main"))
+	for _, address := range []string{"http://sartor.example.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://192.0.2.1", "//localhost"} {
+		settings.WriteFile(t, strings.Replace(content, signintest.PublicURL, address, 1))
+		_, err := (&signInFlags{config: settings.File, secrets: settings.Dir}).start(databasetest.New(t), nil, logr.Discard())
+		assert.ErrorContains(t, err, "publicURL", address)
+	}
 }
