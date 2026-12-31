@@ -72,6 +72,9 @@ func (c *Client) CheckConnection(ctx context.Context) error {
 	if _, err := run[usageRow](ctx, c, queryContainerUsage, p); err != nil {
 		return fmt.Errorf("failed to connect to ClickHouse: %w", err)
 	}
+	if c.remote != nil {
+		return c.checkVersions(ctx)
+	}
 	return nil
 }
 

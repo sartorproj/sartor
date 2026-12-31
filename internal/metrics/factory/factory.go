@@ -163,24 +163,9 @@ func newClickHouse(
 	if spec == nil {
 		return nil, errors.New("metricsSource.clickhouse is required when metricsSource.type is clickhouse")
 	}
-	cfg := clickhouse.Config{
-		URL:                spec.URL,
-		InsecureSkipVerify: spec.InsecureSkipVerify,
-		Database:           spec.Database,
-		Preset:             string(spec.Preset),
-		ClusterAttribute:   spec.ClusterAttribute,
-		Queries:            spec.Queries,
-	}
-	if spec.Tables != nil {
-		cfg.GaugeTable, cfg.SumTable = spec.Tables.Gauge, spec.Tables.Sum
-		cfg.SamplesTable, cfg.TimeSeriesTable = spec.Tables.Samples, spec.Tables.TimeSeries
-	}
-	if spec.MaxExecutionTime != nil {
-		d, err := spec.MaxExecutionTime.Parse()
-		if err != nil {
-			return nil, fmt.Errorf("invalid metricsSource.clickhouse.maxExecutionTime: %w", err)
-		}
-		cfg.MaxExecutionTime = d
+	cfg, err := ClickHouseConfig(spec)
+	if err != nil {
+		return nil, fmt.Errorf("invalid metricsSource.clickhouse.%w", err)
 	}
 	if spec.SecretRef != nil {
 		secret, err := secretref.Get(ctx, reader, controllerNamespace, *spec.SecretRef)
@@ -198,6 +183,31 @@ func newClickHouse(
 		return nil, err
 	}
 	return c, nil
+}
+
+// ClickHouseConfig returns the configuration of the client without credentials. An
+// error begins with the name of the field.
+func ClickHouseConfig(spec *autoscalingv1alpha1.ClickHouseConfig) (clickhouse.Config, error) {
+	cfg := clickhouse.Config{
+		URL:                spec.URL,
+		InsecureSkipVerify: spec.InsecureSkipVerify,
+		Database:           spec.Database,
+		Preset:             string(spec.Preset),
+		ClusterAttribute:   spec.ClusterAttribute,
+		Queries:            spec.Queries,
+	}
+	if spec.Tables != nil {
+		cfg.GaugeTable, cfg.SumTable = spec.Tables.Gauge, spec.Tables.Sum
+		cfg.SamplesTable, cfg.TimeSeriesTable = spec.Tables.Samples, spec.Tables.TimeSeries
+	}
+	if spec.MaxExecutionTime != nil {
+		d, err := spec.MaxExecutionTime.Parse()
+		if err != nil {
+			return cfg, fmt.Errorf("maxExecutionTime: %w", err)
+		}
+		cfg.MaxExecutionTime = d
+	}
+	return cfg, nil
 }
 
 func getSecret(ctx context.Context, reader client.Reader, controllerNamespace string, ref corev1.SecretReference, opts Options) (*corev1.Secret, error) {

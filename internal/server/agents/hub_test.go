@@ -17,7 +17,9 @@ limitations under the License.
 package agents
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -27,6 +29,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +54,8 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/tunnel"
 )
@@ -915,6 +920,85 @@ func TestHub_Queries(t *testing.T) {
 	require.ErrorContains(t, err, "too long")
 }
 
+func TestHub_ClickHouse(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	q := clickhouse.Query{
+		Name: "fleetUsage", Version: 1, Parameters: map[string]string{"start": "1"},
+		Tables: []clickhouse.Table{{Name: "workloads", Columns: []string{"cluster", "name"}, Rows: []byte("\tapi\n")}},
+	}
+	runner := r.hub.ClickHouse("shop", true)
+	_, _, err := runner.RunQuery(t.Context(), q)
+	require.ErrorIs(t, err, ErrNotConnected)
+	old := f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityPromQL))
+	old.welcome()
+	_, _, err = runner.RunQuery(t.Context(), q)
+	require.ErrorIs(t, err, ErrNoCapability)
+	require.ErrorContains(t, err, "the agent of shop can't do this: it has no capability query.clickhouse/v1")
+	require.NoError(t, old.stream.CloseSend())
+
+	a := f.connect(r, config, false, helloOf("shop", "1.5.0", agentlink.CapabilityClickHouse))
+	a.welcome()
+	_, _, err = post(t.Context(), proxyClient(r, "shop", false), instantPath, nil)
+	require.ErrorContains(t, err, "no capability query.promql/v1")
+	type result struct {
+		status int
+		body   string
+		err    error
+	}
+	ask := func(q clickhouse.Query) chan result {
+		out := make(chan result, 1)
+		go func() {
+			status, body, err := runner.RunQuery(t.Context(), q)
+			out <- result{status, string(body), err}
+		}()
+		return out
+	}
+	out := ask(q)
+	m := a.receive().GetQuery()
+	got, err := clickhouse.QueryOf(m.GetClickhouse())
+	require.NoError(t, err)
+	assert.Equal(t, q, got)
+	assert.LessOrEqual(t, m.GetTimeout().AsDuration(), agentlink.MaxQueryTime)
+	a.answer(m.GetId(), &agentv1.QueryResult{Status: 200, Data: []byte("ab")})
+	a.answer(m.GetId(), &agentv1.QueryResult{Data: []byte("cd"), Last: true})
+	assert.Equal(t, result{200, "abcd", nil}, <-out)
+
+	for reason, unsupported := range map[agentv1.QueryError]bool{
+		agentv1.QueryError_QUERY_ERROR_UNSUPPORTED: true, agentv1.QueryError_QUERY_ERROR_UNREACHABLE: false,
+	} {
+		out = ask(q)
+		a.answer(a.receive().GetQuery().GetId(), &agentv1.QueryResult{Error: reason, Message: "why", Last: true})
+		err := (<-out).err
+		require.ErrorContains(t, err, "why")
+		assert.Equal(t, unsupported, errors.Is(err, metrics.ErrNotSupported))
+	}
+
+	random := make([]byte, agentlink.MaxMessage)
+	_, _ = rand.Read(random)
+	for want, size := range map[string]int{"too long": len(random), "too many workloads": agentlink.MaxQueryTable + 1} {
+		large := q
+		large.Tables = []clickhouse.Table{{Name: "workloads", Rows: slices.Grow(random, size)[:size]}}
+		_, _, err = runner.RunQuery(t.Context(), large)
+		require.ErrorContains(t, err, want)
+	}
+
+	// 20,000 workloads with names that don't compress well.
+	var rows bytes.Buffer
+	for i := range 20000 {
+		_, _ = fmt.Fprintf(&rows, "\tteam-%d\tDeployment\tservice-%x\tapp\n", i%300, random[i*4:i*4+4])
+	}
+	q.Tables[0].Rows = rows.Bytes()
+	out = ask(q)
+	m = a.receive().GetQuery()
+	got, err = clickhouse.QueryOf(m.GetClickhouse())
+	require.NoError(t, err)
+	assert.Equal(t, q, got)
+	a.answer(m.GetId(), &agentv1.QueryResult{Status: 200, Last: true})
+	require.NoError(t, (<-out).err)
+}
+
 func TestHub_SendStatus(t *testing.T) {
 	f := newFixture(t, databasetest.URL(t))
 	r := f.replica(testTiming)
@@ -956,7 +1040,7 @@ func TestCalls_AfterTheEnd(t *testing.T) {
 	require.ErrorIs(t, acquire(t.Context(), s, full), ErrNotConnected)
 	_, _, err := s.calls.addCommand()
 	require.ErrorIs(t, err, ErrNotConnected)
-	_, err = s.query(t.Context(), &agentv1.PromQLQuery{})
+	_, err = s.query(t.Context(), &agentv1.Query{})
 	require.ErrorIs(t, err, ErrNotConnected)
 }
 
