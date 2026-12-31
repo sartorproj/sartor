@@ -1029,6 +1029,61 @@ func TestHub_SendStatus(t *testing.T) {
 	require.ErrorIs(t, r.hub.SendStatus(t.Context(), "shop", &agentv1.TailoringStatus{}), ErrNotConnected)
 }
 
+// TestHub_Changes has the messages about changes without Git. An agent that refused one doesn't have
+// it. After any other error, nobody knows.
+func TestHub_Changes(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	a := f.connect(r, config, false, helloOf("shop", "1.4.0"))
+	a.welcome()
+	require.ErrorContains(t, r.hub.SetBrake(t.Context(), "shop", &agentv1.SetBrake{}), "no capability "+agentlink.CapabilityApply)
+	a = f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityApply))
+	a.welcome()
+	for name, ask := range map[string]struct {
+		send func() error
+		id   func(*agentv1.ConnectResponse) (id uint64, content string)
+	}{
+		"apply": {
+			func() error { return r.hub.ApplyChange(t.Context(), "shop", &agentv1.ApplyChange{Change: "c1"}) },
+			func(m *agentv1.ConnectResponse) (uint64, string) {
+				return m.GetApplyChange().GetId(), m.GetApplyChange().GetChange()
+			},
+		},
+		"undo": {
+			func() error { return r.hub.UndoChange(t.Context(), "shop", &agentv1.UndoChange{Change: "c1"}) },
+			func(m *agentv1.ConnectResponse) (uint64, string) {
+				return m.GetUndoChange().GetId(), m.GetUndoChange().GetChange()
+			},
+		},
+		"brake": {
+			func() error { return r.hub.SetBrake(t.Context(), "shop", &agentv1.SetBrake{BrakeId: "c1"}) },
+			func(m *agentv1.ConnectResponse) (uint64, string) {
+				return m.GetSetBrake().GetId(), m.GetSetBrake().GetBrakeId()
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, answer := range []*agentv1.CommandResult{{}, {Error: "no", Refused: true}, {Error: "the API server is away"}} {
+				done := make(chan error, 1)
+				go func() { done <- ask.send() }()
+				id, content := ask.id(a.receive())
+				assert.Equal(t, "c1", content)
+				answer.Id = id
+				a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: answer}})
+				err := <-done
+				var refused *RefusedError
+				assert.Equal(t, answer.GetRefused(), errors.As(err, &refused))
+				if answer.GetError() == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, answer.GetError())
+				}
+			}
+		})
+	}
+}
+
 func TestCalls_AfterTheEnd(t *testing.T) {
 	s := &session{over: make(chan struct{}), out: make(chan *agentv1.ConnectResponse)}
 	s.calls.init()
