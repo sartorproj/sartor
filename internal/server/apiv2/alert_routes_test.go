@@ -154,6 +154,37 @@ func TestAlertRoutes_WhoChangedIt(t *testing.T) {
 	assert.Nil(t, r.UpdatedBy)
 }
 
+// TestAlertRoutes_NoKeys is for a server without any API keys, where everybody has the role admin.
+func TestAlertRoutes_NoKeys(t *testing.T) {
+	db := databasetest.New(t)
+	c := routeTester(t, db)
+	const path = "/alert-routes/payments"
+	const body = `{"position": 10, "destinations": [{"integration": "slack", "channel": "C0123456789"}]}`
+	refused := func() {
+		t.Helper()
+		for _, r := range [][3]string{
+			{http.MethodPut, path, body}, {http.MethodDelete, path, ""}, {http.MethodPost, path + "/test", ""}, {http.MethodGet, "/messages", ""},
+		} {
+			c.problemOf(c.sendBody(r[0], r[1], r[2]), r[1], http.StatusUnauthorized, auth.CodeKeyRequired)
+		}
+	}
+	refused()
+	var list AlertRouteList
+	c.get("/alert-routes", &list)
+	assert.Empty(t, list.Items)
+	exec(t, db, `INSERT INTO alerts (id, receiver, group_key, state, severity, title, opened_at, last_seen_at)
+		VALUES ('a', 'r', sha256('a'), 'firing', 'critical', 't', now(), now())`)
+	var e AlertEvidence
+	c.get("/alerts/a/evidence", &e)
+	c.problem("/alerts/a/logs", http.StatusUnauthorized, auth.CodeKeyRequired)
+
+	admin := newKey(t, db, access.Admin)
+	require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, body, admin...).Code)
+	refused()
+	c.get("/alert-routes", &list, admin...)
+	assert.Len(t, list.Items, 1)
+}
+
 func TestAlertRoutes(t *testing.T) {
 	db := databasetest.New(t)
 	_, err := db.Exec(t.Context(), "INSERT INTO clusters (name) VALUES ('east')")
