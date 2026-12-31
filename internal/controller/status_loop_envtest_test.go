@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -113,6 +114,12 @@ func TestEnvtest_StatusWritesDoNotRetrigger(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, obj := range objs {
+		if _, ok := obj.(*autoscalingv1alpha1.Tailoring); ok {
+			// Without an Atelier in the cache, the next attempt is minutes later.
+			require.Eventually(t, func() bool {
+				return mgr.GetClient().Get(ctx, client.ObjectKeyFromObject(atelier), &autoscalingv1alpha1.Atelier{}) == nil
+			}, 20*time.Second, 10*time.Millisecond)
+		}
 		if err := c.Create(ctx, obj); err != nil {
 			t.Fatalf("create %T: %v", obj, err)
 		}

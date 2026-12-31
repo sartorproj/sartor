@@ -82,6 +82,9 @@ type Config struct {
 	Queries map[string]string
 	// MaxExecutionTime is the server-side limit of a query.
 	MaxExecutionTime time.Duration
+	// Credentials, when set, is asked before every query instead of using Username
+	// and Password.
+	Credentials func() (username, password string, err error)
 }
 
 // Client queries ClickHouse for container metrics.
@@ -91,6 +94,8 @@ type Client struct {
 	http     *http.Client
 	queries  map[string]string
 	now      func() time.Time
+	// remote, when set, runs the queries instead.
+	remote Runner
 }
 
 // NewClient creates a ClickHouse client. It fails on an invalid URL,
@@ -198,17 +203,9 @@ type externalTable struct {
 	rows    [][]string
 }
 
-func (t externalTable) structure() string {
-	return strings.Join(t.columns, " String, ") + " String"
-}
-
-// writeTo adds the rows to the form as tab-separated values.
-func (t externalTable) writeTo(form *multipart.Writer) error {
-	w, err := form.CreateFormFile(t.name, t.name)
-	if err != nil {
-		return err
-	}
-	var sb strings.Builder
+// encode writes the rows as tab-separated values.
+func (t externalTable) encode() Table {
+	var sb bytes.Buffer
 	for _, row := range t.rows {
 		for i, value := range row {
 			if i > 0 {
@@ -218,13 +215,12 @@ func (t externalTable) writeTo(form *multipart.Writer) error {
 		}
 		sb.WriteByte('\n')
 	}
-	_, err = io.WriteString(w, sb.String())
-	return err
+	return Table{Name: t.name, Columns: t.columns, Rows: sb.Bytes()}
 }
 
 // run executes the named query and decodes every row into a T.
 func run[T any](ctx context.Context, c *Client, name string, p params, tables ...externalTable) ([]T, error) {
-	rows, err := c.post(ctx, c.queries[name], p, tables)
+	rows, err := c.post(ctx, name, p, tables)
 	if err != nil {
 		return nil, fmt.Errorf("ClickHouse query %s failed: %w", name, err)
 	}
@@ -262,13 +258,68 @@ func checkColumns(row json.RawMessage, columns []string) error {
 	return nil
 }
 
-// post sends a query with its parameters in the request body, so they are
-// neither limited in length nor logged by proxies.
-func (c *Client) post(ctx context.Context, query string, p params, tables []externalTable) ([]byte, error) {
+// post runs the named query and returns its rows.
+func (c *Client) post(ctx context.Context, name string, p params, tables []externalTable) ([]byte, error) {
+	encoded := make([]Table, len(tables))
+	for i, t := range tables {
+		encoded[i] = t.encode()
+	}
+	if c.remote != nil {
+		status, body, err := c.remote.RunQuery(ctx, Query{Name: name, Version: queryVersion(name), Parameters: p, Tables: encoded})
+		if err == nil && status != http.StatusOK {
+			err = failed(status, string(body))
+		}
+		return body, err
+	}
+	return c.local(ctx, name, p, encoded)
+}
+
+// local runs a query on the ClickHouse of c.
+func (c *Client) local(ctx context.Context, name string, p params, tables []Table) ([]byte, error) {
 	// The server enforces the limit; this only covers one that hangs.
 	ctx, cancel := context.WithTimeout(ctx, c.config.MaxExecutionTime+10*time.Second)
 	defer cancel()
+	resp, err := c.send(ctx, c.queries[name], p, tables)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, failed(resp.StatusCode, errorText(resp))
+	}
+	rows, err := io.ReadAll(io.LimitReader(resp.Body, maxResultBytes+1))
+	if err != nil {
+		return nil, redact.Error(err)
+	}
+	if len(rows) > maxResultBytes {
+		return nil, fmt.Errorf("the result is larger than %d MiB", maxResultBytes>>20)
+	}
+	return rows, nil
+}
 
+func failed(status int, message string) error { return fmt.Errorf("HTTP %d: %s", status, message) }
+
+// errorText returns the beginning of the message of a response that isn't OK.
+func errorText(resp *http.Response) string {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
+	message := strings.TrimSpace(strings.ToValidUTF8(string(body), ""))
+	if code := resp.Header.Get("X-ClickHouse-Exception-Code"); message == "" && code != "" {
+		// ClickHouse 24.3 sends no body for an error during execution.
+		message = "Code: " + code
+	}
+	return message
+}
+
+// send sends a query with its parameters in the request body, so they are
+// neither limited in length nor logged by proxies.
+func (c *Client) send(ctx context.Context, query string, p params, tables []Table) (*http.Response, error) {
+	username, password := c.config.Username, c.config.Password
+	if c.config.Credentials != nil {
+		var err error
+		if username, password, err = c.config.Credentials(); err != nil {
+			return nil, err
+		}
+	}
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	fields := params{"query": query + "\nFORMAT JSONEachRow"}
@@ -282,10 +333,14 @@ func (c *Client) post(ctx context.Context, query string, p params, tables []exte
 	}
 	endpoint := c.endpoint
 	for _, t := range tables {
-		if err := t.writeTo(form); err != nil {
+		w, err := form.CreateFormFile(t.Name, t.Name)
+		if err != nil {
 			return nil, err
 		}
-		endpoint += "&" + url.Values{t.name + "_structure": {t.structure()}}.Encode()
+		if _, err := w.Write(t.Rows); err != nil {
+			return nil, err
+		}
+		endpoint += "&" + url.Values{t.Name + "_structure": {strings.Join(t.Columns, " String, ") + " String"}}.Encode()
 	}
 	if err := form.Close(); err != nil {
 		return nil, err
@@ -297,31 +352,14 @@ func (c *Client) post(ctx context.Context, query string, p params, tables []exte
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	req.Header.Set("User-Agent", "sartor")
-	if c.config.Username != "" {
-		req.SetBasicAuth(c.config.Username, c.config.Password)
+	if username != "" {
+		req.SetBasicAuth(username, password)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, redact.Error(err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-		message := strings.TrimSpace(strings.ToValidUTF8(string(body), ""))
-		if code := resp.Header.Get("X-ClickHouse-Exception-Code"); message == "" && code != "" {
-			// ClickHouse 24.3 sends no body for an error during execution.
-			message = "Code: " + code
-		}
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, message)
-	}
-	rows, err := io.ReadAll(io.LimitReader(resp.Body, maxResultBytes+1))
-	if err != nil {
-		return nil, redact.Error(err)
-	}
-	if len(rows) > maxResultBytes {
-		return nil, fmt.Errorf("the result is larger than %d MiB", maxResultBytes>>20)
-	}
-	return rows, nil
+	return resp, nil
 }
 
 // number is a numeric column. ClickHouse writes NaN and infinity as null and,

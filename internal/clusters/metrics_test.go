@@ -31,6 +31,7 @@ import (
 func TestMetricsOf(t *testing.T) {
 	queries := []string{agentlink.CapabilityPromQL}
 	assert.Equal(t, MetricsAgent, MetricsOf(MetricsAuto, queries))
+	assert.Equal(t, MetricsAgent, MetricsOf(MetricsAuto, []string{agentlink.CapabilityClickHouse}))
 	assert.Equal(t, MetricsCentral, MetricsOf(MetricsAuto, nil))
 	assert.Equal(t, MetricsAgent, MetricsOf(MetricsAgent, nil))
 	assert.Equal(t, MetricsCentral, MetricsOf(MetricsCentral, queries))
@@ -63,6 +64,10 @@ func TestStore_Places(t *testing.T) {
 	assert.Equal(t, "prod", places[0].Label)
 	assert.Equal(t, MetricsCentral, places[0].Source)
 	assert.Equal(t, "west", places[1].Label)
+	set("west", "capabilities = ARRAY['"+agentlink.CapabilityClickHouse+"']")
+	places, err = s.Places(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, Place{ID: places[1].ID, Name: "west", Label: "west", Source: MetricsAgent, CanQuery: true, ClickHouse: true}, places[1])
 	require.ErrorIs(t, s.SetMetrics(t.Context(), "none", nil, new("a"), creator), ErrUnknown)
 	require.ErrorContains(t, s.SetMetrics(t.Context(), "east", new(MetricsSource("x")), nil, creator), "must be")
 

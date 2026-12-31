@@ -17,6 +17,7 @@ limitations under the License.
 package clickhouse
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -59,7 +60,7 @@ func (c *Client) GetWorkloadState(ctx context.Context, namespace string, w metri
 	}
 	st, err := prometheus.WorkloadStateOf(w, series)
 	if err != nil {
-		return nil, fmt.Errorf("%w; see ClickHouse in docs/configuration.md for what the preset %s supports", err, c.config.Preset)
+		return nil, fmt.Errorf("%w; see ClickHouse in docs/configuration.md for what the preset %s supports", err, cmp.Or(c.config.Preset, "of the agent"))
 	}
 	return st, nil
 }
