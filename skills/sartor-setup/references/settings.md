@@ -75,7 +75,7 @@ What the chart values set. Only needed to find something in a log, or for an ins
 
 ## NetworkPolicy
 
-The chart creates no NetworkPolicy. If the cluster has one, follow [what the chart README says to allow](https://github.com/sartorproj/sartorproj-helm#readme). Don't ask for a policy to be loosened without showing the change.
+The chart creates no NetworkPolicy. If the cluster has one, follow [what the chart README says to allow](https://github.com/sartorproj/sartorproj-helm). Don't ask for a policy to be loosened without showing the change.
 
 ## Secrets and their keys
 
