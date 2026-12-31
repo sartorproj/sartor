@@ -96,25 +96,14 @@ func maybeKilled(g *autoscalingv1alpha1.AppliedGuard) bool {
 	return g.Guard == autoscalingv1alpha1.GuardOOMHistory && strings.Contains(g.Message, strategy.OOMText(true))
 }
 
-// killsUnread reports whether the OOM kills of a container could not be read, and none is
-// known of another. The memory in the analysis is then only kept, and the next one can lower it.
-func killsUnread(ex *autoscalingv1alpha1.RecommendationExplanation) bool {
-	if ex == nil {
-		return false
-	}
-	unread := false
-	for _, c := range ex.Containers {
-		for i := range c.Guards {
-			if c.Guards[i].Guard != autoscalingv1alpha1.GuardOOMHistory {
-				continue
-			}
-			if !maybeKilled(&c.Guards[i]) {
-				return false
-			}
-			unread = true
-		}
-	}
-	return unread
+// KillsUnread reports whether the last analysis could not read the OOM kills of a container. Its
+// memory is then only kept, and the next analysis can lower it. Until all can be read, nothing is
+// written that nobody has approved, also when an OOM kill of another container is known.
+func KillsUnread(t *autoscalingv1alpha1.Tailoring) bool {
+	a := t.Status.LastAnalysis
+	return a != nil && a.Explanation != nil && slices.ContainsFunc(a.Explanation.Containers, func(c autoscalingv1alpha1.ContainerExplanation) bool {
+		return slices.ContainsFunc(c.Guards, func(g autoscalingv1alpha1.AppliedGuard) bool { return maybeKilled(&g) })
+	})
 }
 
 // skippedText describes the containers write-back left alone; empty when none.

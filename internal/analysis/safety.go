@@ -157,6 +157,23 @@ func (st *safetyState) containerSignals() []autoscalingv1alpha1.ContainerSignals
 	return out
 }
 
+// explainUnread adds the guard for unread OOM kills to the containers that the policy has no
+// memory for, for example because they have no usage samples. Write-back waits for them too.
+func (st *safetyState) explainUnread(ex *autoscalingv1alpha1.RecommendationExplanation) {
+	for i := range ex.Containers {
+		c := &ex.Containers[i]
+		if !slices.Contains(st.maybeKilled, c.Name) || slices.ContainsFunc(c.Guards, func(g autoscalingv1alpha1.AppliedGuard) bool {
+			return g.Guard == autoscalingv1alpha1.GuardOOMHistory
+		}) {
+			continue
+		}
+		c.Guards = append(c.Guards, autoscalingv1alpha1.AppliedGuard{
+			Guard: autoscalingv1alpha1.GuardOOMHistory, Resource: policy.ResourceMemory,
+			Message: "The container " + strategy.OOMText(true) + ".",
+		})
+	}
+}
+
 // policyInput returns the evidence for the policy; nil without any.
 func (st *safetyState) policyInput(name string, current autoscalingv1alpha1.ResourceRequirements, window time.Duration) *policy.Safety {
 	s := st.signals[name]

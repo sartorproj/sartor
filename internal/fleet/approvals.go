@@ -235,7 +235,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if p.approved && p.last != nil {
 		compared.Updates = p.last.Content.Updates // The last analysis can have others.
 	}
-	low := writeback.OpenTooLow(compared, p.closeLow)
+	low := writeback.OpenTooLow(compared, p.closeLow) || p.replaces()
 	if !low {
 		p.closeLow = 0
 	}
@@ -295,6 +295,13 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		why = "The workload, its file or its pull request changed"
 	}
 	return p.ask(ctx, content, asking, why)
+}
+
+// replaces tells whether the approved change replaces an open pull request that could not be closed.
+// While OOM kills can't be read, a known one doesn't count, which can be all that makes it too low.
+func (p *proposal) replaces() bool {
+	return p.approved && p.last != nil && p.last.Content.PullRequest == nil && engine.KillsUnread(p.t) &&
+		meta.FindStatusCondition(p.t.Status.Conditions, engine.ConditionTypePRNeedsCheck) != nil
 }
 
 // nothingToWrite gives up because nobody has to approve what doesn't change anything.
@@ -555,13 +562,14 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this
 // reason. It returns true when both stay, because the reason goes away on its own or somebody
-// asked for the change.
+// asked for the change. An approval whose write failed stays like an open request, so that the
+// write is tried again.
 func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, why metav1.Condition) (kept bool, err error) {
 	r, p, err := g.request(ctx, tx)
-	if err != nil || r == nil || !r.Open() {
+	if err != nil || r == nil || !r.Open() && (r.State != approval.Used || p.Held) {
 		return false, err
 	}
-	if why.Reason == "CooldownActive" && t.Status.PRState == autoscalingv1alpha1.PRStateOpen && r.Content.PullRequest == nil &&
+	if r.Open() && why.Reason == "CooldownActive" && t.Status.PRState == autoscalingv1alpha1.PRStateOpen && r.Content.PullRequest == nil &&
 		meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypePRNeedsCheck) == nil {
 		// It would have replaced the open pull request, which could not be closed.
 		return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: "The values in the open pull request aren't too low any more"})
@@ -570,10 +578,17 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}
-	if slices.Contains(soon, why.Reason) && r.Content.Rules.Equal(g.rules) {
-		return true, nil
+	message := why.Message
+	if slices.Contains(soon, why.Reason) {
+		if r.Content.Rules.Equal(g.rules) {
+			return true, nil
+		}
+		message = "The policies or the override of the workload changed"
 	}
-	return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: why.Message})
+	if !r.Open() {
+		return false, nil
+	}
+	return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: message})
 }
 
 // applyApproved applies what somebody has approved in the clusters that this server can analyze.

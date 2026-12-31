@@ -20,15 +20,19 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // kills lets the metrics report two OOM kills, and lets the queries fail that contain failing.
@@ -115,7 +119,7 @@ func TestUnreadKills_ChangeNothing(t *testing.T) {
 			}
 
 			a.kills(false, unread)
-			for range 2 {
+			for range 3 {
 				s := a.analyzeNow()
 				assert.Equal(t, engine.ReasonSignalsUnavailable, readyCondition(t, s).Reason)
 				assert.Equal(t, "1Gi", s.LastAnalysis.Containers[0].Recommended.Requests.Memory.String(), "the memory is kept")
@@ -182,4 +186,168 @@ func TestUnreadKills_KnownKill(t *testing.T) {
 			assert.Contains(t, content, "memory: 1Gi")
 		})
 	}
+}
+
+// A second change to an open pull request is written with exactly the approved values.
+func TestUnreadKills_ApprovedForOpen(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("1h"))
+	a.server = a.another()
+	a.kills(false, "")
+	a.metrics.CPU = 0.15
+	first := a.approved()
+	a.apply()
+	a.metrics.CPU = 0.1
+	a.analyzeNow()
+	second := a.request()
+	require.NotEqual(t, first.ID, second.ID)
+	require.NotNil(t, second.Content.PullRequest, "it goes into the open one")
+	require.NoError(t, a.decide(bob, second, true))
+	a.exec("UPDATE approvals SET try_at = now() + interval '1 hour' WHERE state = 'approved'")
+
+	a.kills(false, unread)
+	a.metrics.CPU = 0.3 // Nobody has approved what this needs.
+	for range 3 {
+		a.analyzeNow()
+		require.Equal(t, approval.Approved, a.request().State, a.request().Message)
+	}
+	a.apply()
+	assert.Equal(t, approval.Used, a.request().State, a.request().Message)
+	assert.Equal(t, 2, a.git.Commits())
+	require.Len(t, a.git.PullRequests(), 1)
+	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State)
+	assert.Empty(t, a.git.Comments(1))
+	content, _ := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+	assert.Contains(t, content, "cpu: 120m")
+	assert.Contains(t, content, "memory: 512Mi")
+}
+
+// besideKilled has the container app, which was OOM-killed, and side, which restarted. When a
+// detail query fails, only the OOM kills of side are unknown.
+func besideKilled(t *testing.T, policy, cooldown string) (a *approving, fail func(bool)) {
+	const file = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          resources:
+            requests: {cpu: 200m, memory: 1Gi}
+            limits: {memory: 1Gi}
+        - name: side
+          resources:
+            requests: {cpu: 200m, memory: 1Gi}
+            limits: {memory: 1Gi}
+`
+	d := deployment("api")
+	app := &d.Spec.Template.Spec.Containers[0]
+	app.Resources.Limits = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}
+	side := *app.DeepCopy()
+	side.Name = "side"
+	d.Spec.Template.Spec.Containers = append(d.Spec.Template.Spec.Containers, side)
+	a = newApprovingOf(t, policy, d)
+	a.git.SetFile("main", "east.yaml", file)
+	a.metrics.Containers = []string{"app", "side"}
+	a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration(cooldown))
+	a.server = a.another()
+
+	var failing atomic.Bool
+	a.metrics.Before = func(w http.ResponseWriter, query string) bool {
+		var results []string
+		add := func(container, signal, value string) {
+			results = append(results, fmt.Sprintf(`{"metric": {"container": "%s", "sartor_signal": "%s"}, "value": [0, "%s"]}`, container, signal, value))
+		}
+		switch {
+		case strings.Contains(query, `"oom_possible"`):
+			for container, times := range map[string]string{"app": "2", "side": "1"} {
+				add(container, "oom_possible", times)
+				add(container, "restarts", times)
+				add(container, "termination_reasons", "9")
+			}
+		case strings.Contains(query, `"oom_kills"`):
+			add("app", "oom_kills", "2")
+			add("side", "oom_kills", "0")
+		case strings.Contains(query, `"oom_memory"`) && failing.Load():
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		case strings.Contains(query, `"oom_memory"`):
+			add("app", "oom_memory", "1073741824")
+		default:
+			return false
+		}
+		_, _ = fmt.Fprintf(w, `{"status": "success", "data": {"resultType": "vector", "result": [%s]}}`, strings.Join(results, ","))
+		return true
+	}
+	return a, failing.Store
+}
+
+// A known OOM kill of another container changes nothing: the open pull request can have its fix.
+func TestUnreadKills_BesideKnown(t *testing.T) {
+	for policyName, policy := range map[string]string{"with approvals": askFirst, "without approvals": ""} {
+		for _, cooldown := range []string{"1m", "168h"} {
+			for _, edited := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, cooldown %s, edited %t", policyName, cooldown, edited), func(t *testing.T) {
+					t.Parallel()
+					a, fail := besideKilled(t, policy, cooldown)
+					if a.analyzeNow(); policy != "" {
+						require.NoError(t, a.decide(bob, a.request(), true))
+						a.apply()
+					}
+					branch := a.status(a.east, "api").BranchName
+					content, _ := a.git.File(branch, "east.yaml")
+					require.Contains(t, content, "memory: 1229Mi", "app is raised")
+					require.Contains(t, content, "memory: 512Mi", "side is lowered")
+					if edited {
+						a.git.SetFile(branch, "east.yaml", strings.ReplaceAll(content, "memory: 512Mi", "memory: 600Mi"))
+					}
+					before, body := a.everything(), a.git.Body(1)
+
+					fail(true)
+					for range 3 {
+						s := a.analyzeNow()
+						require.Contains(t, s.LastAnalysis.Explanation.Containers[0].Guards[len(s.LastAnalysis.Explanation.Containers[0].Guards)-1].Message, "was OOM-killed at least")
+						assert.Equal(t, engine.ReasonSignalsUnavailable, readyCondition(t, s).Reason)
+						assert.Equal(t, before, a.everything())
+						assert.Equal(t, body, a.git.Body(1))
+					}
+					fail(false)
+					assert.NotEqual(t, engine.ReasonSignalsUnavailable, readyCondition(t, a.analyzeNow()).Reason)
+					if !edited {
+						assert.Equal(t, before, a.everything())
+					}
+				})
+			}
+		}
+		t.Run(policyName+", nothing open", func(t *testing.T) {
+			t.Parallel()
+			a, fail := besideKilled(t, policy, "1m")
+			fail(true)
+			for range 3 {
+				a.analyzeNow()
+				assert.Empty(t, a.git.PullRequests())
+				assert.Zero(t, a.count("approvals"))
+			}
+			fail(false)
+			if a.analyzeNow(); policy != "" {
+				require.NoError(t, a.decide(bob, a.request(), true))
+				a.apply()
+			}
+			content, _ := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+			assert.Contains(t, content, "memory: 1229Mi", "the raise only waited")
+		})
+	}
+}
+
+// Nobody can write the last analysis by hand either.
+func TestUnreadKills_Apply(t *testing.T) {
+	a := newApproving(t, "")
+	a.kills(false, unread)
+	a.analyzeNow()
+	item := (&asking{fixture: a.fixture, server: a.server, git: a.git, east: a.east}).apply(true)
+	assert.Equal(t, service.ResultSkipped, item.Result)
+	assert.Equal(t, service.SkipKillsUnread, item.Reason)
+	assert.Zero(t, a.git.Commits())
 }
