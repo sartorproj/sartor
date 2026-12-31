@@ -116,6 +116,18 @@ func TestCause(t *testing.T) {
 			w.signals(quiet())
 			w.change(clusterchanges.Spec, 5*time.Minute, "", "", image)
 		}, Unknown, "", "Sartor found nothing", ""},
+		"an OOM kill long before": {func(w *world) {
+			s := quiet()
+			s.OOMKills, s.LastOOMKill = new(int32(1)), new(time.Now().Add(-25*time.Minute))
+			w.signals(s)
+			w.change(clusterchanges.Spec, 30*time.Minute, "", "", image)
+		}, Possible, OutOfMemory, "a while before", ""},
+		"an OOM kill long before, and a change after it": {func(w *world) {
+			s := quiet()
+			s.OOMKills, s.LastOOMKill = new(int32(1)), new(time.Now().Add(-25*time.Minute))
+			w.signals(s)
+			w.change(clusterchanges.Spec, 15*time.Minute, "", "", image)
+		}, Possible, Rollout, "", ""},
 		"an OOM kill": {func(w *world) {
 			s := quiet()
 			s.OOMKills, s.LastOOMKill = new(int32(3)), new(time.Now().Add(-11*time.Minute))

@@ -24,7 +24,7 @@ A cause is never certain:
 
 | | When |
 |-|------|
-| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit |
+| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit at most 10 minutes before the alert |
 | **Possible** | A change is only near in time, or something is wrong but nothing says why |
 | Nothing found | Nothing that Sartor knows explains it. That doesn't mean that all is well |
 

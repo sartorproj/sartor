@@ -75,6 +75,9 @@ const (
 	// late is how much later than the start a change can be, because no clock is exact.
 	// More than that, and what people do about the alert would look like its cause.
 	late = 15 * time.Second
+	// stale is how long before the start an OOM kill is too old to be more than a hint.
+	// Metrics have its time to within five minutes.
+	stale = 10 * time.Minute
 	// throttled is the share of time from which on throttling is worth a mention.
 	throttled = 25.0
 )
@@ -120,11 +123,15 @@ func assess(a *subject, e *Evidence) Cause {
 		// What failed before a change doesn't come from it.
 		r.failing = slices.DeleteFunc(r.failing, func(c clusterchanges.Change) bool { return c.At.Before(r.trigger.At) && c.Count <= 1 })
 	}
+	var best *Cause
 	for _, rule := range []func() *Cause{r.memory, r.failed, r.near, r.throttling, r.ownChange} {
-		if c := rule(); c != nil {
-			c.Missing = r.missing()
-			return *c
+		if c := rule(); c != nil && (best == nil || best.Confidence != Likely && c.Confidence == Likely) {
+			best = c
 		}
+	}
+	if best != nil {
+		best.Missing = r.missing()
+		return *best
 	}
 	c := Cause{Confidence: Unknown, Summary: "Sartor found nothing that explains it", Missing: r.missing()}
 	switch {
@@ -188,7 +195,8 @@ func (r *rules) memory() *Cause {
 			patched = c.ChangeID
 		}
 	}
-	if at.IsZero() {
+	old := at.Before(r.a.started.Add(-stale))
+	if at.IsZero() || old && r.trigger != nil && r.trigger.At.After(at) {
 		return nil
 	}
 	c := &Cause{
@@ -196,18 +204,11 @@ func (r *rules) memory() *Cause {
 		Summary: "The container " + name + " needed more memory than its limit and was killed",
 		Reasons: []string{"It was killed about " + apart(at, r.a.started)}, Change: patched,
 	}
-	for _, s := range r.e.Sizing.Containers {
-		if s.Container != name {
-			continue
-		}
-		limit := s.Current.Limits
-		if limit != nil && limit.Memory != nil {
-			c.Reasons = append(c.Reasons, "Its memory limit was "+limit.Memory.String()+" at the last analysis")
-		}
-		if more := s.Recommended.Limits; more != nil && more.Memory != nil && limit != nil && limit.Memory != nil && more.Memory.Cmp(*limit.Memory) > 0 {
-			c.Reasons = append(c.Reasons, "Sartor recommends a memory limit of "+more.Memory.String())
-		}
+	if old {
+		c.Confidence = Possible
+		c.Reasons = append(c.Reasons, "That is a while before, so the alert can have another cause")
 	}
+	c.Reasons = append(c.Reasons, r.limits(name)...)
 	for i := range r.e.Changes.Items {
 		x := &r.e.Changes.Items[i]
 		if x.At.After(at) || !lowersMemory(x, name) {
@@ -218,6 +219,23 @@ func (r *rules) memory() *Cause {
 		break
 	}
 	return c
+}
+
+// limits says what the memory limit of a container is, and what it should be.
+func (r *rules) limits(name string) (reasons []string) {
+	for _, s := range r.e.Sizing.Containers {
+		if s.Container != name {
+			continue
+		}
+		limit := s.Current.Limits
+		if limit != nil && limit.Memory != nil {
+			reasons = append(reasons, "Its memory limit was "+limit.Memory.String()+" at the last analysis")
+		}
+		if more := s.Recommended.Limits; more != nil && more.Memory != nil && limit != nil && limit.Memory != nil && more.Memory.Cmp(*limit.Memory) > 0 {
+			reasons = append(reasons, "Sartor recommends a memory limit of "+more.Memory.String())
+		}
+	}
+	return reasons
 }
 
 func lowersMemory(c *clusterchanges.Change, container string) bool {
