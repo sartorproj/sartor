@@ -262,16 +262,77 @@ func (f *Fleet) Forecasts(ctx context.Context, workloads []policies.Workload) (m
 	if len(workloads) == 0 {
 		return out, nil
 	}
+	now := f.Now()
+	// rec is the status of the Tailoring the forecast is for, as the last analysis left
+	// it. so and ans are its ScaledObject and what its agent answers in the cluster of
+	// the workload, which can be another one.
+	scaledName := `COALESCE(NULLIF(f.served->>'scaledObject', ''), NULLIF(f.data->>'scaledObject', ''),
+		NULLIF(rec.status::jsonb->'forecastTrigger'->>'scaledObject', ''))`
 	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
 		var w policies.Workload
-		made, err := scanForecast(rows, &w.Cluster, &w.Namespace, &w.Kind, &w.Name, &w.Component, &w.Group)
-		if err == nil {
-			out[w] = made.current(f.Now())
+		var reportJSON, dataJSON, servedJSON, status, scaledContent, answerContent []byte
+		var address string
+		var scaledUpdatedAt *time.Time
+		err := rows.Scan(&w.Cluster, &w.Namespace, &w.Kind, &w.Name, &w.Component, &w.Group,
+			&reportJSON, &dataJSON, &servedJSON, &status, &address, &scaledContent, &scaledUpdatedAt, &answerContent)
+		if err != nil {
+			return err
 		}
-		return err
-	}, "SELECT "+forecastKey+", report, data FROM forecasts WHERE ("+forecastKey+`) IN
-		(SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))`,
-		columns[0], columns[1], columns[2], columns[3], columns[4], columns[5])
+		made := &madeForecast{}
+		if err := json.Unmarshal(reportJSON, &made.report); err != nil {
+			return fmt.Errorf("a forecast can't be read: %w", err)
+		}
+		if err := json.Unmarshal(dataJSON, &made.data); err != nil {
+			return fmt.Errorf("a forecast can't be read: %w", err)
+		}
+		if servedJSON != nil {
+			if err := json.Unmarshal(servedJSON, &made.served); err != nil {
+				return fmt.Errorf("a forecast can't be read: %w", err)
+			}
+		}
+		facts, err := triggerFactsOf(w, status, scaledContent, answerContent, address, scaledUpdatedAt)
+		if err != nil {
+			return err
+		}
+		report := made.current(now)
+		report.Trigger = made.trigger(w, report, facts, now)
+		out[w] = report
+		return nil
+	}, `SELECT f.cluster, f.namespace, f.kind, f.name, f.component, f.api_group, f.report, f.data, f.served,
+			rec.status,
+			CASE WHEN wa.capabilities @> ARRAY[$7::text] THEN COALESCE(wa.forecast_address, '') ELSE '' END,
+			so.content, so.updated_at, ans.content
+		FROM forecasts f
+		LEFT JOIN LATERAL (
+			SELECT s.status FROM tailorings o
+			JOIN clusters hc ON hc.id = o.cluster_id
+			LEFT JOIN tailoring_status s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
+				AND s.name = o.name AND s.uid = o.content->'metadata'->>'uid'
+			WHERE o.cluster_id = f.cluster_id
+				AND COALESCE(NULLIF(o.content->'spec'->'target'->>'cluster', ''), hc.name) = f.cluster
+				AND COALESCE(NULLIF(o.content->'spec'->'target'->>'namespace', ''), o.namespace) = f.namespace
+				AND o.content->'spec'->'target'->>'kind' = f.kind
+				AND o.content->'spec'->'target'->>'name' = f.name
+				AND COALESCE(o.content->'spec'->'target'->>'component', '') = f.component
+				AND CASE
+					WHEN COALESCE(o.content->'spec'->'target'->>'apiVersion', '') = '' THEN 'apps'
+					WHEN position('/' IN o.content->'spec'->'target'->>'apiVersion') > 0
+						THEN split_part(o.content->'spec'->'target'->>'apiVersion', '/', 1)
+					ELSE '' END = f.api_group
+			ORDER BY (s.status::jsonb->'forecastTrigger' IS NOT NULL) DESC, s.updated_at DESC NULLS LAST,
+				o.namespace, o.name
+			LIMIT 1
+		) rec ON true
+		LEFT JOIN clusters wc ON wc.name = f.cluster
+		LEFT JOIN agents wa ON wa.cluster_id = wc.id
+		LEFT JOIN cluster_objects so ON so.cluster_id = wc.id AND so.api_group = 'keda.sh'
+			AND so.kind = 'ScaledObject' AND so.namespace = f.namespace AND so.name = `+scaledName+`
+		LEFT JOIN cluster_objects ans ON ans.cluster_id = wc.id
+			AND ans.api_group = 'autoscaling.sartorproj.io' AND ans.kind = '`+agentlink.KindForecastAnswer+`'
+			AND ans.namespace = f.namespace AND ans.name = `+scaledName+`
+		WHERE (f.cluster, f.namespace, f.kind, f.name, f.component, f.api_group) IN
+			(SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))`,
+		columns[0], columns[1], columns[2], columns[3], columns[4], columns[5], agentlink.CapabilityForecast)
 	return out, err
 }
 

@@ -735,6 +735,115 @@ func TestForecast_SentWithheld(t *testing.T) {
 	assert.Equal(t, agentv1.ForecastWithheld_FORECAST_WITHHELD_NOT_ACCURATE, list["api"].GetWithheld(), "%+v", f.report("api"))
 }
 
+func TestForecast_Trigger(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	require.Equal(t, forecast.StateReady, f.report("api").State)
+
+	trigger := f.report("api").Trigger
+	require.NotNil(t, trigger)
+	assert.Equal(t, forecast.TriggerNotAdded, trigger.State)
+	assert.Equal(t, forecast.NoAddress, trigger.Reason.Code)
+
+	address := "http://sartor-forecast.sartor-system.svc:8082"
+	c.Set(t, "forecast_address = $2, capabilities = ARRAY['"+agentlink.CapabilityForecast+"']", address)
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerNotAdded, trigger.State)
+	assert.Equal(t, forecast.NotAnalyzed, trigger.Reason.Code)
+	assert.Equal(t, address+"/v1/"+appNamespace+"/api", trigger.URL)
+
+	url := address + "/v1/" + appNamespace + "/api"
+	api.Status.ForecastTrigger = &autoscalingv1alpha1.ForecastTrigger{
+		ScaledObject: "api", URL: url, State: autoscalingv1alpha1.ForecastTriggerProposed, PRNumber: 7,
+	}
+	c.Results(t, api)
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerProposed, trigger.State)
+	assert.Equal(t, url, trigger.URL)
+
+	triggered := scaledObjectFor("api",
+		set([]any{
+			map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}},
+			map[string]any{"type": "metrics-api", "name": agentlink.ForecastTrigger, "metadata": map[string]any{"url": url}},
+		}, "spec", "triggers"),
+		set(map[string]any{"failureThreshold": int64(3), "replicas": int64(2)}, "spec", "fallback"))
+	c.Send(t, api, deployment("api"), triggered)
+	f.exec("UPDATE cluster_objects SET updated_at = '" + f.server.Now().Add(-time.Minute).Format(time.RFC3339Nano) +
+		"' WHERE cluster_id = " + fmt.Sprint(c.ID) + " AND kind = 'ScaledObject'")
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerStarting, trigger.State, "%+v", trigger)
+	require.NotNil(t, trigger.Fallback)
+	assert.True(t, *trigger.Fallback)
+	require.NotNil(t, trigger.Answer)
+	assert.Equal(t, forecast.AnswerForecast, trigger.Answer.Reason)
+	assert.EqualValues(t, 3, trigger.Answer.Pods)
+	require.NotNil(t, trigger.Answer.ValidUntil)
+	assert.Equal(t, f.server.Now().Add(24*time.Hour), *trigger.Answer.ValidUntil)
+
+	answer := func(lastRead time.Time) {
+		t.Helper()
+		content, err := json.Marshal(agentlink.ForecastAnswer{
+			Kind: "Deployment", Name: "api", Reason: "Forecast", LastReadAt: &lastRead,
+		})
+		require.NoError(t, err)
+		k := agentlink.ForecastAnswerKey(appNamespace, "api")
+		_, err = f.db.Exec(t.Context(), `INSERT INTO cluster_objects
+			(cluster_id, api_group, kind, namespace, name, version, hash, memory, content, updated_at)
+			VALUES ($1, $2, $3, $4, $5, '', '', '{}', $6, $7)
+			ON CONFLICT (cluster_id, api_group, kind, namespace, name) DO UPDATE
+				SET content = excluded.content, updated_at = excluded.updated_at`,
+			c.ID, k.Group, k.Kind, k.Namespace, k.Name, string(content), f.server.Now())
+		require.NoError(t, err)
+	}
+	answer(f.server.Now().Add(-time.Minute))
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerRead, trigger.State)
+	require.NotNil(t, trigger.LastReadAt)
+	assert.Equal(t, f.server.Now().Add(-time.Minute), *trigger.LastReadAt)
+
+	answer(f.server.Now().Add(-11 * time.Minute))
+	f.exec("UPDATE cluster_objects SET updated_at = '" + f.server.Now().Add(-11*time.Minute).Format(time.RFC3339Nano) +
+		"' WHERE cluster_id = " + fmt.Sprint(c.ID) + " AND kind = 'ScaledObject'")
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerNotRead, trigger.State)
+	require.NotNil(t, trigger.Reason)
+	assert.Equal(t, forecast.NotReadAnyMore, trigger.Reason.Code)
+
+	api.Status.ForecastTrigger.State = autoscalingv1alpha1.ForecastTriggerInGit
+	api.Status.ForecastTrigger.PRNumber = 0
+	c.Results(t, api)
+	c.Send(t, api, deployment("api"), scaledObjectFor("api"))
+	f.exec("UPDATE cluster_objects SET updated_at = '" + f.server.Now().Add(-time.Hour).Format(time.RFC3339Nano) +
+		"' WHERE cluster_id = " + fmt.Sprint(c.ID) + " AND kind = 'ScaledObject'")
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerRemoved, trigger.State, "%+v", trigger)
+
+	api.Status.ForecastTrigger = &autoscalingv1alpha1.ForecastTrigger{
+		ScaledObject: "api", URL: url, State: autoscalingv1alpha1.ForecastTriggerRemoved, Reason: "RemovedByHand",
+		Message: "taken out by hand",
+	}
+	c.Results(t, api)
+	trigger = f.report("api").Trigger
+	assert.Equal(t, forecast.TriggerRemoved, trigger.State)
+	assert.Equal(t, "taken out by hand", trigger.Reason.Message)
+
+	// In show mode a trigger that is still there is left over, and the agent answers 0.
+	api.Status.ForecastTrigger.State = autoscalingv1alpha1.ForecastTriggerProposed
+	api.Spec.Autoscaling.Forecast = autoscalingv1alpha1.ForecastShow
+	c.Send(t, api, deployment("api"), triggered)
+	c.Results(t, api)
+	f.forecastAll()
+	trigger = f.report("api").Trigger
+	require.NotNil(t, trigger)
+	assert.Equal(t, forecast.TriggerLeftOver, trigger.State, "%+v", trigger)
+	require.NotNil(t, trigger.Answer)
+	assert.Equal(t, forecast.AnswerOff, trigger.Answer.Reason)
+	assert.Zero(t, trigger.Answer.Pods)
+}
+
 // Another request or target counts only after an analysis with it, which comes soon.
 func TestForecast_OtherInputs(t *testing.T) {
 	f := newForecaster(t)

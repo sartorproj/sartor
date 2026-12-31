@@ -18,7 +18,9 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -190,4 +192,264 @@ func (f *Fleet) scaledObjectContent(ctx context.Context, w policies.Workload, na
 		return nil, nil
 	}
 	return content, err
+}
+
+const (
+	// triggerReadWithin is how long a read of KEDA still counts as read.
+	triggerReadWithin = 10 * time.Minute
+	// triggerStartingWithin is how long a ScaledObject with the trigger, that KEDA
+	// hasn't read yet, counts as starting. cluster_objects.updated_at is when its
+	// content last changed, which is when the trigger appeared in it.
+	triggerStartingWithin = 10 * time.Minute
+)
+
+// triggerFacts is what Forecasts knows about the trigger besides the forecast itself:
+// what the last analysis recorded, the ScaledObject and the answer of the agent in
+// the cluster, and the address where the agent answers KEDA.
+type triggerFacts struct {
+	record          *autoscalingv1alpha1.ForecastTrigger
+	address         string
+	scaled          *agentlink.Scaled
+	scaledUpdatedAt *time.Time
+	answer          *agentlink.ForecastAnswer
+}
+
+func triggerFactsOf(w policies.Workload, status, scaledContent, answerContent []byte, address string,
+	scaledUpdatedAt *time.Time,
+) (triggerFacts, error) {
+	facts := triggerFacts{address: address, scaledUpdatedAt: scaledUpdatedAt}
+	if status != nil {
+		var s autoscalingv1alpha1.TailoringStatus
+		if err := json.Unmarshal(status, &s); err != nil {
+			return facts, fmt.Errorf("the status of a Tailoring can't be read: %w", err)
+		}
+		facts.record = s.ForecastTrigger
+	}
+	if scaledContent != nil {
+		scaled, err := agentlink.ScaledOf(w.Namespace, scaledContent)
+		if err != nil {
+			return facts, err
+		}
+		facts.scaled = &scaled
+	}
+	if answerContent != nil {
+		var answer agentlink.ForecastAnswer
+		if err := json.Unmarshal(answerContent, &answer); err != nil {
+			return facts, fmt.Errorf("the answer of an agent can't be read: %w", err)
+		}
+		facts.answer = &answer
+	}
+	return facts, nil
+}
+
+// trigger derives what the API says about the trigger that lets KEDA scale on this
+// forecast. It is nil while the mode isn't write and nothing of it is left over.
+func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, facts triggerFacts,
+	now time.Time,
+) *forecast.Trigger {
+	rec := facts.record
+	liveHas := facts.scaled != nil && facts.scaled.Reads
+	recordHas := rec != nil && (rec.State == autoscalingv1alpha1.ForecastTriggerProposed ||
+		rec.State == autoscalingv1alpha1.ForecastTriggerInGit)
+	url := facts.url(w, m.scaledObjectName(rec))
+	out := &forecast.Trigger{URL: url}
+	if facts.scaled != nil {
+		out.Fallback = new(facts.scaled.Fallback)
+	}
+	if facts.answer != nil {
+		out.LastReadAt = facts.answer.LastReadAt
+	}
+	out.Answer = m.triggerAnswer(report, facts, url, now)
+	switch {
+	case report.Mode != autoscalingv1alpha1.ForecastWrite && (liveHas || recordHas):
+		out.State = forecast.TriggerLeftOver
+		return out
+	case report.Mode != autoscalingv1alpha1.ForecastWrite:
+		return nil
+	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerRemoved:
+		out.State = forecast.TriggerRemoved
+		out.Reason = recordReason(rec, forecast.Code("RemovedByHand"),
+			"Somebody took the trigger out of Git. Sartor doesn't add it again until autoscaling.forecast "+
+				"goes through off or show and back to write")
+		return out
+	case liveHas:
+		out.State, out.Reason = liveTriggerState(facts, now)
+		return out
+	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed:
+		out.State = forecast.TriggerProposed
+		if rec.Reason != "" {
+			out.Reason = recordReason(rec, forecast.ForecastNotReady, "")
+		}
+		return out
+	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerInGit && facts.scaled != nil &&
+		facts.scaledUpdatedAt != nil && !facts.scaledUpdatedAt.Before(now.Add(-triggerStartingWithin)):
+		out.State = forecast.TriggerStarting
+		return out
+	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerInGit && facts.scaled != nil:
+		out.State = forecast.TriggerRemoved
+		out.Reason = recordReason(rec, forecast.Code("RemovedByHand"),
+			"The ScaledObject in the cluster doesn't have the trigger any more")
+		return out
+	}
+	out.State = forecast.TriggerNotAdded
+	out.Reason = notAddedReason(report, facts)
+	if rec != nil && rec.Reason != "" {
+		out.Reason = recordReason(rec, out.Reason.Code, out.Reason.Message)
+	}
+	return out
+}
+
+func (m *madeForecast) scaledObjectName(rec *autoscalingv1alpha1.ForecastTrigger) string {
+	if m.served != nil && m.served.ScaledObject != "" {
+		return m.served.ScaledObject
+	}
+	if m.data.ScaledObject != "" {
+		return m.data.ScaledObject
+	}
+	if rec != nil {
+		return rec.ScaledObject
+	}
+	return ""
+}
+
+func (f triggerFacts) url(w policies.Workload, name string) string {
+	switch {
+	case f.scaled != nil && f.scaled.URL != "":
+		return f.scaled.URL
+	case f.record != nil && f.record.URL != "":
+		return f.record.URL
+	case f.address != "" && name != "":
+		return strings.TrimSuffix(f.address, "/") + "/v1/" + w.Namespace + "/" + name
+	}
+	return ""
+}
+
+// liveTriggerState says whether KEDA reads the trigger that the ScaledObject has.
+func liveTriggerState(facts triggerFacts, now time.Time) (forecast.TriggerState, *forecast.Reason) {
+	if facts.answer != nil && facts.answer.LastReadAt != nil &&
+		!facts.answer.LastReadAt.Before(now.Add(-triggerReadWithin)) {
+		return forecast.TriggerRead, nil
+	}
+	if facts.scaledUpdatedAt != nil && !facts.scaledUpdatedAt.Before(now.Add(-triggerStartingWithin)) {
+		return forecast.TriggerStarting, nil
+	}
+	code, message := forecast.NeverRead,
+		"KEDA hasn't read the trigger yet. Check the address in the ScaledObject, the sartor-forecast service "+
+			"of the agent, and the network rules between KEDA and the agent"
+	if facts.answer != nil && facts.answer.LastReadAt != nil {
+		code, message = forecast.NotReadAnyMore,
+			"KEDA hasn't read the trigger for over 10 minutes. Check the address in the ScaledObject, the "+
+				"sartor-forecast service of the agent, and the network rules between KEDA and the agent"
+	}
+	return forecast.TriggerNotRead, &forecast.Reason{Code: code, Message: message}
+}
+
+// notAddedReason says why no analysis has put the trigger into Git yet.
+func notAddedReason(report forecast.Report, facts triggerFacts) *forecast.Reason {
+	switch {
+	case facts.scaled == nil && report.State == forecast.StateNotCovered && len(report.Reasons) > 0:
+		return new(report.Reasons[0])
+	case facts.address == "" && facts.scaled != nil && !facts.scaled.Reads:
+		return &forecast.Reason{Code: forecast.NoAddress, Message: "The agent of the cluster doesn't answer KEDA " +
+			"with forecasts. Turn on --forecast-bind-address in the agent, with its permissions and service"}
+	case report.State != forecast.StateReady:
+		message := "The forecast of the load isn't ready yet, so the trigger isn't added"
+		if len(report.Reasons) > 0 {
+			message = report.Reasons[0].Message
+		}
+		return &forecast.Reason{Code: forecast.ForecastNotReady, Message: message}
+	}
+	return &forecast.Reason{Code: forecast.NotAnalyzed,
+		Message: "No analysis has proposed the trigger yet. It comes with the next one"}
+}
+
+// recordReason maps what an analysis recorded about the trigger to a reason of the API.
+func recordReason(rec *autoscalingv1alpha1.ForecastTrigger, fallback forecast.Code,
+	message string,
+) *forecast.Reason {
+	code, text := fallback, message
+	if rec == nil {
+		return &forecast.Reason{Code: code, Message: text}
+	}
+	if rec.Message != "" {
+		text = rec.Message
+	}
+	if rec.Reason == "" {
+		return &forecast.Reason{Code: code, Message: text}
+	}
+	code = forecast.Code(rec.Reason)
+	switch rec.Reason {
+	case "NotReady":
+		code = forecast.ForecastNotReady
+	case "NoScaledObject", "ScaledObjectGone":
+		code = forecast.NoKeda
+	case "AutoscalerNotInGit":
+		code = forecast.NotInGit
+	case "ListNotInFile", "GitUnavailable", "WriteFailed":
+		code = forecast.NotEditable
+	case "GitPaused":
+		code = forecast.WriteBackOff
+	}
+	return &forecast.Reason{Code: code, Message: text}
+}
+
+// triggerAnswer derives what the agent answers KEDA now, as far as the server knows:
+// the reason is the agent's own, and the pods are the ones of the forecast it sent.
+func (m *madeForecast) triggerAnswer(report forecast.Report, facts triggerFacts, url string,
+	now time.Time,
+) *forecast.Answer {
+	if url == "" {
+		return nil
+	}
+	reason := ""
+	if facts.answer != nil && facts.answer.Reason != "" {
+		reason = facts.answer.Reason
+	} else if m.served != nil {
+		reason = string(m.served.Withheld)
+		if reason == "" {
+			reason = string(forecast.AnswerForecast)
+		}
+	} else if report.Mode != autoscalingv1alpha1.ForecastWrite {
+		reason = string(forecast.AnswerOff)
+	} else {
+		return nil
+	}
+	out := &forecast.Answer{Reason: forecast.AnswerReason(reason)}
+	if reason != string(forecast.AnswerForecast) {
+		return out
+	}
+	if m.served == nil {
+		return nil
+	}
+	pods, ok := m.servedPods(now)
+	if !ok {
+		out.Reason = forecast.AnswerExpired
+		return out
+	}
+	if facts.scaled != nil && facts.scaled.Max > 0 {
+		pods = min(pods, facts.scaled.Max)
+	}
+	out.Pods = pods
+	validUntil := m.served.ValidUntil.UTC()
+	out.ValidUntil = &validUntil
+	return out
+}
+
+// servedPods is what the agent answers for the forecast the server sent, at now.
+func (m *madeForecast) servedPods(now time.Time) (int32, bool) {
+	if m.served == nil || m.served.Withheld != "" || len(m.served.Runs) == 0 {
+		return 0, false
+	}
+	since := now.Sub(m.served.Start)
+	if since < 0 {
+		// The clocks can differ a little.
+		return m.served.Runs[0].Pods, since > -15*time.Minute
+	}
+	step := int64(since / forecast.Step)
+	for _, run := range m.served.Runs {
+		if step -= int64(run.Steps); step < 0 {
+			return run.Pods, true
+		}
+	}
+	return 0, false
 }
