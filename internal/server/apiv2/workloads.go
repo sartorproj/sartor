@@ -197,8 +197,15 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 	}
 	report := service.BuildSavings(matching, prices)
 	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing, NextPageToken: next}
+	if value(p.Convertible, false) {
+		for i := range matching {
+			matching[i] = *service.Converted(&matching[i])
+		}
+		converted := service.BuildSavings(matching, prices)
+		list.ConvertedTotals = &converted.Totals
+	}
 	for _, row := range page {
-		list.Items = append(list.Items, workloadOf(row.managed, row.savings))
+		list.Items = append(list.Items, workloadOf(row.managed, row.savings, prices))
 	}
 	return list, nil
 }
@@ -225,7 +232,7 @@ func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings
 	if p.Conflicts != nil && *p.Conflicts != (s.AutoscalerConflicts > 0) || p.Included != nil && *p.Included != s.Included {
 		return false
 	}
-	if p.Convertible != nil && *p.Convertible != convertible(w.tailoring) {
+	if p.Convertible != nil && *p.Convertible != service.Convertible(w.tailoring, "") {
 		return false
 	}
 	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))
@@ -233,7 +240,7 @@ func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings
 		!store.WithoutTailoring(w.tailoring) && strings.Contains(strings.ToLower(w.tailoring.Name), search)
 }
 
-func workloadOf(w managed, s service.WorkloadSavings) Workload {
+func workloadOf(w managed, s service.WorkloadSavings, prices service.SavingsPricing) Workload {
 	t := w.tailoring
 	summary := service.SummaryOf(t)
 	out := Workload{
@@ -255,7 +262,7 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		},
 		Autoscalers:         s.AutoscalerKinds,
 		AutoscalerConflicts: s.AutoscalerConflicts,
-		Autoscaling:         autoscalingOf(t),
+		Autoscaling:         autoscalingOf(t, prices),
 		PullRequest:         service.PullRequestOf(t),
 		GitOps:              summary.GitOps,
 	}
@@ -288,21 +295,13 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 	return out
 }
 
-func convertible(t *autoscalingv1alpha1.Tailoring) bool {
-	s := t.Status.Scaling
-	return s != nil && s.Conversion != nil &&
-		slices.ContainsFunc(s.Conversion.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool {
-			return t.State == autoscalingv1alpha1.TargetConvertible
-		})
-}
-
-func autoscalingOf(t *autoscalingv1alpha1.Tailoring) *Autoscaling {
+func autoscalingOf(t *autoscalingv1alpha1.Tailoring, prices service.SavingsPricing) *Autoscaling {
 	if t.Status.Scaling == nil || t.Status.Scaling.Conversion == nil {
 		return nil
 	}
 	c := t.Status.Scaling.Conversion
 	out := &Autoscaling{
-		UtilizationTargets: c.UtilizationTargets, CPURequestFloor: c.CPURequestFloor,
+		UtilizationTargets: c.UtilizationTargets, CPURequestFloor: c.CPURequestFloor, Message: optional(c.Message),
 		Targets: make([]AutoscalingTarget, 0, len(c.Targets)), Containers: filled(c.Containers),
 	}
 	for _, t := range c.Targets {
@@ -316,14 +315,8 @@ func autoscalingOf(t *autoscalingv1alpha1.Tailoring) *Autoscaling {
 		}
 		out.Targets = append(out.Targets, target)
 	}
-	if s := c.Savings; s != nil {
-		out.Savings = &AutoscalingSavings{Replicas: s.Replicas}
-		if s.CPU != nil {
-			out.Savings.CPUCores = new(s.CPU.AsApproximateFloat64())
-		}
-		if s.Memory != nil {
-			out.Savings.MemoryGiB = new(s.Memory.AsApproximateFloat64() / bytesPerGiB)
-		}
+	if s := service.ConversionSavingsOf(t, prices); s != nil {
+		out.Savings = &AutoscalingSavings{Replicas: s.Replicas, CPUCores: s.CPUCores, MemoryGiB: s.MemoryGiB, Cost: s.Cost}
 	}
 	return out
 }
@@ -356,7 +349,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	}
 	var prices service.SavingsPricing
 	h.Service.AddDefaultPrices(ctx, &prices)
-	w := workloadOf(found, service.SavingsOf(found.tailoring, prices))
+	w := workloadOf(found, service.SavingsOf(found.tailoring, prices), prices)
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,

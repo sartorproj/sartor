@@ -1819,6 +1819,11 @@ components:
         totals:
           allOf: [{$ref: "#/components/schemas/Amounts"}]
           description: The savings on all pages.
+        convertedTotals:
+          allOf: [{$ref: "#/components/schemas/Amounts"}]
+          description: |
+            What `totals` would be with every `convertible` target converted. Only with
+            the filter `convertible=true`.
         pricing: {$ref: "#/components/schemas/Pricing"}
 
     WorkloadDetail:
@@ -1884,6 +1889,9 @@ components:
       properties:
         utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
         cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
+        message:
+          type: string
+          description: Set when a setting is only shown and not applied, such as `convert` in this version.
         targets:
           type: array
           items: {$ref: "#/components/schemas/AutoscalingTarget"}
@@ -1904,16 +1912,34 @@ components:
         savings:
           type: object
           description: |
-            How much lower the requests would be than they are now, for all replicas
-            together. It replaces the savings of the recommendation for these
-            resources and isn't added to them. Absent when nothing is `convertible` or
-            the replicas are unknown.
+            What the workload would save with the conversion, for all replicas
+            together. It replaces `savings` of the workload and isn't added to it.
+            All containers that count there count here: those in `containers` with
+            the values from there, the others with their recommendation. Negative
+            when the requests go up in total. Absent when nothing is `convertible`,
+            or when the workload isn't included in the savings.
           required: [replicas]
           x-go-type-name: AutoscalingSavings
           properties:
-            replicas: {type: integer, format: int32}
-            cpuCores: {type: number, format: double}
-            memoryGiB: {type: number, format: double}
+            replicas: {type: integer, format: int32, description: The same number as `replicas` of the workload.}
+            cpuCores:
+              type: number
+              format: double
+              description: |
+                Replaces `savings.cpu.netCores` of the workload. Absent when no cpu
+                target is `convertible`, so that number stays.
+            memoryGiB:
+              type: number
+              format: double
+              description: |
+                Replaces `savings.memory.netGiB` of the workload. Absent when no memory
+                target is `convertible`, so that number stays.
+            cost:
+              allOf: [{$ref: "#/components/schemas/Cost"}]
+              description: |
+                Replaces `savings.cost` of the workload, for cpu and memory together. A
+                resource without a `convertible` target counts with its recommendation.
+                Absent when there is no price.
     AutoscalingTarget:
       type: object
       description: A cpu or memory target of an HPA or ScaledObject.
@@ -1970,8 +1996,8 @@ components:
       description: |
         `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
         `convert` replaces them with the amount they stand for, so that lower requests
-        don't change when the workload scales. This version only shows the result and
-        doesn't write it to Git.
+        don't change when the workload scales. This version only shows what `convert`
+        would do: it changes neither the recommendation nor what is written to Git.
       enum: [keep, convert]
       x-go-type: autoscalingv1alpha1.UtilizationTargetMode
       x-go-type-import: *types
@@ -1980,6 +2006,8 @@ components:
       description: |
         `scalingPoint` keeps the cpu request at or above the usage at which pods are
         added, but not above the request now. `usage` sizes it from the usage only.
+        This version only uses it for the values in `autoscaling` of a workload: it
+        changes neither the recommendation nor what is written to Git.
       enum: [scalingPoint, usage]
       x-go-type: autoscalingv1alpha1.CPURequestFloor
       x-go-type-import: *types

@@ -47,15 +47,17 @@ const (
 type AutoscalingPolicy struct {
 	// UtilizationTargets is keep (the default) to keep the Utilization targets
 	// of the HorizontalPodAutoscaler or ScaledObject, or convert to replace
-	// them with the amount they stand for. This version only shows the result
-	// of a conversion, in status.scaling.conversion, and writes none to Git.
+	// them with the amount they stand for. This version only shows what convert
+	// would do, in status.scaling.conversion: it changes neither the
+	// recommendation nor what is written to Git.
 	// +optional
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets,omitempty"`
 
-	// CPURequestFloor is scalingPoint to keep the cpu request at or above a
-	// fixed cpu target, or usage to size it from the usage only. Unset means
-	// scalingPoint for converted targets and, with utilizationTargets convert,
-	// for targets that are fixed already.
+	// CPURequestFloor is scalingPoint (the default) to keep the cpu request at
+	// or above a fixed cpu target, but not above the current request, or usage
+	// to size it from the usage only. This version only uses it for the values
+	// in status.scaling.conversion: it changes neither the recommendation nor
+	// what is written to Git, also for targets that are fixed already.
 	// +optional
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor,omitempty"`
 }
@@ -82,8 +84,12 @@ type TargetConversion struct {
 	// UtilizationTargets is the setting that applies.
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets"`
 
-	// CPURequestFloor is the setting that applies to converted targets.
+	// CPURequestFloor is the setting that applies to the values shown here.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
+
+	// Message says that a setting is not applied yet, only shown.
+	// +optional
+	Message string `json:"message,omitempty"`
 
 	// Targets are the cpu and memory targets of the autoscaler.
 	// +listType=atomic
@@ -94,11 +100,6 @@ type TargetConversion struct {
 	// +listType=atomic
 	// +optional
 	Containers []ConversionContainer `json:"containers,omitempty"`
-
-	// Savings is what the current requests would go down by, for all replicas
-	// together. Only resources with convertible targets count.
-	// +optional
-	Savings *ConversionSavings `json:"savings,omitempty"`
 }
 
 // ConversionTarget is a cpu or memory target of a horizontal autoscaler.
@@ -169,18 +170,4 @@ type ConversionContainer struct {
 
 	// Recommended has the values of the resources with convertible targets.
 	Recommended ResourceRequirements `json:"recommended"`
-}
-
-// ConversionSavings are the requests that a conversion saves.
-type ConversionSavings struct {
-	// Replicas is the number of pods that was multiplied with.
-	Replicas int32 `json:"replicas"`
-
-	// CPU is set when a cpu target is convertible.
-	// +optional
-	CPU *resource.Quantity `json:"cpu,omitempty"`
-
-	// Memory is set when a memory target is convertible.
-	// +optional
-	Memory *resource.Quantity `json:"memory,omitempty"`
 }

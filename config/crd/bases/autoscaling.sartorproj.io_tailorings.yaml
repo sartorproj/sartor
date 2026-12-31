@@ -79,10 +79,11 @@ spec:
                 properties:
                   cpuRequestFloor:
                     description: |-
-                      CPURequestFloor is scalingPoint to keep the cpu request at or above a
-                      fixed cpu target, or usage to size it from the usage only. Unset means
-                      scalingPoint for converted targets and, with utilizationTargets convert,
-                      for targets that are fixed already.
+                      CPURequestFloor is scalingPoint (the default) to keep the cpu request at
+                      or above a fixed cpu target, but not above the current request, or usage
+                      to size it from the usage only. This version only uses it for the values
+                      in status.scaling.conversion: it changes neither the recommendation nor
+                      what is written to Git, also for targets that are fixed already.
                     enum:
                     - scalingPoint
                     - usage
@@ -91,8 +92,9 @@ spec:
                     description: |-
                       UtilizationTargets is keep (the default) to keep the Utilization targets
                       of the HorizontalPodAutoscaler or ScaledObject, or convert to replace
-                      them with the amount they stand for. This version only shows the result
-                      of a conversion, in status.scaling.conversion, and writes none to Git.
+                      them with the amount they stand for. This version only shows what convert
+                      would do, in status.scaling.conversion: it changes neither the
+                      recommendation nor what is written to Git.
                     enum:
                     - keep
                     - convert
@@ -2952,38 +2954,15 @@ spec:
                         x-kubernetes-list-type: atomic
                       cpuRequestFloor:
                         description: CPURequestFloor is the setting that applies to
-                          converted targets.
+                          the values shown here.
                         enum:
                         - scalingPoint
                         - usage
                         type: string
-                      savings:
-                        description: |-
-                          Savings is what the current requests would go down by, for all replicas
-                          together. Only resources with convertible targets count.
-                        properties:
-                          cpu:
-                            anyOf:
-                            - type: integer
-                            - type: string
-                            description: CPU is set when a cpu target is convertible.
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                            x-kubernetes-int-or-string: true
-                          memory:
-                            anyOf:
-                            - type: integer
-                            - type: string
-                            description: Memory is set when a memory target is convertible.
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                            x-kubernetes-int-or-string: true
-                          replicas:
-                            description: Replicas is the number of pods that was multiplied
-                              with.
-                            format: int32
-                            type: integer
-                        required:
-                        - replicas
-                        type: object
+                      message:
+                        description: Message says that a setting is not applied yet,
+                          only shown.
+                        type: string
                       targets:
                         description: Targets are the cpu and memory targets of the
                           autoscaler.

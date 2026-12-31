@@ -633,30 +633,51 @@ type Autoscaling struct {
 
 	// CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
 	// added, but not above the request now. `usage` sizes it from the usage only.
+	// This version only uses it for the values in `autoscaling` of a workload: it
+	// changes neither the recommendation nor what is written to Git.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
 
-	// Savings How much lower the requests would be than they are now, for all replicas
-	// together. It replaces the savings of the recommendation for these
-	// resources and isn't added to them. Absent when nothing is `convertible` or
-	// the replicas are unknown.
+	// Message Set when a setting is only shown and not applied, such as `convert` in this version.
+	Message *string `json:"message,omitempty"`
+
+	// Savings What the workload would save with the conversion, for all replicas
+	// together. It replaces `savings` of the workload and isn't added to it.
+	// All containers that count there count here: those in `containers` with
+	// the values from there, the others with their recommendation. Negative
+	// when the requests go up in total. Absent when nothing is `convertible`,
+	// or when the workload isn't included in the savings.
 	Savings *AutoscalingSavings `json:"savings,omitempty"`
 	Targets []AutoscalingTarget `json:"targets"`
 
 	// UtilizationTargets `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 	// `convert` replaces them with the amount they stand for, so that lower requests
-	// don't change when the workload scales. This version only shows the result and
-	// doesn't write it to Git.
+	// don't change when the workload scales. This version only shows what `convert`
+	// would do: it changes neither the recommendation nor what is written to Git.
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets"`
 }
 
-// AutoscalingSavings How much lower the requests would be than they are now, for all replicas
-// together. It replaces the savings of the recommendation for these
-// resources and isn't added to them. Absent when nothing is `convertible` or
-// the replicas are unknown.
+// AutoscalingSavings What the workload would save with the conversion, for all replicas
+// together. It replaces `savings` of the workload and isn't added to it.
+// All containers that count there count here: those in `containers` with
+// the values from there, the others with their recommendation. Negative
+// when the requests go up in total. Absent when nothing is `convertible`,
+// or when the workload isn't included in the savings.
 type AutoscalingSavings struct {
-	CPUCores  *float64 `json:"cpuCores,omitempty"`
+	// Cost Replaces `savings.cost` of the workload, for cpu and memory together. A
+	// resource without a `convertible` target counts with its recommendation.
+	// Absent when there is no price.
+	Cost *Cost `json:"cost,omitempty"`
+
+	// CPUCores Replaces `savings.cpu.netCores` of the workload. Absent when no cpu
+	// target is `convertible`, so that number stays.
+	CPUCores *float64 `json:"cpuCores,omitempty"`
+
+	// MemoryGiB Replaces `savings.memory.netGiB` of the workload. Absent when no memory
+	// target is `convertible`, so that number stays.
 	MemoryGiB *float64 `json:"memoryGiB,omitempty"`
-	Replicas  int32    `json:"replicas"`
+
+	// Replicas The same number as `replicas` of the workload.
+	Replicas int32 `json:"replicas"`
 }
 
 // AutoscalingSettings As `spec.autoscaling` of a Tailoring. Each value is decided on its own.
@@ -718,6 +739,8 @@ type AutoscalingTargetValue = autoscalingv1alpha1.TargetValue
 
 // CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
 // added, but not above the request now. `usage` sizes it from the usage only.
+// This version only uses it for the values in `autoscaling` of a workload: it
+// changes neither the recommendation nor what is written to Git.
 type CPURequestFloor = autoscalingv1alpha1.CPURequestFloor
 
 // Caller defines model for Caller.
@@ -1819,8 +1842,8 @@ type UsageSeries = service.UsageSeriesResponse
 
 // UtilizationTargetMode `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 // `convert` replaces them with the amount they stand for, so that lower requests
-// don't change when the workload scales. This version only shows the result and
-// doesn't write it to Git.
+// don't change when the workload scales. This version only shows what `convert`
+// would do: it changes neither the recommendation nor what is written to Git.
 type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
 
 // VerifiedSavings defines model for VerifiedSavings.
@@ -2120,7 +2143,10 @@ type WorkloadIdentity struct {
 
 // WorkloadList defines model for WorkloadList.
 type WorkloadList struct {
-	Items []Workload `json:"items"`
+	// ConvertedTotals What `totals` would be with every `convertible` target converted. Only with
+	// the filter `convertible=true`.
+	ConvertedTotals *Amounts   `json:"convertedTotals,omitempty"`
+	Items           []Workload `json:"items"`
 
 	// NextPageToken Absent on the last page.
 	NextPageToken *string `json:"nextPageToken,omitempty"`
