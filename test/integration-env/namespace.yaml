@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: integration-env
+---
+# test-host is the machine that runs the tests: it receives the alerts and
+# serves the Git repository and the image registry.
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-host
+  namespace: integration-env
+spec:
+  ports:
+  - {name: http, port: 18080}
+  - {name: registry, port: 18443}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: test-host
+  namespace: integration-env
+  labels: {kubernetes.io/service-name: test-host}
+addressType: IPv4
+ports:
+- {name: http, port: 18080}
+- {name: registry, port: 18443}
+endpoints:
+- addresses: ["${HOST_IP}"]

@@ -560,7 +560,7 @@ With ClickHouse the metrics depend on the [preset](#clickhouse).
 
 <a id="throttling-not-detected"></a>**Throttling not detected.** When a container has a cpu limit and the metrics source has no usable throttling counters for it, Sartor still recommends, and may lower its cpu, but it warns that throttling was not detected due to lack of signal. If the limit throttles the container, its measured cpu usage is too low, and so is the recommendation. The warning is in:
 
-- the description of every pull request Sartor opens or updates that changes such a container, with the names of the containers. In an open pull request it appears or disappears with the signal the next time Sartor writes the recommendation, even when the values stay the same; during the cooldown, or while the change is below `minChangePercent`, the pull request is not touched,
+- the description of every pull request Sartor opens or updates that changes such a container, with the names of the containers. In an open pull request it appears or disappears with the signal the next time Sartor writes the recommendation, even when the values stay the same; during the cooldown, or while the change is below `minChangePercent`, the pull request is only touched when it has [values that are too low](#open-pull-requests),
 - `status.lastAnalysis.explanation.containers[].warnings`,
 - `status.profileRecommendation.reason`.
 
@@ -610,7 +610,20 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. Every written value is limited to [`maxChangePercent`](#how-far-one-change-goes) of the live one, 50% by default. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
-**Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+<a id="open-pull-requests"></a>**Open pull requests.** A workload can need more after Sartor opened a pull request that lowers its values, and merging it would then make things worse. The next analysis therefore adds a commit that raises those values:
+
+- **When:** the value that Sartor would write now is at least 10% above the one in the pull request. Smaller differences are left alone, because the usage always moves a little, and each correction is a commit. If either the request or the limit is that much too low, both are raised, so they still fit together. For a container that ran out of memory or was throttled, any value below the live one counts.
+- **To what:** the value that Sartor would write now, so `maxChangePercent`, the guardrails and the LimitRange apply. That can be less than, equal to or more than the live value. A container that ran short gets at least its live values.
+- **No waiting:** it also happens during the cooldown and below `minChangePercent`, and doesn't start the cooldown again. It doesn't happen for workloads that are paused, ignored or not written to Git.
+
+The `Ready` condition and the pull request description name the raised values. Sartor doesn't close the pull request. When nothing is left to change, or only less than `minChangePercent`, both say that it can be closed. Requests, limits and scaling targets of other containers and workloads stay as they are.
+
+Commits other people pushed to the branch are kept: Sartor commits on top of them, and only raises values that are still the ones it wrote. A low value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+
+**What to check yourself:** some low values stay in the pull request, and Sartor names them with the reason in the `Ready` condition. They are also in the condition `PRNeedsCheck`, which is only there while there is something to check, and in `pullRequest.warning` of [API v2](api-v2.md). These are:
+
+- Values that somebody else changed.
+- A cpu request that the pull request lowers while its [scaling target can't be compared with Git](api-reference.md#fixed-scaling-targets), for example because the target is different there. Sartor can't tell then how much cpu the workload needs, so it doesn't raise the request. It does so once the target is the same again.
 
 **Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`. Workloads whose [confidence](#confidence) is low are not made smaller anymore until it rises.
 
@@ -658,8 +671,9 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 |-------|---------|-------------|
 | `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't make the workload scale earlier. **This can raise the recommendation**, see [below](#converting-can-recommend-more) |
 | `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
+| `forecast` | `off` | `show`: forecast the cpu load of a workload that KEDA scales, and show whether that could start pods early enough. **Nothing scales on it.** See [below](#forecasting-the-load) |
 
-A [policy](policies.md) can set both for many workloads.
+A [policy](policies.md) can set them for many workloads.
 
 By default nothing is converted, and [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets) and the API v2 only show what would be.
 
@@ -746,6 +760,54 @@ A target that stays fixed keeps working with `keep`. Limits still leave room abo
 **Workloads that were sized with `keep` before:** an open pull request gets the new values, so it can go from `258m` up to `350m` in the example. A merged one isn't undone. When `500m` was lowered to `258m`, pods are added at `181m` since then, and that is what `convert` fixes. To get the earlier scaling back, raise the request first, or set the fixed value by hand. A single container can get a higher request when a target is for the whole pod, but the pod doesn't.
 
 Compare `containers` and `savings` in `autoscaling` of the workload with its recommendation and savings before you turn it on. `cpuRequestFloor: usage` allows a lower request with the same scaling, but pods can then use more cpu than they are guaranteed before others are added.
+
+#### Forecasting the load
+
+An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales.
+
+It works for workloads in clusters with an [agent](agent.md), on a server with `--enable-analysis`. Turn it on in the Tailoring, or for many workloads with a [policy](policies.md):
+
+```json
+{"priority": 50, "scope": {"include": [{"clusters": ["prod-*"]}]}, "settings": {"autoscaling": {"forecast": "show"}}}
+```
+
+- **Every hour** Sartor forecasts the cpu usage of all pods together for the next 24 hours, and how many pods that needs.
+- **Once a day** it goes through the last week, and compares what would have happened with and without the forecast: in how many minutes there were too few pods, and how many pod hours it took.
+
+The [API v2](api-v2.md) shows the result in `autoscaling.forecast` of a workload, with these states:
+
+| `state` | Meaning |
+|---------|---------|
+| `checking` | It was just turned on |
+| `waiting` | Something is missing for now, such as two weeks of cpu usage. `reasons` says what |
+| `ready` | The forecast would have helped, and kept the limits |
+| `notGoodEnough` | It wouldn't have helped, or didn't keep the limits |
+| `paused` | It was `ready` before, and is now far above a limit, or doesn't help any more |
+| `notCovered` | The workload can't have a forecast, see below |
+
+**`ready`** needs all of these, tested on the last week:
+
+- Without the forecast there were too few pods for at least 30 minutes, and with it for at least a quarter less.
+- The forecast was off by at most 20% on average, and needed at most 15% more pod hours. The guardrails `maxForecastErrorPercent` and `maxForecastExtraPodHoursPercent` of a policy change these limits.
+- The load repeats every day or every week.
+
+A forecast that is `ready` stays so for small changes. It becomes `paused` when it is **more than 10 percentage points above a limit**, so by default above 30% error or above 25% more pod hours. It is `ready` again when it passes everything.
+
+**Not covered** are:
+
+- Workloads without a ScaledObject, also those with a HorizontalPodAutoscaler of their own, and those with several autoscalers
+- ScaledObjects without a cpu trigger, with a formula in `scalingModifiers`, or that are paused
+- ScaledObjects that can scale to zero. `minReplicaCount` has to be set to at least 1, because KEDA's default is 0, and `idleReplicaCount` must not be set
+- Containers that are throttled or run out of memory, because their usage doesn't show what they need
+- Pods that take more than about an hour to be ready
+
+**How early pods have to start** is measured by the agent with [`--measure-pod-starts`](agent.md#start-times-of-pods). Until then, or with fewer than 5 starts in 30 days, Sartor assumes 15 minutes.
+
+**Metrics:** a workload needs two weeks of cpu usage, and three are better, so keep at least 21 days in Prometheus. Prometheus keeps 15 days by default. The first forecast reads up to three weeks in three queries. After that, each hour needs one query for the last hour, and each daily test another one for the third week. The server keeps two weeks of usage in memory, 16 KiB for each workload, so after a restart it reads them again. A test takes about half a second of cpu time. The server tests one workload of a cluster at a time, so 2,000 workloads take about 15 minutes a day.
+
+**While there isn't enough usage yet,** Sartor looks every hour whether it is there now, for example because you corrected the cluster label or connected another Prometheus. That takes one query for one hour of usage. How many days there are is counted once a day.
+
+**When the usage can't be read,** the last forecast stays for up to a day. A change of the clocks can make the forecast worse for up to two weeks, when the times of the load move with it.
 
 ### WriteBackConfig
 

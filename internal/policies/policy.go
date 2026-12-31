@@ -112,7 +112,10 @@ func (c *Content) guardrails() Guardrails {
 	return Guardrails{
 		MinCPU: cmp.Or(c.Guardrails.MinCPU, p.Guardrails.MinCPU), MaxCPU: cmp.Or(c.Guardrails.MaxCPU, p.Guardrails.MaxCPU),
 		MinMemory: cmp.Or(c.Guardrails.MinMemory, p.Guardrails.MinMemory), MaxMemory: cmp.Or(c.Guardrails.MaxMemory, p.Guardrails.MaxMemory),
-		MaxChangePercent: cmp.Or(c.Guardrails.MaxChangePercent, p.Guardrails.MaxChangePercent),
+		MaxChangePercent:        cmp.Or(c.Guardrails.MaxChangePercent, p.Guardrails.MaxChangePercent),
+		MaxForecastErrorPercent: cmp.Or(c.Guardrails.MaxForecastErrorPercent, p.Guardrails.MaxForecastErrorPercent),
+		MaxForecastExtraPodHoursPercent: cmp.Or(c.Guardrails.MaxForecastExtraPodHoursPercent,
+			p.Guardrails.MaxForecastExtraPodHoursPercent),
 	}
 }
 
