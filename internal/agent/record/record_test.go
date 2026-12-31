@@ -246,6 +246,27 @@ func TestRecorder_Manager(t *testing.T) {
 	}
 }
 
+// Kubernetes doesn't say when somebody scaled, so it isn't who changed something last.
+func TestRecorder_Scaled(t *testing.T) {
+	r := newTester(t, false)
+	at := metav1.NewTime(r.clock.Add(-time.Minute))
+	managers := []metav1.ManagedFieldsEntry{{Manager: "kubectl-set", Time: &at}}
+	first := parse(t, web)
+	first.SetManagedFields(managers)
+	r.listed(first)
+	for i, want := range []string{"", "kube-controller-manager"} {
+		o := edit(t, web, "generation: 1", fmt.Sprintf("generation: %d", i+2), "replicas: 2\n", fmt.Sprintf("replicas: %d\n", i+3))
+		if want != "" {
+			managers = append(managers, metav1.ManagedFieldsEntry{Manager: want, Subresource: "scale"})
+		}
+		o.SetManagedFields(managers)
+		r.see(o)
+		c := r.take()[0]
+		assert.Equal(t, want, c.GetManager())
+		assert.Equal(t, r.clock, c.GetAt().AsTime())
+	}
+}
+
 func TestRecorder_Autoscaler(t *testing.T) {
 	const hpa = `{apiVersion: autoscaling/v2, kind: HorizontalPodAutoscaler, metadata: {name: web, namespace: shop}, spec: {minReplicas: 1, maxReplicas: 3,
 		scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}, metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}}]}}`

@@ -141,12 +141,12 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 		}
 	case next.generation != old.generation || next.generation == 0:
 		if fields := diff(old.fields, next.fields); len(fields) > 0 {
-			at := w.now()
+			at, by := w.now(), scalerOf(o, fields)
 			if touched.After(old.touched) {
-				at = w.timeOf(touched)
+				at, by = w.timeOf(touched), manager
 			}
 			c := changeOf(spec, at, k, &k)
-			c.Fields, c.Manager = fields, manager
+			c.Fields, c.Manager = fields, by
 			w.put(c)
 		}
 	}
@@ -186,11 +186,30 @@ func managerOf(o *unstructured.Unstructured) (manager string, at time.Time) {
 		}
 		manager, at = m.Manager, m.Time.Time
 	}
-	// A person can choose any name. An address is certainly one of a person.
+	return program(manager), at
+}
+
+// program returns the name of a manager. A person can choose any, but an address is
+// certainly one of a person.
+func program(manager string) string {
 	if strings.Contains(manager, "@") {
-		manager = ""
+		return ""
 	}
-	return manager, at
+	return manager
+}
+
+// scalerOf returns who scaled a workload, or "" if that isn't known. Kubernetes doesn't
+// note when that was, and for some clients not even who.
+func scalerOf(o *unstructured.Unstructured, fields []*agentv1.FieldChange) string {
+	if len(fields) != 1 || fields[0].GetPath() != "spec.replicas" {
+		return ""
+	}
+	for _, m := range o.GetManagedFields() {
+		if m.Subresource == "scale" {
+			return program(m.Manager)
+		}
+	}
+	return ""
 }
 
 var containerImageRE = regexp.MustCompile(`^spec\.template\.spec\.(initContainers|containers)\[[^]]*\]\.image$`)
@@ -525,12 +544,12 @@ func (w autoscalers) seen(o *unstructured.Unstructured, live bool) {
 		if len(fields) == 0 {
 			return
 		}
-		at := w.now()
+		at, by := w.now(), ""
 		if touched.After(old.touched) {
-			at = w.timeOf(touched)
+			at, by = w.timeOf(touched), manager
 		}
 		c := changeOf(spec, at, k, &next.target)
-		c.Fields, c.Manager = fields, manager
+		c.Fields, c.Manager = fields, by
 		w.put(c)
 	}
 }
