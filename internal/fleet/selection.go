@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -340,9 +341,9 @@ type former struct {
 	clusterName, uid string
 }
 
-// adopt makes the result that a workload had without a Tailoring part of that of its
-// new Tailoring t, or the other way round after the Tailoring was deleted. It tells
-// whether it did. Only the holder of the lease of the job for t may call it.
+// adopt makes the result that a workload had without a Tailoring, or with one that is
+// deleted, part of that of t, which is another Tailoring for it or what the server uses
+// without one. It tells whether it did. Only the holder of the lease of the job for t may call it.
 func (f *Fleet) adopt(ctx context.Context, results *Store, home *clusters.Place, t *autoscalingv1alpha1.Tailoring) (bool, error) {
 	w := workloadOf(t, home.Name)
 	from, err := f.formerOf(ctx, t, w)
@@ -371,10 +372,16 @@ func (f *Fleet) formerOf(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		err = f.DB.Query(ctx, read, `SELECT s.cluster_id, s.namespace, s.name, c.name, s.uid FROM tailoring_status s JOIN clusters c ON c.id = s.cluster_id
 			WHERE c.name = $1 AND s.namespace = $2 AND s.name = $3 AND starts_with(s.uid, $4)`,
 			w.Cluster, w.Namespace, nameFor(w), store.PolicyUID)
-		return from, err
+		if err != nil || from != nil {
+			return from, err
+		}
 	}
-	if _, revision, err := parseVersion(t.ResourceVersion); err != nil || revision != 0 {
-		return nil, err // It has a result of its own.
+	_, revision, err := parseVersion(t.ResourceVersion)
+	// While there were two Tailorings, the other one opened the pull requests.
+	second := !store.WithoutTailoring(t) &&
+		(t.Status.LastAnalysis == nil || meta.IsStatusConditionTrue(t.Status.Conditions, engine.ConditionTypeSuperseded))
+	if err != nil || revision != 0 && !second {
+		return nil, err // It has a result of its own, and nobody else had one since.
 	}
 	err = f.DB.Query(ctx, read, `WITH orphans AS MATERIALIZED (`+orphans+` AND NOT starts_with(s.uid, $1))
 		SELECT s.cluster_id, s.namespace, s.name, c.name, s.uid FROM orphans s JOIN clusters c ON c.id = s.cluster_id

@@ -221,6 +221,9 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := f.newFirst(ctx); err != nil {
+		return err
+	}
 	// A paused Tailoring has nothing to do with Git.
 	err = f.syncKind(ctx, trackingKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id,
@@ -237,6 +240,24 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	// the agent, and then needs its result again.
 	_, err = f.DB.Exec(ctx, `DELETE FROM tailoring_status s WHERE s.updated_at < now() - $1::interval AND NOT EXISTS (
 		SELECT FROM tailorings o WHERE o.cluster_id = s.cluster_id AND o.namespace = s.namespace AND o.name = s.name)`, max(keepResults, 2*f.interval()))
+	return err
+}
+
+// newFirst puts the Tailorings without a result that are due before all others. Their first
+// analysis can have to wait a moment or fail, and then many repeated ones can be late.
+func (f *Fleet) newFirst(ctx context.Context) error {
+	// What the server uses without a Tailoring has a colon in its name.
+	_, err := f.DB.Exec(ctx, `WITH due AS MATERIALIZED (
+			SELECT id, split_part(key, '/', 1)::bigint AS home, split_part(key, '/', 2) AS namespace, split_part(key, '/', 3) AS name FROM jobs
+			WHERE kind = $1 AND run_at <= now() AND run_at > '-infinity' AND (leased_until IS NULL OR leased_until <= now()) AND strpos(key, ':') = 0
+		), fresh AS MATERIALIZED (
+			SELECT id FROM due d WHERE NOT COALESCE((SELECT s.status->'lastAnalysis' IS NOT NULL FROM tailoring_status s
+				WHERE s.cluster_id = d.home AND s.namespace = d.namespace AND s.name = d.name AND s.uid = (
+					SELECT o.content->'metadata'->>'uid' FROM cluster_objects o WHERE o.cluster_id = d.home AND o.api_group = $2 AND o.kind = 'Tailoring'
+						AND o.namespace = d.namespace AND o.name = d.name)), false)
+		)
+		UPDATE jobs SET run_at = '-infinity' WHERE id IN (SELECT id FROM fresh) AND run_at <= now() AND (leased_until IS NULL OR leased_until <= now())`,
+		analysisKind, tailoringResource.Group)
 	return err
 }
 
