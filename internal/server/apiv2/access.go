@@ -25,6 +25,10 @@ import (
 
 var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
 
+func (h *handler) ListAPIKeys(context.Context, ListAPIKeysRequestObject) (ListAPIKeysResponseObject, error) {
+	return nil, notYet
+}
+
 func (h *handler) ListAccessRules(context.Context, ListAccessRulesRequestObject) (ListAccessRulesResponseObject, error) {
 	return nil, notYet
 }

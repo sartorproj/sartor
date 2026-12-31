@@ -214,6 +214,9 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	if caller.Clusters != nil {
 		info.Caller.Clusters = &caller.Clusters
 	}
+	if caller.Authenticated {
+		info.Caller.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
+	}
 	info.Caller.Grants = []Grant{{Role: access.Role(info.Caller.Role), Clusters: info.Caller.Clusters}}
 	if h.Database == nil {
 		info.Missing = append(info.Missing,
