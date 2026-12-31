@@ -17,6 +17,7 @@ limitations under the License.
 package clusters
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"strings"
@@ -281,6 +282,39 @@ func TestMark_RestoredHalfDone(t *testing.T) {
 	var events int
 	f.one("SELECT count(*) FROM audit_events WHERE action = 'session.end_all'", &events)
 	assert.Equal(t, 1, events)
+}
+
+// TestMark_RestoredWhileRemoving has somebody who removes another cluster while an agent proves that the database was
+// restored. The removal checks the session last, and neither waits for the other forever.
+func TestMark_RestoredWhileRemoving(t *testing.T) {
+	f := newMarkFixture(t, "shop", "hub")
+	s := f.connect("shop", "")
+	lost := f.mark(s, f.mark(s, ""))
+	f.lose(lost)
+	f.exec(`INSERT INTO cluster_objects (cluster_id, api_group, kind, namespace, name, version, hash, content, memory)
+		SELECT id, 'autoscaling.sartorproj.io', 'Tailoring', 'web', 'api', 'v1alpha1', '', '{"spec":{"target":{"cluster":"shop"}}}', '{}' FROM clusters WHERE name = 'hub'`)
+	f.exec(`INSERT INTO tailoring_status (cluster_id, namespace, name, uid, status, git_checked_at)
+		SELECT id, 'web', 'api', '', '{}', now() FROM clusters WHERE name = 'hub'`)
+
+	noticed := make(chan error, 1)
+	waits := func() bool {
+		var waiting bool
+		f.one("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')", &waiting)
+		return waiting
+	}
+	ctx := database.WithCheck(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		go func() {
+			_, err := f.NewMark(t.Context(), s, lost)
+			noticed <- err
+		}()
+		require.Eventually(t, waits, 10*time.Second, 10*time.Millisecond)
+		tag, err := tx.Exec(ctx, "SELECT FROM sessions FOR KEY SHARE")
+		assert.EqualValues(t, 1, tag.RowsAffected())
+		return err
+	})
+	require.NoError(t, f.Remove(ctx, "hub", actor.Actor{Kind: actor.System}))
+	require.NoError(t, <-noticed)
+	assert.False(t, f.signedIn())
 }
 
 // TestMark_Key checks that each database has its own.

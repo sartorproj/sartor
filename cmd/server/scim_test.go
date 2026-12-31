@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -191,7 +192,7 @@ func TestSCIM(t *testing.T) {
 	assert.Equal(t, signintest.PublicURL+"/scim/v2/main", providers[0].BaseURL)
 	assert.Equal(t, []int{2, 2}, []int{providers[0].Users, providers[0].Groups})
 	assert.NotNil(t, providers[0].LastRequestAt)
-	assert.Nil(t, providers[0].LimitedSince)
+	assert.Nil(t, providers[0].SyncNeededSince)
 	assert.Nil(t, providers[0].AdminGroupProblem)
 	assert.Nil(t, providers[1].LastRequestAt)
 	users := into[apiv2.UserList](t, alice.Send(http.MethodGet, "/api/v2/users?search=bob", "")).Items
@@ -201,8 +202,6 @@ func TestSCIM(t *testing.T) {
 	for _, path := range []string{"/groups", "/scim-providers", "/users"} {
 		assert.Equal(t, http.StatusForbidden, bob.Send(http.MethodGet, "/api/v2"+path, "").Code, path)
 	}
-	assert.Equal(t, http.StatusForbidden, bob.Send(http.MethodPost, "/api/v2/scim-providers/main/confirm-sync", "").Code)
-	assert.Equal(t, http.StatusNotFound, alice.Send(http.MethodPost, "/api/v2/scim-providers/none/confirm-sync", "").Code)
 
 	// Disabled as Microsoft Entra ID does it, and enabled again.
 	pat := s.token(bob, "write").Token
@@ -397,8 +396,7 @@ func TestAttack_SCIMDisabled(t *testing.T) {
 		}
 	}
 	alice := s.as(admins)
-	for _, r := range []route{{http.MethodGet, "/groups"}, {http.MethodGet, "/scim-providers"},
-		{http.MethodPost, "/scim-providers/main/confirm-sync"}} {
+	for _, r := range []route{{http.MethodGet, "/groups"}, {http.MethodGet, "/scim-providers"}} {
 		rec := alice.Send(r.method, "/api/v2"+r.path, "")
 		assert.Equal(t, http.StatusNotImplemented, rec.Code, r.path)
 		assert.Equal(t, auth.CodeSCIMNeeded, codeOf(rec))
@@ -625,73 +623,129 @@ func TestSCIM_Warnings(t *testing.T) {
 	assert.Contains(t, said, `"provider"="main" "rules"=3`)
 	assert.Contains(t, said, "the admin group in the settings of the sign-in doesn't count")
 	assert.Contains(t, said, `"code"="`+signin.AdminGroupDeleted+`"`)
-	assert.Contains(t, said, "groups from SCIM give at most the role viewer")
+	assert.Contains(t, said, "so nobody is in a group from SCIM")
 }
 
 // TestAttack_SCIMRestored restores a database in which somebody who has left is still a member.
 func TestAttack_SCIMRestored(t *testing.T) {
 	s := newProvisioned(t)
-	alice, aliceID, _ := s.admin()
-	shop := s.group("Shop", "shop-id", s.user("bob"))
-	s.rule(alice, "shop", groupRule("operator", "scimGroup", shop))
-	s.rule(alice, "alice", fmt.Sprintf(`{"role": "operator", "subject": {"type": "person", "id": %q}}`, aliceID))
+	alice, aliceID, admins := s.admin()
+	bobID := s.user("bob")
+	require.Equal(t, http.StatusNoContent, s.patch("/Groups/"+admins, addMember(bobID)).Code)
+	twin := idIn(t, s.from("other", http.MethodPost, "/Users", userBody("alice")))
+	idIn(t, s.from("other", http.MethodPost, "/Groups", groupBody("Others", "others-id", twin)))
 	// Carol is admin by a rule for her alone, not by a SCIM group.
 	s.rule(alice, "carol", fmt.Sprintf(`{"role": "admin", "subject": {"type": "person", "id": %q}}`, s.user("carol")))
-	require.Less(t, alice.Send(http.MethodPost, "/api/v2/scim-providers/main/confirm-sync", "").Code, 300,
-		"there is nothing to confirm")
-	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
-	require.NoError(t, err)
-
-	assert.Equal(t, "nobody", s.role(alice))
-	alice, bob := s.as(map[string]any{"sub": "alice"}), s.as(map[string]any{"sub": "bob"})
-	assert.Equal(t, "operator", s.role(alice), "only from the rule for her")
-	assert.Equal(t, "viewer", s.role(bob))
-	for name, b := range map[string]*signintest.Browser{"alice": alice, "bob": bob} {
-		limited := s.session(b).Caller.Limited
-		require.NotNil(t, limited, name)
-		assert.Equal(t, "scim_sync_unconfirmed", string(limited.Code), name)
-		assert.NotContains(t, limited.Message, "recovery key", name+" has no recovery key to be told about")
-		assert.Contains(t, limited.Message, "don't come from a SCIM group", name)
-	}
-	carol := s.as(map[string]any{"sub": "carol"})
-	assert.Equal(t, "admin", s.role(carol), "only from the rule for her")
-	assert.Nil(t, s.session(carol).Caller.Limited)
-	assert.Equal(t, http.StatusForbidden, alice.Send(http.MethodPost, "/api/v2/scim-providers/main/confirm-sync", "").Code)
-	key := bearer(s.key(apikey.Key{Role: access.Admin}))
-	assert.NotNil(t, into[apiv2.ScimProviderList](t, do(s, http.MethodGet, "/api/v2/scim-providers", key,
-		"")).Items[0].LimitedSince)
-	require.Equal(t, http.StatusNoContent, carol.Send(http.MethodPost,
-		"/api/v2/scim-providers/main/confirm-sync", "").Code,
-		"an admin by a rule for her alone can confirm")
-	assert.Equal(t, "admin", s.role(alice))
-	assert.Equal(t, "operator", s.role(bob))
-	assert.Nil(t, s.session(alice).Caller.Limited)
-	assert.Nil(t, s.session(bob).Caller.Limited)
-	list := into[apiv2.ScimProviderList](t, do(s, http.MethodGet, "/api/v2/scim-providers", key, "")).Items
-	assert.Nil(t, list[0].LimitedSince)
-	assert.NotNil(t, list[1].LimitedSince, "that is about one provider")
-	assert.Len(t, s.events(audit.Query{Action: string(audit.SCIMConfirmSync)}), 1)
-
-	// Restored again, with a recovery key this time: it can confirm, also when
-	// every admin of Sartor comes from a SCIM group.
 	recovery := signintest.RandomKey("recovery")
 	s.settings.Write(t, "recovery-key", recovery+"\n")
-	_, _, err = signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
+	key := bearer(s.key(apikey.Key{Role: access.Admin}))
+	providers := func() []apiv2.ScimProvider {
+		return into[apiv2.ScimProviderList](t, do(s, http.MethodGet, "/api/v2/scim-providers", key, "")).Items
+	}
+	assert.Nil(t, providers()[0].SyncNeededSince)
+
+	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
 	require.NoError(t, err)
-	alice, bob = s.as(map[string]any{"sub": "alice"}), s.as(map[string]any{"sub": "bob"})
-	assert.Equal(t, "viewer", s.role(bob))
-	limited := s.session(bob).Caller.Limited
-	require.NotNil(t, limited)
-	assert.Contains(t, limited.Message, "recovery key")
+	assert.Equal(t, "nobody", s.role(alice))
+	alice, bob := s.as(map[string]any{"sub": "alice"}), s.as(map[string]any{"sub": "bob"})
+	for name, b := range map[string]*signintest.Browser{"alice": alice, "bob": bob} {
+		caller := s.session(b).Caller
+		assert.Equal(t, "none", caller.Role, name)
+		require.NotNil(t, caller.NoAccess, name)
+		assert.Equal(t, signin.NoGroups, caller.NoAccess.Code, name)
+	}
+	carol := s.as(map[string]any{"sub": "carol"})
+	assert.Equal(t, "admin", s.role(carol), "the rule is for her alone")
 	byRecovery := signintest.NewBrowser(s)
 	require.Equal(t, http.StatusNoContent, byRecovery.Send(http.MethodPost, "/api/v2/auth/recovery",
 		fmt.Sprintf(`{"key": %q}`, recovery)).Code)
-	require.Equal(t, http.StatusNoContent, byRecovery.Send(http.MethodPost,
-		"/api/v2/scim-providers/main/confirm-sync", "").Code, "the recovery key can confirm")
+	assert.Equal(t, "admin", s.role(byRecovery))
+	list := providers()
+	require.NotNil(t, list[0].SyncNeededSince)
+	require.NotNil(t, list[1].SyncNeededSince)
+	require.NotNil(t, list[0].AdminGroupProblem)
+	assert.Equal(t, signin.AdminGroupEmpty, list[0].AdminGroupProblem.Code)
+	removed := map[string]any{}
+	for _, e := range s.events(audit.Query{Action: string(audit.SCIMRemoveMembers)}) {
+		removed[e.Object.ID] = e.Details["members"]
+		assert.Equal(t, "The database was restored from a backup", e.Details["why"])
+	}
+	assert.EqualValues(t, map[string]any{"main": 2.0, "other": 1.0}, removed)
+
+	// Everything again, as Microsoft Entra ID sends it: it finds everybody, and adds the members.
+	for _, path := range []string{"/Users?filter=" + url.QueryEscape(`externalId eq "alice"`),
+		"/Groups?excludedAttributes=members&filter=" + url.QueryEscape(`externalId eq "`+signintest.AdminGroup+`"`)} {
+		assert.Contains(t, s.scim(http.MethodGet, path, "").Body.String(), `"totalResults":1`, path)
+	}
+	require.Equal(t, http.StatusNoContent, s.patch("/Groups/"+admins, addMember(aliceID)).Code)
 	assert.Equal(t, "admin", s.role(alice))
-	assert.Equal(t, "operator", s.role(bob))
-	assert.Nil(t, s.session(bob).Caller.Limited)
-	assert.Len(t, s.events(audit.Query{Action: string(audit.SCIMConfirmSync)}), 2)
+	assert.Equal(t, "none", s.role(bob), "he has left the group since the backup")
+	list = providers()
+	assert.Nil(t, list[0].SyncNeededSince)
+	assert.Nil(t, list[0].AdminGroupProblem)
+	assert.NotNil(t, list[1].SyncNeededSince, "that is about one provider")
+}
+
+// TestAttack_SCIMRestored_NoEvent can't save what a restore changes. Then it has changed nothing.
+func TestAttack_SCIMRestored_NoEvent(t *testing.T) {
+	s := newProvisioned(t)
+	alice, _, _ := s.admin()
+	s.exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN IF NEW.action = 'scim.remove_members' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER refuse BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION refuse()`)
+	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
+	require.ErrorContains(t, err, "refused")
+	assert.Equal(t, "admin", s.role(alice))
+}
+
+// TestAttack_SCIMRestored_Noticed has an agent that notices the restore after somebody has ended all
+// sessions without saying why.
+func TestAttack_SCIMRestored_Noticed(t *testing.T) {
+	s := newProvisioned(t)
+	s.admin()
+	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, false)
+	require.NoError(t, err)
+	alice := s.as(map[string]any{"sub": "alice"})
+	assert.Equal(t, "admin", s.role(alice))
+	for range 2 {
+		require.NoError(t, s.db.InTx(t.Context(), func(tx pgx.Tx) error {
+			ended, err := signin.EndRestored(t.Context(), tx, "edge", time.Now().Add(-time.Hour))
+			assert.False(t, ended, "the sessions have ended already")
+			return err
+		}))
+		assert.Equal(t, "none", s.role(alice))
+	}
+	events := s.events(audit.Query{Action: string(audit.SCIMRemoveMembers)})
+	require.Len(t, events, 1)
+	assert.Equal(t, "edge", events[0].Details["noticedBy"])
+}
+
+// TestAttack_SCIMRestored_Meanwhile restores while the provider replaces the members of a group. They are
+// all there afterwards if that was later, and nobody if it was earlier.
+func TestAttack_SCIMRestored_Meanwhile(t *testing.T) {
+	s := newProvisioned(t)
+	_, alice, admins := s.admin()
+	bob, eve := s.user("bob"), s.user("eve")
+	for n := range 60 {
+		s.exec("DELETE FROM scim_group_members")
+		s.exec("INSERT INTO scim_group_members (group_id, user_id) VALUES ($1, $2), ($1, $3)", admins, alice, eve)
+		var rec *httptest.ResponseRecorder
+		var err error
+		var both sync.WaitGroup
+		both.Go(func() {
+			rec = s.scim(http.MethodPut, "/Groups/"+admins, groupBody("Platform admins", signintest.AdminGroup, alice, bob))
+		})
+		both.Go(func() {
+			time.Sleep(time.Duration(n%20) * 200 * time.Microsecond)
+			_, _, err = signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
+		})
+		both.Wait()
+		require.NoError(t, err, n)
+		require.Equal(t, http.StatusOK, rec.Code, "%d: %s", n, rec.Body)
+		is := s.scim(http.MethodGet, "/Groups/"+admins, "").Body.String()
+		assert.NotContains(t, is, eve, n)
+		assert.Equal(t, strings.Contains(is, bob), strings.Contains(is, alice), n)
+	}
 }
 
 // TestAttack_SCIMRemovedMeanwhile removes somebody at one replica while the other one has a request.
@@ -793,7 +847,6 @@ func TestAttack_SCIM_NoEvent(t *testing.T) {
 	bob := s.user("bob")
 	shop := s.group("Shop", "", bob)
 	browser := s.as(map[string]any{"sub": "bob"})
-	s.exec("UPDATE sign_in SET restored_at = clock_timestamp()")
 	contents := func() (all string) {
 		for _, table := range []string{"users", "sessions", "personal_tokens", "scim_groups", "scim_group_members",
 			"audit_events"} {
@@ -802,8 +855,6 @@ func TestAttack_SCIM_NoEvent(t *testing.T) {
 				"SELECT coalesce(string_agg(to_jsonb(r)::text, ' ' ORDER BY r::text), '') FROM "+table+" r"))
 			all += table + text
 		}
-		require.NoError(t, s.db.Query(t.Context(), scanInto(&all),
-			"SELECT $1 || coalesce(string_agg(provider || confirmed_at, ' '), '') FROM scim_providers", all))
 		return all
 	}
 	for _, step := range []struct{ method, path, body string }{
@@ -814,23 +865,15 @@ func TestAttack_SCIM_NoEvent(t *testing.T) {
 		{http.MethodPut, "/Groups/" + shop, groupBody("Shop 2", "")},
 		{http.MethodDelete, "/Groups/" + shop, ""},
 		{http.MethodDelete, "/Users/" + bob, ""},
-		{http.MethodPost, "confirm", ""},
 	} {
-		send := func() *httptest.ResponseRecorder {
-			if step.path == "confirm" {
-				return do(s, step.method, "/api/v2/scim-providers/main/confirm-sync", bearer(testAPIKey), "")
-			}
-			return s.scim(step.method, step.path, step.body)
-		}
+		send := func() *httptest.ResponseRecorder { return s.scim(step.method, step.path, step.body) }
 		s.exec(`CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
 			$$ BEGIN RAISE EXCEPTION 'refused by the database'; END $$;
 			CREATE TRIGGER refuse BEFORE INSERT ON audit_events FOR EACH STATEMENT EXECUTE FUNCTION refuse()`)
 		before := contents()
 		rec := send()
 		assert.Equal(t, http.StatusInternalServerError, rec.Code, "%s %s: %s", step.method, step.path, rec.Body)
-		if step.path != "confirm" {
-			assert.NotContains(t, rec.Body.String(), "refused by the database")
-		}
+		assert.NotContains(t, rec.Body.String(), "refused by the database")
 		assert.Equal(t, before, contents(), "%s %s", step.method, step.path)
 		s.exec("DROP TRIGGER refuse ON audit_events")
 		rec = send()
@@ -879,7 +922,9 @@ func TestAttack_SCIMLarge(t *testing.T) {
 		method, path, body string
 		code               int
 	}{
-		"body": {http.MethodPost, "/Users", strings.Repeat(" ", 4<<20) + userBody("x"),
+		"body": {http.MethodPost, "/Users", strings.Repeat(" ", 1<<20) + userBody("x"),
+			http.StatusRequestEntityTooLarge},
+		"body for a group": {http.MethodPost, "/Groups", strings.Repeat(" ", 8<<20) + groupBody("Large", ""),
 			http.StatusRequestEntityTooLarge},
 		"members": {http.MethodPost, "/Groups", groupBody("Large", "", many...), http.StatusBadRequest},
 		"operations": {http.MethodPatch, "/Groups/" + group,

@@ -72,14 +72,7 @@ func (s *Service) May(ctx context.Context, tx pgx.Tx, user string, a access.Acti
 	if err != nil {
 		return false, err
 	}
-	// Whoever notices that the database was restored changes this row.
-	if _, err := tx.Exec(ctx, "SELECT FROM sign_in FOR SHARE"); err != nil {
-		return false, err
-	}
-	if err := tx.QueryRow(ctx, "SELECT "+limitedSince("$1")+" IS NOT NULL", p.Provider).Scan(&p.limited); err != nil {
-		return false, err
-	}
-	grants, _, _ := s.current.Load().grants(&p)
+	grants, _ := s.current.Load().grants(&p)
 	var scope access.Scope
 	for _, g := range grants {
 		scope = scope.Or(g.Scope(a))

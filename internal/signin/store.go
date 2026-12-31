@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -70,10 +71,6 @@ const detailProvider = "provider"
 // NoMatchingRule is why somebody with groups has no rights.
 const NoMatchingRule = "no_matching_rule"
 
-// SyncUnconfirmed is why somebody's rights from SCIM groups are reduced to viewer:
-// the database was restored, and nobody has confirmed since that the provider sent everybody again.
-const SyncUnconfirmed = "scim_sync_unconfirmed"
-
 // Errors of a sign-in, a session or a token that can't be used.
 var (
 	ErrSession     = errors.New("the session has ended")
@@ -101,8 +98,6 @@ type Identity struct {
 	Grants       []access.Grant
 	// NoAccess is why Grants is empty.
 	NoAccess string
-	// Limited is why Grants are reduced, or empty.
-	Limited string
 	// issued is when the identity provider made its token.
 	issued time.Time
 }
@@ -122,14 +117,11 @@ func (i *Identity) Actor() actor.Actor {
 
 // identity returns who p is with this credential, or false like grants.
 func (s *settings) identity(p *person, credential, id string, expires time.Time) (*Identity, bool) {
-	grants, limited, ok := s.grants(p)
+	grants, ok := s.grants(p)
 	if !ok {
 		return nil, false
 	}
 	i := &Identity{User: &p.User, Credential: credential, CredentialID: id, ExpiresAt: expires, Grants: grants}
-	if limited {
-		i.Limited = SyncUnconfirmed
-	}
 	if len(i.Grants) == 0 {
 		i.NoAccess = NoMatchingRule
 		if p.groupsProblem != "" {
@@ -548,22 +540,27 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 const whyRestored = "The database was restored from a backup"
 
 // EndAll ends all sessions and personal tokens, and returns how many there were. restored tells
-// that the database was restored from a backup. No agent that notices such a restore later ends them
+// that the database was restored from a backup. Then nobody is in a group from SCIM any more until the
+// identity provider sends it again, and no agent that notices such a restore later ends the sessions
 // once more.
 func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool) (sessions, tokens int64, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) (err error) {
 		if err := lockAll(ctx, tx); err != nil {
 			return err
 		}
-		details := map[string]any{}
-		if restored {
-			details["why"] = whyRestored
-			if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
-				return err
-			}
+		ctx := actor.Into(ctx, by)
+		if !restored {
+			sessions, tokens, err = endAll(ctx, tx, map[string]any{})
+			return err
 		}
-		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, details)
-		return err
+		if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
+			return err
+		}
+		details := map[string]any{"why": whyRestored}
+		if sessions, tokens, err = endAll(ctx, tx, maps.Clone(details)); err != nil {
+			return err
+		}
+		return removeMembers(ctx, tx, details)
 	})
 	return sessions, tokens, err
 }
@@ -572,7 +569,7 @@ func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool)
 // from a backup: it has something that the database gave it at the time issued and has lost.
 // The backup can have sessions and tokens that were ended since, and groups with people who have
 // left. It does nothing if a restore was noticed since then. If only the sessions were ended since,
-// they aren't ended again, and it returns false too.
+// only the groups lose their members, and it returns false too.
 func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Time) (bool, error) {
 	if err := lockAll(ctx, tx); err != nil {
 		return false, err
@@ -580,18 +577,50 @@ func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Tim
 	var already bool
 	err := tx.QueryRow(ctx, `UPDATE sign_in SET restored_at = clock_timestamp() WHERE restored_at IS NULL OR restored_at < $1
 		RETURNING coalesce(ended_at >= $1, false)`, issued).Scan(&already)
-	if errors.Is(err, pgx.ErrNoRows) || already {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	_, _, err = endAll(ctx, tx, map[string]any{"why": whyRestored, "noticedBy": cluster})
-	return err == nil, err
+	details := map[string]any{"why": whyRestored, "noticedBy": cluster}
+	if !already {
+		if _, _, err := endAll(ctx, tx, maps.Clone(details)); err != nil {
+			return false, err
+		}
+	}
+	return !already, removeMembers(ctx, tx, details)
 }
 
-// lockAll waits for whoever ends the sessions of one person, creates a token or asks for somebody's
-// rights, all of whom lock people first.
+// removeMembers takes everybody out of all groups from SCIM. An identity provider often sends only
+// what changes, so it doesn't say who has left since the backup. The sessions have to end before,
+// because the events lock webhooks.
+func removeMembers(ctx context.Context, tx pgx.Tx, details map[string]any) error {
+	rows, err := tx.Query(ctx, `WITH gone AS (DELETE FROM scim_group_members m USING scim_groups g WHERE g.id = m.group_id RETURNING g.provider)
+		SELECT provider, count(*) FROM gone GROUP BY provider ORDER BY provider`)
+	if err != nil {
+		return err
+	}
+	type removed struct {
+		Provider string
+		Members  int64
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[removed])
+	if err != nil {
+		return err
+	}
+	for _, r := range list {
+		e := audit.Event{Action: audit.SCIMRemoveMembers, Object: audit.Object{Type: audit.TypeSCIMProvider, ID: r.Provider}, Details: maps.Clone(details)}
+		e.Details["members"] = r.Members
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockAll waits for whoever ends the sessions of one person, creates a token, changes the members of a
+// group or asks for somebody's rights, all of whom lock people first.
 func lockAll(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, "LOCK TABLE users IN EXCLUSIVE MODE")
 	return err

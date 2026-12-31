@@ -161,7 +161,9 @@ func (s *Service) createUser(ctx context.Context, p *provider, u scimUser) (scim
 		case sent:
 			return scimError(scimerrors.ScimErrorUniqueness, "There is already a user with this externalId")
 		}
-		query := `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, active, scim_profile) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		// Somebody deleted can come back, but no token from before. Tokens only have whole seconds.
+		query := `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, active, scim_profile, last_sign_in_at, credentials_not_before)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, date_trunc('second', clock_timestamp()) - interval '1 second')
 			RETURNING ` + scimUserColumns
 		if signedIn {
 			query = `UPDATE users SET name = $5, user_name = $6, email = $7, active = $8, scim_profile = $9, updated_at = now()
@@ -235,7 +237,8 @@ func (s *Service) changeUser(ctx context.Context, p *provider, id string, change
 	return u, err
 }
 
-// deleteUser removes what Sartor knows about a person except for the id, which nobody else gets.
+// deleteUser removes what Sartor knows about a person except for the id, which nobody else gets. Without
+// an issuer, nobody else can have the same subject.
 func (s *Service) deleteUser(ctx context.Context, p *provider, id string) error {
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
 		u, err := p.scimUserIn(ctx, tx, id, "FOR NO KEY UPDATE")
@@ -247,7 +250,7 @@ func (s *Service) deleteUser(ctx context.Context, p *provider, id string) error 
 			return err
 		}
 		for _, statement := range []string{
-			`UPDATE users SET active = false, deleted_at = now(), updated_at = now(), subject = id, name = '', user_name = '', email = '', groups = '{}',
+			`UPDATE users SET active = false, deleted_at = now(), updated_at = now(), issuer = '', subject = id, name = '', user_name = '', email = '', groups = '{}',
 				groups_problem = '', scim_profile = NULL WHERE id = $1`,
 			"DELETE FROM scim_group_members WHERE user_id = $1",
 		} {
@@ -272,7 +275,7 @@ func (s *Service) scimUsers(ctx context.Context, p *provider, conditions []condi
 			where += " AND subject = " + n
 		case "username":
 			where += " AND lower(user_name) = lower(" + n + ")"
-		case "emails", "emails.value":
+		case attrEmails, "emails.value":
 			where += " AND lower(email) = lower(" + n + ")"
 		default:
 			return nil, 0, scimError(scimerrors.ScimErrorInvalidFilter, "Users can be found by id, externalId, userName and emails.value")

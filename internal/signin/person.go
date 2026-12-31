@@ -69,16 +69,9 @@ const (
 )
 
 // personColumns are those of a person u, with their groups and rules.
-var personColumns = userColumns + ", " + limitedSince("u.provider") + " IS NOT NULL, " + memberColumn + `,
+var personColumns = userColumns + ", " + memberColumn + `,
 		(SELECT jsonb_agg(jsonb_build_object('type', r.subject_type, 'role', r.role, 'clusters', r.clusters, 'namespaces', r.namespaces) ORDER BY r.name)
 			FROM access_rules r WHERE ` + rulesOf("u.id", "u.provider", "u.groups", memberIDs) + `)`
-
-// limitedSince is when the database was restored, or NULL if somebody has confirmed since that the
-// provider has sent everything again.
-func limitedSince(provider string) string {
-	return `(SELECT s.restored_at FROM sign_in s
-		WHERE s.restored_at > coalesce((SELECT c.confirmed_at FROM scim_providers c WHERE c.provider = ` + provider + `), '-infinity'))`
-}
 
 // rulesOf is the condition for a rule r that is for a person with this id, provider and groups.
 func rulesOf(id, provider, groups, scimGroups string) string {
@@ -104,7 +97,7 @@ type rule struct {
 type person struct {
 	User
 	issuer, groupsProblem string
-	deleted, limited      bool
+	deleted               bool
 	members               []member
 	rules                 []rule
 }
@@ -116,7 +109,7 @@ func (p *person) userFields() []any {
 	}
 }
 
-func (p *person) fields() []any { return append(p.userFields(), &p.limited, &p.members, &p.rules) }
+func (p *person) fields() []any { return append(p.userFields(), &p.members, &p.rules) }
 
 // configOf returns the settings of an identity provider, or nil when it isn't there any more.
 func (c *Config) configOf(provider, issuer string) *ProviderConfig {
@@ -149,53 +142,44 @@ func (c *Config) isAdmin(provider string, g *member) bool {
 	return provider == c.AdminGroup.Provider && (g.ID == c.AdminGroup.ID || g.ExternalID == c.AdminGroup.ID && !g.Recreated)
 }
 
-// grants returns what p may do, whether a grant from a SCIM group was reduced because the database
-// was restored and the sync isn't confirmed, or false when p can't use Sartor: the settings don't have
-// the identity provider any more, or it uses SCIM and hasn't sent p, or has disabled or deleted them.
-func (c *Config) grants(p *person) (grants []access.Grant, limited, ok bool) {
+// grants returns what p may do, or false when p can't use Sartor: the settings don't have the identity
+// provider any more, or it uses SCIM and hasn't sent p, or has disabled or deleted them.
+func (c *Config) grants(p *person) (grants []access.Grant, ok bool) {
 	of := c.configOf(p.Provider, p.issuer)
 	if of == nil || p.deleted || of.SCIM.Enabled && (!p.Provisioned || p.Disabled) {
-		return nil, false, false
+		return nil, false
 	}
 	c.settle(p)
-	admin, ignored, most := false, ruleSCIMGroup, access.Admin
+	admin, ignored := false, ruleSCIMGroup
 	if of.SCIM.Enabled {
 		ignored = ruleGroup
-		if p.limited {
-			most = access.Viewer
-		}
 		admin = slices.ContainsFunc(p.members, func(g member) bool { return c.isAdmin(p.Provider, &g) })
 	} else {
 		admin = p.Provider == c.AdminGroup.Provider && slices.Contains(p.Groups, c.AdminGroup.ID)
 	}
 	if admin {
-		limited = limited || of.SCIM.Enabled && p.limited
-		grants = append(grants, access.Grant{Role: access.Admin.Capped(most)})
+		grants = append(grants, access.Grant{Role: access.Admin})
 	}
 	for _, r := range p.rules {
-		switch r.Type {
-		case ignored:
-			continue
-		case ruleSCIMGroup:
-			limited = limited || p.limited && r.Role.Capped(most) != r.Role
-			r.Role = r.Role.Capped(most)
+		if r.Type != ignored {
+			grants = append(grants, r.Grant)
 		}
-		grants = append(grants, r.Grant)
 	}
-	return grants, limited, true
+	return grants, true
 }
 
 func newUserID() string { return "usr_" + strings.ToLower(rand.Text()) }
 
 // arrived saves what the identity provider says about somebody who signs in. It returns their id, and
-// whether it is the first time. If the provider uses SCIM, it must have sent them before.
+// whether it is the first time. If the provider uses SCIM, it must have sent them before. If not, what
+// it sent about them when it did doesn't count any more.
 func arrived(ctx context.Context, tx pgx.Tx, p *provider, who *profile) (user string, first bool, err error) {
 	if !p.SCIM.Enabled {
 		user = newUserID()
 		err = tx.QueryRow(ctx, `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, groups, groups_problem, last_sign_in_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, '{}'::text[]), $9, now())
-			ON CONFLICT (provider, issuer, subject) WHERE deleted_at IS NULL DO UPDATE SET name = excluded.name, user_name = excluded.user_name,
-				email = excluded.email, groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
+			ON CONFLICT (provider, issuer, subject) DO UPDATE SET name = excluded.name, user_name = excluded.user_name,
+				scim_profile = NULL, email = excluded.email, groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
 			RETURNING id, id = $1`,
 			user, p.ID, p.Issuer, who.subject, who.name, who.userName, who.email, who.groups, who.groupsProblem).Scan(&user, &first)
 		return user, first, err

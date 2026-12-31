@@ -177,8 +177,9 @@ func (d *DB) Ready() bool { return d.ready.Load() }
 type checkKey struct{}
 
 // WithCheck returns a ctx with which InTx only commits when check has no error. A nil check
-// removes the one that ctx has. check is the last in each transaction. One that changes what check
-// locks calls CheckIn earlier, in the order in which others lock.
+// removes the one that ctx has. check is the last in each transaction. A transaction that changes
+// what check locks, or what is locked after it by whoever ends sessions, such as webhooks for the
+// audit event, calls CheckIn before that. Otherwise the two can wait for each other.
 func WithCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
 	return context.WithValue(ctx, checkKey{}, check)
 }

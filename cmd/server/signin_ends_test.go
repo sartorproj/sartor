@@ -232,6 +232,39 @@ func TestEndAll_WhileOneEnds(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, <-code)
 }
 
+// TestSignIn_WebhooksWhileSessionsEnd deletes webhooks that get every event while the sessions of the caller end.
+func TestSignIn_WebhooksWhileSessionsEnd(t *testing.T) {
+	s := newSignedIn(t)
+	servers := []http.Handler{s, newGuardedOn(t, s.db, &s.settings, testKeys)}
+	for round := range 40 {
+		for i := range 8 {
+			_, err := s.db.Exec(t.Context(), `INSERT INTO webhooks (name, endpoint, encrypted_url, encrypted_secret, enabled, created_by)
+				VALUES ($1, 'https://hooks.example.com', '', '', true, '{}') ON CONFLICT DO NOTHING`, fmt.Sprint("hook-", i))
+			require.NoError(t, err)
+		}
+		admin, bob := s.as(admins), s.as(map[string]any{"sub": "bob", "groups": []string{signintest.AdminGroup}})
+		id := *s.session(bob).Caller.Subject.ID
+		var wg sync.WaitGroup
+		for i := range 8 {
+			b := signintest.NewBrowser(servers[i%2])
+			b.Cookies[sessionCookie] = bob.Cookies[sessionCookie]
+			wg.Go(func() {
+				code := b.Send(http.MethodDelete, fmt.Sprint("/api/v2/webhooks/hook-", i), "").Code
+				assert.Contains(t, []int{http.StatusNoContent, http.StatusUnauthorized}, code)
+			})
+		}
+		if round%2 == 0 {
+			rec := admin.Send(http.MethodDelete, "/api/v2/users/"+id+"/sessions", "")
+			assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body)
+		} else {
+			_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System}, false)
+			assert.NoError(t, err)
+		}
+		wg.Wait()
+		assert.Nil(t, s.session(bob).Caller)
+	}
+}
+
 // TestEndAll_Once ends all sessions twice at the same time, and once more when an agent notices the restore later.
 func TestEndAll_Once(t *testing.T) {
 	s := newSignedIn(t)

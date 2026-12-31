@@ -131,12 +131,19 @@ The address for the identity provider is `https://sartor.example.com/scim/v2/mai
 
 The log at the start says how many rules have no effect. `GET /scim-providers` has it as `groupRulesWithoutEffect`. With SCIM turned off again, the old rules count as before. Only people who were deleted over SCIM stay deleted, and get a new `id` when they sign in.
 
+**While SCIM is off, Sartor doesn't hear who leaves a group.** Before you turn it on again, run `server sessions end-all --restored`, and then let the provider send everything as [after a restore](#after-a-restore). Otherwise the groups have their old members until the provider changes them.
+
+**During an update** from a version without SCIM, turn it on only when all replicas run the new version. The old one doesn't know who was disabled.
+
 ### What counts
 
-- **People** are found by `externalId`. It must be what the provider writes into `subjectClaim`, is required, and can't be changed later.
+- **People** are found by `externalId`. It must be what the provider writes into `subjectClaim`, is required, and can't be changed later. If you change `subjectClaim`, everybody is somebody new: rules for a single `person` have to be made again, and personal tokens too.
 - **Groups** are known by the `id` that Sartor gives them, never by the name. A rule doesn't move to another group with the same name or the same `externalId`.
 - **The admin group** is found by its `externalId` or its `id`. If it is deleted and created again, the new one **isn't** the admin group. Enter its `id` from `GET /groups`, or give it a rule, with the recovery key or an API key.
 - **When the admin group doesn't count,** the log, `GET /scim-providers` (`adminGroupProblem`) and, for admins, `problems` in `/server-info` say why: it is `not_sent`, `deleted`, `recreated` or `empty`.
+- **Two groups with one name:** if both have an `externalId`, the second one is refused with `409`. A provider that looks for groups by name would take the first one for it. A group can still be renamed to the name of another one.
+- **Large groups:** a group can have 50,000 members, and a request for a group 8 MB. Other requests can have 1 MB. A server works on one request with more than 1 MB at a time. Others wait up to 5 seconds and then get `503`, and the provider sends them again later.
+- **Attributes that Sartor doesn't use,** such as `manager`, are ignored.
 - **Groups in the ID token** don't count for this provider.
 - **Disabled and enabled again:** people start without sessions and tokens. Somebody who was deleted and created again is somebody new, with a new `id`, and rules for the old one don't count.
 - **Not supported:** groups in groups, passwords, bulk requests and sorting. Sartor doesn't call the provider, so it must be able to reach Sartor.
@@ -145,7 +152,7 @@ The log at the start says how many rules have no effect. `GET /scim-providers` h
 
 These notes are from their documentation. Only Keycloak was tested, which doesn't send people itself.
 
-- **Microsoft Entra ID:** map `objectId` to `externalId`, because the default is another attribute, and set `subjectClaim: oid`. `sub` is another one for each app. Entra sends changes about every 40 minutes. After a restore, "Restart provisioning" sends everything again.
+- **Microsoft Entra ID:** map `objectId` to `externalId`, because the default is another attribute, and set `subjectClaim: oid`. `sub` is another one for each app. Entra sends changes about every 40 minutes. For groups, map `objectId` to `externalId` too, and **match them by `externalId`, not by `displayName`**: set its matching precedence to 1 and remove the one of `displayName`. Otherwise Entra takes a group for another one that had the name before, and its members get those rights. The same is safer for people than `userName`. Set the scope to assigned users and groups.
 - **Okta:** it sends its user ID as `externalId`. Compare it with `sub` in an ID token before you turn SCIM on.
 
 ## MCP clients
@@ -224,20 +231,23 @@ Signing in and out, refused attempts, personal tokens and the recovery key are i
 
 ## After a restore
 
-After the database was restored from a backup, run `server sessions end-all`, because the backup can have sessions that were ended since. The server doesn't do it once more for the same restore.
+After the database was restored from a backup, run `server sessions end-all --restored`, because the backup can have sessions that were ended since. The server doesn't do it once more for the same restore.
 
 If a cluster has an [agent](agent.md), the server can also do it itself. Before each write to Git, the agent gets a mark that the database has signed. The server ends all sessions and personal tokens when an agent has such a mark that the database doesn't know, and that is newer than all it knows of this cluster. Nothing else that an agent sends can end a session. It works once for each restore, and only if Sartor wrote to Git for that cluster after the backup. So don't rely on it, and run the command.
 
 The log of the server and `details.noticedBy` of the event `session.end_all` have the name of the cluster. If its agent shouldn't have been able to do that, disconnect it with `server clusters revoke NAME`.
 
-**With SCIM,** run `server sessions end-all --restored`. The groups in the backup can have people who have left since then, and the identity provider doesn't send that again by itself. So all rights from its groups, also from the admin group, are at most `viewer` until somebody confirms that it has sent everything:
+**With SCIM,** both also remove everybody from all groups that identity providers sent, because the backup can have people who have left since. So nobody has rights from these groups, also not from the admin group, until the provider sends the members again. The event `scim.remove_members` says how many there were.
 
-1. Let the identity provider send all people and groups again.
-2. Confirm it with an admin API key or the recovery key: `POST /scim-providers/main/confirm-sync`.
+What still works: the [recovery key](#when-nobody-can-sign-in-as-admin), API keys, and access rules for a single `person`. These come from the backup too, so look through the rules and the API keys: some can have been deleted since. Somebody who was disabled or deleted since is active again until the provider sends that.
 
-The same happens when the server notices the restore itself.
+Let the provider send **everything**, not only what has changed since its last run:
 
-While rights are reduced, `caller.limited` of `GET /auth/session` says so, with the code `scim_sync_unconfirmed` and a message that names who can confirm: the recovery key, or an admin whose rights don't come from a SCIM group (for example by a rule for them alone). An admin API key can confirm with the call above, too.
+- **Microsoft Entra ID:** open the application > Provisioning, and choose "Restart provisioning". It looks at everybody again, but keeps its links to the people and groups in Sartor. If members are still missing after the run, clear these too with [Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/synchronization-synchronizationjob-restart): `POST /servicePrincipals/{id}/synchronization/jobs/{jobId}/restart` with `{"criteria": {"resetScope": "Full"}}`.
+- **Okta:** open the application > Push Groups, and choose "Push Now" in the menu of **each** group. That replaces all members. "Force Sync" under Provisioning isn't enough, because it sends no groups.
+- **Others:** they have to send all members of each group, not only new ones.
+
+These steps are from the documentation of the providers and weren't tested with them. So check the result: `GET /groups` has the number of `members` of each group. `syncNeededSince` in `GET /scim-providers` is there until the first member of any group has arrived.
 
 ## Try it with Keycloak
 

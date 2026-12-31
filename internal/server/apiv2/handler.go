@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -94,6 +95,8 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// messages is nil without a database.
+	messages *messages.Store
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
@@ -115,6 +118,7 @@ func newHandler(o Options) *handler {
 	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {
@@ -316,15 +320,6 @@ func (h *handler) callerOf(ctx context.Context) Caller {
 	}
 	if i.NoAccess != "" {
 		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}
-	}
-	if i.Limited != "" {
-		message := "Some of your rights are reduced to viewer until an admin confirms that the identity " +
-			"provider has sent everybody again, because this database was restored from a backup."
-		if h.SignIn != nil && h.SignIn.HasRecovery() {
-			message += " The recovery key can confirm this."
-		}
-		message += " An admin whose rights don't come from a SCIM group can confirm this too."
-		out.Limited = &Limited{Code: LimitedCode(i.Limited), Message: message}
 	}
 	return out
 }

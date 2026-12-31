@@ -45,8 +45,11 @@ import (
 const PathSCIM = "/scim/v2/"
 
 const (
-	// maxSCIMBody is enough for a group with maxMembers.
-	maxSCIMBody = 4 << 20
+	// maxSCIMBody is for everything but groups. maxGroupBody is enough for one with maxMembers and the
+	// name of each, and only one body that is larger than maxSCIMBody is read at a time.
+	maxSCIMBody, maxGroupBody = 1 << 20, 8 << 20
+	// maxBodyWait is how long another one waits. It is less than the server has for an answer.
+	maxBodyWait = 5 * time.Second
 	// maxSCIMQuery and maxSCIMPath are longer than any filter that a provider needs, and keep the parser
 	// from deep ones.
 	maxSCIMQuery, maxSCIMPath = 4096, 1024
@@ -62,6 +65,8 @@ const (
 	attrDisplayName = "displayname"
 	attrExternalID  = "externalid"
 	attrName        = "name"
+	attrEmails      = "emails"
+	attrMembers     = "members"
 	attrType        = "type"
 	attrUserName    = "userName"
 	attrValue       = "value"
@@ -83,7 +88,9 @@ func (s *Service) SCIM() http.Handler {
 			writeSCIM(w, *refused)
 			return
 		}
-		body, refused := scimBody(w, r)
+		kind, _, _ := strings.Cut(path, "/")
+		body, done, refused := s.scimBody(w, r, kind)
+		defer done()
 		if refused != nil {
 			writeSCIM(w, *refused)
 			return
@@ -143,31 +150,67 @@ func (s *Service) scimFailed(ctx context.Context, p *provider, err error) scimer
 	return scimerrors.ScimError{Status: http.StatusInternalServerError, Detail: "The server can't do this at the moment. Try again later"}
 }
 
-// scimBody reads the body, and makes booleans of texts such as "False", which some providers send.
-func scimBody(w http.ResponseWriter, r *http.Request) ([]byte, *scimerrors.ScimError) {
+// scimBody reads the body of a request for this kind of resource. done has to be called when nothing
+// needs the body any more.
+func (s *Service) scimBody(w http.ResponseWriter, r *http.Request, kind string) (body []byte, done func(), refused *scimerrors.ScimError) {
+	done = func() {}
 	if len(r.URL.RawQuery) > maxSCIMQuery {
-		return nil, new(tooLong("The query"))
+		return nil, done, new(tooLong("The query"))
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSCIMBody))
+	limit := int64(maxSCIMBody)
+	if kind == kindGroups {
+		limit = maxGroupBody
+	}
+	from := http.MaxBytesReader(w, r.Body, limit)
+	body, err := io.ReadAll(io.LimitReader(from, maxSCIMBody))
+	if err == nil && len(body) == maxSCIMBody {
+		select {
+		case s.largeBody <- struct{}{}:
+			done = func() { <-s.largeBody }
+		case <-r.Context().Done():
+			return nil, done, &scimBusy
+		case <-time.After(maxBodyWait):
+			return nil, done, &scimBusy
+		}
+		var rest []byte
+		rest, err = io.ReadAll(from)
+		body = append(body, rest...)
+	}
 	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
-		return nil, &scimerrors.ScimError{Status: http.StatusRequestEntityTooLarge, Detail: "The body is larger than " + strconv.Itoa(maxSCIMBody) + " bytes"}
+		return nil, done, &scimerrors.ScimError{Status: http.StatusRequestEntityTooLarge, Detail: "The body is larger than " + strconv.FormatInt(limit, 10) + " bytes"}
 	}
 	if err != nil {
-		return nil, &scimerrors.ScimErrorInvalidSyntax
+		return nil, done, &scimerrors.ScimErrorInvalidSyntax
 	}
+	body, refused = tidied(body, kind)
+	return body, done, refused
+}
+
+var scimBusy = scimerrors.ScimError{Status: http.StatusServiceUnavailable, Detail: "The server is busy with another large group. Try again later"}
+
+// tidied leaves out what Sartor doesn't use, and makes booleans of texts such as "False", which some
+// providers send.
+func tidied(body []byte, kind string) ([]byte, *scimerrors.ScimError) {
 	if len(body) == 0 {
 		return body, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	var content map[string]any
-	if err := decoder.Decode(&content); err != nil {
+	err := decoder.Decode(&content)
+	if err != nil {
 		return nil, &scimerrors.ScimErrorInvalidSyntax
 	}
 	withBooleans(content)
 	for name, value := range content {
 		operations, ok := value.([]any)
-		if !ok || !strings.EqualFold(name, "Operations") {
+		if !strings.EqualFold(name, "Operations") {
+			if !strings.EqualFold(name, "schemas") && !slices.Contains(usedAttributes[kind], strings.ToLower(name)) {
+				delete(content, name)
+			}
+			continue
+		}
+		if !ok {
 			continue
 		}
 		if len(operations) > maxOperations {
@@ -179,6 +222,14 @@ func scimBody(w http.ResponseWriter, r *http.Request) ([]byte, *scimerrors.ScimE
 				return nil, refused
 			}
 		}
+		used := slices.DeleteFunc(slices.Clone(operations), func(o any) bool {
+			operation, ok := o.(map[string]any)
+			return ok && !leaveUsed(operation, kind)
+		})
+		if len(used) == 0 && len(operations) > 0 {
+			used = []any{map[string]any{"op": "add", attrValue: map[string]any{}}} // There has to be one.
+		}
+		content[name] = used
 	}
 	if body, err = json.Marshal(content); err != nil {
 		return nil, &scimerrors.ScimErrorInvalidSyntax
@@ -216,6 +267,50 @@ func checkOperation(operation map[string]any) *scimerrors.ScimError {
 		operation[value] = asBoolean(operation[value])
 	}
 	return nil
+}
+
+const (
+	kindUsers, kindGroups = "Users", "Groups"
+)
+
+// usedAttributes are those that Sartor keeps. Providers can send any others, also in a form of their own.
+var usedAttributes = map[string][]string{
+	kindUsers:  {strings.ToLower(attrUserName), attrExternalID, attrDisplayName, attrActive, attrName, attrEmails},
+	kindGroups: {attrDisplayName, attrExternalID, attrMembers},
+}
+
+// leaveUsed removes what Sartor doesn't use from an operation, and tells whether something is left. What
+// can't be understood stays, so that it is refused later.
+func leaveUsed(operation map[string]any, kind string) bool {
+	var values map[string]any
+	for name, v := range operation {
+		if path, _ := v.(string); path != "" && strings.EqualFold(name, "path") {
+			return isUsed(path, kind)
+		}
+		if strings.EqualFold(name, attrValue) {
+			values, _ = v.(map[string]any)
+		}
+	}
+	if len(values) == 0 {
+		return true
+	}
+	if core, ok := values[coreSchemas[kind]].(map[string]any); ok {
+		delete(values, coreSchemas[kind])
+		maps.Copy(values, core)
+	}
+	maps.DeleteFunc(values, func(name string, _ any) bool { return !isUsed(name, kind) })
+	return len(values) > 0
+}
+
+var coreSchemas = map[string]string{kindUsers: schema.CoreUserSchema().ID, kindGroups: schema.CoreGroupSchema().ID}
+
+func isUsed(path, kind string) bool {
+	p, err := filter.ParsePath([]byte(path))
+	if err != nil {
+		return true
+	}
+	uri := p.AttributePath.URI()
+	return (uri == "" || strings.EqualFold(uri, coreSchemas[kind])) && slices.Contains(usedAttributes[kind], strings.ToLower(p.AttributePath.AttributeName))
 }
 
 func isBoolean(attribute string) bool { return attribute == attrActive || attribute == "primary" }
@@ -347,9 +442,6 @@ func editsOf(operations []scim.PatchOperation) (list []edit, err error) {
 		}
 		values, _ := o.Value.(map[string]any)
 		for _, name := range slices.Sorted(maps.Keys(values)) {
-			if name == schema.ExtensionEnterpriseUser().ID {
-				continue
-			}
 			path, err := filter.ParsePath([]byte(name))
 			if err != nil {
 				return nil, scimerrors.ScimErrorInvalidPath
@@ -367,9 +459,6 @@ func editsOf(operations []scim.PatchOperation) (list []edit, err error) {
 func editOf(op string, path *filter.Path, value any) (e edit, err error) {
 	e = edit{remove: op == "remove", add: op == "add", value: value, attribute: strings.ToLower(path.AttributePath.AttributeName)}
 	e.sub = strings.ToLower(path.AttributePath.SubAttributeName() + path.SubAttributeName())
-	if uri := path.AttributePath.URI(); uri == schema.ExtensionEnterpriseUser().ID {
-		e.attribute = "" // Nothing in there is kept.
-	}
 	if path.ValueExpression != nil {
 		e.where, err = conditions(path.ValueExpression)
 	}
@@ -411,7 +500,7 @@ func (u *scimUser) resource() scim.Resource {
 		attributes["displayName"] = u.DisplayName
 	}
 	if len(u.Emails) > 0 {
-		attributes["emails"] = u.Emails
+		attributes[attrEmails] = u.Emails
 	}
 	return scim.Resource{
 		ID: u.ID, ExternalID: optional.NewString(u.ExternalID), Attributes: attributes,
@@ -467,7 +556,7 @@ func (u *scimUser) apply(e edit) error {
 		u.Active = active
 	case attrName:
 		u.applyName(e)
-	case "emails":
+	case attrEmails:
 		return u.applyEmails(e)
 	}
 	return nil
@@ -541,9 +630,6 @@ func (u *scimUser) applyEmails(e edit) error {
 // applyAll sets the attributes of a POST or a PUT.
 func (u *scimUser) applyAll(attributes scim.ResourceAttributes) error {
 	for name, value := range attributes {
-		if name == schema.ExtensionEnterpriseUser().ID {
-			continue
-		}
 		if err := u.apply(edit{attribute: strings.ToLower(name), value: value}); err != nil {
 			return err
 		}
@@ -623,7 +709,7 @@ func (g *scimGroup) resource() scim.Resource {
 		for _, id := range g.Members {
 			members = append(members, map[string]string{attrValue: id})
 		}
-		attributes["members"] = members
+		attributes[attrMembers] = members
 	}
 	out := scim.Resource{ID: g.ID, Attributes: attributes, Meta: scim.Meta{Created: new(g.CreatedAt.UTC()), LastModified: new(g.UpdatedAt.UTC())}}
 	if g.ExternalID != "" {
@@ -670,7 +756,7 @@ func (g *scimGroup) apply(e edit) (err error) {
 			e.value = nil
 		}
 		g.ExternalID = text(e.value)
-	case "members":
+	case attrMembers:
 		return g.applyMembers(e)
 	}
 	return nil

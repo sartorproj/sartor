@@ -622,21 +622,6 @@ func (e IntegrationState) Valid() bool {
 	}
 }
 
-// Defines values for LimitedCode.
-const (
-	ScimSyncUnconfirmed LimitedCode = "scim_sync_unconfirmed"
-)
-
-// Valid indicates whether the value is a known member of the LimitedCode enum.
-func (e LimitedCode) Valid() bool {
-	switch e {
-	case ScimSyncUnconfirmed:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for MessageState.
 const (
 	MessageFailed  MessageState = "failed"
@@ -1698,9 +1683,6 @@ type Caller struct {
 	// the caller when its `subject` has the same `provider`, one of these as `id`, and the
 	// type `scimGroup` if that provider has `scim`, or else `group`.
 	Groups *[]string `json:"groups,omitempty"`
-
-	// Limited Why a caller's rights are reduced, and who can give them back.
-	Limited *Limited `json:"limited,omitempty"`
 
 	// NoAccess Why somebody who signed in has no rights.
 	NoAccess *NoAccess `json:"noAccess,omitempty"`
@@ -2861,7 +2843,7 @@ type Group struct {
 	// Members How many people in it are active.
 	Members int `json:"members"`
 
-	// Name What it is called now. Two groups can have the same.
+	// Name What it is called now. Two groups can have the same
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
 }
@@ -3041,20 +3023,6 @@ type IntegrationStatus struct {
 	// Testable Whether `/test` can check it.
 	Testable bool `json:"testable"`
 }
-
-// Limited Why a caller's rights are reduced, and who can give them back.
-type Limited struct {
-	// Code `scim_sync_unconfirmed`: the database was restored, and nobody has confirmed since that
-	// the identity provider has sent everybody again. Rights from its SCIM groups are viewer
-	// until then.
-	Code    LimitedCode `json:"code"`
-	Message string      `json:"message"`
-}
-
-// LimitedCode `scim_sync_unconfirmed`: the database was restored, and nobody has confirmed since that
-// the identity provider has sent everybody again. Rights from its SCIM groups are viewer
-// until then.
-type LimitedCode string
 
 // LogEvidence defines model for LogEvidence.
 type LogEvidence struct {
@@ -3661,11 +3629,13 @@ type ScimProvider struct {
 
 	// LastRequestAt When it last sent or asked for something, to about a minute. Absent when it never did.
 	LastRequestAt *time.Time `json:"lastRequestAt,omitempty"`
+	Name          string     `json:"name"`
 
-	// LimitedSince Since when its groups give no more than the role `viewer`, because the database was
-	// restored from a backup. Absent when they give their full rights.
-	LimitedSince *time.Time `json:"limitedSince,omitempty"`
-	Name         string     `json:"name"`
+	// SyncNeededSince When the database was restored from a backup, if nobody is in any of its groups since. They
+	// lose their members then, because somebody can have left since the backup. Let the identity
+	// provider send everything again, not only changes. Absent as soon as one member has
+	// arrived, so the others can still be missing.
+	SyncNeededSince *time.Time `json:"syncNeededSince,omitempty"`
 
 	// Users How many people it has sent and not deleted.
 	Users int `json:"users"`
@@ -5431,9 +5401,6 @@ type ServerInterface interface {
 	// ListScimProviders The identity providers that send people and groups over SCIM
 	// (GET /scim-providers)
 	ListScimProviders(w http.ResponseWriter, r *http.Request)
-	// ConfirmScimSync Confirm that an identity provider has sent everything again
-	// (POST /scim-providers/{provider}/confirm-sync)
-	ConfirmScimSync(w http.ResponseWriter, r *http.Request, provider ProviderPath)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
@@ -9895,32 +9862,6 @@ func (siw *ServerInterfaceWrapper) ListScimProviders(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
-// ConfirmScimSync operation middleware
-func (siw *ServerInterfaceWrapper) ConfirmScimSync(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "provider" -------------
-	var provider ProviderPath
-
-	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ConfirmScimSync(w, r, provider)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
 // GetServerInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetServerInfo(w http.ResponseWriter, r *http.Request) {
 
@@ -10664,7 +10605,6 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/sessions", wrapper.EndUserSessions)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/groups", wrapper.ListGroups)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/scim-providers", wrapper.ListScimProviders)
-	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/scim-providers/{provider}/confirm-sync", wrapper.ConfirmScimSync)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api-keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access-rules", wrapper.ListAccessRules)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/access-rules/{rule}", wrapper.DeleteAccessRule)
@@ -14075,39 +14015,6 @@ func (response ListScimProvidersdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
-type ConfirmScimSyncRequestObject struct {
-	Provider ProviderPath `json:"provider"`
-}
-
-type ConfirmScimSyncResponseObject interface {
-	VisitConfirmScimSyncResponse(w http.ResponseWriter) error
-}
-
-type ConfirmScimSync204Response struct {
-}
-
-func (response ConfirmScimSync204Response) VisitConfirmScimSyncResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type ConfirmScimSyncdefaultApplicationProblemPlusJSONResponse struct {
-	Body       Problem
-	StatusCode int
-}
-
-func (response ConfirmScimSyncdefaultApplicationProblemPlusJSONResponse) VisitConfirmScimSyncResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(response.StatusCode)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type GetServerInfoRequestObject struct {
 }
 
@@ -14897,9 +14804,6 @@ type StrictServerInterface interface {
 	// ListScimProviders The identity providers that send people and groups over SCIM
 	// (GET /scim-providers)
 	ListScimProviders(ctx context.Context, request ListScimProvidersRequestObject) (ListScimProvidersResponseObject, error)
-	// ConfirmScimSync Confirm that an identity provider has sent everything again
-	// (POST /scim-providers/{provider}/confirm-sync)
-	ConfirmScimSync(ctx context.Context, request ConfirmScimSyncRequestObject) (ConfirmScimSyncResponseObject, error)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(ctx context.Context, request GetServerInfoRequestObject) (GetServerInfoResponseObject, error)
@@ -17076,32 +16980,6 @@ func (sh *strictHandler) ListScimProviders(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListScimProvidersResponseObject); ok {
 		if err := validResponse.VisitListScimProvidersResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// ConfirmScimSync operation middleware
-func (sh *strictHandler) ConfirmScimSync(w http.ResponseWriter, r *http.Request, provider ProviderPath) {
-	var request ConfirmScimSyncRequestObject
-
-	request.Provider = provider
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.ConfirmScimSync(ctx, request.(ConfirmScimSyncRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ConfirmScimSync")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(ConfirmScimSyncResponseObject); ok {
-		if err := validResponse.VisitConfirmScimSyncResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
