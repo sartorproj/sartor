@@ -53,7 +53,7 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 
 | Field | Description |
 |-------|-------------|
-| `metricsSource.type` | `prometheus` or `clickhouse` |
+| `metricsSource.type` | `prometheus`, `clickhouse` or `datadog` |
 | `metricsSource.url` | Address of the backend |
 | `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
@@ -1075,7 +1075,7 @@ Requests, limits and usage are read from the metrics backend for the whole windo
 |-----------|---------|-------------|
 | `scope` | `managed` | `managed`: the workloads with a Tailoring; `all`: every pod in the metrics backend |
 | `window` | `168h` | `168h` (1h steps), `336h` (2h steps) or `720h` (4h steps) |
-| `cluster` | | List: values of the cluster label or attribute; needs an Atelier with `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` |
+| `cluster` | | List: values of the cluster label or attribute; needs an Atelier with `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag` |
 | `namespace` | | List: workload namespaces |
 
 List parameters accept several values, comma-separated or repeated. Unknown parameters are ignored.
@@ -1275,7 +1275,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration); give the controller the same |
 | `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
-| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
+| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag` for this cluster. Required when the Atelier sets it. |
 | `--auto-discover-read-nodes` | `false` | Reads the [machine types](gpu.md#machine-types) of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them |
 
 With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
@@ -1318,13 +1318,13 @@ The MCP tool `get_gpu_report` returns `gpu` of the last report.
 | `kind` | no | `Deployment` | `Deployment`, `StatefulSet`, `DaemonSet`, or another [target kind](target-kinds.md) that a Tailoring targets, see [below](#other-target-kinds) |
 | `component` | no | | The component, for a kind that runs several. Only needed when more than one can have a container of this name |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
-| `cluster` | when the Atelier sets `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` | | Value of the cluster label or attribute; must be empty when none is set |
+| `cluster` | when the Atelier sets `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag` | | Value of the cluster label or attribute; must be empty when none is set |
 | `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |
 | `include` | no | | `podCount` adds the number of pods with samples at each step |
 
 Namespace, workload and container names must be valid Kubernetes names. Invalid or missing parameters, including an unknown `aggregation` or `include` value, return `400` without querying Prometheus.
 
-Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate (5m with a ClickHouse metrics source). CPU is in **cores**, memory in **MiB**.
+Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate (5m with a ClickHouse metrics source, and the highest value since the previous point with Datadog). CPU is in **cores**, memory in **MiB**.
 
 With `aggregation` or `include`, `data` is an object:
 
@@ -1364,7 +1364,7 @@ It is part of a time of **more than 15 minutes** in which no pod of the workload
 
 A `null` without `gap` is a shorter time without samples, and a line can go on there. A few missed scrapes, a rollout that stops the old pod first, or a container that waits up to 5 minutes for its next restart never make a gap, whatever the `window`. Only the time without samples counts, not how many points have no value. It is checked at each point, so a time that is longer than the threshold by less than a step can also be without `gap`. The time before the `window` counts too.
 
-Prometheus and ClickHouse have the same gaps for the same samples. The value before a gap can still be there for up to 5 minutes after the last sample, because CPU is a rate over 5 minutes.
+Prometheus and ClickHouse have the same gaps for the same samples. The value before a gap can still be there for up to 5 minutes after the last sample, because CPU is a rate over 5 minutes. With Datadog, each point is about the time since the previous one, and there is nothing after the last sample.
 
 For kinds that run to completion, any time between two runs is a gap, see below.
 
