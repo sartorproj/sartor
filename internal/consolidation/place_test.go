@@ -342,3 +342,19 @@ func BenchmarkAssess(b *testing.B) {
 		b.ReportMetric(float64(r.Totals.Outcomes[OutcomeGoesAnyway]), "goes")
 	}
 }
+
+// Only waiting pods are asked about, and what runs already takes room.
+func TestFits(t *testing.T) {
+	cpu := func(m int64) *agentv1.PodShape { return &agentv1.PodShape{Requests: map[string]int64{"cpu": m}} }
+	node := func(name string) *agentv1.Node {
+		return &agentv1.Node{Name: name, Ready: true, Allocatable: map[string]int64{"cpu": 1000, "pods": 10}}
+	}
+	f := &agentv1.NodeFacts{
+		Nodes:  []*agentv1.Node{node("full"), node("empty")},
+		Shapes: []*agentv1.PodShape{cpu(800), cpu(100), cpu(2000)},
+		Pods: []*agentv1.NodePod{
+			{Name: "runs", Node: 1, Shape: 1}, {Name: "large", Shape: 1}, {Name: "small", Shape: 2}, {Name: "too large", Shape: 3},
+		},
+	}
+	assert.Equal(t, map[string][]string{"large": {"empty"}, "small": {"full", "empty"}, "too large": {}}, Fits(f))
+}
