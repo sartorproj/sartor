@@ -433,6 +433,25 @@ paths:
               schema: {$ref: "#/components/schemas/Forecast"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast:
+    parameters: *workload
+    get:
+      operationId: getScalingForecast
+      tags: [workloads]
+      summary: The forecast of the cpu load of all pods, and the pods it needs
+      description: |
+        For workloads whose setting `autoscaling.forecast` isn't `off`. It is only
+        shown: nothing scales on it. `/forecast` is about one container instead.
+      responses:
+        "200":
+          description: |
+            The last forecast. The lists are empty when there is none, and
+            `autoscaling.forecast` of the workload says why.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ScalingForecastSeries"}
+        default: {$ref: "#/components/responses/Problem"}
+
   /changes:
     get:
       operationId: listChanges
@@ -2331,6 +2350,12 @@ components:
         url: {type: string}
         state: {type: string}
         branch: {type: string}
+        warning:
+          type: string
+          description: |
+            What to check before merging it. Set while it is open and has a value that is or
+            may be too low, and Sartor doesn't raise it: because somebody else changed it, or
+            because the scaling target can't be compared with Git.
     GitOps:
       type: object
       description: The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
@@ -2468,7 +2493,8 @@ components:
       description: |
         What replacing the percentage targets for cpu and memory with fixed values
         would allow, whether that is turned on or not. Absent when no HPA or
-        ScaledObject scales the workload on cpu or memory, and before the first analysis.
+        ScaledObject scales the workload on cpu or memory, and before the first
+        analysis, unless there is a `forecast`. `targets` is empty then.
       required: [utilizationTargets, cpuRequestFloor, targets]
       properties:
         utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
@@ -2476,6 +2502,7 @@ components:
         message:
           type: string
           description: Why nothing is converted although it is turned on, such as when write-back to Git is off.
+        forecast: {$ref: "#/components/schemas/ScalingForecast"}
         targets:
           type: array
           items: {$ref: "#/components/schemas/AutoscalingTarget"}
@@ -2529,6 +2556,185 @@ components:
                 Replaces `savings.cost` of the workload, for cpu and memory together. A
                 resource without a `convertible` target counts with its recommendation.
                 Absent when there is no price.
+    ForecastMode:
+      type: string
+      enum: ["off", show]
+      x-go-type: autoscalingv1alpha1.ForecastMode
+      x-go-type-import: *types
+      description: |
+        `show` forecasts the cpu load of a workload that KEDA scales, and tests on
+        past load whether pods would have been ready earlier. Nothing scales on it.
+    ScalingForecast:
+      x-go-type: forecast.Report
+      x-go-type-import: &forecast {path: github.com/sartorproj/sartor/internal/forecast}
+      type: object
+      description: |
+        Whether a forecast of the cpu load could start pods early enough. Absent while
+        the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+      required: [mode, state, reasons, limits]
+      properties:
+        mode: {$ref: "#/components/schemas/ForecastMode"}
+        state: {$ref: "#/components/schemas/ForecastState"}
+        reasons:
+          type: array
+          description: Why the state isn't `ready`. Empty when it is, and for `checking`.
+          items: {$ref: "#/components/schemas/ForecastReason"}
+        method: {$ref: "#/components/schemas/ForecastMethod"}
+        errorPercent:
+          type: number
+          format: double
+          description: |
+            How far the forecast of the highest load within the lead time was off on
+            average in `replay`, in percent of the load.
+        limits: {$ref: "#/components/schemas/ForecastLimits"}
+        lead:
+          type: object
+          description: How far ahead pods have to be started to be ready in time.
+          required: [minutes, source, pods, waitedForNode]
+          properties:
+            minutes: {type: integer, format: int32}
+            source:
+              type: string
+              enum: [measured, default]
+              description: "`default` while too few starts were measured, or none can be."
+            pods: {type: integer, format: int32, description: How many starts were measured in the last 30 days.}
+            waitedForNode: {type: integer, format: int32, description: How many of them had to wait for a node.}
+        replay: {$ref: "#/components/schemas/ForecastReplay"}
+        pods:
+          type: integer
+          format: int32
+          description: |
+            The pods that the forecast needs within the lead time from now, at most the
+            maximum of the ScaledObject. Absent without a forecast for now.
+        checkedAt: {type: string, format: date-time, description: When the forecast was last tested on past load. That happens once a day.}
+        forecastAt: {type: string, format: date-time, description: When the last forecast was made. That happens once an hour.}
+    ForecastLimits:
+      type: object
+      description: |
+        What the forecast has to keep to become `ready`. They come from the guardrails
+        of policies, or else are 20 and 15. A forecast that is `ready` becomes `paused`
+        when it is more than 10 percentage points above one of them, so above 30 or 25
+        without a policy.
+      required: [maxErrorPercent, maxExtraPodHoursPercent]
+      properties:
+        maxErrorPercent: {type: integer, format: int32}
+        maxExtraPodHoursPercent: {type: integer, format: int32}
+    ForecastState:
+      type: string
+      enum: [checking, notCovered, waiting, notGoodEnough, ready, paused]
+      description: |
+        `checking` before the first check, `notCovered` when something about the
+        workload or its cluster has to change first, `waiting` when something is
+        missing that can come by itself, such as enough history, `notGoodEnough` when
+        the last check failed, and `ready` when all checks passed. It stays `ready` until
+        it is more than 10 percentage points above one of the `limits`. Then it is
+        `paused`, until all checks pass again.
+    ForecastMethod:
+      type: string
+      enum: [sameTime, sarima]
+      description: |
+        How the load is forecast: `sameTime` from the same time in the last two weeks,
+        or with `sarima`. The daily check picks the one that was closer.
+    ForecastReason:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            Such as `NoAgent`, `AgentTooOld`, `NoKeda`, `KedaTooOld`, `PlainHPA`,
+            `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
+            `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
+            `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
+            `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
+            be new ones.
+        message: {type: string}
+    ForecastReplay:
+      type: object
+      description: |
+        What the last week would have been like with the forecast, calculated from the
+        measured load. "Before" is with live load alone, and "after" with both.
+      required: [from, to, badMinutesBefore, badMinutesAfter, podHoursBefore, podHoursAfter, extraPodHoursPercent]
+      properties:
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        badMinutesBefore: {type: integer, format: int32, description: Minutes with too few ready pods.}
+        badMinutesAfter: {type: integer, format: int32}
+        podHoursBefore: {type: number, format: double}
+        podHoursAfter: {type: number, format: double}
+        extraPodHoursPercent: {type: number, format: double}
+        extraCost:
+          type: object
+          description: |
+            What the extra pod hours cost for the requests that the containers have now,
+            with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+            without prices, when the requests aren't known, and in `checks`.
+          required: [perMonth]
+          x-go-type-name: ForecastCost
+          properties:
+            perMonth: {type: number, format: double, description: A month has 730 hours.}
+            currency: {type: string, description: Absent when the prices don't say it.}
+    ScalingForecastSeries:
+      x-go-type: forecast.Series
+      x-go-type-import: *forecast
+      type: object
+      required: [measured, forecast, checks]
+      properties:
+        cpuPerPod:
+          type: number
+          format: double
+          description: The cpu usage of a pod in cores at which the autoscaler has as many pods as it wants.
+        minReplicas: {type: integer, format: int32}
+        maxReplicas: {type: integer, format: int32}
+        measured:
+          type: array
+          description: The load of the day before the forecast. Times without data are left out.
+          items:
+            type: object
+            required: [time, cpuCores, pods]
+            properties:
+              time: {type: string, format: date-time}
+              cpuCores: {type: number, format: double, description: Of all pods together.}
+              pods: {type: integer, format: int32, description: "What the load needs, within the minimum and the maximum."}
+              forecastCpuCores:
+                type: number
+                format: double
+                description: |
+                  What was forecast for this time at least one lead time before it, by the
+                  newest forecast that was early enough. Absent when there was none, such
+                  as on the first day.
+        forecast:
+          type: array
+          description: The next 24 hours in steps of 5 minutes.
+          items:
+            type: object
+            required: [time, cpuCores, pods, podsAhead]
+            properties:
+              time: {type: string, format: date-time}
+              cpuCores: {type: number, format: double}
+              pods: {type: integer, format: int32}
+              podsAhead:
+                type: integer
+                format: int32
+                description: What the highest load from this time until the end of the lead time needs.
+        checks:
+          type: array
+          description: The checks of the last 90 days, the newest first.
+          items:
+            type: object
+            required: [day, state, reasons, limits]
+            properties:
+              limits:
+                allOf: [{$ref: "#/components/schemas/ForecastLimits"}]
+                description: Those of that day.
+              day: {type: string, format: date, description: In UTC.}
+              state: {$ref: "#/components/schemas/ForecastState"}
+              reasons:
+                type: array
+                items: {$ref: "#/components/schemas/ForecastReason"}
+              method: {$ref: "#/components/schemas/ForecastMethod"}
+              errorPercent: {type: number, format: double}
+              replay: {$ref: "#/components/schemas/ForecastReplay"}
     AutoscalingTarget:
       type: object
       description: A cpu or memory target of an HPA or ScaledObject.
@@ -3132,6 +3338,7 @@ components:
       properties:
         utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
         cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
+        forecast: {$ref: "#/components/schemas/ForecastMode"}
     RecommendationPolicy:
       x-go-type: policies.RecommendationPolicy
       x-go-type-import: *policies
@@ -3174,6 +3381,24 @@ components:
           minimum: 1
           maximum: 99
           description: How far one change can move a request or limit, up or down, in percent of its value now.
+        maxForecastErrorPercent:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 50
+          description: |
+            How far the forecast of the cpu load can be off on average. 20 when no
+            policy sets it. A forecast that is `ready` becomes `paused` when it is more
+            than 10 percentage points above this, so above 30 without a policy.
+        maxForecastExtraPodHoursPercent:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+          description: |
+            How many more pod hours a forecast can cost. 15 when no policy sets it. A
+            forecast that is `ready` becomes `paused` when it is more than 10
+            percentage points above this, so above 25 without a policy.
     PolicyInput:
       x-go-type: policies.Content
       x-go-type-import: *policies

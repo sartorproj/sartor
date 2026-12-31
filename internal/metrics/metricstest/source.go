@@ -37,6 +37,7 @@ type Source struct {
 	GetContainerHistoryFunc  func(ctx context.Context, namespace string, w metrics.Workload, window, step time.Duration) (map[string]metrics.ContainerHistory, error)
 	GetTimeSeriesMetricsFunc func(ctx context.Context, namespace string, w metrics.Workload, container, resourceType string, window time.Duration) ([]metrics.TimeSeriesPoint, error)
 	GetUsageSeriesFunc       func(ctx context.Context, namespace string, w metrics.Workload, container, resourceType, agg string, window time.Duration, podCount bool) (*metrics.UsageSeries, error)
+	GetCPULoadFunc           func(ctx context.Context, namespace string, w metrics.Workload, container string, start, end time.Time) ([]metrics.TimeSeriesPoint, error)
 	GetScalingSignalsFunc    func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (*metrics.ScalingSignals, error)
 	GetWorkloadStateFunc     func(ctx context.Context, namespace string, w metrics.Workload) (*metrics.WorkloadState, error)
 	GetReplicasFunc          func(ctx context.Context, namespace string, w metrics.Workload) (*int32, error)
@@ -58,6 +59,7 @@ var (
 	_ metrics.WindowSignalReader = (*Source)(nil)
 	_ metrics.PodRequestReader   = (*Source)(nil)
 	_ metrics.RunReader          = (*Source)(nil)
+	_ metrics.LoadReader         = (*Source)(nil)
 )
 
 // FleetSource is a Source that is also a metrics.FleetReader.
@@ -93,6 +95,17 @@ func (s *Source) record(method, namespace string, w metrics.Workload) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, Call{Method: method, Namespace: namespace, Workload: w})
+}
+
+// GetCPULoad implements metrics.LoadReader.
+func (s *Source) GetCPULoad(
+	ctx context.Context, namespace string, w metrics.Workload, container string, start, end time.Time,
+) ([]metrics.TimeSeriesPoint, error) {
+	s.record("GetCPULoad", namespace, w)
+	if s.GetCPULoadFunc == nil {
+		return nil, metrics.ErrNotSupported
+	}
+	return s.GetCPULoadFunc(ctx, namespace, w, container, start, end)
 }
 
 // CheckConnection implements metrics.Source.
