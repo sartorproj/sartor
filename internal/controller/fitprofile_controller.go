@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -67,11 +66,14 @@ func (r *FitProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	logger.Info("Reconciling FitProfile", "name", fitProfile.Name, "namespace", fitProfile.Namespace)
 
-	// Validate strategy exists
-	strategyValid := false
+	var strategyValid, parametersValid bool
+	var validationMessage string
 	if r.StrategyRegistry != nil {
-		_, exists := r.StrategyRegistry.Get(fitProfile.Spec.Strategy)
-		strategyValid = exists
+		var parameters []byte
+		if p := fitProfile.Spec.Parameters; p != nil {
+			parameters = p.Raw
+		}
+		strategyValid, parametersValid, validationMessage = r.StrategyRegistry.Check(fitProfile.Spec.Strategy, parameters)
 	}
 
 	fitProfile.Status.StrategyValid = strategyValid
@@ -79,30 +81,6 @@ func (r *FitProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		r.setCondition(fitProfile, ConditionTypeStrategyValid, metav1.ConditionTrue, "StrategyFound", fmt.Sprintf("Strategy '%s' is registered", fitProfile.Spec.Strategy))
 	} else {
 		r.setCondition(fitProfile, ConditionTypeStrategyValid, metav1.ConditionFalse, "StrategyNotFound", fmt.Sprintf("Strategy '%s' is not registered", fitProfile.Spec.Strategy))
-	}
-
-	// Validate parameters if strategy is valid
-	parametersValid := false
-	validationMessage := ""
-	if strategyValid && r.StrategyRegistry != nil {
-		s, _ := r.StrategyRegistry.Get(fitProfile.Spec.Strategy)
-		if s != nil {
-			parameters := make(map[string]interface{})
-			if fitProfile.Spec.Parameters != nil && fitProfile.Spec.Parameters.Raw != nil {
-				if err := json.Unmarshal(fitProfile.Spec.Parameters.Raw, &parameters); err != nil {
-					validationMessage = fmt.Sprintf("Failed to parse parameters: %v", err)
-				} else {
-					if err := s.ValidateFitProfileParameters(parameters); err != nil {
-						validationMessage = err.Error()
-					} else {
-						parametersValid = true
-					}
-				}
-			} else {
-				// No parameters provided, which is valid
-				parametersValid = true
-			}
-		}
 	}
 
 	fitProfile.Status.ParametersValid = parametersValid

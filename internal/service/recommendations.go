@@ -132,6 +132,9 @@ func recommendationReason(t *autoscalingv1alpha1.Tailoring) string {
 type TailoringRef struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
+	// Cluster is the cluster it is in. The API v1 and MCP know only one, so they
+	// don't say.
+	Cluster string `json:"cluster,omitempty"`
 }
 
 // Target is the workload a Tailoring right-sizes.

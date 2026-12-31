@@ -71,7 +71,9 @@ func record(t *testing.T, db *database.DB, objs ...client.Object) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	job := history.NewRecorder(store.Kubernetes{Client: fakeClient(objs...)}, home, logr.Discard()).Job()
+	job := history.NewRecorder(func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+		return store.Kubernetes{Client: fakeClient(objs...)}.Tailorings(ctx, store.Filter{})
+	}, home, logr.Discard()).Job()
 	run := job.Run
 	job.Run = func(jobCtx context.Context, lease *jobs.Lease) error {
 		defer cancel()

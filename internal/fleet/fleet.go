@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/snapshot"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/workload"
 )
@@ -65,10 +66,11 @@ type Options struct {
 	Clusters *clusters.Store
 	Agents   Agents
 	// Kubernetes reads the credentials of the metrics backend from Namespace, in
-	// the cluster the server runs in. Settings has the Atelier of that cluster.
+	// the cluster the server runs in. Own has the Atelier of that cluster, which
+	// counts for all, and its Tailorings while a controller analyzes them.
 	Kubernetes client.Reader
 	Namespace  string
-	Settings   Settings
+	Own        store.Store
 	// Cluster is the name of that cluster.
 	Cluster string
 	// TargetKinds are the kinds a Tailoring can target besides those of Kubernetes.
@@ -89,6 +91,10 @@ type Fleet struct {
 	started time.Time
 	// timeout and saving are analysisTimeout and savingTime, except in tests.
 	timeout, saving time.Duration
+
+	list list
+	// places are the clusters as they were last read.
+	places atomic.Pointer[[]clusters.Place]
 }
 
 const (
@@ -277,7 +283,7 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	if err != nil {
 		return err
 	}
-	results := NewStore(f.DB, home.ID, own, f.Settings)
+	results := NewStore(f.DB, home.ID, own, f.Own)
 	results.inTx = lease.InTx
 	results.saving = func(context.Context) (context.Context, error) {
 		// ctx has some time left when that for the analysis is over, and then the
@@ -350,30 +356,39 @@ func (a *analysis) open(ctx context.Context, cluster int64) (objects, error) {
 }
 
 func (a *analysis) source(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (src metrics.Source, err error) {
-	src, a.label, err = a.fleet.metricsOf(ctx, atelier, a.place, a.engine.WorkloadSource == engine.WorkloadSourceMetrics, &a.interrupted)
+	var transport http.RoundTripper
+	if a.place.Source == clusters.MetricsAgent {
+		transport = watched{a.fleet.Agents.Transport(a.place.Name, true), &a.interrupted}
+	}
+	src, a.label, err = a.fleet.metricsOf(ctx, atelier, a.place, a.engine.WorkloadSource == engine.WorkloadSourceMetrics, transport)
 	return src, err
 }
 
+// SourceError means that the metrics of a cluster can't be read the way it is
+// configured.
+type SourceError struct{ message string }
+
+func (e *SourceError) Error() string { return e.message }
+
 // metricsOf returns where the usage of the workloads in a cluster comes from, and
 // the value of the cluster label there. There is no other source to fall back to,
-// because results from two of them can't be compared.
+// because results from two of them can't be compared. transport is that to the
+// agent, if they come from there.
 func (f *Fleet) metricsOf(
-	ctx context.Context, atelier *autoscalingv1alpha1.Atelier, place clusters.Place, ownerJoinOnly bool, interrupted *interruption,
+	ctx context.Context, atelier *autoscalingv1alpha1.Atelier, place clusters.Place, ownerJoinOnly bool, transport http.RoundTripper,
 ) (src metrics.Source, label string, err error) {
 	if place.Source == clusters.MetricsAgent {
 		if !place.CanQuery {
-			return nil, "", fmt.Errorf("the metrics of the cluster %s come from its agent, which has no metrics backend: "+
-				"set --prometheus-url of the agent or use the central metrics", place.Name)
+			return nil, "", &SourceError{fmt.Sprintf("the metrics of the cluster %s come from its agent, which has no metrics backend: "+
+				"set --prometheus-url of the agent or use the central metrics", place.Name)}
 		}
-		src, err := prometheus.NewClient(prometheus.Config{
-			URL: agents.MetricsURL, Transport: watched{f.Agents.Transport(place.Name, true), interrupted}, OwnerJoinOnly: ownerJoinOnly,
-		})
+		src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: transport, OwnerJoinOnly: ownerJoinOnly})
 		return src, "", err
 	}
 	if label = place.Label; factory.ClusterLabel(atelier) == "" {
 		if place.Name != f.Cluster {
-			return nil, "", fmt.Errorf("the central metrics can't be told apart by cluster, so those of the cluster %s can't be found: "+
-				"set the cluster label or attribute in the Atelier, or let the agent read them", place.Name)
+			return nil, "", &SourceError{fmt.Sprintf("the central metrics can't be told apart by cluster, so those of the cluster %s can't be found: "+
+				"set the cluster label or attribute in the Atelier, or let the agent read them", place.Name)}
 		}
 		label = ""
 	}

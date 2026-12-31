@@ -886,7 +886,7 @@ components:
             What went wrong: `invalid_parameter`, `invalid_page_token`,
             `ambiguous_workload`, `api_key_required`, `api_key_invalid`,
             `forbidden`, `not_found`, `atelier_not_found`, `opencost_not_found`, `not_analyzed`,
-            `method_not_allowed`, `database_unavailable`, `timeout`,
+            `method_not_allowed`, `database_unavailable`, `agent_unavailable`, `metrics_unavailable`, `timeout`,
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled` or
             `too_many_webhooks`. There can be others.
@@ -1009,6 +1009,31 @@ components:
         objects:
           type: integer
           description: How many objects of the cluster the server has.
+        metrics:
+          type: object
+          description: Where the usage of the workloads comes from when this server analyzes them.
+          required: [source, configured, label]
+          x-go-type-name: AgentMetrics
+          properties:
+            source:
+              type: string
+              enum: [agent, central]
+              x-go-type-name: AgentMetricsSource
+              x-enum-varnames: [MetricsFromAgent, MetricsFromCentral]
+              description: "`agent` for the backend that the agent asks, `central` for that of the Atelier."
+            configured:
+              type: string
+              description: "`auto`, `agent` or `central`. With `auto` it is that of the agent if it has one."
+            label:
+              type: string
+              description: What the central metrics call the cluster.
+            checkedAt:
+              type: string
+              format: date-time
+              description: When the backend was last asked through the agent.
+            error:
+              type: string
+              description: What went wrong then. Absent when all was well.
         problems:
           type: array
           description: What somebody should look at, the latest first.
@@ -1092,6 +1117,9 @@ components:
       x-go-type: service.TailoringRef
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
+        cluster:
+          type: string
+          description: The cluster the Tailoring is in, which can be another one than that of the workload.
         namespace: {type: string}
         name: {type: string}
     State:
@@ -1126,7 +1154,7 @@ components:
               $ref: "#/components/schemas/TailoringRef"
             otherTailorings:
               type: array
-              description: Other Tailorings of the same workload. What is shown here is of the oldest one.
+              description: Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
               items: {$ref: "#/components/schemas/TailoringRef"}
             fitProfile:
               type: string
@@ -1859,6 +1887,12 @@ components:
               resource: {type: string}
               series: {type: string}
               message: {type: string}
+        notCovered:
+          type: array
+          description: >-
+            The clusters that are left out, because their metrics come from their agents. Ask for one of them alone
+            with `cluster` to get its totals.
+          items: {type: string}
     FleetResource:
       type: object
       description: One value for each timestamp.
@@ -2061,7 +2095,9 @@ components:
           description: How many workloads use it, of those that the caller can see.
         validation:
           type: object
-          description: Absent until it was checked.
+          description: >-
+            Absent until it was checked. In the cluster that Sartor runs in the controller does that, and in others the
+            server with each request.
           required: [strategyValid, parametersValid, checkedAt]
           x-go-type-name: FitProfileValidation
           properties:

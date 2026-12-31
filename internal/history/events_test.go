@@ -35,7 +35,7 @@ func TestRecorder_Events(t *testing.T) {
 	log := audit.NewLog(db, home, logr.Discard())
 	s := &tailorings{items: []autoscalingv1alpha1.Tailoring{tailoring("a", "web")}}
 	a := &s.items[0]
-	r := NewRecorder(s, home, logr.Discard())
+	r := NewRecorder(s.list, home, logr.Discard())
 	version := "2"
 	// news saves the changes and returns what is new in the audit log.
 	known := map[string]bool{}

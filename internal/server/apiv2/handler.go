@@ -35,7 +35,9 @@ import (
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/webhook"
@@ -58,6 +60,9 @@ type Options struct {
 	Database *database.DB
 	// Agents are the clusters with an agent, or nil if none can connect.
 	Agents *clusters.Store
+	// Fleet has the results of the clusters that are analyzed here, or is nil if
+	// none is.
+	Fleet *fleet.Fleet
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
@@ -159,6 +164,7 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 	var missing *service.NotFoundError
 	var wrong *service.InvalidError
 	var late *service.TimeoutError
+	var source *fleet.SourceError
 	switch {
 	case errors.As(err, &missing):
 		return &auth.Problem{Status: http.StatusNotFound, Code: auth.CodeAtelierNotFound, Detail: err.Error()}
@@ -166,6 +172,10 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 		return invalid(err.Error())
 	case errors.Is(err, database.ErrUnavailable):
 		return databaseAway
+	case errors.Is(err, agents.ErrNotConnected):
+		return &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeAgentUnavailable, Detail: err.Error()}
+	case errors.As(err, &source):
+		return &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeMetricsUnavailable, Detail: err.Error()}
 	case errors.As(err, &late), ctx.Err() != nil:
 		return &auth.Problem{Status: http.StatusGatewayTimeout, Code: auth.CodeTimeout, Detail: "It took too long: " + err.Error()}
 	}

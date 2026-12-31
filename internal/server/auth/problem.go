@@ -39,6 +39,8 @@ const (
 	CodeInternal            = "internal_error"
 	CodeDatabaseUnavailable = "database_unavailable"
 	CodeTimeout             = "timeout"
+	CodeAgentUnavailable    = "agent_unavailable"
+	CodeMetricsUnavailable  = "metrics_unavailable"
 	CodeDatabaseRequired    = "database_required"
 	CodeEncryptionRequired  = "encryption_key_required"
 	CodeWebhookDisabled     = "webhook_disabled"

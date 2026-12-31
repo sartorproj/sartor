@@ -24,6 +24,24 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// Defines values for AgentMetricsSource.
+const (
+	MetricsFromAgent   AgentMetricsSource = "agent"
+	MetricsFromCentral AgentMetricsSource = "central"
+)
+
+// Valid indicates whether the value is a known member of the AgentMetricsSource enum.
+func (e AgentMetricsSource) Valid() bool {
+	switch e {
+	case MetricsFromAgent:
+		return true
+	case MetricsFromCentral:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentState.
 const (
 	AgentCertificateExpired AgentState = "certificateExpired"
@@ -345,6 +363,9 @@ type Agent struct {
 	// LastSeenAt When the server last heard from the agent. A connected agent sends changes within seconds or minutes, so after a new connection the data can be older than this for a short time.
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 
+	// Metrics Where the usage of the workloads comes from when this server analyzes them.
+	Metrics *AgentMetrics `json:"metrics,omitempty"`
+
 	// MinimumVersion The oldest version of agents that this server accepts, such as `1.4`. Absent for development builds.
 	MinimumVersion *string `json:"minimumVersion,omitempty"`
 
@@ -372,6 +393,27 @@ type Agent struct {
 	// UpdateAvailable Whether the agent is older than the server. Absent when that can't be told.
 	UpdateAvailable *bool   `json:"updateAvailable,omitempty"`
 	Version         *string `json:"version,omitempty"`
+}
+
+// AgentMetricsSource `agent` for the backend that the agent asks, `central` for that of the Atelier.
+type AgentMetricsSource string
+
+// AgentMetrics Where the usage of the workloads comes from when this server analyzes them.
+type AgentMetrics struct {
+	// CheckedAt When the backend was last asked through the agent.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Configured `auto`, `agent` or `central`. With `auto` it is that of the agent if it has one.
+	Configured string `json:"configured"`
+
+	// Error What went wrong then. Absent when all was well.
+	Error *string `json:"error,omitempty"`
+
+	// Label What the central metrics call the cluster.
+	Label string `json:"label"`
+
+	// Source `agent` for the backend that the agent asks, `central` for that of the Atelier.
+	Source AgentMetricsSource `json:"source"`
 }
 
 // AgentCollector defines model for AgentCollector.
@@ -773,14 +815,14 @@ type FitProfile struct {
 	SafetyRails *SafetyRails `json:"safetyRails,omitempty"`
 	Strategy    string       `json:"strategy"`
 
-	// Validation Absent until it was checked.
+	// Validation Absent until it was checked. In the cluster that Sartor runs in the controller does that, and in others the server with each request.
 	Validation *FitProfileValidation `json:"validation,omitempty"`
 
 	// Workloads How many workloads use it, of those that the caller can see.
 	Workloads int `json:"workloads"`
 }
 
-// FitProfileValidation Absent until it was checked.
+// FitProfileValidation Absent until it was checked. In the cluster that Sartor runs in the controller does that, and in others the server with each request.
 type FitProfileValidation struct {
 	CheckedAt time.Time `json:"checkedAt"`
 
@@ -1164,7 +1206,7 @@ type Workload struct {
 	Namespace    string     `json:"namespace"`
 	NextAnalysis *time.Time `json:"nextAnalysis,omitempty"`
 
-	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the oldest one.
+	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
 	OtherTailorings *[]TailoringRef `json:"otherTailorings,omitempty"`
 	Paused          bool            `json:"paused"`
 
@@ -1250,7 +1292,7 @@ type WorkloadDetail struct {
 	Namespace    string     `json:"namespace"`
 	NextAnalysis *time.Time `json:"nextAnalysis,omitempty"`
 
-	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the oldest one.
+	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
 	OtherTailorings *[]TailoringRef `json:"otherTailorings,omitempty"`
 	Paused          bool            `json:"paused"`
 

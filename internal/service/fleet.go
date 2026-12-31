@@ -85,6 +85,9 @@ type FleetReport struct {
 	FleetChanges
 	// Errors lists the series that could not be read for some of the window.
 	Errors []FleetError `json:"errors,omitempty"`
+	// NotCovered names the clusters that are left out, because only their agents
+	// have their metrics. The API v1 doesn't know such clusters.
+	NotCovered []string `json:"notCovered,omitempty"`
 }
 
 // FleetExcluded counts Tailorings whose workload is not totaled.
@@ -133,6 +136,12 @@ type FleetQuery struct {
 	// without a cluster are in this one, and Clusters can have it although the
 	// Atelier sets no cluster label or attribute.
 	OwnCluster string
+	// Source is asked instead of the backend of the Atelier, unless it is nil. It
+	// has only the workloads of OwnCluster. SourceKey identifies it.
+	Source    metrics.Source
+	SourceKey string
+	// Tailorings are used instead of those in the store, unless it is nil.
+	Tailorings []autoscalingv1alpha1.Tailoring
 }
 
 // matches reports whether the workload passes the filters.
@@ -157,23 +166,30 @@ func (s *Service) Fleet(ctx context.Context, q FleetQuery) (*FleetReport, error)
 		return nil, err
 	}
 	clusterLabel := factory.ClusterLabel(atelier)
+	if q.Source != nil {
+		clusterLabel = ""
+	}
 	oneCluster := clusterLabel == "" && q.OwnCluster != "" && (q.Clusters[q.OwnCluster] || q.Scope == FleetScopeManaged)
 	if clusterLabel == "" && len(q.Clusters) > 0 && !oneCluster {
 		return nil, &InvalidError{
 			message: "cluster needs an Atelier that sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute",
 		}
 	}
-	items, err := s.Tailorings(ctx, "")
-	if err != nil {
-		return nil, internalError("Failed to list Tailorings: %v", err)
+	items := q.Tailorings
+	if items == nil {
+		if items, err = s.Tailorings(ctx, ""); err != nil {
+			return nil, internalError("Failed to list Tailorings: %v", err)
+		}
 	}
-	source, err := s.MetricsSource(ctx, atelier)
-	if err != nil {
-		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
+	source, sourceKey := q.Source, q.SourceKey
+	if source == nil {
+		if source, err = s.MetricsSource(ctx, atelier); err != nil {
+			return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
+		}
+		// The generation changes with every edit of the Atelier's spec, so parts
+		// read from another backend or cluster label are not reused.
+		sourceKey = fmt.Sprintf("%s/%d", atelier.UID, atelier.Generation)
 	}
-	// The generation changes with every edit of the Atelier's spec, so parts
-	// read from another backend or cluster label are not reused.
-	sourceKey := fmt.Sprintf("%s/%d", atelier.UID, atelier.Generation)
 	// Read next to the series: OpenCost can take a while to answer.
 	prices := make(chan SavingsPricing, 1)
 	go func() {
@@ -335,7 +351,7 @@ func (c *fleetCache) report(
 		for i := range days {
 			for _, p := range []*fleetPart{parts[i], recommendations[i].part} {
 				if p.wait(ctx) && p.err != nil {
-					return nil, internalError("Failed to read the fleet series: %v", p.err)
+					return nil, internalError("Failed to read the fleet series: %w", p.err)
 				}
 			}
 			if parts[i].ready() {

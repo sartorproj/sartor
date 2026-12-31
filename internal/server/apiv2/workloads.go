@@ -333,7 +333,7 @@ func (h *handler) GetRecommendation(ctx context.Context, r GetRecommendationRequ
 	}
 	rec := service.RecommendationOf(found.tailoring)
 	out := GetRecommendation200JSONResponse{
-		Workload: identityOf(found.Workload), Tailoring: rec.Tailoring, AnalyzedAt: timeOf(rec.AnalyzedAt),
+		Workload: identityOf(found.Workload), Tailoring: refOf(found.tailoring), AnalyzedAt: timeOf(rec.AnalyzedAt),
 		Containers: rec.Containers, EstimatedSaving: rec.EstimatedSaving, Reason: rec.Reason, Confidence: rec.Confidence,
 		Applicable: rec.Applicable, NotApplicableReason: optional(rec.NotApplicableReason),
 		NotApplicableMessage: optional(rec.NotApplicableMessage), PullRequest: rec.PullRequest,

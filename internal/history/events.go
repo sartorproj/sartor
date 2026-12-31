@@ -44,15 +44,15 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 	// The first part still sees the row as it was.
 	err = tx.QueryRow(ctx, `
 		WITH before AS (SELECT record FROM changes WHERE id = $1), saved AS (
-			INSERT INTO changes AS old (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-			ON CONFLICT (id) DO UPDATE SET workload_id = excluded.workload_id, state = excluded.state,
+			INSERT INTO changes AS old (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+			ON CONFLICT (id) DO UPDATE SET workload_id = excluded.workload_id, tailoring_cluster = excluded.tailoring_cluster, state = excluded.state,
 				created_at = excluded.created_at, record = excluded.record
 			WHERE (old.workload_id, old.record) IS DISTINCT FROM (excluded.workload_id, excluded.record)
 			RETURNING id
 		)
 		SELECT before.record FROM saved LEFT JOIN before ON true`,
-		c.ID, workload, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded)).Scan(&before)
+		c.ID, workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded)).Scan(&before)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // Nothing has changed.
 	}
@@ -81,7 +81,9 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 // change, and c.
 func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
 	r := c.Record
-	details := map[string]any{"number": r.PRNumber, "tailoring": map[string]string{"namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name}}
+	details := map[string]any{"number": r.PRNumber, "tailoring": map[string]string{
+		"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name,
+	}}
 	for name, value := range map[string]string{"provider": r.Provider, "url": r.PRUrl, "mergeCommit": r.MergeCommitSHA} {
 		if value != "" {
 			details[name] = value

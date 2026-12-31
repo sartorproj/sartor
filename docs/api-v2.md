@@ -39,9 +39,9 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 
 ## Conventions
 
-- **Clusters** always have a name. A Tailoring without `spec.target.cluster` is about a workload in the cluster the server runs in, which is called `local` or what `--cluster-name` says. Encode special characters in paths, such as `/` as `%2F`.
+- **Clusters** always have a name. A Tailoring without `spec.target.cluster` is about a workload in its own cluster. The one the server runs in is called `local` or what `--cluster-name` says. Encode special characters in paths, such as `/` as `%2F`.
 - **Kinds** are written as in Kubernetes: `Deployment`. If several API groups have the kind, add the group: `Kafka.kafka.strimzi.io`. If several components of a workload have a Tailoring, choose one with `?component=`. When a request could mean several workloads, the answer is `400` with the code `ambiguous_workload` and the `choices`.
-- **Several Tailorings for one workload** count as one. The oldest is shown, and `otherTailorings` names the others.
+- **Several Tailorings for one workload** count as one. The one in the cluster of the workload is shown, or else the oldest, and `otherTailorings` names the others.
 - **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
 - **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
 - **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters get `403`.
@@ -71,7 +71,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 413 | `request_too_large` |
 | 500 | `internal_error`, also when the metrics backend fails |
 | 501 | `database_required`, `encryption_key_required`: this server isn't set up for it |
-| 503 | `database_unavailable` |
+| 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
 | 504 | `timeout` |
 
 When the database is away, `/clusters` still answers, but without what the database knows about agents. `agentsUnavailable` is `true` then. This is for keys from the Kubernetes Secret, or a server without keys: a key from the database can't be checked then and gets `503`.

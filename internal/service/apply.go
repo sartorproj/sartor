@@ -90,6 +90,12 @@ type ApplyOptions struct {
 	Audit *audit.Log
 }
 
+// WriteChecker is a store.Store that can refuse that recommendations for its
+// Tailorings are written to Git.
+type WriteChecker interface {
+	CheckWrites(ctx context.Context) error
+}
+
 func (o *ApplyOptions) engine(s *Service) *engine.Engine {
 	return &engine.Engine{
 		Store:               s.Store,
@@ -287,6 +293,11 @@ func (s *Service) Apply(
 	items, err := s.listMatchingTailorings(ctx, f)
 	if err != nil {
 		return ApplyResult{}, err
+	}
+	if checker, ok := s.Store.(WriteChecker); ok && write {
+		if err := checker.CheckWrites(ctx); err != nil {
+			return ApplyResult{}, err
+		}
 	}
 	atelier, err := s.Atelier(ctx)
 	if err != nil {

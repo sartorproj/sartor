@@ -153,6 +153,23 @@ func (c *Cluster) Send(t testing.TB, objects ...client.Object) {
 	c.store(t, states, changed)
 }
 
+// Results saves the statuses of these Tailorings of the cluster, as an analysis
+// does.
+func (c *Cluster) Results(t testing.TB, tailorings ...*autoscalingv1alpha1.Tailoring) {
+	t.Helper()
+	for _, item := range tailorings {
+		status, err := json.Marshal(item.Status)
+		require.NoError(t, err)
+		saved, err := c.db.Exec(t.Context(), `INSERT INTO tailoring_status (cluster_id, namespace, name, uid, status)
+			SELECT cluster_id, namespace, name, content->'metadata'->>'uid', $4 FROM cluster_objects
+				WHERE cluster_id = $1 AND kind = 'Tailoring' AND namespace = $2 AND name = $3
+			ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET uid = excluded.uid, status = excluded.status,
+				revision = tailoring_status.revision + 1`, c.ID, item.Namespace, item.Name, string(status))
+		require.NoError(t, err)
+		require.EqualValues(t, 1, saved, "the cluster has no Tailoring %s/%s", item.Namespace, item.Name)
+	}
+}
+
 // Report says where a controller runs in the cluster; "" for nowhere. The agent
 // can read nothing until Send.
 func (c *Cluster) Report(t testing.TB, controller string) {

@@ -152,7 +152,7 @@ func TestSpecification(t *testing.T) {
 	require.Len(t, found.Items, 2)
 	assert.Equal(t, "gone", found.Items[0].Name)
 	assert.Nil(t, found.Items[0].Tailoring)
-	assert.Equal(t, &service.TailoringRef{Namespace: "apps", Name: "web"}, found.Items[1].Tailoring)
+	assert.Equal(t, &service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, found.Items[1].Tailoring)
 	assert.NotNil(t, found.Items[0].Confidence)
 	var skipped SkippedWorkloadList
 	c.get("/discovery/skipped", &skipped)

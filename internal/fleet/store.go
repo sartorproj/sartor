@@ -115,9 +115,13 @@ func (s *Store) Tailoring(ctx context.Context, key types.NamespacedName) (t *aut
 	}, "SELECT o.content, o.hash, s.status, s.revision "+tailoringsFrom+" AND o.cluster_id = $1 AND o.namespace = $2 AND o.name = $3",
 		s.cluster, key.Namespace, key.Name)
 	if err == nil && t == nil {
-		err = apierrors.NewNotFound(tailoringResource, key.String())
+		err = notFound(key)
 	}
 	return t, err
+}
+
+func notFound(key types.NamespacedName) error {
+	return apierrors.NewNotFound(tailoringResource, key.String())
 }
 
 // Tailorings implements store.Store, but without what the analyses found, which
@@ -210,7 +214,7 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 			WHERE cluster_id = $1 AND api_group = $2 AND kind = 'Tailoring' AND namespace = $3 AND name = $4`,
 			s.cluster, tailoringResource.Group, t.Namespace, t.Name).Scan(&uid, &hash)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && uid != string(t.UID) {
-			return apierrors.NewNotFound(tailoringResource, key.String())
+			return notFound(key)
 		}
 		if err != nil {
 			return err

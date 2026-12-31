@@ -17,6 +17,9 @@ CREATE INDEX jobs_cluster ON jobs (cluster_id) WHERE cluster_id IS NOT NULL;
 
 CREATE INDEX cluster_objects_tailorings ON cluster_objects (cluster_id, namespace, name) WHERE kind = 'Tailoring';
 
+-- The cluster of the Tailoring, or empty for that of Sartor in older rows.
+ALTER TABLE changes ADD COLUMN tailoring_cluster text NOT NULL DEFAULT '';
+
 -- What the analyses found out about the Tailorings of clusters with an agent.
 CREATE TABLE tailoring_status (
     cluster_id    bigint NOT NULL REFERENCES agents (cluster_id) ON DELETE CASCADE,

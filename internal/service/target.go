@@ -44,6 +44,17 @@ func hideOtherTarget(t *autoscalingv1alpha1.Tailoring) {
 	}
 }
 
+// ForgetOtherTargets drops what the status of the items says about another
+// workload than their target. It changes nothing that the items refer to.
+func ForgetOtherTargets(items []autoscalingv1alpha1.Tailoring) {
+	for i := range items {
+		if t := &items[i]; t.TargetChanged() {
+			t.Status = *t.Status.DeepCopy()
+			engine.ForgetTarget(&t.Status)
+		}
+	}
+}
+
 // TargetGone reports whether the last analysis did not find the workload. It
 // goes by the condition, because status.targetFound is also false before the
 // first analysis.

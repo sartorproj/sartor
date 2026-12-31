@@ -18,6 +18,8 @@ package strategy
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -190,6 +192,26 @@ func (r *StrategyRegistry) Register(strategy Strategy) {
 func (r *StrategyRegistry) Get(name string) (Strategy, bool) {
 	strategy, exists := r.strategies[name]
 	return strategy, exists
+}
+
+// Check tells whether a Fit Profile can be used: whether there is its strategy,
+// whether that takes the parameters, and if not, why.
+func (r *StrategyRegistry) Check(name string, parameters []byte) (strategyValid, parametersValid bool, message string) {
+	s, ok := r.Get(name)
+	if !ok {
+		return false, false, ""
+	}
+	if parameters == nil {
+		return true, true, ""
+	}
+	values := map[string]any{}
+	if err := json.Unmarshal(parameters, &values); err != nil {
+		return true, false, fmt.Sprintf("Failed to parse parameters: %v", err)
+	}
+	if err := s.ValidateFitProfileParameters(values); err != nil {
+		return true, false, err.Error()
+	}
+	return true, true, ""
 }
 
 // List returns all registered strategy names.
