@@ -120,6 +120,14 @@ func TestClickHouse_Limits(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, strings.Repeat("x", size))
 	}, "", "")
+	waitStopped := func() {
+		t.Helper()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Error("ClickHouse still works on the query")
+		}
+	}
 	p.maxResult = 2 * agentlink.QueryChunk
 	parts := run(t.Context(), p, containerUsage())
 	require.Len(t, parts, 2)
@@ -132,11 +140,11 @@ func TestClickHouse_Limits(t *testing.T) {
 	slow := containerUsage()
 	slow.Timeout = durationpb.New(300 * time.Millisecond)
 	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, run(t.Context(), p, slow)[0].GetError())
-	<-stopped
+	waitStopped()
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	assert.Empty(t, run(ctx, p, containerUsage()), "nobody waits any more")
-	<-stopped
+	waitStopped()
 }
 
 func TestNewClickHouse_Fails(t *testing.T) {

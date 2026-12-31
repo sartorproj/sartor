@@ -41,6 +41,10 @@ import (
 // ErrNotConnected means that the agent of a cluster isn't connected to this server.
 var ErrNotConnected = errors.New("the agent of the cluster is not connected")
 
+// ErrNoCapability means that the agent of a cluster can't do what it is asked for. It
+// could before, if it was started with other flags in between.
+var ErrNoCapability = errors.New("can't do this: it has no capability")
+
 // MetricsURL is the address for a Prometheus client that uses Transport. It only
 // has a form that the client accepts.
 const MetricsURL = "http://agent.invalid"
@@ -218,7 +222,7 @@ func (h *Hub) session(cluster, capability string) (*session, error) {
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, cluster)
 	}
 	if !slices.Contains(s.capabilities, capability) {
-		return nil, fmt.Errorf("the agent of %s can't do this: it has no capability %s", cluster, capability)
+		return nil, fmt.Errorf("the agent of %s %w %s", cluster, ErrNoCapability, capability)
 	}
 	return s, nil
 }

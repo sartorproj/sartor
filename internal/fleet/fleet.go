@@ -239,7 +239,7 @@ func (i *interruption) note(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err
 	}
-	if errors.Is(err, agents.ErrNotConnected) || errors.Is(err, database.ErrUnavailable) {
+	if errors.Is(err, agents.ErrNotConnected) || errors.Is(err, agents.ErrNoCapability) || errors.Is(err, database.ErrUnavailable) {
 		i.cause.CompareAndSwap(nil, &err)
 	}
 	return err

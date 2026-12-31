@@ -934,7 +934,8 @@ func TestHub_ClickHouse(t *testing.T) {
 	old := f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityPromQL))
 	old.welcome()
 	_, _, err = runner.RunQuery(t.Context(), q)
-	require.ErrorContains(t, err, "no capability query.clickhouse/v1")
+	require.ErrorIs(t, err, ErrNoCapability)
+	require.ErrorContains(t, err, "the agent of shop can't do this: it has no capability query.clickhouse/v1")
 	require.NoError(t, old.stream.CloseSend())
 
 	a := f.connect(r, config, false, helloOf("shop", "1.5.0", agentlink.CapabilityClickHouse))

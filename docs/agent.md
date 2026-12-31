@@ -144,7 +144,7 @@ clusterAttribute: k8s.cluster.name   # If several clusters write to the same tab
 cluster: shop-production             # The value of clusterAttribute for this cluster
 ```
 
-The user needs the same [grants](configuration.md#clickhouse) as for an Atelier. Its name and password are files in `--clickhouse-credentials-dir`, usually a mounted Secret. The agent reads them for every query, so they can be replaced at any time. The other file is only read at the start.
+The user needs the same [grants](configuration.md#clickhouse) as for an Atelier. Its name and password are files in `--clickhouse-credentials-dir`, usually a mounted Secret. The agent reads them for every query, so they can be replaced at any time. The other file is only read at the start. With `http://`, they aren't encrypted on the way to ClickHouse: use `https://` if you don't trust the network in between.
 
 **What the server can read.** The server sends no SQL. It sends the name of a query and its parameters, such as a namespace, a workload and a time, and the agent runs its own SQL for that name. With `clusterAttribute`, the agent only returns the data of `cluster`, whatever the server asks for. If you replace queries with `queries`, they have to use the parameters `cluster` and `clusters` for this.
 

@@ -336,6 +336,36 @@ func TestFleet_AgentLeavesDuringAnalysis(t *testing.T) {
 	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
 }
 
+// TestFleet_OtherBackendDuringAnalysis has an agent that is started again with another
+// metrics backend, which the next attempt uses.
+func TestFleet_OtherBackendDuringAnalysis(t *testing.T) {
+	f := newFixture(t)
+	prometheus := usage(0.1).Start(t)
+	var changed atomic.Bool
+	east := f.cluster("east", nil, tailoring("api"), deployment("api"))
+	capabilities := func(metrics string) string {
+		return "capabilities = ARRAY['" + agentlink.CapabilitySnapshot + "', '" + metrics + "', '" + agentlink.CapabilityStatus + "']"
+	}
+	east.Set(t, capabilities(agentlink.CapabilityClickHouse))
+	source := fleettest.ClickHouse{CPU: 0.2, Memory: 300 << 20, Containers: []string{"app"}, Before: func(http.ResponseWriter, string) bool {
+		if changed.CompareAndSwap(false, true) {
+			f.agents.Disconnect("east")
+			f.agents.Connect("east", prometheus)
+		}
+		return false
+	}}
+	f.agents.ConnectClickHouse("east", source.Start(t))
+	server := f.server(f.db)
+	f.sync(server)
+	f.analyze(server)
+	f.eventually(func() bool { return f.count("jobs WHERE failures = 1 AND leased_until IS NULL") == 1 }, "the analysis goes on")
+	assert.Nil(t, f.status(east, "api"))
+
+	east.Set(t, capabilities(agentlink.CapabilityPromQL))
+	f.exec("UPDATE jobs SET run_at = now()")
+	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
+}
+
 func TestFleet_Metrics(t *testing.T) {
 	for name, tt := range map[string]struct {
 		metrics *fleettest.Prometheus

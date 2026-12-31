@@ -148,16 +148,19 @@ func NewExecutor(cfg Config, cluster string) (*Executor, error) {
 
 // Run runs a query. The caller closes the body, which is a message if status isn't 200.
 func (e *Executor) Run(ctx context.Context, q Query) (status int, body io.ReadCloser, err error) {
+	version := remoteVersions()[q.Name]
 	if q.Name == queryList {
-		list, err := json.Marshal(remoteVersions())
-		return http.StatusOK, io.NopCloser(bytes.NewReader(list)), err
+		version = queryVersion(queryList)
 	}
-	switch version := remoteVersions()[q.Name]; {
+	switch {
 	case version == 0:
 		return 0, nil, unsupported("this agent has no ClickHouse query %q: use the same version of Sartor for the agent and the server", q.Name)
 	case version != q.Version:
 		return 0, nil, unsupported("this agent has version %d of the ClickHouse query %s and not %d: "+
 			"use the same version of Sartor for the agent and the server", version, q.Name, q.Version)
+	case q.Name == queryList:
+		list, err := json.Marshal(remoteVersions())
+		return http.StatusOK, io.NopCloser(bytes.NewReader(list)), err
 	}
 	p := params{}
 	for name, value := range q.Parameters {

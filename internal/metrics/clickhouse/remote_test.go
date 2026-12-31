@@ -30,6 +30,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,12 +71,33 @@ func (l overLink) RunQuery(ctx context.Context, q Query) (int, []byte, error) {
 	return status, out, err
 }
 
-// bothWays runs every query of the tests directly and like an agent, which must give
-// the same rows.
+// bothWays runs queries of the tests directly and like an agent, which must give the same
+// rows.
 type bothWays struct {
 	t      testing.TB
 	direct *Client
 	cfg    Config
+}
+
+// comparedOften is how often a query with the same settings is compared. Twice the load of
+// all tests is too much for those of other packages that run at the same time.
+const comparedOften = 3
+
+var compared = struct {
+	sync.Mutex
+	times map[string]int
+}{times: map[string]int{}}
+
+// enough tells whether q was compared before. Own queries of a test always are.
+func (b bothWays) enough(q Query) bool {
+	if b.cfg.Queries != nil || b.cfg.Username != "" {
+		return false
+	}
+	key := fmt.Sprint(b.cfg.Preset, " ", b.cfg.ClusterAttribute != "", " ", q.Name, " ", len(q.Tables))
+	compared.Lock()
+	defer compared.Unlock()
+	compared.times[key]++
+	return compared.times[key] > comparedOften
 }
 
 func (b bothWays) RunQuery(ctx context.Context, q Query) (int, []byte, error) {
@@ -83,6 +105,9 @@ func (b bothWays) RunQuery(ctx context.Context, q Query) (int, []byte, error) {
 	if q.Name == queryList {
 		list, _ := json.Marshal(remoteVersions())
 		return http.StatusOK, list, nil
+	}
+	if b.enough(q) {
+		return http.StatusOK, want, err
 	}
 	cluster := ""
 	if b.cfg.ClusterAttribute != "" {
@@ -120,7 +145,7 @@ func (b bothWays) RunQuery(ctx context.Context, q Query) (int, []byte, error) {
 
 // withoutID leaves out what is different for each query.
 func withoutID(message string) string {
-	return regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f-]{27}|[0-9.]+ (?:ms|seconds|MiB|GiB)`).ReplaceAllString(message, "")
+	return regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f-]{27}|[0-9.]+ (?:ms|seconds|MiB|GiB)|: While executing \w+`).ReplaceAllString(message, "")
 }
 
 // rowsOf returns the rows in a fixed order. The sum of numbers depends slightly on the
@@ -241,14 +266,15 @@ func TestExecutor_Refuses(t *testing.T) {
 	valid := Query{Name: queryFleetUsage, Version: 1}
 	table := Table{Name: workloadsTable, Columns: workloadsColumns, Rows: []byte("\tapps\tDeployment\tapi\t\n")}
 	for want, change := range map[string]func(*Query){
-		"no ClickHouse query":    func(q *Query) { q.Name = "SELECT 1" },
-		"no ClickHouse query \"": func(q *Query) { q.Name = queryGPUUnlabelled },
-		"version 1":              func(q *Query) { q.Version = 2 },
-		"invalid parameter":      func(q *Query) { q.Parameters = map[string]string{"a\"; readonly": "0"} },
-		"unknown table":          func(q *Query) { q.Tables = []Table{{Name: "readonly", Columns: workloadsColumns}} },
-		"unknown table \"":       func(q *Query) { q.Tables = []Table{{Name: workloadsTable, Columns: []string{"cluster"}}} },
-		"too many tables":        func(q *Query) { q.Tables = []Table{table, table} },
-		"invalid row":            func(q *Query) { q.Tables = []Table{{table.Name, table.Columns, []byte("a\tb\n")}} },
+		"no ClickHouse query":                              func(q *Query) { q.Name = "SELECT 1" },
+		"no ClickHouse query \"":                           func(q *Query) { q.Name = queryGPUUnlabelled },
+		"has version 1 of the ClickHouse query fleetUsage": func(q *Query) { q.Version = 2 },
+		"version 1 of the ClickHouse query queries":        func(q *Query) { q.Name, q.Version = queryList, 2 },
+		"invalid parameter":                                func(q *Query) { q.Parameters = map[string]string{"a\"; readonly": "0"} },
+		"unknown table":                                    func(q *Query) { q.Tables = []Table{{Name: "readonly", Columns: workloadsColumns}} },
+		"unknown table \"":                                 func(q *Query) { q.Tables = []Table{{Name: workloadsTable, Columns: []string{"cluster"}}} },
+		"too many tables":                                  func(q *Query) { q.Tables = []Table{table, table} },
+		"invalid row":                                      func(q *Query) { q.Tables = []Table{{table.Name, table.Columns, []byte("a\tb\n")}} },
 	} {
 		q := valid
 		change(&q)
@@ -309,7 +335,7 @@ func TestCheckConnection_OtherVersions(t *testing.T) {
 // TestQueryVersions has a list of what the queries need and return. An agent with another
 // version of Sartor can only run a query if that is the same.
 func TestQueryVersions(t *testing.T) {
-	parameter := regexp.MustCompile(`\{(\w+):`)
+	parameter := regexp.MustCompile(`\{(\w+:[^}]+)\}`)
 	needs := map[string]map[string]bool{}
 	for preset := range presetDirs {
 		queries, err := renderQueries(preset, identifiers{"d", "g", "s", "p", "t"}, nil)

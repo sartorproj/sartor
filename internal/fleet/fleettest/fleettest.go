@@ -289,8 +289,11 @@ func (a *Agents) ConnectClickHouse(cluster string, runner clickhouse.Runner) {
 func (a *Agents) ClickHouse(cluster string, _ bool) clickhouse.Runner {
 	return runner(func(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
 		a.mu.Lock()
-		r := a.runners[cluster]
+		r, prometheus := a.runners[cluster], a.metrics[cluster]
 		a.mu.Unlock()
+		if r == nil && prometheus != "" {
+			return 0, nil, agents.ErrNoCapability
+		}
 		if r == nil {
 			return 0, nil, agents.ErrNotConnected
 		}
