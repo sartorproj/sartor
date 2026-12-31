@@ -87,6 +87,7 @@ func TestOutages(t *testing.T) {
 		w.t, east.t = t, t
 		w.setLoad(normal, cart, mails, twin)
 		w.setLoad(quiet, orders)
+		w.wantConnected(east) // It can take 5 minutes after the server was away.
 		w.forecast(east, 5, 24*time.Hour)
 		east.wantAnswer("Forecast", 5, forecasted...)
 		for _, name := range forecasted {
@@ -317,7 +318,7 @@ func TestVersions(t *testing.T) {
 
 func (w *world) wantConnected(c *cluster) {
 	w.t.Helper()
-	eventually(w.t, "the agent is connected", 3*time.Minute, func() error {
+	eventually(w.t, "the agent is connected", 7*time.Minute, func() error {
 		var connected bool
 		err := w.db.QueryRow(w.t.Context(), `SELECT EXISTS (SELECT FROM agents a JOIN clusters c ON c.id = a.cluster_id
 			WHERE c.name = $1 AND a.last_seen_at > now() - interval '30 seconds')`, c.name).Scan(&connected)
