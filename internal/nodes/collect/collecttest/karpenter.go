@@ -87,8 +87,11 @@ func KarpenterNodes(t testing.TB, count int, held ...int) *API {
 
 // KarpenterPool is the NodePool of KarpenterNodes with this policy.
 func KarpenterPool(policy string) unstructured.Unstructured {
-	return unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": poolVersion, "kind": "NodePool", "metadata": map[string]any{"name": "general"},
-		"spec": map[string]any{"disruption": map[string]any{"consolidationPolicy": policy, "consolidateAfter": "0s"}},
+	pool := unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "general"},
+		"spec":     map[string]any{"disruption": map[string]any{"consolidationPolicy": policy, "consolidateAfter": "0s"}},
 	}}
+	pool.SetAPIVersion(poolVersion)
+	pool.SetKind("NodePool")
+	return pool
 }
