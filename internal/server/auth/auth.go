@@ -29,6 +29,7 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/signin"
 )
 
 const (
@@ -38,7 +39,30 @@ const (
 	// requests of others, so that they can't do everything the key can.
 	maxRoleHeader = "X-Sartor-Max-Role"
 	keyQueryParam = "api_key"
+	// None is the role of somebody who signed in and has no rights.
+	None access.Role = "none"
 )
+
+// PathLogin and PathCallback are below PathV2, with the id of an identity provider behind them.
+const (
+	PathLogin    = PathV2 + "/auth/login/"
+	PathCallback = PathV2 + "/auth/callback/"
+)
+
+// public are the paths for who hasn't signed in yet.
+var public = []string{PathV2 + "/auth/session", PathV2 + "/auth/logout", PathV2 + "/auth/recovery"}
+
+func isPublic(path string) bool {
+	if slices.Contains(public, path) {
+		return true
+	}
+	for _, prefix := range []string{PathLogin, PathCallback} {
+		if id, ok := strings.CutPrefix(path, prefix); ok {
+			return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
+		}
+	}
+	return false
+}
 
 // Keys says which API keys are valid. The zero value means that no request
 // needs one.
@@ -52,6 +76,9 @@ type Keys struct {
 	Database *apikey.Store
 	// Required means that every request needs a key, even if there is none.
 	Required bool
+	// SignIn is nil when people can't sign in. If they can, every request needs a key, a
+	// session or a personal token.
+	SignIn *signin.Service
 	// ByCluster is a path besides PathV2 that keys for some clusters or namespaces can
 	// use, because its handler checks where everything is. It can be empty.
 	ByCluster string
@@ -64,10 +91,30 @@ type Keys struct {
 type Caller struct {
 	// Grants add up.
 	Grants []access.Grant
-	// Authenticated is false when no request needs a key.
+	// Authenticated is false when no request needs a key, and for who isn't signed in yet.
 	Authenticated bool
 	// Actor is the caller as the audit log names it.
 	Actor actor.Actor
+	// Identity is nil for everybody without a session or a personal token.
+	Identity *signin.Identity
+	// CreatedBy is who created the API key of the caller. It is empty for everybody else, and for
+	// the keys of the Secret. Its ID is that of a person only when a person created the key.
+	CreatedBy actor.Actor
+}
+
+// CredentialAPIKey is the Credential of an API key. The others are in the package signin.
+const CredentialAPIKey = "apiKey"
+
+// Credential returns what the caller has shown: a session, a personal token, the recovery key or
+// an API key. It is empty for who has shown nothing.
+func (c Caller) Credential() string {
+	switch {
+	case c.Identity != nil:
+		return c.Identity.Credential
+	case c.Authenticated:
+		return CredentialAPIKey
+	}
+	return ""
 }
 
 type callerKey struct{}
@@ -109,9 +156,9 @@ func (c Caller) Scope(a access.Action) access.Scope {
 	return scope
 }
 
-// Role returns the strongest role that the caller has anywhere.
+// Role returns the strongest role that the caller has anywhere, or None.
 func (c Caller) Role() access.Role {
-	role := access.Viewer
+	role := None
 	for _, g := range c.Grants {
 		if slices.Index(access.Roles, g.Role) > slices.Index(access.Roles, role) {
 			role = g.Role
@@ -132,8 +179,8 @@ type refusal struct {
 	code, message string
 }
 
-// Middleware refuses requests without an API key, if keys needs one, and
-// those that need a role the key doesn't have.
+// Middleware refuses requests without an API key, a session or a personal token, if keys needs
+// one, and those that need a role the caller doesn't have.
 func Middleware(keys Keys, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip auth for health endpoints
@@ -143,6 +190,13 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		}
 		c, refused := keys.admit(r)
 		c.Actor.Origin = originOf(r)
+		if c.fromBrowser() {
+			c.Actor.Origin = actor.OriginUI
+		}
+		if c.fromBrowser() || isPublic(r.URL.Path) {
+			// Nothing between the server and the browser may keep it for somebody else.
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if refused != nil && refused.code == CodeForbidden && !access.Reading(r.Method) && keys.Refused != nil {
 			keys.Refused(WithCaller(r.Context(), c), r.Method+" "+operationV1(r.URL.Path))
 		}
@@ -186,6 +240,11 @@ func originOf(r *http.Request) string {
 	return actor.OriginMCP
 }
 
+// fromBrowser tells whether the caller has a session.
+func (c Caller) fromBrowser() bool {
+	return c.Identity != nil && c.Identity.Credential != signin.CredentialToken
+}
+
 func isV2(r *http.Request) bool {
 	return r.URL.Path == PathV2 || strings.HasPrefix(r.URL.Path, PathV2+"/")
 }
@@ -206,6 +265,9 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 			}
 		}
 	}
+	if !isV2(r) && c.Role() == None {
+		return c, &refusal{http.StatusForbidden, CodeForbidden, "You have no rights yet. An admin of Sartor can give you some"}
+	}
 	// Other paths know nothing of clusters and namespaces.
 	limited := !isV2(r) && (k.ByCluster == "" || r.URL.Path != k.ByCluster)
 	if can := c.Scope(access.Read); limited && !can.All() {
@@ -213,7 +275,7 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 		if !can.Whole() {
 			some = "namespaces"
 		}
-		return c, &refusal{http.StatusForbidden, CodeForbidden, "This API key is limited to some " + some + " and can only be used with " + PathV2}
+		return c, &refusal{http.StatusForbidden, CodeForbidden, "You have access only to some " + some + ", which can only be used with " + PathV2}
 	}
 	if isV2(r) {
 		// Its handler knows what each operation needs, and records who is refused.
@@ -240,6 +302,81 @@ func actionOf(r *http.Request) access.Action {
 
 // identify finds out who sent the request.
 func (k Keys) identify(r *http.Request) (Caller, *refusal) {
+	var c Caller
+	var refused *refusal
+	if k.SignIn != nil {
+		c, refused = k.signedIn(r)
+	} else {
+		c, refused = k.withKey(r)
+	}
+	if refused != nil && refused.status == http.StatusUnauthorized && isPublic(r.URL.Path) {
+		return Caller{Actor: actor.Actor{Kind: actor.System, Name: "anonymous"}}, nil
+	}
+	return c, refused
+}
+
+// signedIn finds out who sent a request to a server where people can sign in.
+func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
+	sessions := k.SignIn.SessionCookies(r)
+	others := len(r.Header.Values("X-API-Key")) + len(r.Header.Values("Authorization")) + len(r.URL.Query()[keyQueryParam])
+	bearer := bearerToken(r.Header.Get("Authorization"))
+	if !isV2(r) && others == 0 {
+		// A browser sends cookies on its own, also for pages of others, and nothing in MCP
+		// protects against those. The API v1 doesn't know people.
+		sessions = nil
+	}
+	switch {
+	case (len(sessions) > 0 || isV2(r) && isPublic(r.URL.Path)) && !access.Reading(r.Method) && !k.sameOrigin(r):
+		return Caller{}, &refusal{http.StatusForbidden, CodeCrossOrigin, "Only a page of " + k.SignIn.PublicURL() + " can do this"}
+	case len(sessions)+others > 1:
+		return Caller{}, &refusal{http.StatusBadRequest, CodeSeveralCredentials,
+			"The request has several credentials. Send only one of a session, a personal token and an API key"}
+	case len(sessions) == 1:
+		i, err := k.SignIn.Session(r.Context(), sessions[0])
+		return identified(i, err, CodeSignInRequired)
+	case others == 0 && strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r):
+		return Caller{}, &refusal{http.StatusUnauthorized, CodeKeyRequired, "API key required"}
+	case others == 0:
+		return Caller{}, &refusal{http.StatusUnauthorized, CodeSignInRequired, "Sign in, or send a personal token or an API key"}
+	case signin.Issued(r.Header.Get("X-API-Key")), signin.Issued(r.URL.Query().Get(keyQueryParam)):
+		return Caller{}, &refusal{http.StatusUnauthorized, CodeTokenInvalid, "Send a personal token only as Authorization: Bearer"}
+	case signin.Issued(bearer) && strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r):
+		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden, "Personal tokens can only be used with " + PathV2 + " and MCP"}
+	case signin.Issued(bearer):
+		i, err := k.SignIn.PersonalToken(r.Context(), bearer)
+		return identified(i, err, CodeTokenInvalid)
+	case r.Header.Get("Sec-Fetch-Site") == "same-origin":
+		// Pages of Sartor send no key, so a proxy adds one, with which everybody would be the same.
+		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden,
+			"A proxy adds an API key to the requests of browsers. Remove it from the proxy, because people sign in here"}
+	}
+	k.Required = true
+	return k.withKey(r)
+}
+
+// sameOrigin tells whether a page of Sartor sends the request. Each browser says that in one of
+// these headers, and only browsers send the cookie.
+func (k Keys) sameOrigin(r *http.Request) bool {
+	if from := r.Header.Values("Sec-Fetch-Site"); len(from) > 0 {
+		return len(from) == 1 && from[0] == "same-origin"
+	}
+	from := r.Header.Values("Origin")
+	return len(from) == 1 && from[0] == k.SignIn.PublicURL()
+}
+
+func identified(i *signin.Identity, err error, code string) (Caller, *refusal) {
+	switch {
+	case errors.Is(err, signin.ErrSession), errors.Is(err, signin.ErrToken), errors.Is(err, signin.ErrAbsent):
+		message := err.Error()
+		return Caller{}, &refusal{http.StatusUnauthorized, code, strings.ToUpper(message[:1]) + message[1:]}
+	case err != nil:
+		return Caller{}, databaseAway
+	}
+	return Caller{Grants: i.Grants, Authenticated: true, Actor: i.Actor(), Identity: i}, nil
+}
+
+// withKey finds out who sent a request with an API key, or without one if that is enough.
+func (k Keys) withKey(r *http.Request) (Caller, *refusal) {
 	anyone := Caller{Grants: anywhere(access.Admin), Actor: actor.Actor{Kind: actor.System, Name: "anonymous"}}
 	key := r.Header.Get("X-API-Key")
 	if key == "" {
@@ -289,12 +426,13 @@ func (k Keys) identify(r *http.Request) (Caller, *refusal) {
 	}
 	return Caller{
 		Grants: found.Grants(), Authenticated: true,
-		Actor: actor.Actor{Kind: actor.APIKey, ID: found.ID, Name: found.Name, CredentialID: found.ID},
+		Actor:     actor.Actor{Kind: actor.APIKey, ID: found.ID, Name: found.Name, CredentialID: found.ID},
+		CreatedBy: found.CreatedBy,
 	}, nil
 }
 
 var databaseAway = &refusal{http.StatusServiceUnavailable, CodeDatabaseUnavailable,
-	"API keys can't be checked at the moment, because the database is not available"}
+	"Nobody can be recognized at the moment, because the database is not available"}
 
 // writeV1Error writes an error as the API v1 does.
 func writeV1Error(w http.ResponseWriter, status int, message string) {

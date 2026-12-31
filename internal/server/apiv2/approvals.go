@@ -16,7 +16,14 @@ limitations under the License.
 
 package apiv2
 
-import "context"
+import (
+	"context"
+	"net/http"
+
+	"github.com/sartorproj/sartor/internal/server/auth"
+)
+
+var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
 
 // canApprove tells whether people can sign in to this server.
 func (h *handler) canApprove() bool { return false }

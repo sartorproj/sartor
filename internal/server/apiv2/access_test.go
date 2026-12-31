@@ -159,6 +159,7 @@ func TestNamespaceKey(t *testing.T) {
 
 	seen := map[string]string{
 		"cluster": "east", "namespace": "shop", "kind": "Deployment", "name": "web", "change": changes.Items[0].ID, "policy": "shop", "webhook": "none", "rule": "none",
+		"provider": "none", "token": "none", "user": "none",
 	}
 	concealed := maps.Clone(seen)
 	maps.Copy(concealed, map[string]string{"namespace": hidden, "name": hidden + "-web", "change": secretChange, "policy": hidden + "-policy", "webhook": hidden})

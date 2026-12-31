@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/signin"
 )
 
 const restoredMessage = "The database doesn't know what it gave the agent last. It was restored from a backup, or the cluster was removed and " +
@@ -54,9 +56,19 @@ func checkMark(ctx context.Context, tx pgx.Tx, cluster int64, held string) error
 	if held == "" {
 		return nil
 	}
+	// One without any is of a cluster that was added again.
+	var others bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM agent_marks WHERE cluster_id = $1)", cluster).Scan(&others); err != nil {
+		return err
+	}
 	added, err := tx.Exec(ctx, "INSERT INTO agent_marks (cluster_id, mark) VALUES ($1, $2) ON CONFLICT DO NOTHING", cluster, held)
 	if err != nil || added.RowsAffected() == 0 {
 		return err
+	}
+	if others {
+		if err := signin.EndRestored(ctx, tx); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE tailoring_status s SET git_checked_at = NULL WHERE git_checked_at IS NOT NULL AND (cluster_id = $1 OR EXISTS (
 		SELECT FROM cluster_objects o JOIN clusters c ON c.name = o.content->'spec'->'target'->>'cluster'

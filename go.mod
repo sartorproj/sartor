@@ -7,7 +7,9 @@ toolchain go1.27.4
 require (
 	github.com/VictoriaMetrics/metricsql v0.87.6
 	github.com/coder/websocket v1.8.17
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/getkin/kin-openapi v0.154.0
+	github.com/go-jose/go-jose/v4 v4.1.8
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-github/v93 v93.0.0
 	github.com/google/jsonschema-go v0.4.3

@@ -564,7 +564,7 @@ func TestStore_Scope(t *testing.T) {
 	}
 	for _, clusters := range [][]string{nil, {"b"}, {"a", "b"}} {
 		_, _, err := s.Put(t.Context(), scope, "a", nil, Settings{Clusters: clusters, Enabled: true})
-		require.ErrorContains(t, err, "this API key", clusters)
+		require.ErrorContains(t, err, "rights", clusters)
 	}
 	_, _, err = s.Put(t.Context(), scope, "a", nil, Settings{Clusters: mine})
 	require.NoError(t, err)

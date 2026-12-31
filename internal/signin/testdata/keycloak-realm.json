@@ -1,0 +1,46 @@
+{
+  "realm": "sartor",
+  "enabled": true,
+  "sslRequired": "none",
+  "groups": [{"name": "platform-admins"}, {"name": "shop"}],
+  "clients": [
+    {
+      "clientId": "sartor",
+      "secret": "client-secret-for-tests",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8080/api/v2/auth/callback/main", "http://localhost:5173/api/v2/auth/callback/main"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8080/sign-in##http://localhost:5173/sign-in"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "false", "userinfo.token.claim": "false"}
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alice", "enabled": true, "emailVerified": true,
+      "email": "alice@example.com", "firstName": "Alice", "lastName": "Admin",
+      "credentials": [{"type": "password", "value": "alice"}], "groups": ["/platform-admins"]
+    },
+    {
+      "username": "bob", "enabled": true, "emailVerified": true,
+      "email": "bob@example.com", "firstName": "Bob", "lastName": "Shop",
+      "credentials": [{"type": "password", "value": "bob"}], "groups": ["/shop"]
+    },
+    {
+      "username": "carol", "enabled": true, "emailVerified": true,
+      "email": "carol@example.com", "firstName": "Carol", "lastName": "Nobody",
+      "credentials": [{"type": "password", "value": "carol"}]
+    }
+  ]
+}
