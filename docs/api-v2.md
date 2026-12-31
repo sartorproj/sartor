@@ -54,7 +54,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
 | `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
 
-The document also describes `/alerts/{alert}/logs` and `/alerts/{alert}/fix`. They answer `501` until they are in `features` of `/server-info`.
+The document also describes `/alerts/{alert}/fix`. It answers `501` until it is in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
