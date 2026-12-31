@@ -1263,6 +1263,8 @@ paths:
         - `expired`: it took longer than 10 minutes, or began in another browser.
         - `provider_unavailable`: the identity provider doesn't answer.
         - `metadata_expired`: the server has metadata of the SAML provider that is too old.
+        - `certificate_expired` or `certificate_expiring`: the certificate of the SAML provider has
+          expired, or expires within 30 days. Sign-in still works with it.
         - `not_provisioned`: the identity provider hasn't sent this person to Sartor over SCIM,
           or has disabled them.
         - `busy`: the server checks too many other answers of SAML providers. Trying again helps.
@@ -2812,11 +2814,15 @@ components:
         problem:
           type: string
           description: |
-            Why nobody can sign in with it at the moment. Absent when nothing is known to be wrong.
-            There can be others.
+            Why nobody can sign in with it at the moment, or what an admin should look at. Absent
+            when nothing is known to be wrong or to need attention. There can be others.
 
             - `metadata_expired`: the SAML metadata of the provider is too old. An admin has to
               replace the file.
+            - `certificate_expired`: the certificate for signing in the metadata has expired. Sign-in
+              still works with it, but an admin should replace the file with new metadata.
+            - `certificate_expiring`: that certificate expires within 30 days. An admin should replace
+              the file with new metadata before then.
     LogoutResult:
       type: object
       properties:

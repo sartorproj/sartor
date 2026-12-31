@@ -25,11 +25,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/crewjam/saml/x/samlsp"
 	"golang.org/x/oauth2"
 )
 
@@ -84,6 +86,10 @@ type provider struct {
 	since  time.Time
 
 	keys keyCache
+
+	// samlCfg is the configuration for SAML, built once from the metadata. samlMu guards it.
+	samlMu  sync.Mutex
+	samlCfg *samlsp.Config
 }
 
 // discovered is what an identity provider says about itself.
@@ -193,6 +199,8 @@ type profile struct {
 	groupsProblem                  string
 	// idToken is only for signing out at the provider.
 	idToken string
+	// sessionUntil is when the identity provider wants the session to end at the latest, or zero.
+	sessionUntil time.Time
 }
 
 // exchange gets the ID token for a code, and returns what it says.

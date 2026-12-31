@@ -72,19 +72,43 @@ func (s replayStore) Consume(ctx context.Context, key []byte, expiresAt time.Tim
 	return nil
 }
 
-// samlConfig is the SAML service provider for p. It needs the database for the replay record.
+// samlConfig is the SAML service provider for p. It is built once for a provider, so that its
+// metadata is parsed once and not for every sign-in. It needs the database for the replay record.
 func (s *Service) samlConfig(p *provider) (*samlsp.Config, error) {
+	p.samlMu.Lock()
+	defer p.samlMu.Unlock()
+	if p.samlCfg != nil {
+		return p.samlCfg, nil
+	}
 	options := []samlsp.Option{
 		samlsp.WithACSURL(p.samlACS),
 		samlsp.WithReplayState(replayStore{s.db}),
 		samlsp.WithClockSkew(samlSkew),
+		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+			// The address of the client in an answer is not compared: behind a proxy it is the
+			// address of the proxy, not of the browser, and the browser and the provider may also
+			// reach Sartor by different addresses. The cookie of the sign-in and InResponseTo bind
+			// an answer to this browser instead.
+			sp.ClientAddress = func(*http.Request) string { return "" }
+			// The certificate in the metadata only carries the key that signs. It counts, not
+			// the date of the certificate, so an expired one still works. The log, server sign-in
+			// check and the status say when it has expired or expires soon.
+			sp.IgnoreCertificateExpiry = true
+			// Our own metadata has no validUntil, so that a copy registered at the provider
+			// doesn't stop working after a few days.
+			sp.MetadataOmitValidUntil = true
+		}),
 	}
 	if p.SAML.SubjectAttribute == "" {
 		// Without an attribute that identifies people, only a persistent NameID does.
 		options = append(options, samlsp.WithNameIDFormat(saml.PersistentNameIDFormat))
 	}
-	return samlsp.New(p.samlEntityID, samlsp.StaticMetadataBytes(p.metadata,
+	cfg, err := samlsp.New(p.samlEntityID, samlsp.StaticMetadataBytes(p.metadata,
 		samlsp.WithIdentityProviderEntityID(p.Issuer)), options...)
+	if err == nil {
+		p.samlCfg = cfg
+	}
+	return cfg, err
 }
 
 // startSAML returns the way to the identity provider, with the ID of the request in the cookie.
@@ -97,6 +121,7 @@ func (s *Service) startSAML(ctx context.Context, c *state, p *provider, r *http.
 		return s.refuse(ctx, c, p, "", refusedFailed, err), nil
 	}
 	begun := newPending(back, s.now())
+	begun.Session = s.oldSession(r)
 	msg, err := cfg.AuthnRequest(ctx, begun.State, samlsp.WithBinding(saml.HTTPRedirectBinding))
 	if err != nil || msg.RedirectURL() == nil {
 		if err == nil {
@@ -146,7 +171,11 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	if err != nil {
 		return s.refuseSAML(ctx, c, p, ended, err), nil
 	}
-	secret, err := s.begin(ctx, c.settings, p, who, s.oldSession(r))
+	old := begun.Session
+	if old == "" {
+		old = s.oldSession(r)
+	}
+	secret, err := s.begin(ctx, c.settings, p, who, old)
 	if errors.Is(err, errNotProvisioned) {
 		return s.refuse(ctx, c, p, ended, refusedUnknown, err), nil
 	}
@@ -328,7 +357,7 @@ func (p *provider) samlProfile(a *samlsp.Assertion) (profile, error) {
 	}
 	text := func(names ...string) string {
 		for _, name := range names {
-			if values := samlValues(a, name); len(values) > 0 {
+			if values := samlFriendly(a, name); len(values) > 0 {
 				if value := plain(values[0], maxPersonName); value != "" {
 					return value
 				}
@@ -351,6 +380,7 @@ func (p *provider) samlProfile(a *samlsp.Assertion) (profile, error) {
 			out.groups = append(out.groups, g)
 		}
 	}
+	out.sessionUntil = a.SessionNotOnOrAfter
 	slices.Sort(out.groups)
 	out.groups = slices.Compact(out.groups)
 	switch {
@@ -362,8 +392,21 @@ func (p *provider) samlProfile(a *samlsp.Assertion) (profile, error) {
 	return out, nil
 }
 
-// samlValues returns the values of an attribute, by its name or its friendly name.
+// samlValues returns the values of the attributes with this name. Only the name counts: a friendly
+// name is for showing, and must not decide who somebody is or what rights they have. It is for the
+// subject and the groups.
 func samlValues(a *samlsp.Assertion, name string) (values []string) {
+	for _, at := range a.Attributes {
+		if at.Name == name {
+			values = append(values, at.Values...)
+		}
+	}
+	return values
+}
+
+// samlFriendly returns the values of the attributes with this name or friendly name. It is only for
+// texts that Sartor shows, such as the name and the address of a person.
+func samlFriendly(a *samlsp.Assertion, name string) (values []string) {
 	for _, at := range a.Attributes {
 		if at.Name == name || at.FriendlyName == name {
 			values = append(values, at.Values...)

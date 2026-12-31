@@ -58,9 +58,13 @@ type pending struct {
 	Nonce    string `json:"n"`
 	Verifier string `json:"v"`
 	// RequestID is the ID of a SAML AuthnRequest, for a provider with type saml.
-	RequestID string    `json:"i,omitempty"`
-	Return    string    `json:"r"`
-	Ends      time.Time `json:"e"`
+	RequestID string `json:"i,omitempty"`
+	// Session is the session that this browser had when the sign-in began, so that the new one
+	// replaces it. With SAML the answer comes by POST from another site, and browsers leave the
+	// session cookie out of it.
+	Session string    `json:"o,omitempty"`
+	Return  string    `json:"r"`
+	Ends    time.Time `json:"e"`
 }
 
 func (s *settings) secure() bool { return strings.HasPrefix(s.PublicURL, "https://") }

@@ -34,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/signin"
+	"github.com/sartorproj/sartor/internal/signin/signintest"
 )
 
 // samlSend is a browser that has begun a sign-in, and what its identity provider answered.
@@ -136,7 +137,7 @@ func worstSAML(t *testing.T, s *samlServer, f samlSend) map[string]string {
 		"signed by another":      f.body(resign(t, f.xml, s.other.key, s.other.cert, groups(700))),
 		"many parameters":        "RelayState=" + f.state + strings.Repeat("&a", signin.MaxSAMLResponse/2-100),
 		"few parameters":         "RelayState=" + f.state + strings.Repeat("&a", 9000) + "&SAMLResponse=" + strings.Repeat("QUFB", 250000),
-		"rightly signed, but not from this address": f.body(valid),
+		"rightly signed":         f.body(valid),
 	}
 }
 
@@ -159,11 +160,15 @@ func TestAttack_SAML_LargeAnswers(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		rec := s.send(f, strings.NewReader(body))
 		runtime.ReadMemStats(&after)
-		assert.Contains(t, rec.Header().Get("Location"), "/sign-in?error=", name)
+		if name == "rightly signed" {
+			assert.Equal(t, signintest.PublicURL+"/workloads", rec.Header().Get("Location"), name)
+		} else {
+			assert.Contains(t, rec.Header().Get("Location"), "/sign-in?error=", name)
+		}
 		// Everything that was allocated, also what isn't in use at the same time.
 		assert.Less(t, (after.TotalAlloc-before.TotalAlloc)>>20, uint64(200), "%s: MiB", name)
 	}
-	assert.Zero(t, s.usersWith(t, "alice-persistent-id"))
+	assert.Equal(t, 1, s.usersWith(t, "alice-persistent-id"), "only the rightly signed one signed in")
 }
 
 // counted tells how much of a body was read.

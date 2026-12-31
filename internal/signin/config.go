@@ -20,6 +20,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -34,6 +38,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
+	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/x/samlsp"
 	dsig "github.com/russellhaering/goxmldsig"
 	"k8s.io/utils/ptr"
@@ -115,12 +120,49 @@ type ProviderConfig struct {
 	metadata []byte
 	// validUntil is when the metadata expires, or zero.
 	validUntil time.Time
+	// certExpires is when the last certificate for signing in the metadata expires, or zero when
+	// there is none. Sign-in works after it too: the certificate only carries the key.
+	certExpires time.Time
+	// certificates are the fingerprints (SHA-256 of the DER, as hex) of the certificates for signing
+	// in the metadata, joined with commas. A changed certificate changes the settings in the audit log.
+	certificates string
 }
 
 // expired tells whether the metadata of a SAML provider is too old. Nobody can sign in with it then,
 // but it stops no server: people still need API keys, the recovery key and the other providers.
 func (p *ProviderConfig) expired(now time.Time) bool {
 	return !p.validUntil.IsZero() && !now.Before(p.validUntil)
+}
+
+// certProblem is why the certificate of a SAML provider needs attention soon, or empty. The
+// certificate only carries the key, so sign-in works with an expired one too.
+func (p *ProviderConfig) certProblem(now time.Time) string {
+	switch {
+	case !p.certExpires.IsZero() && !now.Before(p.certExpires):
+		return ProblemCertificateExpired
+	case p.certExpiresSoon(now):
+		return ProblemCertificateExpiring
+	}
+	return ""
+}
+
+func (p *ProviderConfig) certExpiresSoon(now time.Time) bool {
+	return !p.certExpires.IsZero() && p.certExpires.After(now) && p.certExpires.Sub(now) <= 30*day
+}
+
+// certText says when the certificate of a SAML provider has expired or expires within 30 days.
+func (p *ProviderConfig) certText(now time.Time) string {
+	switch p.certProblem(now) {
+	case ProblemCertificateExpired:
+		return fmt.Sprintf("the certificate of the identity provider %q in %s expired at %s. "+
+			"Get new metadata from the provider and replace the file. Sign-in still works with this certificate",
+			p.ID, p.SAML.MetadataFile, p.certExpires.UTC().Format(time.RFC3339))
+	case ProblemCertificateExpiring:
+		return fmt.Sprintf("the certificate of the identity provider %q in %s expires at %s. "+
+			"Get new metadata from the provider and replace the file within the next 30 days",
+			p.ID, p.SAML.MetadataFile, p.certExpires.UTC().Format(time.RFC3339))
+	}
+	return ""
 }
 
 func (p *ProviderConfig) expiredText() string {
@@ -216,9 +258,11 @@ func load(file, dir string) (*settings, error) {
 			if err != nil {
 				return nil, err
 			}
-			if p.validUntil, err = checkMetadata(metadata, p.Issuer); err != nil {
+			info, err := checkMetadata(metadata, p.Issuer)
+			if err != nil {
 				return nil, fmt.Errorf("%s: %w", filepath.Join(dir, p.SAML.MetadataFile), err)
 			}
+			p.validUntil, p.certExpires, p.certificates = info.validUntil, info.certExpires, info.certificates
 			p.metadata = metadata
 			continue
 		}
@@ -235,13 +279,23 @@ func load(file, dir string) (*settings, error) {
 	return &s, s.loadTokens(dir, recovery)
 }
 
-// checkMetadata returns when the metadata expires, which can be in the past, or zero.
-func checkMetadata(metadata []byte, issuer string) (validUntil time.Time, err error) {
+// metadataInfo is what Sartor needs to know about the metadata of a SAML provider.
+type metadataInfo struct {
+	validUntil, certExpires time.Time
+	certificates            string
+}
+
+// checkMetadata reads the metadata of a SAML provider and returns when it and its certificate for
+// signing expire. It refuses metadata that nobody can sign in with: without a certificate that can
+// be read for signing, or without a sign-in address with the redirect binding, every answer would
+// be refused. Whether the metadata has expired is reported, not refused, so that it can be checked
+// with a clock of its own.
+func checkMetadata(metadata []byte, issuer string) (info metadataInfo, err error) {
 	// With this clock nothing has expired, so the rest of an old file is checked too.
 	never := samlsp.WithClock(dsig.NewFakeClockAt(time.Unix(0, 0)))
 	found, err := samlsp.ParseMetadata(metadata, samlsp.WithIdentityProviderEntityID(issuer), never)
 	if err != nil {
-		return time.Time{}, err
+		return info, err
 	}
 	times := []time.Time{found.ValidUntil}
 	for _, role := range found.IDPSSODescriptors {
@@ -251,10 +305,51 @@ func checkMetadata(metadata []byte, issuer string) (validUntil time.Time, err er
 		times = append(times, ptr.Deref(role.ValidUntil, time.Time{}))
 	}
 	times = slices.DeleteFunc(times, time.Time.IsZero)
-	if len(times) == 0 {
-		return time.Time{}, nil
+	if len(times) > 0 {
+		info.validUntil = slices.MinFunc(times, time.Time.Compare)
 	}
-	return slices.MinFunc(times, time.Time.Compare), nil
+	var certs []*x509.Certificate
+	redirect := false
+	for _, role := range found.IDPSSODescriptors {
+		for _, service := range role.SingleSignOnServices {
+			redirect = redirect || service.Binding == saml.HTTPRedirectBinding
+		}
+		for _, key := range role.KeyDescriptors {
+			if key.Use != "" && key.Use != "signing" {
+				continue
+			}
+			for _, data := range key.KeyInfo.X509Data.X509Certificates {
+				der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(data.Data), ""))
+				if err != nil {
+					continue
+				}
+				if cert, err := x509.ParseCertificate(der); err == nil {
+					certs = append(certs, cert)
+				}
+			}
+		}
+	}
+	switch {
+	case len(certs) == 0:
+		return info, errors.New("the metadata has no certificate for signing that Sartor can read")
+	case !redirect:
+		return info, errors.New("the metadata has no sign-in address with the HTTP-Redirect binding")
+	}
+	fingerprints := map[string]bool{}
+	for _, cert := range certs {
+		if cert.NotAfter.After(info.certExpires) {
+			info.certExpires = cert.NotAfter
+		}
+		sum := sha256.Sum256(cert.Raw)
+		fingerprints[hex.EncodeToString(sum[:])] = true
+	}
+	all := make([]string, 0, len(fingerprints))
+	for fingerprint := range fingerprints {
+		all = append(all, fingerprint)
+	}
+	slices.Sort(all)
+	info.certificates = strings.Join(all, ",")
+	return info, nil
 }
 
 // loadTokens reads the tokens for SCIM. Each is for one identity provider and nothing else.
@@ -300,6 +395,9 @@ func Check(ctx context.Context, file, dir string) (warnings []string, err error)
 		if c.Type == providerSAML {
 			if c.expired(time.Now()) {
 				warnings = append(warnings, c.expiredText())
+			}
+			if text := c.certText(time.Now()); text != "" {
+				warnings = append(warnings, text)
 			}
 			continue // The rest of the metadata was checked while loading, and nothing asks the provider.
 		}

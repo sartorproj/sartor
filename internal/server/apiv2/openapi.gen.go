@@ -3162,11 +3162,15 @@ type IdentityProvider struct {
 	// Name For the button.
 	Name string `json:"name"`
 
-	// Problem Why nobody can sign in with it at the moment. Absent when nothing is known to be wrong.
-	// There can be others.
+	// Problem Why nobody can sign in with it at the moment, or what an admin should look at. Absent
+	// when nothing is known to be wrong or to need attention. There can be others.
 	//
 	// - `metadata_expired`: the SAML metadata of the provider is too old. An admin has to
 	//   replace the file.
+	// - `certificate_expired`: the certificate for signing in the metadata has expired. Sign-in
+	//   still works with it, but an admin should replace the file with new metadata.
+	// - `certificate_expiring`: that certificate expires within 30 days. An admin should replace
+	//   the file with new metadata before then.
 	Problem *string `json:"problem,omitempty"`
 
 	// Scim Whether it sends people and groups over SCIM. Then only those groups count, as

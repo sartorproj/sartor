@@ -116,15 +116,26 @@ func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
 	}
 }
 
-// warnExpired logs which metadata has expired, when that isn't known already.
+// warnExpired logs which metadata has expired, and which certificate has expired or expires soon,
+// when that isn't known already.
 func (s *Service) warnExpired(known string) (now string) {
+	var old, certs []string
 	for _, p := range s.current.Load().Providers {
 		if p.expired(s.now()) {
-			now += p.expiredText() + "\n"
+			old = append(old, p.expiredText())
+		}
+		if text := p.certText(s.now()); text != "" {
+			certs = append(certs, text)
 		}
 	}
+	now = strings.Join(append(old, certs...), "\n")
 	if now != "" && now != known {
-		s.log.Info("Warning: SAML sign-in is off for some identity providers. API keys, sessions and the recovery key still work", "error", strings.TrimSpace(now))
+		if len(old) > 0 {
+			s.log.Info("Warning: SAML sign-in is off for some identity providers. API keys, sessions and the recovery key still work", "error", strings.Join(old, "\n"))
+		}
+		if len(certs) > 0 {
+			s.log.Info("Warning: the certificate of an identity provider has expired or expires soon. Sign-in still works with it. API keys, sessions and the recovery key still work", "error", strings.Join(certs, "\n"))
+		}
 	}
 	return now
 }
@@ -152,6 +163,13 @@ func (s *Service) Settings() map[string]any {
 	for name, value := range audit.Fields(s.current.Load().Config) {
 		fields["signIn."+name] = value
 	}
+	// The certificates of a SAML provider decide whose answers count, but they are in the metadata
+	// file, not in the settings. Their fingerprints say when they change, without any secret.
+	for _, p := range s.current.Load().Providers {
+		if p.Type == providerSAML && p.certificates != "" {
+			fields[fmt.Sprintf("signIn.providers.%s.samlCertificates", p.ID)] = p.certificates
+		}
+	}
 	return fields
 }
 
@@ -161,19 +179,30 @@ type Provider struct {
 	SCIM             bool
 	// Type is oidc or saml.
 	Type string
-	// Problem is why nobody can sign in with it at the moment, such as ProblemMetadataExpired, or empty.
+	// Problem is why nobody can sign in with it at the moment, or what an admin should look at,
+	// such as ProblemMetadataExpired or ProblemCertificateExpiring, or empty.
 	Problem string
 }
 
 // ProblemMetadataExpired is for a SAML provider whose metadata is too old.
 const ProblemMetadataExpired = "metadata_expired"
 
+// ProblemCertificateExpired and ProblemCertificateExpiring are for a SAML provider whose certificate
+// for signing has expired or expires within 30 days. Sign-in still works with it.
+const (
+	ProblemCertificateExpired  = "certificate_expired"
+	ProblemCertificateExpiring = "certificate_expiring"
+)
+
 // Providers returns the identity providers in the order of the settings.
 func (s *Service) Providers() (list []Provider) {
 	for _, p := range s.current.Load().Providers {
 		found := Provider{ID: p.ID, Name: p.Name, Issuer: p.Issuer, SCIM: p.SCIM.Enabled, Type: p.Type}
-		if p.expired(s.now()) {
+		switch {
+		case p.expired(s.now()):
 			found.Problem = ProblemMetadataExpired
+		default:
+			found.Problem = p.certProblem(s.now())
 		}
 		list = append(list, found)
 	}
