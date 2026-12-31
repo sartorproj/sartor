@@ -31,7 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -149,7 +149,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 		}
 		ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 		defer cancel()
-		out, err := h.serviceFor(auth.Read).Recommendations(ctx, f, in.Offset, limit)
+		out, err := h.serviceFor(access.Read).Recommendations(ctx, f, in.Offset, limit)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -178,7 +178,7 @@ func (h *Handler) mcpApplyRecommendations(writes *service.ApplyOptions) mcp.Tool
 		ctx, cancel := context.WithTimeout(ctx, mcpApplyTimeout)
 		defer cancel()
 		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
-		out, err := h.serviceFor(auth.Write).Apply(ctx, writes, f, in.Offset, write, logger)
+		out, err := h.serviceFor(access.Write).Apply(ctx, writes, f, in.Offset, write, logger)
 		if err != nil {
 			return nil, nil, err
 		}

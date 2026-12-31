@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/apikey"
@@ -45,12 +46,11 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/datadog"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
-	"github.com/sartorproj/sartor/internal/visible"
 )
 
 // What isn't there yet says so, and isn't in the features of the server.
 func TestNotYet(t *testing.T) {
-	c := newTester(t, Options{}, atelier(prometheus(t)))
+	c := newTesterWithKey(t, Options{Database: databasetest.New(t)}, atelier(prometheus(t)))
 	for _, path := range []string{
 		"/alerts", "/alerts/a", "/alerts/a/evidence", "/alerts/a/logs", "/incidents", "/incidents/a",
 		"/alert-routes", "/alert-routes/a", "/messages", "/cluster-changes?type=rollout&cluster=a&namespace=b", "/promotions", "/promotion-stages",
@@ -106,13 +106,6 @@ func TestAlertReceivers_LimitOfTheBody(t *testing.T) {
 	h.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, auth.PathReceivers+"a", nil))
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 	assert.Equal(t, "POST", rec.Header().Get("Allow"))
-}
-
-func TestVisibleTo(t *testing.T) {
-	assert.Equal(t, visible.Everything(), visibleTo(auth.Caller{}))
-	assert.True(t, visibleTo(auth.Caller{Clusters: []string{}}).Nowhere())
-	assert.True(t, visibleTo(auth.Caller{Clusters: []string{"a"}}).Some("a"))
-	assert.False(t, visibleTo(auth.Caller{Clusters: []string{"a"}}).Some("b"))
 }
 
 // tool is an integration for tests. passive ones only receive something.
@@ -263,7 +256,7 @@ func TestIntegrations_Environment(t *testing.T) {
 func TestIntegrations_WhoMayTest(t *testing.T) {
 	db := databasetest.New(t)
 	c := newTester(t, Options{Database: db, Integrations: tools(db, map[string]*tool{"a": {err: integration.ErrUnavailable}})}, atelier(prometheus(t)))
-	admin, limited, viewer := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Admin, "east"), newKey(t, db, apikey.Viewer, "east")
+	admin, limited, viewer := newKey(t, db, access.Admin), newKey(t, db, access.Admin, "east"), newKey(t, db, access.Viewer, "east")
 	c.problem("/integrations", http.StatusUnauthorized, auth.CodeKeyRequired)
 	assert.Equal(t, IntegrationNotChecked, c.integration("a", viewer...).State)
 	for name, key := range map[string][]string{"limited": limited, "viewer": viewer} {
@@ -467,7 +460,7 @@ func TestIntegrations_Kargo(t *testing.T) {
 		}
 	}
 	c := newTester(t, Options{Database: db, Agents: agents})
-	i := c.integration("kargo", newKey(t, db, apikey.Admin)...)
+	i := c.integration("kargo", newKey(t, db, access.Admin)...)
 	assert.Equal(t, IntegrationFailed, i.State, "the worst of them")
 	assert.Equal(t, byAgent, i.ConfiguredBy)
 	assert.False(t, i.Testable)
@@ -486,9 +479,14 @@ func TestIntegrations_Kargo(t *testing.T) {
 		"new": IntegrationNotChecked, "off": IntegrationNotConfigured,
 	}, states)
 
-	i = c.integration("kargo", newKey(t, db, apikey.Viewer, "east", "old", "off")...)
+	i = c.integration("kargo", newKey(t, db, access.Viewer, "east", "old", "off")...)
 	assert.Equal(t, IntegrationConnected, i.State, "a key only shows its clusters")
 	assert.Len(t, *i.Clusters, 2)
+
+	i = c.integration("kargo", keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"w*"}, Namespaces: []string{"shop"}})...)
+	require.Len(t, *i.Clusters, 1)
+	assert.Equal(t, IntegrationFailed, i.State)
+	assert.Equal(t, "Ask somebody who can see the whole cluster", *(*i.Clusters)[0].Message, "the message can name other namespaces")
 }
 
 func TestShow_NothingYet(t *testing.T) {

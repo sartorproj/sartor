@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
@@ -265,7 +266,7 @@ func (f *Fleet) withoutTailoring(ctx context.Context) (map[place]selected, error
 			ids[p.Name] = p.ID
 		}
 	}
-	items, err := f.Tailorings(ctx)
+	items, err := f.Tailorings(ctx, access.Everything())
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +276,7 @@ func (f *Fleet) withoutTailoring(ctx context.Context) (map[place]selected, error
 			targeted[workloadOf(t, store.ClusterOf(t))] = true
 		}
 	}
-	overrides, err := f.policies.Overrides(ctx, policies.OverrideQuery{})
+	overrides, err := f.policies.Overrides(ctx, policies.OverrideQuery{Scope: access.Everything()})
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +284,7 @@ func (f *Fleet) withoutTailoring(ctx context.Context) (map[place]selected, error
 	for _, o := range overrides {
 		writeBacks[o.Workload] = o.WriteBack
 	}
-	workloads, err := Workloads(ctx, f.DB, f.TargetKinds, WorkloadFilter{})
+	workloads, err := Workloads(ctx, f.DB, f.TargetKinds, WorkloadFilter{Scope: access.Everything()})
 	if err != nil {
 		return nil, err
 	}

@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 )
 
 var web = Workload{Cluster: "east", Namespace: "shop-eu", Group: "apps", Kind: "Deployment", Name: "web"}
@@ -76,7 +77,7 @@ func TestScope_Matches(t *testing.T) {
 }
 
 func TestScope_LimitedCallers(t *testing.T) {
-	mine := []string{"east", "south"}
+	mine := access.Exactly([]string{"east", "south"})
 	for body, want := range map[string]struct {
 		seen     string
 		writable bool
@@ -100,7 +101,36 @@ func TestScope_LimitedCallers(t *testing.T) {
 			assert.JSONEq(t, want.seen, string(encoded), body)
 		}
 		assert.Equal(t, want.writable, s.only(mine), body)
-		assert.True(t, s.only(nil))
+		assert.True(t, s.only(access.Everything()))
+	}
+}
+
+func TestScope_InNamespaces(t *testing.T) {
+	mine := access.In(access.Place{Clusters: []string{"east"}, Namespaces: []string{"shop-*"}})
+	for body, want := range map[string]struct {
+		seen     string
+		writable bool
+	}{
+		`{}`:                                  {`{}`, false},
+		`{"include":[{"clusters":["east"]}]}`: {`{"include":[{"clusters":["east"]}]}`, false},
+		`{"include":[{"clusters":["east"],"namespaces":["shop-eu","pay"]}]}`: {
+			`{"include":[{"clusters":["east"],"namespaces":["shop-eu"]}],"otherNamespaces":true}`, false},
+		`{"include":[{"clusters":["east"],"namespaces":["shop-e*"]}]}`:                                        {`{"include":[{"clusters":["east"],"namespaces":["shop-e*"]}]}`, true},
+		`{"include":[{"clusters":["east","west"],"namespaces":["pay"]}]}`:                                     {"", false},
+		`{"include":[{"namespaces":["*-eu"]}]}`:                                                               {`{"include":[{"namespaces":["*-eu"]}]}`, false},
+		`{"include":[{"clusters":["east"],"namespaces":["shop-a"]}],"exclude":[{"namespaces":["pay"]}]}`:      {`{"include":[{"clusters":["east"],"namespaces":["shop-a"]}],"otherNamespaces":true}`, false},
+		`{"include":[{"clusters":["east"],"namespaces":["shop-a"]}],"exclude":[{"namespaces":["shop-a-b"]}]}`: {`{"include":[{"clusters":["east"],"namespaces":["shop-a"]}],"exclude":[{"namespaces":["shop-a-b"]}]}`, true},
+	} {
+		var s Scope
+		require.NoError(t, json.Unmarshal([]byte(body), &s))
+		seen, ok := s.visible(mine)
+		assert.Equal(t, want.seen != "", ok, body)
+		if ok {
+			encoded, err := json.Marshal(seen)
+			require.NoError(t, err)
+			assert.JSONEq(t, want.seen, string(encoded), body)
+		}
+		assert.Equal(t, want.writable, s.only(mine), body)
 	}
 }
 
@@ -118,6 +148,7 @@ func TestContent_Refused(t *testing.T) {
 		`{"priority": 1, "scope": {"include": [{"names": ["a\u0000"]}]}}`:                                         "can't be saved",
 		`{"priority": 1, "scope": {"include": [{"kinds": ["apps/Deployment"]}]}}`:                                 "Kind.group",
 		`{"priority": 1, "scope": {"otherClusters": true}}`:                                                       "otherClusters",
+		`{"priority": 1, "scope": {"otherNamespaces": true}}`:                                                     "otherNamespaces",
 		`{"priority": 1, "mode": "apply"}`:                                                                        "mode",
 		`{"priority": 1, "preset": "none"}`:                                                                       "no preset",
 		`{"priority": 1, "description": "` + strings.Repeat("a", 1001) + `"}`:                                     "1000 characters",

@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -92,8 +92,8 @@ func TestPolicies(t *testing.T) {
 	east := fleettest.NewCluster(t, db, "east", own, profile, bareDeployment("web", nil),
 		bareDeployment("api", map[string]string{policies.AnnotationWriteBack: "disabled"}))
 	c := newPolicyTester(t, db, tailoring("", "apps", "web"), tailoring("east", "apps", "api"), prometheus(t))
-	admin, operator, viewer := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Operator), newKey(t, db, apikey.Viewer)
-	limited := newKey(t, db, apikey.Admin, "west")
+	admin, operator, viewer := newKey(t, db, access.Admin), newKey(t, db, access.Operator), newKey(t, db, access.Viewer)
+	limited := newKey(t, db, access.Admin, "west")
 
 	put := func(path, body string, status int, out any, key []string, header ...string) {
 		t.Helper()
@@ -327,7 +327,7 @@ func TestPolicies_DatabaseAway(t *testing.T) {
 	db := databasetest.Connect(t, proxy.URL)
 	fleettest.NewCluster(t, db, "east", bareDeployment("web", nil))
 	c := newPolicyTester(t, db, tailoring("", "apps", "web"), prometheus(t))
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 	for path, content := range map[string]string{policyPath: `{"priority": 1, "settings": {"analysisWindow": "14d"}}`, overridePath: `{"settings": {"analysisWindow": "3d"}}`} {
 		require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, content, admin...).Code)
 	}
@@ -370,7 +370,7 @@ func TestPolicies_PartlyUnreadable(t *testing.T) {
 	db := databasetest.New(t)
 	fleettest.NewCluster(t, db, "east", bareDeployment("web", nil))
 	c := newPolicyTester(t, db, tailoring("", "apps", "web"), prometheus(t))
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 	for path, content := range map[string]string{policyPath: `{"priority": 1}`, overridePath: `{"settings": {"analysisWindow": "3d"}}`} {
 		require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, content, admin...).Code)
 	}

@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -395,7 +396,7 @@ func (f *Fleet) Unrecorded(ctx context.Context) (list []autoscalingv1alpha1.Tail
 	if err != nil || own != 0 {
 		return nil, err
 	}
-	all, err := f.Tailorings(ctx)
+	all, err := f.Tailorings(ctx, access.Everything())
 	return slices.DeleteFunc(all, func(t autoscalingv1alpha1.Tailoring) bool { return store.ClusterOf(&t) != f.Cluster }), err
 }
 

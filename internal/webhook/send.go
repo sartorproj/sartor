@@ -177,6 +177,7 @@ func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, webhook int64)
 	if err != nil {
 		return false, err
 	}
+	a.event.Address = "" // It is only for those who can read the audit log.
 
 	status, problem := s.send(ctx, a)
 	if ctx.Err() != nil {

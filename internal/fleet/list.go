@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/policies"
@@ -63,10 +65,10 @@ type list struct {
 // decodeAtOnce is how many Tailorings are read with one query.
 const decodeAtOnce = 500
 
-// Tailorings returns the Tailorings of all clusters with their results, and what
+// Tailorings returns the Tailorings for the workloads in scope with their results, and what
 // store.WithoutTailoring is true for. Each is store.InCluster. While the database is away, those of the clusters with an agent
 // are the last ones that were read. What the items refer to must not be changed.
-func (f *Fleet) Tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+func (f *Fleet) Tailorings(ctx context.Context, scope access.Scope) ([]autoscalingv1alpha1.Tailoring, error) {
 	order, items, ownHere, err := f.known(ctx)
 	if err != nil {
 		return nil, err
@@ -88,20 +90,25 @@ func (f *Fleet) Tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring
 			out = append(out, store.InCluster(*l.tailoring, l.cluster))
 		}
 	}
-	return out, nil
+	if scope.All() {
+		return out, nil
+	}
+	return slices.DeleteFunc(out, func(t autoscalingv1alpha1.Tailoring) bool {
+		return !scope.Includes(t.Spec.Target.Cluster, t.TargetNamespace())
+	}), nil
 }
 
 // others returns all Tailorings except the one with this name in a cluster. Those of
 // workloads without one have the file that is set for the workload.
 func (f *Fleet) others(ctx context.Context, home string, key types.NamespacedName) ([]autoscalingv1alpha1.Tailoring, error) {
-	all, err := f.Tailorings(ctx)
+	all, err := f.Tailorings(ctx, access.Everything())
 	if err != nil {
 		return nil, err
 	}
 	all = slices.DeleteFunc(all, func(t autoscalingv1alpha1.Tailoring) bool {
 		return store.ClusterOf(&t) == home && client.ObjectKeyFromObject(&t) == key
 	})
-	overrides, err := f.policies.Overrides(ctx, policies.OverrideQuery{})
+	overrides, err := f.policies.Overrides(ctx, policies.OverrideQuery{Scope: access.Everything()})
 	if err != nil {
 		return nil, err
 	}
@@ -215,9 +222,14 @@ type FitProfile struct {
 	autoscalingv1alpha1.FitProfile
 }
 
-// FitProfiles returns the Fit Profiles of the clusters with an agent, except the one
-// the server runs in.
-func (f *Fleet) FitProfiles(ctx context.Context) (list []FitProfile, err error) {
+// FitProfiles returns the Fit Profiles in scope of the clusters with an agent, except the
+// one the server runs in.
+func (f *Fleet) FitProfiles(ctx context.Context, scope access.Scope) (list []FitProfile, err error) {
+	args := []any{f.Cluster}
+	where := scope.SQL("c.name", "o.namespace", func(arg any) string {
+		args = append(args, arg)
+		return fmt.Sprintf("$%d", len(args))
+	})
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
 		var p FitProfile
 		var content []byte
@@ -232,7 +244,7 @@ func (f *Fleet) FitProfiles(ctx context.Context) (list []FitProfile, err error) 
 		list = append(list, p)
 		return nil
 	}, `SELECT c.name, o.namespace, o.name, o.content FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id
-		WHERE o.kind = 'FitProfile' AND o.api_group = 'autoscaling.sartorproj.io' AND c.name <> $1 ORDER BY 1, 2, 3`, f.Cluster)
+		WHERE o.kind = 'FitProfile' AND o.api_group = 'autoscaling.sartorproj.io' AND c.name <> $1 AND `+where+" ORDER BY 1, 2, 3", args...)
 	return list, err
 }
 
