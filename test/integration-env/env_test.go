@@ -78,8 +78,13 @@ func nodePort(t *testing.T, c client.Client, port int) string {
 // credential returns a password that up.sh generated.
 func credential(t *testing.T, c client.Client, key string) string {
 	t.Helper()
+	return secretValue(t, c, "credentials", key)
+}
+
+func secretValue(t *testing.T, c client.Client, name, key string) string {
+	t.Helper()
 	var secret corev1.Secret
-	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: "credentials"}, &secret))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &secret))
 	require.NotEmpty(t, secret.Data[key])
 	return string(secret.Data[key])
 }

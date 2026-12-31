@@ -4,6 +4,8 @@
 #
 #   up.sh metrics    Prometheus, Alertmanager, ClickHouse and example workloads
 #   up.sh kargo      Kargo with cert-manager and Argo CD
+#   up.sh sartor     Sartor's server from the image SARTOR_SERVER_IMAGE, which the
+#                    nodes must have, with PostgreSQL
 #
 # SARTOR_INTEGRATION_KUBECONFIG is the cluster to install into. There is no
 # default, so that it never is the cluster you happen to be connected to.
@@ -28,9 +30,12 @@ fi
 # render replaces only the names listed here, because the configuration of the
 # tools has variables of its own.
 render() {
-  local script="" name
-  for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE BUSYBOX_IMAGE; do
-    script+="s|\${$name}|${!name}|g;"
+  local script="" name value
+  for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE BUSYBOX_IMAGE \
+    POSTGRES_IMAGE SARTOR_SERVER_IMAGE CHAT_NETWORK; do
+    value=${!name:-}
+    [ -n "$value" ] || ! grep -qF "\${$name}" "$1" || { echo "$name is needed for $1" >&2; return 1; }
+    script+="s|\${$name}|$value|g;"
   done
   sed "$script" "$1"
 }
@@ -50,6 +55,36 @@ manifest() { # url checksum
   curl -fsSL --retry 3 -o "$file" "$1"
   [ -z "$2" ] || echo "$2  $file" | sha256sum -c - >/dev/null
   echo "$file"
+}
+
+# certificates creates a CA and a certificate of the fakes of Slack and Teams.
+certificates() {
+  local dir
+  dir=$(mktemp -d)
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=Integration tests" \
+    -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>/dev/null
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=Fake chat" \
+    -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -addext "basicConstraints=critical,CA:FALSE" \
+    -addext "subjectAltName=DNS:slack.com,DNS:$teams_host" -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>/dev/null
+  kubectl -n integration-env create secret generic chat-tls \
+    --from-file=ca.crt="$dir/ca.crt" --from-file=tls.crt="$dir/tls.crt" --from-file=tls.key="$dir/tls.key"
+  rm -rf "$dir"
+}
+
+# redirect lets the DNS of the cluster answer with the Service chat for a name.
+redirect() { # name...
+  local corefile name rules=""
+  corefile=$(kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}')
+  for name in "$@"; do
+    grep -qF "rewrite name exact $name " <<<"$corefile" ||
+      rules+="    rewrite name exact $name chat.integration-env.svc.cluster.local"$'\n'
+  done
+  [ -n "$rules" ] || return 0
+  corefile=${corefile/".:53 {"$'\n'/".:53 {"$'\n'"$rules"}
+  kubectl -n kube-system create configmap coredns --from-literal=Corefile="$corefile" --dry-run=client -o json |
+    kubectl -n kube-system patch configmap coredns --type merge --patch-file /dev/stdin
+  kubectl -n kube-system rollout restart deployment/coredns
+  kubectl -n kube-system rollout status deployment/coredns --timeout=2m
 }
 
 install namespace.yaml
@@ -84,7 +119,23 @@ case "$part" in
     ready argocd
     kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=5m
     ready kargo ;;
+  sartor)
+    teams_host=workflows.example.com
+    kubectl -n integration-env get secret sartor >/dev/null 2>&1 ||
+      kubectl -n integration-env create secret generic sartor \
+        --from-literal=database-password="$(random)" --from-literal=slack-token="xoxb-$(random)" \
+        --from-literal=teams-url="https://$teams_host/workflows/example/triggers/manual/paths/invoke?api-version=1&sig=$(random)"
+    kubectl -n integration-env get secret sartor-api-keys >/dev/null 2>&1 ||
+      kubectl -n integration-env create secret generic sartor-api-keys --from-literal=api-key="$(random)"
+    kubectl -n integration-env get secret chat-tls >/dev/null 2>&1 || certificates
+    kubectl apply --server-side --force-conflicts -f ../../config/crd/bases >/dev/null
+    install sartor/chat.yaml
+    redirect slack.com "$teams_host"
+    CHAT_NETWORK=$(kubectl -n integration-env get service chat -o jsonpath='{.spec.clusterIP}')
+    install sartor/postgresql.yaml
+    install sartor/server.yaml
+    ready integration-env ;;
   *)
-    echo "usage: $0 metrics|kargo" >&2
+    echo "usage: $0 metrics|kargo|sartor" >&2
     exit 2 ;;
 esac
