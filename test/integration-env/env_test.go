@@ -20,12 +20,9 @@ package integrationenv
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -146,69 +143,4 @@ func rolledOut(t *testing.T, c client.Client, key client.ObjectKey) {
 		}
 		return nil
 	})
-}
-
-// receiver takes the webhooks of Alertmanager. It stands in for Sartor's.
-type receiver struct {
-	token string
-
-	mu         sync.Mutex
-	deliveries []delivery
-	// failures is how many of the next deliveries get the answer 503.
-	failures int
-	refused  int
-}
-
-// delivery has the fields of version 4 of Alertmanager's webhook that tell
-// which workload an alert is about.
-type delivery struct {
-	Version  string `json:"version"`
-	GroupKey string `json:"groupKey"`
-	Status   string `json:"status"`
-	Alerts   []struct {
-		Status       string            `json:"status"`
-		Labels       map[string]string `json:"labels"`
-		Annotations  map[string]string `json:"annotations"`
-		StartsAt     time.Time         `json:"startsAt"`
-		EndsAt       time.Time         `json:"endsAt"`
-		GeneratorURL string            `json:"generatorURL"`
-		Fingerprint  string            `json:"fingerprint"`
-	} `json:"alerts"`
-}
-
-func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	body, err := io.ReadAll(req.Body)
-	if err != nil || req.Header.Get("Authorization") != "Bearer "+r.token {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	var d delivery
-	if err := json.Unmarshal(body, &d); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if strings.Contains(string(body), storyNamespace) && r.failures > 0 {
-		r.failures--
-		r.refused++
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
-	r.deliveries = append(r.deliveries, d)
-	w.WriteHeader(http.StatusAccepted)
-}
-
-// last returns the latest accepted delivery with the status that is about the
-// namespace.
-func (r *receiver) last(status, namespace string) (delivery, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for i := len(r.deliveries) - 1; i >= 0; i-- {
-		d := r.deliveries[i]
-		if d.Status == status && len(d.Alerts) > 0 && d.Alerts[0].Labels["namespace"] == namespace {
-			return d, nil
-		}
-	}
-	return delivery{}, fmt.Errorf("no %s alert of %s among %d deliveries, %d refused", status, namespace, len(r.deliveries), r.refused)
 }

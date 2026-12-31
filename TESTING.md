@@ -116,23 +116,27 @@ A weekly workflow runs them with the newest releases. When it fails, an operator
 
 ### Real Tools in a Test Cluster
 
-`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs both parts on every pull request and on `main`:
+`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs all parts on every pull request and on `main`:
 
 | Part | Tools | What it tests |
 |------|-------|---------------|
-| `metrics` | Prometheus, Alertmanager, ClickHouse | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alert with its retry, the kill, memory and rollout time in both backends, and the resolved alert |
+| `metrics` | Prometheus, Alertmanager, ClickHouse, and Sartor's server and agent | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alerts arrive in Sartor with their workload, also one without a cluster label. They stay the same ones when Alertmanager repeats them and when Sartor is replaced, and are resolved although Sartor is away at that time. The kill, memory and rollout time are in both backends |
+| `messages` | Sartor's server and agent, with fakes of Slack and Microsoft Teams | What Sartor sends, answers and changes, what it does when a service refuses, limits or is away, and that a replaced or killed server goes on |
 | `kargo` | Kargo, Argo CD, cert-manager | The fields that tell which version runs in which stage, after a promotion through Git and after a failed one |
 
 With Docker on Linux:
 
 ```bash
 make integration-cluster
-make integration-metrics test-integration-metrics
+make integration-metrics integration-sartor test-integration-metrics
+make integration-sartor test-integration-messages
 make integration-kargo test-integration-kargo
 make integration-cluster-down
 ```
 
-The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use another cluster if you set `SARTOR_INTEGRATION_KUBECONFIG` and run `up.sh` and `go test` directly; without the variable they are skipped. Only use a cluster without anything of value. Its pods have to reach the ports 18080 and 18443 of the machine that runs the tests.
+The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use another cluster if you set `SARTOR_INTEGRATION_KUBECONFIG` and run `up.sh` and `go test` directly; without the variable they are skipped. Only use a cluster without anything of value. Its pods have to reach the ports 18080, 18443 and 18444 of the machine that runs the tests, and its nodes need the images `sartor-server:integration` and `sartor-agent:integration`.
+
+`up.sh sartor` changes the DNS of the test cluster: `slack.com` leads to the fake there. Sartor only trusts the CA of the tests, so it can never reach the real Slack. Nothing in the API sends messages yet, so the tests put them into the database as the server will do it.
 
 `test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
 

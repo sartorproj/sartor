@@ -32,6 +32,26 @@ rules:
   resourceNames: [sartor-api-keys]
   verbs: [get]
 ---
+# For "server clusters setup", which gives the agent its token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sartor-server
+  namespace: sartor-agent
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-server
+  namespace: sartor-agent
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: sartor-server}
+subjects:
+- {kind: ServiceAccount, name: sartor-server, namespace: integration-env}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -50,7 +70,8 @@ spec:
   type: NodePort
   selector: {app: sartor-server}
   ports:
-  - {port: 8080, nodePort: 30080}
+  - {name: api, port: 8080, nodePort: 30080}
+  - {name: agents, port: 8443}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -58,6 +79,8 @@ metadata:
   name: sartor-server
   namespace: integration-env
 spec:
+  # The tests also stop it.
+  replicas: 1
   selector:
     matchLabels: {app: sartor-server}
   template:
@@ -70,9 +93,10 @@ spec:
       shareProcessNamespace: true
       containers:
       - name: server
-        image: ${SARTOR_SERVER_IMAGE}
+        image: sartor-server:integration
         imagePullPolicy: Never
         args:
+        - --agent-ca-dir=/etc/sartor/agent-ca
         - --api-key-secret-namespace=integration-env
         # The fakes aren't on the public internet, which Sartor would refuse.
         - --webhook-allowed-networks=${CHAT_NETWORK}
@@ -85,6 +109,11 @@ spec:
         - name: SARTOR_SLACK_BOT_TOKEN
           valueFrom:
             secretKeyRef: {name: sartor, key: slack-token}
+        - name: SARTOR_ALERTMANAGER_TOKEN
+          valueFrom:
+            secretKeyRef: {name: credentials, key: alertmanager-token}
+        # For the alerts without the label "cluster".
+        - {name: SARTOR_ALERTMANAGER_CLUSTER, value: test-cluster}
         # Read from a file, as from a mounted Secret.
         - {name: SARTOR_TEAMS_WEBHOOK_URL_FILE, value: /etc/chat/teams-url}
         # Only the CA of the tests is trusted. So nothing is ever sent to the
@@ -93,10 +122,12 @@ spec:
         - {name: SSL_CERT_DIR, value: /etc/chat-ca}
         ports:
         - containerPort: 8080
+        - containerPort: 8443
         readinessProbe:
           httpGet: {path: /readyz, port: 8080}
           periodSeconds: 2
         volumeMounts:
+        - {name: agent-ca, mountPath: /etc/sartor/agent-ca, readOnly: true}
         - {name: chat, mountPath: /etc/chat, readOnly: true}
         - {name: chat-ca, mountPath: /etc/chat-ca, readOnly: true}
       # The tests kill the server from here, because its image has no shell and
@@ -106,6 +137,8 @@ spec:
         command: [sh, -c, "trap exit TERM; while :; do sleep 1; done"]
         securityContext: {runAsUser: 65532}
       volumes:
+      - name: agent-ca
+        secret: {secretName: sartor-agent-ca}
       - name: chat
         secret:
           secretName: sartor

@@ -166,7 +166,7 @@ func problems(name, content string) []string {
 		}
 	}
 	for _, m := range slackIDs.FindAllStringIndex(content, -1) {
-		if id := content[m[0]:m[1]]; !invented.MatchString(id) {
+		if id := content[m[0]:m[1]]; !invented.MatchString(id) && !strings.Contains(id, "0123456789") {
 			add(m[0], "Slack ID", id)
 		}
 	}
@@ -318,6 +318,7 @@ func TestProblems(t *testing.T) {
 	}
 
 	for name, content := range map[string]string{
+		"counted up":            quoted("channel", "C"+"0123456789"),
 		"stand-ins":             "gh" + "p_test " + "xo" + "xb-example",
 		"repeated characters":   "gh" + "p_" + strings.Repeat("ab", 18),
 		"invented credential":   "xo" + "xb-1234567890-EXAMPLE" + random(24),

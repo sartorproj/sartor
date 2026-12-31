@@ -4,8 +4,8 @@
 #
 #   up.sh metrics    Prometheus, Alertmanager, ClickHouse and example workloads
 #   up.sh kargo      Kargo with cert-manager and Argo CD
-#   up.sh sartor     Sartor's server from the image SARTOR_SERVER_IMAGE, which the
-#                    nodes must have, with PostgreSQL
+#   up.sh sartor     Sartor's server and agent, with PostgreSQL. The nodes must have
+#                    the images sartor-server:integration and sartor-agent:integration
 #
 # SARTOR_INTEGRATION_KUBECONFIG is the cluster to install into. There is no
 # default, so that it never is the cluster you happen to be connected to.
@@ -32,7 +32,7 @@ fi
 render() {
   local script="" name value
   for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE BUSYBOX_IMAGE \
-    POSTGRES_IMAGE SARTOR_SERVER_IMAGE CHAT_NETWORK; do
+    POSTGRES_IMAGE CHAT_NETWORK; do
     value=${!name:-}
     [ -n "$value" ] || ! grep -qF "\${$name}" "$1" || { echo "$name is needed for $1" >&2; return 1; }
     script+="s|\${$name}|$value|g;"
@@ -88,12 +88,13 @@ redirect() { # name...
 }
 
 install namespace.yaml
+# Alertmanager and Sartor share a token, whichever of them comes first.
+kubectl -n integration-env get secret credentials >/dev/null 2>&1 ||
+  kubectl -n integration-env create secret generic credentials \
+    --from-literal=alertmanager-token="$(random)" --from-literal=clickhouse-password="$(random)"
 
 case "$part" in
   metrics)
-    kubectl -n integration-env get secret credentials >/dev/null 2>&1 ||
-      kubectl -n integration-env create secret generic credentials \
-        --from-literal=alertmanager-token="$(random)" --from-literal=clickhouse-password="$(random)"
     # First, because usage needs a few minutes of samples.
     install metrics/workloads.yaml
     install metrics/prometheus.yaml
@@ -128,13 +129,22 @@ case "$part" in
     kubectl -n integration-env get secret sartor-api-keys >/dev/null 2>&1 ||
       kubectl -n integration-env create secret generic sartor-api-keys --from-literal=api-key="$(random)"
     kubectl -n integration-env get secret chat-tls >/dev/null 2>&1 || certificates
-    kubectl apply --server-side --force-conflicts -f ../../config/crd/bases >/dev/null
+    kubectl apply --server-side --force-conflicts -f ../../config/crd/bases -f ../../config/agent/namespace.yaml >/dev/null
+    install sartor/agent-ca.yaml
+    kubectl -n integration-env wait job/agent-ca --for=condition=Complete --timeout=2m
     install sartor/chat.yaml
     redirect slack.com "$teams_host"
+    # shellcheck disable=SC2034 # render uses it.
     CHAT_NETWORK=$(kubectl -n integration-env get service chat -o jsonpath='{.spec.clusterIP}')
     install sartor/postgresql.yaml
     install sartor/server.yaml
-    ready integration-env ;;
+    ready integration-env
+    # When it was there before, the old pod may still run.
+    kubectl -n integration-env rollout status deployment/sartor-server --timeout=5m
+    kubectl -n integration-env exec deployment/sartor-server -c server -- /server clusters setup test-cluster \
+      --ca-dir /etc/sartor/agent-ca --token-secret sartor-agent/sartor-agent-token
+    kubectl apply --server-side --force-conflicts -k sartor/agent >/dev/null
+    ready sartor-agent ;;
   *)
     echo "usage: $0 metrics|kargo|sartor" >&2
     exit 2 ;;

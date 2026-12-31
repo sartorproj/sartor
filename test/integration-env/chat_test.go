@@ -27,8 +27,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -38,8 +36,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/sartorproj/sartor/internal/database"
@@ -56,9 +52,8 @@ const (
 	slackPost   = "/api/chat.postMessage"
 	slackUpdate = "/api/chat.update"
 
-	serverName = "sartor-server"
-	slackID    = "slack"
-	teamsID    = "teams"
+	slackID = "slack"
+	teamsID = "teams"
 )
 
 // TestMessages lets a real server send to a fake Slack and a fake workflow of
@@ -66,12 +61,7 @@ const (
 // because one that is limited or refused affects the others.
 func TestMessages(t *testing.T) {
 	c := cluster(t)
-	rolledOut(t, c, client.ObjectKey{Namespace: namespace, Name: serverName})
-	s := &sartor{
-		t: t, c: c, address: nodePort(t, c, 30080), key: secretValue(t, c, "sartor-api-keys", "api-key"),
-		token: secretValue(t, c, "sartor", "slack-token"), workflow: secretValue(t, c, "sartor", "teams-url"),
-		run: time.Now().UTC().Format("150405"),
-	}
+	s := newSartor(t, c)
 	s.openStore()
 	chat := newFakeChat(t, c, s.token, s.workflow)
 	t.Cleanup(func() { s.checkLogs() })
@@ -228,17 +218,6 @@ func TestMessages(t *testing.T) {
 	})
 }
 
-// sartor is the server in the cluster.
-type sartor struct {
-	t                    *testing.T
-	c                    client.Client
-	address, key         string
-	token, workflow, run string
-
-	db    *database.DB
-	store *messages.Store
-}
-
 // openStore connects to the database of the server. Messages are put there as
 // the server itself does it, because nothing in the API sends one yet.
 func (s *sartor) openStore() {
@@ -346,57 +325,6 @@ func (s *sartor) test(t *testing.T) (found integrationStatus) {
 	return found
 }
 
-func (s *sartor) request(ctx context.Context, method, path string, into any) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, method, s.address+path, nil)
-	if err != nil {
-		return err
-	}
-	r.Header.Set("Authorization", "Bearer "+s.key)
-	answer, err := http.DefaultClient.Do(r)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = answer.Body.Close() }()
-	body, err := io.ReadAll(answer.Body)
-	if err != nil {
-		return err
-	}
-	if answer.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: %s: %s", method, path, answer.Status, body)
-	}
-	return json.Unmarshal(body, into)
-}
-
-func (s *sartor) pods(ctx context.Context) ([]corev1.Pod, error) {
-	var list corev1.PodList
-	err := s.c.List(ctx, &list, client.InNamespace(namespace), client.MatchingLabels{"app": serverName})
-	return list.Items, err
-}
-
-// replace rolls out a new pod, as a new version of Sartor does, and waits until
-// the old one is gone.
-func (s *sartor) replace(t *testing.T) {
-	t.Helper()
-	old, err := s.pods(t.Context())
-	require.NoError(t, err)
-	require.Len(t, old, 1)
-	key := client.ObjectKey{Namespace: namespace, Name: serverName}
-	var d appsv1.Deployment
-	require.NoError(t, s.c.Get(t.Context(), key, &d))
-	d.Spec.Template.Annotations = map[string]string{"example.com/restarted": time.Now().Format(time.RFC3339Nano)}
-	require.NoError(t, s.c.Update(t.Context(), &d))
-	rolledOut(t, s.c, key)
-	eventually(t, "the old server is gone", time.Minute, func(ctx context.Context) error {
-		pods, err := s.pods(ctx)
-		if err == nil && (len(pods) != 1 || pods[0].Name == old[0].Name) {
-			err = fmt.Errorf("there are %d pods", len(pods))
-		}
-		return err
-	})
-}
-
 // kill ends the process of the server without letting it finish anything.
 func (s *sartor) kill(t *testing.T) {
 	t.Helper()
@@ -417,35 +345,6 @@ func (s *sartor) kill(t *testing.T) {
 		}
 		return errors.New("it hasn't started again")
 	})
-}
-
-// checkLogs makes sure that the server never wrote a secret.
-func (s *sartor) checkLogs() {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	pods, err := s.pods(ctx)
-	require.NoError(s.t, err)
-	signature := s.workflow[strings.LastIndex(s.workflow, "sig=")+len("sig="):]
-	for _, pod := range pods {
-		logs := s.kubectl(ctx, "logs", pod.Name, "--container=server")
-		for _, container := range pod.Status.ContainerStatuses {
-			if container.Name == "server" && container.RestartCount > 0 {
-				logs += s.kubectl(ctx, "logs", pod.Name, "--container=server", "--previous")
-			}
-		}
-		assert.Contains(s.t, logs, "Integration enabled")
-		for name, secret := range map[string]string{"token": s.token, "signature": signature, "API key": s.key} {
-			assert.False(s.t, strings.Contains(logs, secret), "the %s is in the log of %s", name, pod.Name)
-		}
-	}
-}
-
-func (s *sartor) kubectl(ctx context.Context, args ...string) string {
-	s.t.Helper()
-	cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", os.Getenv(kubeconfigEnv), "--namespace", namespace}, args...)...)
-	out, err := cmd.CombinedOutput()
-	require.NoError(s.t, err, "kubectl %v: %s", args[0], out)
-	return string(out)
 }
 
 // fakeChat is Slack and a workflow of Teams. It answers as fake in

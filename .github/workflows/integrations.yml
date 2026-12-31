@@ -31,8 +31,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {part: metrics, name: "Prometheus, Alertmanager and ClickHouse"}
-        - {part: kargo, name: Kargo with Argo CD}
+        - {test: metrics, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager and ClickHouse"}
+        - {test: messages, install: integration-sartor, name: Messages to Slack and Teams}
+        - {test: kargo, install: integration-kargo, name: Kargo with Argo CD}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,10 +56,10 @@ jobs:
         run: make integration-cluster
 
       - name: Install the tools
-        run: make integration-${{ matrix.part }}
+        run: make ${{ matrix.install }}
 
       - name: Test
-        run: make test-integration-${{ matrix.part }}
+        run: make test-integration-${{ matrix.test }}
 
       - name: Show the state of the cluster
         if: failure()
