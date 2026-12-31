@@ -188,7 +188,7 @@ func arrived(ctx context.Context, tx pgx.Tx, p *provider, who *profile) (user st
 		err = tx.QueryRow(ctx, `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, groups, groups_problem, last_sign_in_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, '{}'::text[]), $9, now())
 			ON CONFLICT (provider, issuer, subject) DO UPDATE SET name = excluded.name, user_name = excluded.user_name,
-				scim_profile = NULL, email = excluded.email, groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
+				scim_profile = NULL, active = true, email = excluded.email, groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
 			RETURNING id, id = $1`,
 			user, p.ID, p.Issuer, who.subject, who.name, who.userName, who.email, who.groups, who.groupsProblem).Scan(&user, &first)
 		return user, first, err

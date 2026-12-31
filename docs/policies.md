@@ -100,7 +100,7 @@ It is a guardrail: no other policy, override or Tailoring can turn it off, and o
 - **If writing to Git fails** after the approval, Sartor tries it again with the same approval, less and less often, until `expiresAfter` is over.
 - **A request ends** after 7 days without a decision, and an approval after `expiresAfter`, also while the cluster is away. If the values still make sense, the next analysis asks again.
 - **After a rejection,** about the same values aren't proposed again until the cooldown is over.
-- **After a restore** of the database from a backup, run [`server sessions end-all`](sign-in.md#after-a-restore). Approvals from before that weren't used don't count then. That is so whenever all sessions are ended.
+- **After a restore** of the database from a backup, run [`server sessions end-all --restored`](sign-in.md#after-a-restore). Approvals from before that weren't used don't count then. That is so whenever all sessions are ended.
 - **Without sign-in,** when it is turned off later, these changes wait with `signInRequired`.
 
 > [!WARNING]

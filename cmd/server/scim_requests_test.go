@@ -98,6 +98,8 @@ func TestSCIM_UnusedAttributes(t *testing.T) {
 		"removes one":            {`{"op": "Remove", "path": "` + enterprise + `:department"}` + disable, false},
 		"active with the schema": {`{"op": "Replace", "path": "urn:ietf:params:scim:schemas:core:2.0:User:active", "value": "False"}`, false},
 		"the same without path":  {`{"op": "Replace", "value": {"urn:ietf:params:scim:schemas:core:2.0:User:active": "False", "x": 1}}`, false},
+		"all in SCHEMA":          {`{"op": "Replace", "value": {"URN:ietf:params:scim:schemas:core:2.0:User": {"active": false}}}`, false},
+		"active of another one":  {`{"op": "Replace", "value": {"urn:example:badge": {"active": false}, "urn:example:badge:active": false}}`, true},
 		"all in the schema":      {`{"op": "Replace", "value": {"urn:ietf:params:scim:schemas:core:2.0:User": {"active": "False", "x": 1}}}`, false},
 	} {
 		require.Less(t, s.patch("/Users/"+id, `{"op": "replace", "value": {"active": true}}`).Code, 300)
@@ -116,6 +118,30 @@ func TestSCIM_UnusedAttributes(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, s.patch("/Users/"+id, operations).Code, operations)
 		assert.True(t, active(), operations)
 	}
+
+	// Nothing that says whether somebody is active is ignored, however it is sent.
+	const core = "urn:ietf:params:scim:schemas:core:2.0:User"
+	for _, operation := range []string{
+		`"path": "` + core + `", "value": {"active": false}`, `"path": "` + strings.ToUpper(core) + `", "value": {"active": false}`,
+		`"path": "User", "value": {"active": false}`, `"path": "user.active", "value": false`,
+		`"path": "users[value eq \"a:b\"].active", "value": false`,
+		`"path": "urn:ietf:params:scim:schemas:core:2.0:active", "value": false`,
+		`"value": {"` + core + `": [{"active": false}]}`, `"value": {"user": {"Active": false}, "displayName": "x"}`,
+		`"value": {"user.active": false}`, `"value": [{"active": false}]`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, s.patch("/Users/"+id, `{"op": "replace", `+operation+`}`).Code, operation)
+	}
+	for _, attribute := range []string{
+		`"` + core + `": {"active": false}`, `"` + strings.ToUpper(core) + `": {"active": false}`, `"` + core + `:active": false`,
+		`"user": {"active": false}`, `"user.active": false`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, s.scim(http.MethodPut, "/Users/"+id,
+			strings.Replace(userBody("bob"), `"active": true`, attribute, 1)).Code, attribute)
+		assert.Equal(t, http.StatusBadRequest, s.scim(http.MethodPost, "/Users",
+			strings.Replace(userBody("new"), `"active": true`, attribute, 1)).Code, attribute)
+	}
+	assert.True(t, active())
+	assert.Less(t, s.patch("/Groups/"+s.group("Shop", "", id), `{"op": "add", "value": {"active": false}}`).Code, 300, "groups don't have it")
 	for name, manager := range map[string]string{"text": `"5"`, "object": `{"value": "5"}`, "null": "null", "list": "[1]"} {
 		idIn(t, s.scim(http.MethodPost, "/Users", fmt.Sprintf(`{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User", %q],
 			"externalId": %q, "userName": %[2]q, "roles": 1, %[1]q: {"manager": %[3]s}}`, enterprise, "manager-"+name, manager)))
@@ -156,13 +182,19 @@ func TestSCIM_TurnedOff(t *testing.T) {
 	ids := map[string]string{"bob": s.user("bob"), "eve": s.user("eve")}
 	shop := s.group("Shop", "shop-id", ids["bob"])
 	s.rule(alice, "shop", groupRule("operator", "scimGroup", shop))
-	s.settings.WriteFile(t, signintest.Config(s.main, s.other))
+	require.Less(t, s.patch("/Users/"+ids["eve"], `{"op": "replace", "path": "active", "value": false}`).Code, 300)
+	s.settings.WriteFile(t, signintest.Config(s.main, s.other)+signintest.MCPConfig(s.main))
 	s.guarded = newGuardedOn(t, s.db, &s.settings, testKeys)
 	for sub, id := range ids {
 		b := s.as(map[string]any{"sub": sub})
 		assert.Equal(t, id, *s.session(b).Caller.Subject.ID)
 		assert.Equal(t, "none", s.role(b))
 	}
+	// SCIM disabled eve, which doesn't count any more, also not for a write with a token of the provider.
+	s.as(map[string]any{"sub": "eve", "groups": []string{signintest.AdminGroup}})
+	access := bearer(s.main.AccessToken(map[string]any{"sub": "eve", "iat": time.Now().Unix() + 1}))
+	rec := do(s, http.MethodPut, "/api/v2/access-rules/eve", access, groupRule("viewer", "group", "g"))
+	assert.Less(t, rec.Code, 300, rec.Body)
 
 	// On again, nobody counts before they are sent, and with the command the groups are empty until then.
 	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
@@ -170,6 +202,8 @@ func TestSCIM_TurnedOff(t *testing.T) {
 	s.settings.UseSCIM(t, s.main, s.other)
 	s.guarded = newGuardedOn(t, s.db, &s.settings, testKeys)
 	s.refused("bob")
+	assert.Equal(t, http.StatusNotFound, s.scim(http.MethodPut, "/Users/"+ids["bob"], userBody("bob")).Code)
+	assert.Equal(t, http.StatusBadRequest, s.patch("/Groups/"+shop, addMember(ids["bob"])).Code)
 	assert.Equal(t, ids["bob"], s.user("bob"), "the same person")
 	bob := s.as(map[string]any{"sub": "bob"})
 	assert.Equal(t, "none", s.role(bob))

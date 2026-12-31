@@ -101,7 +101,7 @@ The address for the identity provider is `https://sartor.example.com/scim/v2/mai
 
 The log at the start says how many rules have no effect. `GET /scim-providers` has it as `groupRulesWithoutEffect`. With SCIM turned off again, the old rules count as before. Only people who were deleted over SCIM stay deleted, and get a new `id` when they sign in.
 
-**While SCIM is off, Sartor doesn't hear who leaves a group.** Before you turn it on again, run `server sessions end-all --restored`, and then let the provider send everything as [after a restore](#after-a-restore). Otherwise the groups have their old members until the provider changes them.
+**While SCIM is off, Sartor doesn't hear who leaves a group.** Before you turn it on again, run `server sessions end-all --restored`, and then let the provider send everything as [after a restore](#after-a-restore). Otherwise the groups have their old members until the provider changes them. Whoever signed in while SCIM was off is unknown to SCIM until the provider **creates** them again, and gets the same `id` then. Before that, changing them is answered with `404`, and a group with one of them as a member is refused. If the provider only updates them, remove them from the application there and assign them again.
 
 **During an update** from a version without SCIM, turn it on only when all replicas run the new version. The old one doesn't know who was disabled.
 
