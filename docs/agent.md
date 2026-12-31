@@ -8,7 +8,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--measure-pod-starts`](#start-times-of-pods) also pods. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
 | **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
@@ -41,6 +41,64 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 
 When it is turned off, the server deletes the snapshot and the report. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB. The report adds about 30 KiB for 500 nodes and 260 KiB for 5,000.
 
+### Start times of pods
+
+With `--measure-pod-starts`, the agent measures how long new pods take from their creation until they are ready, and which of them had to wait for a node. The [forecast of the load](configuration.md#forecasting-the-load) uses that to know how early pods have to start. It is off by default.
+
+The agent measures Deployments and StatefulSets that a ScaledObject scales. Only pods that are added to running ones count, not those of a rollout. It sends the times of the last 50 starts of each workload, and nothing else about the pods. The server uses those of the last 30 days.
+
+To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.yaml`, and add `--measure-pod-starts` to the arguments of the agent. The role lets it read all pods.
+
+### Kargo
+
+With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.io) also sends its stages and promotions, so that the server can show what was promoted next to its own changes, in `/promotion-stages` and `/promotions` of the [API v2](api-v2.md). It is off by default. Sartor never starts, approves or changes a promotion.
+
+| What | What is sent |
+|------|--------------|
+| Stages | Health, the freight in them, and the names of the last and the current promotion |
+| Promotions | Stage, phase, message, times and freight, and whether one waits for its pull request to be merged |
+| Their steps | Only which files in Git they change, whether they replace them, the names of the settings with `resources`, `limits` or `requests` that they set, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
+
+Credentials are removed from addresses, and what looks like a secret from messages. Who started or stopped a promotion or wrote a commit isn't sent either, and neither are labels. Of a shard, only that there is one is sent. Freight that nobody promoted isn't read.
+
+To turn it on, apply its permissions, and then add `--collect-kargo` to the arguments of the agent:
+
+```bash
+kubectl apply -f config/agent/kargo_role.yaml
+```
+
+It can only read `stages` and `promotions`. When it is turned off, the server deletes what it had.
+
+**Which workloads a stage or promotion changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. Sartor doesn't guess, so a workload is left out in these cases:
+
+- **Several Argo CDs:** the agents see Argo CD in more than one cluster, or in several namespaces of one cluster and the workload doesn't say which one it is from. Applications with the same name that deploy to different clusters count too. An Argo CD in a cluster without an agent isn't seen
+- **Shards:** the stage has a `spec.shard`. Its controller can use another Argo CD, and nothing in Kargo tells which
+- **Another namespace:** an Application isn't in the namespace of Argo CD, and no agent has sent workloads of it. The namespace of Argo CD is the one with its workloads, or `argocd` if no agent sees any
+- **Steps that may change nothing:** a step has a condition, or adds files to a folder without clearing it first
+- **Labels:** they select the Applications. For a stage, those of its last promotion count
+- **The default branch:** only one of Kargo and Sartor names a branch. Set `branch` in the steps of Kargo and `prSettings.baseBranch` of the Atelier or `spec.writeBack.branch`, so that Sartor can compare them
+
+`incomplete` of a stage or promotion says that something can be missing. Beside these cases, that is so with:
+
+- More than 100 files or Applications
+- A repository, branch or path that only Kargo knows
+- A step that Sartor doesn't know, an `http` step that isn't a `GET`, or one that starts a workflow
+- A push without a pull request in the steps, to a branch that only this promotion has
+- A stage with a PromotionTask. Sartor doesn't read tasks, and only knows their steps from the last promotion
+- Something that the caller can't see
+
+A filter for workloads only finds what is certain.
+
+**Who sees a stage or promotion:** callers whose role reaches its project, which is a namespace in the cluster of Kargo, and at least one of its workloads. Other workloads are left out of it. One without known workloads is only shown to those who see everything. The freight is always shown whole, because it belongs to the project.
+
+**Who sees the files of a stage:** those who see everything, and those who see the whole cluster of Kargo and the whole clusters of all that the stage changes, if Sartor knows all of it. A role for some namespaces is never enough. **The message of a promotion** is free text of Kargo and its tools, which can name anything. Only those who see everything get it, and others get a text that says so.
+
+**When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if it is sure that a step replaces the file or sets the same `resources` in it. The warning is in `status.gitOps` of the Tailoring and in the pull request. It doesn't name the stage, because not everybody who reads it may see that. `/promotion-stages` has the names.
+
+If Sartor can't tell, `status.gitOps.note` says that it is unknown. Examples are a step of your own, a step with a condition, `copy` or `helm-template` into a folder that isn't cleared before, a branch that only one side names, and a value below `resources` in a manifest or in a list, where only the file tells which container it is for. A setting is only compared if its name has `resources`, `limits` or `requests` in it.
+
+It works with Kargo 1.x and doesn't need its events.
+
 ### Recorded changes
 
 With `--record-changes`, the agent records what changes in the cluster, whoever changes it. It is off by default. The [API v2](api-v2.md) has it under `/cluster-changes`.
@@ -49,12 +107,12 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 |------|--------------|
 | Rollouts | Images, revision, replicas, and whether it was completed or took too long |
 | Settings of workloads, HorizontalPodAutoscalers and ScaledObjects | Values before and after of images, replicas, requests, limits, the numbers of probes, the update strategy, and the bounds and targets of autoscalers. Of everything else only which field changed |
-| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. What looks like a credential, an email address or a card number is removed from messages, and they are cut to 512 bytes |
+| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. Of messages about probes, hooks, failed starts and mounts, only the known parts are sent: what failed, the exit code, the time limit, and common causes such as `connection refused`. They end with `(details left out)`. From all others, what looks like a credential, an email address or a card number is removed. They are cut to 512 bytes |
 | Memory that the agent raised after an OOM kill | Before and after |
 | Nodes | When one came, went, was cordoned, or has a problem |
 | ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
 
-Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes. The exception is text that an admission policy or a webhook writes into a warning itself, such as why it refused something: the agent can't tell what of it is a value, so it can be sent unless it looks like a credential. The agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
 To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
 
@@ -67,63 +125,55 @@ Kubernetes has no permission for only the names of keys, so with `config_role.ya
 
 **Memory.** With 5,000 workloads and 5,000 ConfigMaps, the agent needed 150 MiB when idle and up to 185 MiB after a start with both switches, and 84 and 90 MiB without. For clusters with clearly more workloads, raise its limit from 256 MiB to 512 MiB.
 
+The content of ConfigMaps doesn't stay in memory: the agent reads them 10 at a time, and keeps a hash of each key. Of ConfigMaps with more than 2,000 keys, or above 200,000 keys in the cluster, it only keeps one hash. Then it records that such a ConfigMap changed, but not which key. In a cluster with nothing else, the most that the agent needed was:
+
+| ConfigMaps | Kubernetes 1.33 | Kubernetes 1.37 | Without `--record-config` |
+|------------|-----------------|-----------------|---------------------------|
+| 1,000 of 60 KB | 54 MiB | 60 MiB | 50 MiB |
+| 250 of 500 KB | 85 MiB | 68 MiB | 50 MiB |
+| 300 of 1 MB, the largest that Kubernetes allows | 107 MiB | 78 MiB | 50 MiB |
+
 **Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why. If only some types of changes can be missing, `types` names them.
 
 | Reason | Meaning |
 |--------|---------|
 | `off` | Recording is turned off, or only that of ConfigMaps |
 | `noAgent`, `agentTooOld` | The cluster has no agent, or one that can't record |
-| `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone |
-| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time |
+| `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone. If it stopped before it had sent everything, there is one more from the first change that is missing, with its `types` |
+| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time. For warnings, only after 30 minutes, because Kubernetes keeps them for an hour |
 | `forbidden` | The agent lacks the permission |
 | `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
-| `expired` | Too old, or too many |
+| `refused` | The database couldn't store them, for example because a name is far too long |
+| `expired` | Too old, or too many. `types` names what was deleted because there was too much |
 
-After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does going back to an earlier revision.
+After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does a workload that is gone.
+
+Somebody who goes back to an earlier revision gives it a new number, but Kubernetes keeps the time when it was made first. Such a rollout has the time of the one before it, and its message says that only the order is known. If the one before it was before the time that the agent looks at, it isn't found. A rollout during a broken watch of which nothing is left has the time when the watch broke, with the same message.
 
 The server keeps changes for 30 days, and at most 200,000 for each cluster. Then it deletes the oldest warnings of Kubernetes first, and rollouts last. Pods that are evicted through the API, for example by `kubectl drain`, aren't recorded, because Kubernetes doesn't warn about them. The cordoned node is.
-
-### Kargo
-
-With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.io) also sends its stages and promotions, so that the server can show what was promoted next to its own changes, in `/promotion-stages` and `/promotions` of the [API v2](api-v2.md). It is off by default. Sartor never starts, approves or changes a promotion.
-
-| What | What is sent |
-|------|--------------|
-| Stages | Health, the freight in them, and the names of the last and the current promotion |
-| Promotions | Stage, phase, message, times and freight, and whether one waits for its pull request to be merged |
-| Their steps | Only which files in Git they change, whether they replace them, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
-
-Credentials are removed from addresses, and what looks like a secret from messages. Who started a promotion or wrote a commit isn't sent either. Freight that nobody promoted isn't read.
-
-To turn it on, apply its permissions, and then add `--collect-kargo` to the arguments of the agent:
-
-```bash
-kubectl apply -f config/agent/kargo_role.yaml
-```
-
-It can only read `stages` and `promotions`. When it is turned off, the server deletes what it had.
-
-**Which workloads a stage changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. If neither tells, the list is empty. That is also so when Applications of several Argo CDs have the same name and none of them is in the cluster of Kargo.
-
-**Who sees a stage:** callers whose role reaches the project of the stage, which is a namespace in the cluster of Kargo, and at least one of its workloads. Other workloads are left out of it. A stage without known workloads is only shown to those who see everything.
-
-**When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if a step replaces the file, such as `helm-template` or `copy`, or sets a value below `resources`. The warning is in `status.gitOps` of the Tailoring and in the pull request. If Sartor can't tell what a step does, for example one of your own, `status.gitOps.note` says so.
-
-It works with Kargo 1.x and doesn't need its events.
 
 ### Logs for alerts
 
 With `--allow-pod-logs`, the server can read the last lines that the containers of a workload wrote around the start of an alert, also those from before the last restart. It is off by default. The [API v2](api-v2.md) has them under `/alerts/{alert}/logs`.
 
-**Logs can have secrets and personal data in them.** The agent removes what it recognizes before anything leaves the cluster: values with a name such as `password` or `api_key`, authorization headers, cookies, passwords in addresses, private keys, JWTs, keys of cloud providers and other services, email addresses, IBANs and card numbers. It replaces them with `REDACTED`, or leaves out the line if it can't be sure, such as one that is binary, has no end or is longer than 32 KiB. **Nothing finds everything.** It doesn't find names of people, addresses, phone numbers, customer numbers, a password without a name in front of it, or a secret in a format of your own. If your programs log those, leave this off for their namespaces.
+**Logs can have secrets and personal data in them, and removing those is only best effort.** So decide first who may read logs, and in which namespaces: leave out those whose programs log secrets, or data of your customers. The agent then removes what it recognizes before anything leaves the cluster, and replaces it with `REDACTED`: values with a name such as `password`, `api_key` or `session_id`, authorization headers, cookies, passwords in addresses, private keys, JWTs, keys of cloud providers and other services, email addresses, IBANs and card numbers. When in doubt it removes more, so a harmless value can be missing too.
 
-To turn it on, apply the permission, and then add `--allow-pod-logs` to the arguments of the agent:
+It leaves out a line, and says so in its place, when the line
 
-```bash
-kubectl apply -f config/agent/logs_role.yaml
-```
+- is binary, has no end, is longer than 32 KiB, or has control characters that make it unclear
+- is in a private key. When the end of the key is missing, that is every line after its beginning
+- follows one that ends with the name of a secret, such as `password: |`
+- may be the rest of a line that the container runtime cut, because it follows a line of more than 8 KiB and begins with something else
 
-With this the agent may read the logs of all pods, but only asks for those of an alert. To allow only some namespaces, set `--pod-log-namespaces=shop,bank` too, and apply this for each of them instead of `logs_role.yaml`:
+It doesn't find, among others:
+
+- names of people, postal addresses, phone numbers, customer numbers and IP addresses
+- a password without a name in front of it, such as one in a sentence, in the path of an address, or after `mysql -p`
+- a secret in a format of your own, or one that is encoded, for example in base64
+- a secret on another line than its name, when a program puts each line into JSON or other lines come in between
+- the rest of a line of more than 8 KiB, when several other lines come before it or the log file was rotated there
+
+**Choose the namespaces, apply the permission for them, and then add the flags to the arguments of the agent.** Some namespaces are the better choice. With a list, `--allow-pod-logs --pod-log-namespaces=shop,bank`, apply this for each of them:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -151,19 +201,33 @@ subjects:
   namespace: sartor-agent
 ```
 
+For all namespaces, also those of the cluster itself, use `--allow-pod-logs` alone and apply `config/agent/logs_role.yaml` instead:
+
+```bash
+kubectl apply -f config/agent/logs_role.yaml
+```
+
+**To go back** from all namespaces to a list, apply the Roles above, set `--pod-log-namespaces`, and delete the permission for all. Without the last step the server gets no more than the list allows, but the token of the agent can still read every log:
+
+```bash
+kubectl delete -f config/agent/logs_role.yaml
+```
+
+To turn it off, remove both flags and delete what you applied: `logs_role.yaml`, or the Role and the RoleBinding `sartor-agent-logs` in each namespace. The logs that the server already has stay readable until they are 7 days old. Nobody can delete them earlier over the API, so if you find a secret in one, replace the secret.
+
 **What is read.** The server asks once, when an alert about a known workload fires, for the 20 minutes before and up to 10 minutes after its start. Nobody can choose a pod over the API. It reads at most 3 pods, 200 lines and 64 KiB for an alert. The pods are those in the labels of the alert if their names fit the workload. Without them it takes those that the agent sent with `--record-changes` or `--collect-nodes`.
 
-**What the agent enforces.** It can't know which alerts there are, so a server that somebody else controls could ask for any pod in the allowed namespaces. These limits are in the agent, whatever the server asks for: only the namespaces of the list, a time of at most 30 minutes that began in the last 24 hours, 200 lines and 64 KiB for each container, 2 KiB for each line, 20 seconds, 2 at a time, and 30 in a minute after the first 120. Each one is in the log of the agent, without what was read.
+**What the agent enforces.** It can't know which alerts there are, so a server that somebody else controls could ask for any pod in the allowed namespaces. These limits are in the agent, whatever the server asks for: only the namespaces of the list, a time of at most 30 minutes that began in the last 24 hours, 200 lines and 64 KiB for each container, 2 KiB for each line, 20 seconds, 2 at a time, and 30 in a minute after the first 120. It reads at most 8 MiB of a log and cleans at most 256 KiB of its newest lines, so that a container that floods its log can't keep the agent busy until nothing comes back. It also stops cleaning when most of the 20 seconds are over. When it leaves lines out for that, `truncated` is true for that container. Each one is in the log of the agent, without what was read.
 
 **Who can read them.** Only API keys with the role `operator` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
 
-**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing.
+**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again.
 
 When something is missing, `status` and `message` in the answer say why:
 
 | Status | Meaning |
 |--------|---------|
-| `ready` | It is complete. `message` names containers that wrote nothing in this time or haven't started |
+| `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started, also not again after a restart |
 | `partial` | `message` says what is missing |
 | `pending` | The server hasn't asked yet |
 | `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
@@ -175,14 +239,6 @@ When something is missing, `status` and `message` in the answer say why:
 | `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about |
 
 After `off` or `notAllowed` is fixed, the server tries again within 10 minutes for alerts that began less than 6 hours ago.
-
-### Start times of pods
-
-With `--measure-pod-starts`, the agent measures how long new pods take from their creation until they are ready, and which of them had to wait for a node. The [forecast of the load](configuration.md#forecasting-the-load) uses that to know how early pods have to start. It is off by default.
-
-The agent measures Deployments and StatefulSets that a ScaledObject scales. Only pods that are added to running ones count, not those of a rollout. It sends the times of the last 50 starts of each workload, and nothing else about the pods. The server uses those of the last 30 days.
-
-To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.yaml`, and add `--measure-pod-starts` to the arguments of the agent. The role lets it read all pods.
 
 ## Prepare the server
 
@@ -343,12 +399,12 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
+| `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
+| `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
 | `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
 | `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
-| `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
-| `--allow-pod-logs` | `false` | Let the server read [logs for alerts](#logs-for-alerts). Needs `config/agent/logs_role.yaml` |
+| `--allow-pod-logs` | `false` | Let the server read [logs for alerts](#logs-for-alerts). Needs a permission for some namespaces or for all |
 | `--pod-log-namespaces` | all | The only namespaces whose logs can be read, separated by commas |
-| `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.

@@ -722,22 +722,19 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 	if err != nil {
 		return err
 	}
-	promotions.Match(stages, deployed, atelier)
-	of := map[promotions.Key][]history.Workload{}
-	keys := []promotions.Key{}
-	for _, s := range stages {
-		if slices.ContainsFunc(s.Workloads, func(w history.Workload) bool { w.Component = ""; return w == a.workload() }) {
-			of[s.Key], keys = s.Workloads, append(keys, s.Key)
-		}
-	}
-	if len(keys) == 0 {
-		p.Status, p.Message = Partial, "Sartor doesn't know of a stage of Kargo that changes this workload"
-		return nil
-	}
+	matcher, all := promotions.NewMatcher(deployed, atelier), visible.Everything()
+	this := func(w history.Workload) bool { w.Component = ""; return w == a.workload() }
 	since, until := a.started.Add(-24*time.Hour), a.started.Add(after)
-	list, err := promotions.List(ctx, t.DB, promotions.Query{Stages: keys, Since: &since, Before: &until, Limit: readAtMost})
+	list, err := promotions.List(ctx, t.DB, promotions.Query{
+		Keep:  func(p *promotions.Promotion) bool { return matcher.Show(p.Key, &p.Changes, all, this) },
+		Since: &since, Before: &until, Limit: readAtMost,
+	})
 	if err != nil {
 		return err
+	}
+	if len(list) == 0 && len(matcher.Select(stages, all, this)) == 0 {
+		p.Status, p.Message = Partial, "Sartor doesn't know of a stage of Kargo that changes this workload"
+		return nil
 	}
 	p.Status = Ready
 	if n := len(list); n == readAtMost && list[n-1].CreatedAt.After(a.started.Add(-before)) {
@@ -758,7 +755,7 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 			p.Status, p.Message = Partial, "There are more promotions, which are older"
 			break
 		}
-		p.Items = append(p.Items, Promotion{Promotion: *x, Workloads: of[x.Key]})
+		p.Items = append(p.Items, *x)
 	}
 	return nil
 }

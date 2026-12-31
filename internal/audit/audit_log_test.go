@@ -22,6 +22,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -326,6 +327,26 @@ func TestRefused(t *testing.T) {
 	(*Log)(nil).Refused(ctx, "putPolicy")
 }
 
+// TestAttack_Refusals_Memory has more callers than are told apart.
+func TestAttack_Refusals_Memory(t *testing.T) {
+	l := NewLog(databasetest.New(t), "home", logr.Discard())
+	for i := range maxAddresses + 5 {
+		l.SignInRefused(WithRequest(t.Context(), Request{Address: fmt.Sprintf("192.0.2.%d", i)}), "provider", "no", nil)
+	}
+	l.SignInRefused(WithRequest(t.Context(), Request{Address: "2001:db8::1"}), "provider", "no", nil)
+	assert.Len(t, l.refusals, maxAddresses+1, "the others are counted together")
+	l.SignInRefused(WithRequest(t.Context(), Request{Address: "192.0.2.1"}), "recovery", "no", nil)
+	assert.NotNil(t, l.refusals[refusalKey{kind: string(SessionRefused), id: "192.0.2.1", operation: "recovery"}], "each way on its own")
+	assert.Equal(t, 5, l.refusals[refusalKey{kind: string(SessionRefused), id: "others", operation: "provider"}].others)
+
+	for i := len(l.refusals); i < maxRefusals; i++ {
+		l.refusals[refusalKey{id: strconv.Itoa(i)}] = &refusal{recorded: time.Now()}
+	}
+	l.Refused(actor.Into(t.Context(), somebody), "putPolicy")
+	assert.Len(t, l.refusals, maxRefusals)
+	assert.Empty(t, eventsOf(t, l, Query{Scope: access.Everything(), Action: string(AccessRefused)}))
+}
+
 func TestRecordSettings(t *testing.T) {
 	db := databasetest.New(t)
 	start := func(settings map[string]any) []Event {
@@ -340,4 +361,23 @@ func TestRecordSettings(t *testing.T) {
 	assert.Equal(t, SettingsUpdate, events[0].Action)
 	assert.Equal(t, []Change{{Field: "--a", From: "1", To: "2"}, {Field: "--b", From: "x"}, {Field: "--c", To: "https://example.com"}}, events[0].Changes)
 	assert.Len(t, start(map[string]any{"--a": "2", "--c": "https://user:hunter2@example.com"}), 1)
+}
+
+// TestLog_AfterCheck has a caller whose session ends between the begin and the end of an operation.
+func TestLog_AfterCheck(t *testing.T) {
+	l := NewLog(databasetest.New(t), "home", logr.Discard())
+	ended := errors.New("the session has ended")
+	var err error
+	ctx := database.WithCheck(t.Context(), func(context.Context, pgx.Tx) error { return err })
+	e := Event{Action: RecommendationApply, Object: Object{Type: TypeWorkload, Name: "web"}}
+	operation, begun := l.Begin(ctx, e)
+	require.NoError(t, begun)
+	err = ended
+	_, begun = l.Begin(ctx, e)
+	require.ErrorIs(t, begun, ended, "nothing new starts")
+	operation.End(ctx, "", nil)
+	events, read := l.Events(t.Context(), Query{Scope: access.Everything(), Limit: 10})
+	require.NoError(t, read)
+	require.Len(t, events, 2)
+	assert.Equal(t, Succeeded, events[0].Result, "what was done is recorded")
 }

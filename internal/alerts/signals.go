@@ -39,21 +39,22 @@ func (a *Alerts) LabelsOf(ctx context.Context, tx pgx.Tx, of Alert) (labels []ma
 		}
 		own = access.In(place)
 	}
-	rows, err := tx.Query(ctx, "SELECT state = 'firing', labels FROM alert_signals WHERE alert_id = $1 ORDER BY fingerprint", of.ID)
+	rows, err := tx.Query(ctx, "SELECT state = 'firing', fingerprint, labels FROM alert_signals WHERE alert_id = $1 ORDER BY fingerprint", of.ID)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var fires bool
+		var fingerprint string
 		var l map[string]string
-		if err := rows.Scan(&fires, &l); err != nil {
+		if err := rows.Scan(&fires, &fingerprint, &l); err != nil {
 			return nil, 0, err
 		}
 		if fires {
 			firing++
 		}
-		if fires || a.sees(own, of, l) {
+		if fires || a.sees(own, of, fingerprint, l) {
 			labels = append(labels, l)
 		}
 	}

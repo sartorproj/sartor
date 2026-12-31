@@ -17,6 +17,7 @@ limitations under the License.
 package record
 
 import (
+	"slices"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -40,32 +41,37 @@ type buffered struct {
 
 // buffer has the changes that the server hasn't confirmed, the oldest first.
 type buffer struct {
-	changes   []buffered
-	size      int
-	maxCount  int
-	maxSize   int
-	dropped   loss
-	reporting []loss
+	changes  []buffered
+	size     int
+	maxCount int
+	maxSize  int
+	// losses are those that the server hasn't confirmed. One that was sent stays as it is,
+	// so that the server knows it again.
+	losses []loss
 }
 
 // loss is how many changes there was no room for.
 type loss struct {
 	count    uint64
 	from, to time.Time
-	sent     uint64
+	// told is whether it was sent on any connection, and sent the number of the message on
+	// this one, or 0.
+	told bool
+	sent uint64
 }
 
-func (l *loss) add(o loss) {
-	if o.count == 0 {
-		return
+func (b *buffer) lose(at time.Time) {
+	if n := len(b.losses); n == 0 || b.losses[n-1].told {
+		b.losses = append(b.losses, loss{from: at, to: at})
 	}
-	if l.count == 0 || o.from.Before(l.from) {
-		l.from = o.from
+	l := &b.losses[len(b.losses)-1]
+	if at.Before(l.from) {
+		l.from = at
 	}
-	if o.to.After(l.to) {
-		l.to = o.to
+	if at.After(l.to) {
+		l.to = at
 	}
-	l.count += o.count
+	l.count++
 }
 
 func newBuffer() buffer { return buffer{maxCount: maxBuffered, maxSize: maxBufferedBytes} }
@@ -103,19 +109,18 @@ func (b *buffer) drop(i int) {
 	e := b.changes[i]
 	b.changes = append(b.changes[:i], b.changes[i+1:]...)
 	b.size -= e.size
-	at := e.change.GetAt().AsTime()
-	b.dropped.add(loss{count: 1, from: at, to: at})
+	b.lose(e.change.GetAt().AsTime())
 	lost.Inc()
 }
 
 // take puts what wasn't sent into a batch of at most size bytes, which gets the number of
 // the message it is sent with. more says that there is something left.
 func (b *buffer) take(batch *agentv1.ChangeBatch, size int, number uint64) (more bool) {
-	if b.dropped.count > 0 {
-		batch.Dropped = b.dropped.count
-		batch.DroppedFrom, batch.DroppedTo = timestamppb.New(b.dropped.from), timestamppb.New(b.dropped.to)
-		b.dropped.sent = number
-		b.reporting, b.dropped = append(b.reporting, b.dropped), loss{}
+	if i := slices.IndexFunc(b.losses, func(l loss) bool { return l.sent == 0 }); i >= 0 {
+		l := &b.losses[i]
+		batch.Dropped, batch.DroppedFrom, batch.DroppedTo = l.count, timestamppb.New(l.from), timestamppb.New(l.to)
+		l.told, l.sent = true, number
+		more = i+1 < len(b.losses) // There is room for one in a batch.
 	}
 	for i := range b.changes {
 		e := &b.changes[i]
@@ -129,7 +134,7 @@ func (b *buffer) take(batch *agentv1.ChangeBatch, size int, number uint64) (more
 		e.sent = number
 		batch.Changes = append(batch.Changes, e.change)
 	}
-	return false
+	return more
 }
 
 // confirm forgets what the server has.
@@ -144,13 +149,7 @@ func (b *buffer) confirm(number uint64) {
 	}
 	clear(b.changes[len(kept):])
 	b.changes = kept
-	reporting := b.reporting[:0]
-	for _, l := range b.reporting {
-		if l.sent > number {
-			reporting = append(reporting, l)
-		}
-	}
-	b.reporting = reporting
+	b.losses = slices.DeleteFunc(b.losses, func(l loss) bool { return l.sent != 0 && l.sent <= number })
 	waiting.Set(float64(len(b.changes)))
 }
 
@@ -159,8 +158,7 @@ func (b *buffer) again() {
 	for i := range b.changes {
 		b.changes[i].sent = 0
 	}
-	for _, l := range b.reporting {
-		b.dropped.add(l)
+	for i := range b.losses {
+		b.losses[i].sent = 0
 	}
-	b.reporting = nil
 }

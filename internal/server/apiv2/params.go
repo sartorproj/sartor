@@ -42,7 +42,10 @@ const (
 
 // checkParameters refuses what the generated code lets pass: parameters the
 // operation doesn't have, and values that aren't in an enumeration.
-func checkParameters(next StrictHandlerFunc, _ string) StrictHandlerFunc {
+func checkParameters(next StrictHandlerFunc, operation string) StrictHandlerFunc {
+	if operation == "FinishLogin" {
+		return next // Identity providers add what they want.
+	}
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
@@ -165,7 +168,7 @@ func narrowed(scope access.Scope, clusters, namespaces *[]string) (access.Scope,
 
 // notForYou doesn't tell whether the cluster exists.
 func notForYou(what string) error {
-	return forbidden("This API key can't be used for " + what)
+	return forbidden("You have no rights for " + what)
 }
 
 // kindSelector is Kind or Kind.group.

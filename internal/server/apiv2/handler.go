@@ -50,6 +50,7 @@ import (
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
@@ -90,6 +91,8 @@ type Options struct {
 	Version string
 	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
 	SecretKeys bool
+	// SignIn is nil when people can't sign in.
+	SignIn *signin.Service
 }
 
 type handler struct {
@@ -131,7 +134,15 @@ func newHandler(o Options) *handler {
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
 		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Logs: logsOf(o.AlertLogs), Log: logr.Discard()})
 		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
-		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
+		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
+	}
+	if o.SignIn != nil {
+		h.rules.UsePeople(func() (ids []string) {
+			for _, p := range o.SignIn.Providers() {
+				ids = append(ids, p.ID)
+			}
+			return ids
+		})
 	}
 	return h
 }
@@ -226,6 +237,10 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 		return invalid(err.Error())
 	case errors.Is(err, database.ErrUnavailable):
 		return databaseAway
+	case errors.Is(err, signin.ErrSession):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeSignInRequired, Detail: "The session has ended"}
+	case errors.Is(err, signin.ErrToken):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeTokenInvalid, Detail: "The personal token was revoked or has expired"}
 	case errors.Is(err, agents.ErrNotConnected):
 		return &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeAgentUnavailable, Detail: err.Error()}
 	case errors.As(err, &source):
@@ -254,22 +269,11 @@ func (h *handler) GetSpecification(context.Context, GetSpecificationRequestObjec
 }
 
 func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObject) (GetServerInfoResponseObject, error) {
-	caller := auth.CallerOf(ctx)
 	info := GetServerInfo200JSONResponse{
-		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{},
-		Caller: Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}},
+		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{}, Caller: callerOf(ctx),
 	}
-	var names []string
-	for _, g := range caller.Grants {
-		info.Caller.Grants = append(info.Caller.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
-		names = append(names, g.Clusters...)
-	}
-	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
-		slices.Sort(names)
-		info.Caller.Clusters = list(append([]string{}, slices.Compact(names)...))
-	}
-	if caller.Authenticated {
-		info.Caller.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
+	if h.SignIn == nil {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "signIn", Reason: "People can't sign in, because the server was started without --sign-in-config"})
 	}
 	known := make([]string, 0, len(features))
 	for _, f := range features {
@@ -287,6 +291,45 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 		}
 	}
 	return info, nil
+}
+
+func callerOf(ctx context.Context) Caller {
+	caller := auth.CallerOf(ctx)
+	out := Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}}
+	var names []string
+	for _, g := range caller.Grants {
+		out.Grants = append(out.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
+		names = append(names, g.Clusters...)
+	}
+	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
+		slices.Sort(names)
+		out.Clusters = list(append([]string{}, slices.Compact(names)...))
+	}
+	if !caller.Authenticated {
+		return out
+	}
+	out.Credential = new(caller.Credential())
+	out.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
+	i := caller.Identity
+	if i == nil {
+		return out
+	}
+	out.ExpiresAt = utc(i.ExpiresAt)
+	if i.User != nil {
+		out.Subject.Email, out.Subject.Provider = optional(i.User.Email), &i.User.Provider
+		out.Groups = list(append([]string{}, i.User.Groups...))
+	}
+	if i.NoAccess != "" {
+		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}
+	}
+	return out
+}
+
+var noAccess = map[string]string{
+	signin.NoMatchingRule: "You are signed in, but no access rule is about you or one of your groups. Ask an admin of Sartor for one.",
+	signin.NoGroups:       "You are signed in, but the identity provider sent no groups, and no access rule is about you. An admin has to change that.",
+	signin.TooManyGroups: "You are signed in, but you are in so many groups that the identity provider left them out. " +
+		"An admin has to limit the groups that it sends, or add an access rule for you.",
 }
 
 // databaseState asks the database, because it can be away again after it was

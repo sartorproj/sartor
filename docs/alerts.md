@@ -8,7 +8,7 @@ You need three things. Without a chat, everything is still in the [API v2](api-v
 2. A chat: [Slack or Microsoft Teams](messages.md).
 3. For the changes in the cluster, an [agent that records them](agent.md#recorded-changes).
 
-Set `--public-url` of the server to the address of the UI, such as `https://sartor.example.com`. Messages then have a link to the alert. Who opens it needs access to its cluster and namespace as always.
+Set `--public-url` of the server to the address of the UI, such as `https://sartor.example.com`. Messages then have a link to the alert. When [people can sign in](sign-in.md), the `publicURL` in those settings is used unless you set another one. Who opens it needs access to its cluster and namespace as always.
 
 ## A message
 

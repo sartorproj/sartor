@@ -17,6 +17,7 @@ package collect
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,6 +33,9 @@ const fieldRepository = "repoURL"
 
 // maxMessage limits the message of a promotion, which can have the output of a tool.
 const maxMessage = 1000
+
+// actor finds who did something, in the messages of Kargo itself.
+var actor = regexp.MustCompile(`(Promotion terminated by) [^\n]+|(operation was initiated by) "(?:[^"\\]|\\.)*"`)
 
 // Kargo returns the collectors for the stages and promotions of Kargo. They need
 // permissions that the others don't, so All doesn't have them.
@@ -56,6 +60,8 @@ func stage(obj *unstructured.Unstructured) reduced {
 		Steps: at(fieldSpec, "promotionTemplate", fieldSpec, "steps"),
 	}.Read()
 	found.Applied(obj.GetAnnotations()[kargo.AnnotationArgoCD])
+	shard, _ := at(fieldSpec, "shard").(string)
+	found.Shard = shard != ""
 
 	out := map[string]any{"findings": plain(found)}
 	copyFields(out, obj.Object, "status.health.status", "status.currentPromotion.name", "status.lastPromotion.name")
@@ -71,7 +77,7 @@ func stage(obj *unstructured.Unstructured) reduced {
 		}
 		_ = unstructured.SetNestedSlice(out, list, fieldStatus, "freight")
 	}
-	return reduced{content: out}
+	return reduced{content: out, bare: true}
 }
 
 // promotion keeps how far a Promotion is. It leaves out who created it, the outputs of
@@ -83,12 +89,14 @@ func promotion(obj *unstructured.Unstructured) reduced {
 	}
 	name, _ := at(fieldSpec, "stage").(string)
 	steps, _ := at(fieldSpec, "steps").([]any)
-	out := map[string]any{"findings": plain(kargo.Steps{
+	found := kargo.Steps{
 		Project: obj.GetNamespace(), Stage: name, Vars: []any{at(fieldSpec, "vars")}, Steps: at(fieldSpec, "steps"),
-	}.Read())}
+	}.Read()
+	found.Shard = obj.GetLabels()[kargo.LabelShard] != ""
+	out := map[string]any{"findings": plain(found)}
 	copyFields(out, obj.Object, "spec.stage", "spec.freight", "spec.target", "status.phase", "status.startedAt", "status.finishedAt")
 	if message, _ := at(fieldStatus, "message").(string); message != "" {
-		clean, _ := redact.Log(message)
+		clean, _ := redact.Log(actor.ReplaceAllString(message, "$1$2 somebody"))
 		_ = unstructured.SetNestedField(out, shorten(clean), fieldStatus, "message")
 	}
 	if f := freight(at(fieldStatus, "freight")); f != nil {
@@ -100,7 +108,7 @@ func promotion(obj *unstructured.Unstructured) reduced {
 			out["waitsFor"] = kargo.WaitsForPullRequest
 		}
 	}
-	return reduced{content: out}
+	return reduced{content: out, bare: true}
 }
 
 // plain returns the findings as JSON has them.

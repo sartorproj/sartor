@@ -42,7 +42,7 @@ var (
 	ErrNoRevision       = errors.New("it exists already. Send its ETag as If-Match to replace it")
 	// ErrOtherClusters means that the policy is also about clusters that the
 	// caller has nothing to do with.
-	ErrOtherClusters = errors.New("this policy is also about clusters that this API key can't be used for")
+	ErrOtherClusters = errors.New("this policy is also about clusters that you have no rights for")
 )
 
 // PriorityTakenError means that another policy has the priority.
@@ -169,7 +169,7 @@ func Check(scope access.Scope, name string, c Content) error {
 		return err
 	}
 	if !c.Scope.only(scope) {
-		return invalidf("this API key is limited to some clusters, so each item of scope.include must name clusters, and no others")
+		return invalidf("your rights are limited to some clusters, so each item of scope.include must name clusters, and no others")
 	}
 	return nil
 }

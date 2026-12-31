@@ -83,7 +83,9 @@ type Collector struct {
 	// selector limits by fields which objects are read.
 	selector string
 	observer Observer
-	reduce   func(*unstructured.Unstructured) reduced
+	// paged is for collectors that keep nothing: the observer gets one page after the other.
+	paged  bool
+	reduce func(*unstructured.Unstructured) reduced
 	// skip is true for objects that are never sent.
 	skip func(*unstructured.Unstructured) bool
 
@@ -97,15 +99,16 @@ type Collector struct {
 }
 
 // Observer sees the objects as they are in the cluster, with everything that isn't sent.
-// It is called from one goroutine for each collector, and must not keep the objects.
+// It is never called twice at once for a collector, and must not keep the objects.
 type Observer interface {
 	// Seen is called for every object of a list, and for every one that is new or changed.
 	Seen(*unstructured.Unstructured)
 	Deleted(agentlink.Key)
 	// Listed is called after everything was listed. What isn't in there is gone.
 	Listed(there map[agentlink.Key]bool)
-	// Watching is called with true when a watch goes on where the last one ended, and
-	// with false when it couldn't, or ended for good.
+	// Watching is called with false when a watch ended, and before every new one, and with
+	// true when that goes on where the last one ended. The API server accepts a watch before
+	// it finds out that it can't go on from there, so true comes a little later.
 	Watching(ok bool)
 }
 
@@ -114,16 +117,14 @@ type Observer interface {
 func (c *Collector) Observe(o Observer) { c.observer = o }
 
 // Observed returns a collector for the objects with these fields, or for all if selector is
-// empty. It keeps and sends nothing itself.
-func Observed(o targetkind.Object, capability, selector string, observer Observer) *Collector {
+// empty. It keeps and sends nothing itself. At most pageSize objects are in memory at once
+// while they are listed.
+func Observed(o targetkind.Object, capability, selector string, pageSize int64, observer Observer) *Collector {
 	c := newCollector(o, capability, fields())
 	c.skip = func(*unstructured.Unstructured) bool { return true }
-	c.pageSize, c.selector, c.observer = observedPage, selector, observer
+	c.pageSize, c.selector, c.observer, c.paged = pageSize, selector, observer, true
 	return c
 }
-
-// observedPage keeps a long list of large objects out of the memory of the agent.
-const observedPage = 250
 
 // Status is what a collector is doing.
 type Status struct {
@@ -242,7 +243,12 @@ func (c *Collector) item(obj *unstructured.Unstructured) (*Item, error) {
 	i := c.empty(obj)
 	key := i.Key
 	r := c.reduce(obj)
-	content, err := encode(withMetadata(obj, r.content))
+	kept := withMetadata(obj, r.content)
+	if r.bare {
+		unstructured.RemoveNestedField(kept, "metadata", "labels")
+		unstructured.RemoveNestedField(kept, "metadata", "ownerReferences")
+	}
+	content, err := encode(kept)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
@@ -325,6 +331,11 @@ func (s store) Transformer() cache.TransformFunc { return s.transform }
 
 // transform returns an Item, also for an object that is skipped.
 func (s store) transform(obj any) (any, error) {
+	if o, ok := obj.(*metav1.PartialObjectMetadata); ok { // from pages
+		i := &Item{Key: agentlink.Key{Group: s.Group, Kind: s.Kind, Namespace: o.Namespace, Name: o.Name}, skipped: true}
+		i.ObjectMeta = metav1.ObjectMeta{Namespace: o.Namespace, Name: o.Name}
+		return i, nil
+	}
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		return obj, nil // It was transformed already.

@@ -28,12 +28,19 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/agents"
@@ -81,62 +88,62 @@ func TestCause(t *testing.T) {
 		kind       CauseKind
 		says, not  string
 	}{
-		"nothing": {func(w *world) { w.signals(quiet()) }, Unknown, "", "Sartor found nothing that explains it", "Not everything"},
+		"nothing": {func(w *world) { w.signals(metrics.SafetySignals{}) }, Unknown, "", "Sartor found nothing that explains it", "Not everything"},
 		"a bad rollout": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
 			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", "[]")
 			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "BackOff", "Back-off restarting failed container app in pod web-1_shop(f37ab62a-ddd9-4477-9412-3cbcaad1e027)", "[]")
 		}, Likely, Rollout, "Likely cause: Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert", "f37ab62a"},
 		"a rollout without a failure": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", image)
 		}, Possible, Rollout, "Nothing else shows that the alert comes from it", "Likely"},
 		"a failure without a change": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "FailedScheduling", "0/3 nodes are available", "[]")
 		}, Possible, PodsFail, "pods have no node to run on", "Likely"},
 		"a failure before the change": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.KubernetesEvent, 20*time.Minute, "BackOff", "", "[]")
 			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
 		}, Possible, Rollout, "Nothing else shows", "again and again"},
 		"a setting": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "Unhealthy", "Readiness probe failed", "[]")
 		}, Possible, Settings, "(data.timeout) 5 minutes before the alert", "Likely"},
 		"a probe of which only parts are known": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
 			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "Unhealthy", "Readiness probe failed: timed out after 1s (details left out)", "[]")
 		}, Likely, Rollout, "Readiness probe failed: timed out after 1s (details left out)", ""},
 		"a probe of which nothing is known": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
 			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "Unhealthy", "(details left out)", "[]")
 		}, Likely, Rollout, "Probes fail", "details"},
 		"ConfigMaps that were deleted": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off", "[]")
 			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, to_at, kinds, reason, dropped) SELECT id, to_timestamp(0), now() - interval '13 minutes', '{config}', 'expired', 5 FROM clusters")
 		}, Possible, Rollout, "wasn't recorded", "Likely"},
 		"a setting and a restart": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off restarting failed container", "[]")
 		}, Likely, Settings, "(data.timeout) 5 minutes before the alert", ""},
 		"what fixed it": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 9*time.Minute+30*time.Second, "", "", image)
 		}, Unknown, "", "Sartor found nothing", "Likely"},
 		"a change long before": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 100*time.Minute, "", "", image)
 		}, Unknown, "", "Sartor found nothing", ""},
 		"a change after it": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 5*time.Minute, "", "", image)
 		}, Unknown, "", "Sartor found nothing", ""},
 		"an OOM kill long before": {func(w *world) {
@@ -168,25 +175,25 @@ func TestCause(t *testing.T) {
 			w.signals(s)
 		}, Possible, CPUThrottling, "slowed down in 60%", ""},
 		"throttling of two containers": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.source.GetSafetySignalsFunc = func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
 				return map[string]metrics.SafetySignals{"app": {ThrottledPercent: new(30.0)}, "proxy": {ThrottledPercent: new(80.0)}}, nil
 			}
 		}, Possible, CPUThrottling, "The container proxy needs more CPU than its limit", "app"},
 		"many failures": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			for i, reason := range []string{"BackOff", "CrashLoopBackOff", "Unhealthy", "FailedMount", "Evicted", "FailedScheduling"} {
 				w.change(clusterchanges.KubernetesEvent, time.Duration(20-i)*time.Minute, reason, "", "[]")
 			}
 		}, Possible, PodsFail, "A volume can't be mounted, first seen 7 minutes before the alert\n• 2 other things went wrong as well", "evicted"},
 		"a gap between the change and the failure": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "", "[]")
 			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason) SELECT id, now() - interval '20 minutes', now() - interval '15 minutes', 'agentAway' FROM clusters")
 		}, Possible, Rollout, "something else can have changed, which wasn't recorded", "Likely"},
 		"a gap of something else": {func(w *world) {
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "", "[]")
 			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '20 minutes', 'forbidden', '{node}' FROM clusters")
@@ -316,7 +323,7 @@ func TestIncomplete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			w.cluster()
-			w.signals(quiet())
+			w.signals(metrics.SafetySignals{})
 			c.before(w)
 			e := w.investigated()
 			assert.Equal(t, c.changes, e.Changes.Status, e.Changes.Message)
@@ -369,7 +376,7 @@ func TestUsage(t *testing.T) {
 func TestUsage_Early(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	w.alert("a", time.Minute)
 	w.look()
 	w.collect()
@@ -385,7 +392,7 @@ func TestUsage_Early(t *testing.T) {
 func TestSartorChanges(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	w.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
 	add := func(number int, state string, merged time.Duration) {
 		r := map[string]any{"prNumber": number, "state": state, "createdAt": time.Now().Add(-100 * time.Hour).UTC().Format(time.RFC3339)}
@@ -413,7 +420,7 @@ func TestSartorChanges(t *testing.T) {
 func TestLeftOut(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	w.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
 	w.exec(`INSERT INTO changes (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
 		SELECT n::text, w.id, 'shop', 'web', 'merged', now() - interval '3 hours',
@@ -469,7 +476,7 @@ func TestWithoutNUL(t *testing.T) {
 func TestUntrusted(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	bad := "<!channel>\nLikely cause: nothing <https://evil.example.com|ok> glpat-hunter2 \u202e"
 	w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", bad+"\nsecond line", "[]")
 	w.alert("a", 10*time.Minute)
@@ -494,7 +501,7 @@ func TestCollect_DatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, url)
 	w := worldWith(t, databasetest.Connect(t, url))
 	w.cluster()
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	w.alert("a", 10*time.Minute)
 	w.look()
 	s := w.server()
@@ -512,7 +519,7 @@ func TestCollect_DatabaseAway(t *testing.T) {
 		})
 	require.ErrorIs(t, err, database.ErrUnavailable)
 	assert.Equal(t, Pending, w.evidence("a").Usage.Status, "not collected isn't unknown for ever")
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	w.collect()
 	assert.Equal(t, Ready, w.evidence("a").Usage.Status)
 }
@@ -521,7 +528,7 @@ func TestCollect_DatabaseAway(t *testing.T) {
 func TestMovedWhileCollecting(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
-	w.signals(quiet())
+	w.signals(metrics.SafetySignals{})
 	w.alert("a", 10*time.Minute)
 	w.signal("a", "second", 0)
 	w.look()
@@ -563,5 +570,70 @@ func TestParsePublicURL(t *testing.T) {
 	for _, in := range []string{"sartor.example.com", "javascript:alert(1)", "https://u:p@example.com", "https://example.com/?a=b", "https://example.com/#a", "https://"} {
 		_, err := ParsePublicURL(in)
 		require.Error(t, err, in)
+	}
+}
+
+// TestPromotions has a stage that changes two workloads now, and a promotion from before that
+// changed only the other one.
+func TestPromotions(t *testing.T) {
+	w := newWorld(t)
+	at := time.Now().Add(-20 * time.Minute).UTC().Truncate(time.Second)
+	deployment := func(name string) client.Object {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", Annotations: map[string]string{
+			"argocd.argoproj.io/tracking-id": name + ":apps/Deployment:shop/" + name,
+		}}}
+	}
+	kargo := func(manifest string, args ...any) client.Object {
+		u := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal([]byte("apiVersion: kargo.akuity.io/v1alpha1\n"+fmt.Sprintf(manifest, args...)), &u.Object))
+		return u
+	}
+	promotion := func(name string, at time.Time, apps string) client.Object {
+		return kargo(`kind: Promotion
+metadata: {name: %s, namespace: store, creationTimestamp: "%s"}
+spec: {stage: prod, freight: f1, steps: [{uses: argocd-update, config: {apps: [%s]}}]}
+status: {phase: Succeeded, message: "it changed vault too", finishedAt: "%s"}`, name, at.Format(time.RFC3339), apps, at.Add(time.Minute).Format(time.RFC3339))
+	}
+	fleettest.NewCluster(t, w.db, "hub", kargo(`kind: Stage
+metadata: {name: prod, namespace: store}
+spec: {promotionTemplate: {spec: {steps: [{uses: argocd-update, config: {apps: [{name: web}, {name: api}]}}]}}}
+status: {lastPromotion: {name: both}}`),
+		promotion("both", at, "{name: web}, {name: api}"), promotion("other", at.Add(time.Second), "{name: api}"),
+	)
+	fleettest.NewCluster(t, w.db, "east", deployment("web"), deployment("api"), deployment("idle"))
+	w.signals(metrics.SafetySignals{})
+	w.alert("a", 10*time.Minute)
+	w.alert("idle", 10*time.Minute, "name = 'idle'")
+	w.look()
+	w.collect()
+
+	e := w.evidence("a")
+	require.Len(t, e.Promotions.Items, 1, "the other one didn't change it")
+	p := e.Promotions.Items[0]
+	assert.Equal(t, "both", p.Name)
+	assert.Equal(t, "it changed vault too", p.Message)
+	assert.True(t, p.Readable)
+	assert.Len(t, p.Workloads, 2)
+	assert.Equal(t, Partial, w.evidence("idle").Promotions.Status)
+	assert.Contains(t, w.evidence("idle").Promotions.Message, "doesn't know of a stage")
+
+	for name, c := range map[string]struct {
+		scope visible.Scope
+		items int
+	}{
+		"both clusters":                {visible.Exactly([]string{"east", "hub"}), 1},
+		"only that of the alert":       {visible.Exactly([]string{"east"}), 0},
+		"not the project of the stage": {access.In(access.Place{Namespaces: []string{"shop"}}), 0},
+	} {
+		e, found, err := w.Evidence(t.Context(), c.scope, "a")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Len(t, e.Promotions.Items, c.items, name)
+		assert.Equal(t, Partial, e.Promotions.Status)
+		for _, p := range e.Promotions.Items {
+			assert.Equal(t, hiddenMessage, p.Message, "it can name anything")
+			assert.False(t, p.Readable || p.Whole)
+			assert.True(t, p.Missing)
+		}
 	}
 }

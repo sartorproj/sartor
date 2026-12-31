@@ -146,15 +146,17 @@ func TestErrors(t *testing.T) {
 		code integration.Code
 		text string
 	}{
-		"invalid_auth":    {integration.CodeUnauthorized, "Slack says invalid_auth"},
-		"token_expired":   {integration.CodeUnauthorized, "Slack says token_expired"},
-		"missing_scope":   {integration.CodeUnauthorized, "chat:write"},
-		"not_in_channel":  {integration.CodeRejected, "Invite it there"},
-		"is_archived":     {integration.CodeRejected, "archived"},
-		"ratelimited":     {integration.CodeRateLimited, ""},
-		"internal_error":  {integration.CodeUnavailable, "internal_error"},
-		"hunter2_strange": {integration.CodeUnavailable, "doesn't know"},
-		"":                {integration.CodeUnavailable, "doesn't know"},
+		"invalid_auth":       {integration.CodeUnauthorized, "Slack says invalid_auth"},
+		"token_expired":      {integration.CodeUnauthorized, "Slack says token_expired"},
+		"missing_scope":      {integration.CodeUnauthorized, "chat:write"},
+		"no_permission":      {integration.CodeRejected, "Invite it to the channel"},
+		"org_login_required": {integration.CodeUnavailable, "org_login_required"},
+		"not_in_channel":     {integration.CodeRejected, "Invite it there"},
+		"is_archived":        {integration.CodeRejected, "archived"},
+		"ratelimited":        {integration.CodeRateLimited, ""},
+		"internal_error":     {integration.CodeUnavailable, "internal_error"},
+		"hunter2_strange":    {integration.CodeUnavailable, "doesn't know"},
+		"":                   {integration.CodeUnavailable, "doesn't know"},
 	} {
 		body = `{"ok": false, "error": "` + code + `"}`
 		_, err := c.Post(t.Context(), integration.Destination{}, integration.Message{Title: "x"})
@@ -194,6 +196,12 @@ func TestThread(t *testing.T) {
 	}
 	_, err := c.Post(t.Context(), integration.Destination{}, integration.Message{Title: "x", Thread: "nonsense"})
 	require.ErrorIs(t, err, integration.ErrRejected)
+	assert.Empty(t, f.Requests())
+}
+
+func TestUpdate_NoSuchMessage(t *testing.T) {
+	c, f := start(t, fake(), settings())
+	require.ErrorIs(t, c.Update(t.Context(), "nonsense", integration.Message{Title: "x"}), integration.ErrRejected)
 	assert.Empty(t, f.Requests())
 }
 

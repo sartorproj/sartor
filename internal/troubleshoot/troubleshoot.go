@@ -196,16 +196,10 @@ type SartorChanges struct {
 	Items []history.Change `json:"items"`
 }
 
-// Promotion is one of Kargo, with the workloads that it changes.
-type Promotion struct {
-	promotions.Promotion
-	Workloads []history.Workload `json:"workloads"`
-}
-
-// Promotions are those of the stages that change the workload.
+// Promotions are those of Kargo that change the workload.
 type Promotions struct {
 	Part
-	Items []Promotion `json:"items"`
+	Items []promotions.Promotion `json:"items"`
 }
 
 // Logs says whether there are logs.
@@ -345,13 +339,17 @@ func (t *Troubleshooter) addLogs(ctx context.Context, alert string, e *Evidence)
 	e.Complete = e.Complete && logs.Status != Pending
 }
 
+// hiddenMessage is instead of a text of Kargo.
+const hiddenMessage = "Only those who see everything can read the message of Kargo"
+
 // limit leaves out what isn't in scope. The message is the same whether there is any, so
-// that it doesn't tell.
+// that it doesn't tell. As in the list of promotions, the text of Kargo is only for who sees
+// everything, because it can name anything.
 func (p *Promotions) limit(scope visible.Scope) {
 	if scope.All() || slices.Contains([]Status{NoWorkload, Pending, Off, NotRecorded, Unavailable}, p.Status) {
 		return // Nothing was read, which says nothing about what there is.
 	}
-	var items []Promotion
+	var items []promotions.Promotion
 	for _, i := range p.Items {
 		if !scope.Includes(i.Cluster, i.Project) {
 			continue
@@ -362,7 +360,13 @@ func (p *Promotions) limit(scope visible.Scope) {
 				workloads = append(workloads, w)
 			}
 		}
-		i.Workloads = workloads
+		if len(workloads) == 0 {
+			continue
+		}
+		i.Workloads, i.Whole, i.Readable, i.Missing = workloads, false, false, true
+		if i.Message != "" && !i.Waits {
+			i.Message = hiddenMessage
+		}
 		items = append(items, i)
 	}
 	p.Items = items
