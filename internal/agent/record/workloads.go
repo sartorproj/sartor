@@ -130,6 +130,12 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && all > updated {
 				next.rolling = next.revision
 			}
+			// The images can be those of a rollout that has not started yet. Which ones it
+			// replaces isn't known then.
+			observed, _, _ := unstructured.NestedInt64(o.Object, "status", "observedGeneration")
+			if paused, _, _ := unstructured.NestedBool(o.Object, "spec", "paused"); paused || observed < o.GetGeneration() {
+				next.rolledOut = nil
+			}
 			return
 		}
 		next.rolledOut = nil

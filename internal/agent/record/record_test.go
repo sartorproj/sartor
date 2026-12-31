@@ -184,6 +184,21 @@ func TestRecorder_StartsDuringRollout(t *testing.T) {
 	assert.Equal(t, []string{"rollout web Completed 1 availableReplicas=>2 replicas=2>2"}, r.lines())
 }
 
+// The images of a rollout that hasn't started when the agent does aren't those before it.
+func TestRecorder_StartsBeforeRollout(t *testing.T) {
+	for _, waiting := range []*unstructured.Unstructured{
+		edit(t, web, "generation: 1, c", "generation: 2, c"),
+		edit(t, web, "replicas: 2\n", "replicas: 2\n  paused: true\n"),
+	} {
+		r := newTester(t, false)
+		r.listed(waiting)
+		waiting.SetAnnotations(map[string]string{revisionAnnotation: "2"})
+		r.see(waiting)
+		require.NotEmpty(t, r.buffer.changes)
+		assert.Equal(t, "rollout web Started 2 image=>example.com/web:1 replicas=2>2", r.lines()[0])
+	}
+}
+
 // Nothing that can be a credential is in any message.
 func TestRecorder_SendsNoValues(t *testing.T) {
 	const config = `{apiVersion: v1, kind: ConfigMap, metadata: {name: settings, namespace: shop}, data: {image: hunter2, replicas: "7", same: hunter2}, binaryData: {image: aHVudGVyMg==, type: YQ==}}`
