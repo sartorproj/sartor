@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -35,9 +35,9 @@ import (
 func TestCreateCluster(t *testing.T) {
 	db := databasetest.New(t)
 	store := clusters.NewStore(db)
-	access := AgentAccess{CAHash: "sha256:abc", Servers: []string{"grpcs://sartor.test:8443", "wss://sartor.test"}}
-	c := newTester(t, Options{Database: db, Agents: store, AgentAccess: access})
-	admin, limited := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Admin, "shop")
+	found := AgentAccess{CAHash: "sha256:abc", Servers: []string{"grpcs://sartor.test:8443", "wss://sartor.test"}}
+	c := newTester(t, Options{Database: db, Agents: store, AgentAccess: found})
+	admin, limited := newKey(t, db, access.Admin), newKey(t, db, access.Admin, "shop")
 
 	post := func(path, body string, key []string) ClusterRegistration {
 		t.Helper()
@@ -51,8 +51,8 @@ func TestCreateCluster(t *testing.T) {
 	}
 	r := post("/clusters", `{"name": "shop", "metricsSource": "central", "metricsLabel": "shop-1", "tokenMinutes": 5}`, admin)
 	assert.Equal(t, "shop", r.Cluster)
-	assert.Equal(t, access.CAHash, r.CaHash)
-	assert.Equal(t, access.Servers, r.Servers)
+	assert.Equal(t, found.CAHash, r.CaHash)
+	assert.Equal(t, found.Servers, r.Servers)
 	assert.WithinDuration(t, time.Now().Add(5*time.Minute), r.TokenExpiresAt, time.Minute)
 	require.Len(t, r.Commands, 3)
 	for _, command := range r.Commands {
@@ -62,7 +62,7 @@ func TestCreateCluster(t *testing.T) {
 	assert.Contains(t, r.Commands[2].Command, "config/agent?ref=v1.2.3")
 	assert.Contains(t, r.Commands[2].Command, "#--server=grpcs://sartor.test:8443,wss://sartor.test#")
 	assert.Contains(t, r.Commands[2].Command, "#/sartor-agent:1.2.3#")
-	list, err := store.List(t.Context())
+	list, err := store.List(t.Context(), access.Everything())
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, clusters.MetricsCentral, list[0].Metrics.Source)
@@ -81,10 +81,10 @@ func TestCreateCluster(t *testing.T) {
 	body := c.sendBody(http.MethodPost, "/clusters", `{"name": "x", "metricsSource": "none"}`, admin...).Body.String()
 	assert.Contains(t, body, "metricsSource must be auto, agent or central")
 	refused("/clusters", `{"name": "x"}`, limited, http.StatusForbidden, auth.CodeForbidden)
-	refused("/clusters", `{"name": "x"}`, newKey(t, db, apikey.Operator), http.StatusForbidden, auth.CodeForbidden)
+	refused("/clusters", `{"name": "x"}`, newKey(t, db, access.Operator), http.StatusForbidden, auth.CodeForbidden)
 	refused("/clusters/other/bootstrap-tokens", `{}`, admin, http.StatusNotFound, auth.CodeNotFound)
 	refused("/clusters/other/bootstrap-tokens", `{}`, limited, http.StatusNotFound, auth.CodeNotFound)
-	if list, err = store.List(t.Context()); assert.NoError(t, err) {
+	if list, err = store.List(t.Context(), access.Everything()); assert.NoError(t, err) {
 		assert.Len(t, list, 1, "what is refused adds nothing")
 	}
 

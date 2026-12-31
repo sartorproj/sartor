@@ -192,11 +192,17 @@ func (d *DB) Ping(ctx context.Context) error {
 
 // Query runs one statement and passes every row to scan.
 func (d *DB) Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	return d.Stream(ctx, scan, sql, args...)
+}
+
+// Stream is Query for results that take longer. Only ctx limits its time, and it keeps one
+// of the few connections until then.
+func (d *DB) Stream(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
 	if !d.Ready() {
 		return ErrUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
 	rows, err := d.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return d.classify(err)

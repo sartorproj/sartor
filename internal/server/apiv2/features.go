@@ -49,6 +49,7 @@ var features = []feature{
 	{"apiKeys", needsDatabaseFor("API keys with a role and an expiry date need a PostgreSQL database")},
 	{"longHistory", needsDatabaseFor("Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for")},
 	{"auditEvents", needsDatabaseFor("Keeping who did what needs a PostgreSQL database")},
+	{"accessRules", needsDatabaseFor("Access rules need a PostgreSQL database")},
 	{"webhooks", func(h *handler) string {
 		switch {
 		case h.Database == nil:

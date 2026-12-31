@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -58,12 +59,12 @@ func TestMCP_WriteToolNeedsTheRole(t *testing.T) {
 		return listed
 	}
 	assert.False(t, canWrite(), "nobody needs a key yet")
-	newKey := func(role apikey.Role) string {
+	newKey := func(role access.Role) string {
 		token, _, err := keys.Create(t.Context(), apikey.Key{Name: "test", Role: role, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 		require.NoError(t, err)
 		return token
 	}
-	viewer, operator := newKey(apikey.Viewer), newKey(apikey.Operator)
+	viewer, operator := newKey(access.Viewer), newKey(access.Operator)
 	assert.False(t, canWrite("X-API-Key", viewer))
 	assert.True(t, canWrite("X-API-Key", operator))
 	assert.False(t, canWrite("X-API-Key", operator, "X-Sartor-Max-Role", "viewer"))

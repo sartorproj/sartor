@@ -22,6 +22,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/service"
@@ -30,14 +31,16 @@ import (
 
 func (h *handler) GetHistory(ctx context.Context, r GetHistoryRequestObject) (GetHistoryResponseObject, error) {
 	p := path{r.Cluster, r.Namespace, r.Kind, r.Name, r.Params.Component}
-	if err := p.allowed(ctx); err != nil {
-		return nil, err
-	}
-	items, err := h.tailorings(ctx)
+	scope, err := p.scope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	workload, ok, err := p.one(identities(h.workloadsOf(items)))
+	// A Tailoring that is now for a workload somewhere else can have points of this one.
+	items, err := h.tailorings(ctx, access.Everything())
+	if err != nil {
+		return nil, err
+	}
+	workload, ok, err := p.one(identities(slices.DeleteFunc(h.workloadsOf(items), func(m managed) bool { return !inScope(scope, m.Workload) })))
 	if err != nil {
 		return nil, err
 	}
@@ -46,12 +49,12 @@ func (h *handler) GetHistory(ctx context.Context, r GetHistoryRequestObject) (Ge
 	var saved []history.Point
 	if h.history != nil {
 		if !ok {
-			if workload, ok, err = h.savedWorkload(ctx, p); err != nil {
+			if workload, ok, err = h.savedWorkload(ctx, scope, p); err != nil {
 				return nil, err
 			}
 		}
 		if ok {
-			if saved, err = h.history.Points(ctx, workload); err != nil {
+			if saved, err = h.history.Points(ctx, scope, workload); err != nil {
 				return nil, err
 			}
 		}
@@ -69,10 +72,10 @@ func (h *handler) GetHistory(ctx context.Context, r GetHistoryRequestObject) (Ge
 
 // savedWorkload returns a workload that has only a history, and no Tailoring any
 // more.
-func (h *handler) savedWorkload(ctx context.Context, p path) (history.Workload, bool, error) {
+func (h *handler) savedWorkload(ctx context.Context, scope access.Scope, p path) (history.Workload, bool, error) {
 	kind := parseKind(p.kind)
 	workloads, err := h.history.Workloads(ctx, history.Filter{
-		Clusters: []string{p.cluster}, Namespace: p.namespace, Kind: kind.kind, Group: kind.group, Name: p.name, Component: p.component,
+		Scope: scope, Kind: kind.kind, Group: kind.group, Name: p.name, Component: p.component,
 	})
 	if err != nil {
 		return history.Workload{}, false, err
@@ -94,7 +97,7 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		return nil, err
 	}
 	filter := history.Filter{Namespace: value(p.Namespace, ""), Name: value(p.Name, ""), Component: p.Component}
-	if filter.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+	if filter.Scope, err = scopeOf(ctx, p.Cluster, nil); err != nil {
 		return nil, err
 	}
 	if p.Kind != nil {
@@ -137,10 +140,11 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 	return list, nil
 }
 
-// changes returns the changes in the status of the Tailorings and, if there is a
+// changes returns the changes that q selects in the status of the Tailorings and, if there is a
 // database, those that are only there. counts has how many there are on all pages.
 func (h *handler) changes(ctx context.Context, q history.ChangeQuery) (changes []history.Change, counts map[history.Phase]int, err error) {
-	items, err := h.tailorings(ctx)
+	// A Tailoring that is now for a workload somewhere else can have changes of those in scope.
+	items, err := h.tailorings(ctx, access.Everything())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -208,11 +212,11 @@ func (h *handler) setRequestedBy(ctx context.Context, changes []history.Change) 
 }
 
 func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetChangeResponseObject, error) {
-	clusters, err := clustersOf(ctx, nil)
+	scope, err := scopeOf(ctx, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	changes, _, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Clusters: clusters}, ID: r.Change, Limit: 1})
+	changes, _, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Scope: scope}, ID: r.Change, Limit: 1})
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
@@ -52,7 +53,7 @@ func TestMessages(t *testing.T) {
 		return err
 	}))
 	c := newTester(t, Options{Database: db})
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 
 	var page MessageList
 	c.get("/messages?pageSize=2", &page, admin...)
@@ -88,7 +89,8 @@ func TestMessages(t *testing.T) {
 	c.problem("/messages?pageSize=0", http.StatusBadRequest, auth.CodeInvalidParameter, admin...)
 
 	for name, key := range map[string][]string{
-		"admin of a cluster": newKey(t, db, apikey.Admin, "east"), "viewer": newKey(t, db, apikey.Viewer),
+		"admin of a cluster": newKey(t, db, access.Admin, "east"), "viewer": newKey(t, db, access.Viewer),
+		"operator of a namespace": keyFor(t, db, apikey.Key{Role: access.Operator, Clusters: []string{"east"}, Namespaces: []string{"shop"}}),
 	} {
 		c.problemOf(c.send(http.MethodGet, "/messages", key...), name, http.StatusForbidden, auth.CodeForbidden)
 	}

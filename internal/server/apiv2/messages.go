@@ -18,23 +18,14 @@ package apiv2
 
 import (
 	"context"
-	"net/http"
 	"strconv"
 
 	"github.com/sartorproj/sartor/internal/messages"
-	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
 func (h *handler) ListMessages(ctx context.Context, r ListMessagesRequestObject) (ListMessagesResponseObject, error) {
 	if h.messages == nil {
 		return nil, needsDatabase("Messages")
-	}
-	// Messages without an alert have no cluster, so a key for some of them isn't enough.
-	switch limited, err := administrator(ctx); {
-	case err != nil:
-		return nil, err
-	case limited != nil:
-		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin for all clusters"}
 	}
 	p := r.Params
 	size, err := pageSize(p.PageSize)

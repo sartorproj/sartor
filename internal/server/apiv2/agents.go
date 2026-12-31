@@ -68,6 +68,15 @@ func agentOf(c clusters.Cluster, serverVersion string) *Agent {
 	return a
 }
 
+// ofNamespaces leaves out what is about the whole cluster, for callers who only see
+// namespaces of it.
+func (a *Agent) ofNamespaces() {
+	a.Objects, a.Problems, a.MissingCollectors = 0, []AgentProblem{}, []AgentCollector{}
+	if a.Metrics != nil {
+		a.Metrics.Error = nil
+	}
+}
+
 func utcOf(t *time.Time) *time.Time {
 	if t == nil {
 		return nil
