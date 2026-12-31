@@ -540,7 +540,7 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 			missing = append(missing, "Restarts, OOM kills and throttling couldn't be read")
 			break
 		}
-		unknown, early := len(all) == 0, false
+		early := false
 		for name, s := range all {
 			c := container(name)
 			c.Throttled, c.Restarts, c.OOMKills, c.LastOOMKill = s.ThrottledPercent, s.Restarts, s.OOMKills, s.LastOOMKill
@@ -548,10 +548,9 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 				c.Restarts, early = notZero(c.Restarts, early)
 				c.OOMKills, early = notZero(c.OOMKills, early)
 			}
-			unknown = unknown || s.Restarts == nil || s.OOMKills == nil || s.ThrottledPercent == nil
 		}
-		if unknown {
-			missing = append(missing, "The metrics don't have all of restarts, OOM kills and throttling")
+		if unknown := untold(all); len(unknown) > 0 {
+			missing = append(missing, "The metrics don't tell this of every container: "+strings.Join(unknown, ", "))
 		}
 		if early {
 			missing = append(missing, "Restarts and OOM kills since the alert aren't counted yet")
@@ -574,6 +573,24 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 	return nil
 }
 
+// untold names what the metrics don't say about all containers.
+func untold(all map[string]metrics.SafetySignals) (names []string) {
+	restarts, kills, throttling := len(all) == 0, len(all) == 0, len(all) == 0
+	for _, s := range all {
+		restarts, kills, throttling = restarts || s.Restarts == nil, kills || s.OOMKills == nil, throttling || s.ThrottledPercent == nil
+	}
+	if restarts {
+		names = append(names, "restarts")
+	}
+	if kills {
+		names = append(names, "OOM kills")
+	}
+	if throttling {
+		names = append(names, "throttling")
+	}
+	return names
+}
+
 // killedBefore returns the OOM kills around the start that were known when the usage was
 // collected before.
 func (t *Troubleshooter) killedBefore(ctx context.Context, a *subject) (map[string]*time.Time, error) {
@@ -583,7 +600,7 @@ func (t *Troubleshooter) killedBefore(ctx context.Context, a *subject) (map[stri
 	out := map[string]*time.Time{}
 	for _, c := range last.Containers {
 		for _, at := range []*time.Time{c.KilledBefore, c.LastOOMKill} {
-			if at != nil && out[c.Container] == nil && a.causes(*at) {
+			if at != nil && out[c.Container] == nil && a.causesRounded(*at) {
 				out[c.Container] = at
 			}
 		}

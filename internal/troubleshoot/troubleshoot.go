@@ -370,7 +370,7 @@ func (p *Promotions) limit(scope visible.Scope) {
 		items = append(items, i)
 	}
 	p.Items = items
-	p.Status, p.Message = Partial, fmt.Sprintf("Of the last %d promotions, only those in clusters that you can see are here", maxPromotions)
+	p.Status, p.Message = Partial, fmt.Sprintf("Of the last %d promotions, only those in the clusters and namespaces that you can see are here", maxPromotions)
 }
 
 // subject is an alert as it is now.
@@ -393,6 +393,8 @@ type subject struct {
 	now     time.Time
 	// missed is true when it ended so long ago that the router doesn't look at it any more.
 	missed bool
+	// rules are the names of the alerts in it, and containers those that their labels name.
+	rules, containers []string
 }
 
 func (a *subject) isFiring() bool { return a.state == stateFiring }
@@ -413,14 +415,16 @@ func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 			`+placeSQL+`,
 			CASE WHEN w.generation = a.generation THEN w.started_at WHEN a.generation <= 1 THEN a.opened_at
 				ELSE least(greatest(coalesce(x.started, now()), a.opened_at), now()) END, now(),
-			w.alert_id IS NULL AND coalesce(a.ended_at <= now() - $2::interval, false)
+			w.alert_id IS NULL AND coalesce(a.ended_at <= now() - $2::interval, false), x.rules, x.containers
 		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN alert_watches w ON w.alert_id = a.id
-			CROSS JOIN LATERAL (SELECT min(s.starts_at) FILTER (WHERE s.state = 'firing') AS started
+			CROSS JOIN LATERAL (SELECT min(s.starts_at) FILTER (WHERE s.state = 'firing') AS started,
+					coalesce(array_agg(DISTINCT s.labels ->> 'alertname') FILTER (WHERE s.labels ? 'alertname'), '{}') AS rules,
+					coalesce(array_agg(DISTINCT s.labels ->> 'container') FILTER (WHERE s.labels ? 'container'), '{}') AS containers
 				FROM alert_signals s WHERE s.alert_id = a.id) x
 		WHERE a.id = $1`, id, recent).
 		Scan(&a.receiver, &a.state, &a.severity, &a.title, &a.description, &a.sourceURL, &a.clusterID, &a.cluster, &a.namespace,
 			&a.group, &a.kind, &a.name, &a.unmatched, &a.generation, &a.opened, &a.ended, &a.seen,
-			&a.place, &a.started, &a.now, &a.missed)
+			&a.place, &a.started, &a.now, &a.missed, &a.rules, &a.containers)
 	return a, err
 }
 

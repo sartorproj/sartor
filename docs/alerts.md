@@ -24,7 +24,7 @@ A cause is never certain:
 
 | | When |
 |-|------|
-| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit, from 10 minutes before the alert to a minute after its start |
+| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit, from 10 minutes before the alert to a minute after its start. Metrics have the time of such a kill only to within 5 minutes, so up to 6 minutes after the start count there |
 | **Possible** | A change is only near in time, something is wrong but nothing says why, or something speaks against it: containers already failed before the change, failed only after the alert began, or didn't start again after a ConfigMap was changed. Also when another change between this one and the failure may be missing from the record |
 | Nothing found | Nothing that Sartor knows explains it. That doesn't mean that all is well |
 
@@ -38,6 +38,8 @@ There is one exception, because ConfigMaps aren't recorded without [`--record-co
 - It was rolled out right away, and the first failure came at most 5 minutes after that rollout began. A later restart doesn't count as its rollout.
 
 The message still says that ConfigMaps weren't recorded.
+
+Metrics often don't have an OOM kill, or only later. If the name or the title of the alert says that a container was killed for its memory, such as `ContainerOOMKilled`, or a recorded warning does, Sartor uses that. It is **likely** if a warning from that time also shows that containers fail, and otherwise **possible**, because such alerts can fire long after the kill.
 
 A rollout that doesn't finish in time is a failure and never a cause.
 

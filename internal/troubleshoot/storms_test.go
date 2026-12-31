@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/integration/integrationtest"
 	"github.com/sartorproj/sartor/internal/integration/slack"
 	"github.com/sartorproj/sartor/internal/integration/teams"
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 // A rollout that doesn't come to an end is a failure, and not what caused it.
@@ -636,6 +637,123 @@ func TestStorm_AllCriticalAreNamed(t *testing.T) {
 				if !strings.Contains(text.String(), id) && own == 0 && (i < 130 || i >= 135) {
 					t.Errorf("%s is nowhere", id)
 				}
+			}
+		})
+	}
+}
+
+// The metrics don't always have the kill that an alert is about.
+func TestCause_AlertSaysKill(t *testing.T) {
+	const oom = "ContainerOOMKilled"
+	unknown := metrics.SafetySignals{Restarts: new(int32(2)), ThrottledPercent: new(0.0)}
+	backOff := func(w *world) {
+		w.change(clusterchanges.KubernetesEvent, 10*time.Minute+30*time.Second, "BackOff", "Back-off restarting failed container app", "[]")
+	}
+	for name, c := range map[string]struct {
+		rule, title string
+		signals     metrics.SafetySignals
+		before      func(w *world)
+		confidence  Confidence
+		kind        CauseKind
+		says, not   string
+	}{
+		"and containers fail": {oom, "", unknown, backOff, Likely, OutOfMemory, "The container app needed more memory|" + saysKill + "|Containers fail again and again|restarted at least 2 times|tell this of every container: OOM kills", "restarts,"},
+		"by its title":        {"Memory", "Container app ran out of memory", unknown, backOff, Likely, OutOfMemory, saysKill, ""},
+		"and nothing else":    {oom, "", unknown, nil, Possible, OutOfMemory, saysKill + "|It isn't known when that was", ""},
+		"but there was none":  {oom, "", quiet(), backOff, Possible, OutOfMemory, "it can be older", ""},
+		"after a rollout": {oom, "", unknown, func(w *world) {
+			w.change(clusterchanges.Spec, 12*time.Minute, "", "", image)
+			backOff(w)
+		}, Likely, OutOfMemory, "Deployment web was changed (image of app web:v1 → web:v2) 2 minutes before the alert", ""},
+		"but the rollout is sure": {oom, "", quiet(), func(w *world) {
+			w.change(clusterchanges.Spec, 12*time.Minute, "", "", image)
+			backOff(w)
+		}, Likely, Rollout, saysKill, ""},
+		"and the metrics too": {oom, "", metrics.SafetySignals{OOMKills: new(int32(1)), LastOOMKill: new(time.Now().Add(-11 * time.Minute))}, nil, Likely, OutOfMemory, "It was killed about|" + saysKill, "known when"},
+		"or a warning does": {"Memory", "", unknown, func(w *world) {
+			w.change(clusterchanges.KubernetesEvent, 10*time.Minute, "OOMKilling", "Memory cgroup out of memory", "[]")
+		}, Likely, OutOfMemory, "Kubernetes warned about it: OOMKilling", saysKill},
+		"it is only near its limit": {"ContainerMemoryNearLimit", "Memory is almost used up", unknown, nil, Unknown, "", "nothing that explains it", saysKill},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.signals(c.signals)
+			if c.before != nil {
+				c.before(w)
+			}
+			w.alert("a", 10*time.Minute)
+			w.exec("UPDATE alerts SET title = coalesce(nullif($1, ''), title)", c.title)
+			w.exec(`UPDATE alert_signals SET labels = jsonb_build_object('alertname', $1::text, 'container', 'app')`, c.rule)
+			w.look()
+			w.collect()
+			w.look()
+			cause := w.evidence("a").Cause
+			text := strings.Join(append(append([]string{cause.Summary}, cause.Reasons...), cause.Missing...), "\n")
+			assert.Equal(t, c.confidence, cause.Confidence, text)
+			assert.Equal(t, c.kind, cause.Kind, text)
+			for want := range strings.SplitSeq(c.says, "|") {
+				assert.Contains(t, text, want)
+			}
+			if c.not != "" {
+				assert.NotContains(t, text, c.not)
+			}
+		})
+	}
+}
+
+// Labels can name the container of an exporter, and that isn't one of the workload.
+func TestCause_ContainerOfExporter(t *testing.T) {
+	r := &rules{a: &subject{containers: []string{"kube-state-metrics"}}, e: &Evidence{Usage: Usage{Containers: []ContainerUsage{{Container: "app"}, {Container: "proxy"}}}}}
+	assert.Empty(t, r.container())
+	r.a.containers = append(r.a.containers, "app")
+	assert.Equal(t, "app", r.container())
+	r.a.containers = append(r.a.containers, "proxy")
+	assert.Empty(t, r.container(), "it is about both")
+}
+
+// Metrics have the time of a kill up to 5 minutes too late, and warnings have it exactly.
+func TestCause_TimeOfKill(t *testing.T) {
+	const began = 20 * time.Minute
+	for name, c := range map[string]struct {
+		metrics    time.Duration // How long after the start.
+		warned     *time.Duration
+		confidence Confidence
+		says, not  string
+	}{
+		"just before":                      {3*time.Minute - 3*time.Second, nil, Likely, "It was killed around the start of the alert. The metrics know the time only to within 5 minutes", "after the"},
+		"just before, by the warning":      {3 * time.Minute, new(-90 * time.Second), Likely, "It was killed 1 minute before the alert", "to within"},
+		"just after":                       {5*time.Minute + 30*time.Second, nil, Likely, "It was killed around the start of the alert", "after the"},
+		"just after, by the warning":       {3 * time.Minute, new(30 * time.Second), Likely, "It was killed within a minute of the alert", "to within"},
+		"too late, by the warning":         {4 * time.Minute, new(3*time.Minute + 20*time.Second), Possible, "It was killed 3 minutes after the alert", "to within"},
+		"a warning of another kill":        {3 * time.Minute, new(12 * time.Minute), Likely, "around the start of the alert", "12 minutes"},
+		"more than 1 minute after":         {6*time.Minute + 30*time.Second, nil, Possible, "It was killed about 1 to 6 minutes after the alert|That is after the start", ""},
+		"10 minutes after":                 {10*time.Minute + 30*time.Second, nil, Possible, "It was killed about 5 to 10 minutes after the alert|That is after the start", ""},
+		"10 minutes after, by the warning": {13 * time.Minute, new(10*time.Minute + 30*time.Second), Possible, "It was killed 10 minutes after the alert", ""},
+		"some minutes before":              {-3*time.Minute - 30*time.Second, nil, Likely, "It was killed about 3 to 8 minutes before the alert", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			s := quiet()
+			s.OOMKills, s.LastOOMKill = new(int32(1)), new(time.Now().Add(c.metrics-began))
+			w.signals(s)
+			if c.warned != nil {
+				w.change(clusterchanges.KubernetesEvent, began-*c.warned, "OOMKilling", "Memory cgroup out of memory", "[]")
+			}
+			w.alert("a", began)
+			w.look()
+			w.collect()
+			w.look()
+			cause := w.evidence("a").Cause
+			text := strings.Join(append([]string{cause.Summary}, cause.Reasons...), "\n")
+			assert.Equal(t, c.confidence, cause.Confidence, text)
+			assert.Equal(t, OutOfMemory, cause.Kind, text)
+			for want := range strings.SplitSeq(c.says, "|") {
+				assert.Contains(t, text, want)
+			}
+			if c.not != "" {
+				assert.NotContains(t, text, c.not)
 			}
 		})
 	}

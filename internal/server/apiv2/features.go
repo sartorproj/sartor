@@ -26,6 +26,7 @@ import (
 const (
 	FeatureIntegrations   = "integrations"
 	FeatureAlerts         = "alerts"
+	FeatureIncidents      = "incidents"
 	FeatureMessages       = "messages"
 	FeatureAlertEvidence  = "alertEvidence"
 	FeatureAlertLogs      = "alertLogs"
@@ -108,6 +109,7 @@ var features = []feature{
 	}},
 	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
 	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
+	{FeatureIncidents, func(*handler) string { return "This version has no integration that sends incidents" }},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {
