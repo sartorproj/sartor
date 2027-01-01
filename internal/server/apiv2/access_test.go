@@ -31,6 +31,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -73,6 +74,25 @@ func keyFor(t *testing.T, db *database.DB, k apikey.Key) []string {
 // hidden is in every name that a key for the namespace shop of the cluster east can't see.
 const hidden = "zzhidden"
 
+// applied is what an agent keeps that applies a change of a Deployment in a namespace.
+func applied(namespace, name string) *autoscalingv1alpha1.AppliedResources {
+	now := metav1.Now()
+	return &autoscalingv1alpha1.AppliedResources{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: autoscalingv1alpha1.AppliedResourcesName},
+		Notices:    []autoscalingv1alpha1.AppliedNotice{{Reason: "NodesHidden", Message: "The agent in " + namespace + " can't see the nodes."}},
+		Workloads: map[string]autoscalingv1alpha1.AppliedWorkload{"Deployment/" + name: {
+			UID: "uid-" + name, Change: "chg_" + namespace, Revision: 1, Phase: autoscalingv1alpha1.AppliedBatches, Message: "2 of 5 pods in " + namespace,
+			Since: now, StartedAt: &now, ActiveAt: &now, Active: true, Wanted: 5, Live: 2,
+			Containers: map[string]autoscalingv1alpha1.AppliedContainer{"app": {
+				Template: autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("1"))},
+				From:     autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("1"))},
+				To:       autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("500m")), CPULimit: new(resource.MustParse("2"))},
+			}},
+			Notices: []autoscalingv1alpha1.AppliedNotice{{Reason: "NoRoom", Message: "3 pods in " + namespace + " have no room on their node.", Count: 3}},
+		}},
+	}
+}
+
 // hiddenNumber finds the numbers of what a key must not see, 31337 and those
 // close to it. The fraction of a time and an id can have the same digits.
 var hiddenNumber = regexp.MustCompile(`(^|[^\w.-]|\W-)3133\d`)
@@ -81,6 +101,11 @@ var hiddenNumber = regexp.MustCompile(`(^|[^\w.-]|\W-)3133\d`)
 func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	t.Helper()
 	db := databasetest.New(t)
+	return newHidingTesterOn(t, db), db
+}
+
+func newHidingTesterOn(t *testing.T, db *database.DB) *tester {
+	t.Helper()
 	profile := func(namespace, name string) *autoscalingv1alpha1.FitProfile {
 		return &autoscalingv1alpha1.FitProfile{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: autoscalingv1alpha1.FitProfileSpec{Strategy: "percentile"}}
 	}
@@ -94,8 +119,10 @@ func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	web.Spec.FitProfileRef = autoscalingv1alpha1.FitProfileRef{Name: "shared", Namespace: "profiles"}
 	stages := slices.Concat(promoted(t, "shop", "web", "web", hidden+"-web"), promoted(t, "shop", hidden, hidden+"-web"), promoted(t, hidden, hidden, "web"))
 	east := fleettest.NewCluster(t, db, "east", append(stages, web, secret, argoCD("shop", "web"), deployment("shop", "bare"), argoCD(hidden, hidden+"-web"), deployment(hidden, hidden+"-bare"),
-		profile("profiles", "shared"), profile("profiles", hidden), profile(hidden, "balanced"), profile("shop", "balanced"))...)
+		profile("profiles", "shared"), profile("profiles", hidden), profile(hidden, "balanced"), profile("shop", "balanced"),
+		applied("shop", "bare"), applied(hidden, hidden+"-bare"))...)
 	east.Results(t, web, secret)
+	east.Set(t, "capabilities = array_append(capabilities, 'apply/v1')")
 	remote := changed(hidden, hidden+"-web", 30)
 	fleettest.NewCluster(t, db, hidden+"-cluster", append(promoted(t, "shop", "web", "web"), remote)...).Results(t, remote)
 	fleettest.NewCluster(t, db, "north", deployment("shop", "web"))
@@ -140,7 +167,7 @@ func newHidingTester(t *testing.T) (*tester, *database.DB) {
 		rec := c.sendBody(http.MethodPut, path, body, admin...)
 		require.Equal(t, http.StatusCreated, rec.Code, "%s: %s", path, rec.Body)
 	}
-	return c, db
+	return c
 }
 
 // TestNamespaceKey asks everything there is with a key for one namespace. A new operation is

@@ -89,8 +89,12 @@ func TestAttack_NoEvent(t *testing.T) {
 		{http.MethodPut, "/webhooks/new", `{"url": "https://example.org"}`},
 		{http.MethodPost, "/webhooks/new/test", ""},
 		{http.MethodDelete, "/webhooks/new", ""},
+		{http.MethodPut, "/clusters/east/brake?namespace=shop", `{"level": "stop"}`},
+		{http.MethodDelete, "/clusters/east/brake?namespace=shop&id={brake}", ""},
+		{http.MethodPost, "/changes/chg_shop/undo", `{}`},
 		{http.MethodGet, "/audit-events:export", ""},
 	} {
+		step.path = withBrake(t, db, step.path)
 		name := step.method + " " + step.path
 		op := c.operation(step.method, step.path)
 		require.NotNil(t, op, name)
@@ -138,8 +142,8 @@ func TestAttack_NoEvent(t *testing.T) {
 		assert.Equal(t, http.StatusNotImplemented, rec.Code, "%s works now, so it needs a step above", step.operation)
 	}
 	// TestAttack_SignIn_NoEvent in cmd/server has the first one and those for signing in, and
-	// TestApprovals_NoEvent there those for approvals.
-	elsewhere := map[string]bool{"endUserSessions": true, "approveChange": true, "rejectChange": true}
+	// TestApprovals_NoEvent there those for approvals. Those of a pull request are tested in internal/fleet.
+	elsewhere := map[string]bool{"endUserSessions": true, "approveChange": true, "rejectChange": true, "openPullRequest": true}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
 			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || elsewhere[op.OperationID] || tried[op.OperationID],

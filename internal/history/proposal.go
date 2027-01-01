@@ -53,6 +53,11 @@ const (
 	WaitController  = "controllerPullRequest"
 	WaitApproval    = "approval"
 	WaitSignIn      = "signInRequired"
+	// WaitPaused and WaitStopped are for a pause or stop of all changes in the cluster or
+	// namespace, and WaitEarlier is for the change before.
+	WaitPaused  = "changesPaused"
+	WaitStopped = "changesStopped"
+	WaitEarlier = "earlierChange"
 )
 
 // JobRef names the job a proposal belongs to.
@@ -109,12 +114,15 @@ func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, b
 }
 
 func recordOpening(ctx context.Context, tx pgx.Tx, c *Change, repository, branch string, more map[string]any) error {
-	details := map[string]any{"repository": repository, "branch": branch}
+	action, details := audit.ChangeOpening, map[string]any{"repository": repository, "branch": branch}
+	if c.Record.Applied != nil {
+		action, details = audit.ChangeApplying, map[string]any{}
+	}
 	if tailoring := c.tailoringDetail(); tailoring != nil {
 		details["tailoring"] = tailoring
 	}
 	maps.Copy(details, more)
-	e := audit.Event{Action: audit.ChangeOpening, Object: c.Object(), Result: audit.Started, OperationID: c.ID, Details: details}
+	e := audit.Event{Action: action, Object: c.Object(), Result: audit.Started, OperationID: c.ID, Details: details}
 	if c.RequestedBy != nil {
 		e.Actor = *c.RequestedBy
 	}
@@ -126,15 +134,15 @@ func recordOpening(ctx context.Context, tx pgx.Tx, c *Change, repository, branch
 func Release(ctx context.Context, tx pgx.Tx, job JobRef, details map[string]any) error {
 	var c Change
 	var repository, branch string
-	var by []byte
-	fields := append(workloadFields(&c.Workload), &c.ID, &c.TailoringCluster, &c.Tailoring.Namespace, &c.Tailoring.Name, &repository, &branch, &by)
+	var by, record []byte
+	fields := append(workloadFields(&c.Workload), &c.ID, &c.TailoringCluster, &c.Tailoring.Namespace, &c.Tailoring.Name, &repository, &branch, &by, &record)
 	err := tx.QueryRow(ctx, `WITH h AS (UPDATE change_proposals SET held = false, waiting_for = NULL`+ofJob+` RETURNING *)
-		SELECT `+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.repository, h.branch, h.requested_by
+		SELECT `+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.repository, h.branch, h.requested_by, h.record
 		FROM h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id`, job.Kind, job.Key).Scan(fields...)
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(by, &c.RequestedBy); err != nil {
+	if err := errors.Join(json.Unmarshal(by, &c.RequestedBy), json.Unmarshal(record, &c.Record)); err != nil {
 		return err
 	}
 	return recordOpening(ctx, tx, &c, repository, branch, details)

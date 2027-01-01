@@ -32,6 +32,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
@@ -40,11 +41,11 @@ import (
 const discoveryPath = "/.well-known/openid-configuration"
 
 // newMCPSignIn is a server without SCIM that takes access tokens of the first identity provider.
-func newMCPSignIn(t *testing.T) *signedIn {
+func newMCPSignIn(t *testing.T, more ...func(*handlerOptions)) *signedIn {
 	s := &signedIn{main: signintest.NewProvider(t, "main"), other: signintest.NewProvider(t, "other")}
 	s.settings = signintest.NewSettings(t, s.main, s.other)
 	s.settings.WriteFile(t, signintest.Config(s.main, s.other)+signintest.MCPConfig(s.main))
-	s.guarded = newGuardedWith(t, &s.settings)
+	s.guarded = newGuardedOn(t, databasetest.New(t), &s.settings, testKeys, more...)
 	return s
 }
 

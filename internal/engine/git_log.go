@@ -37,7 +37,8 @@ import (
 	"github.com/sartorproj/sartor/internal/store"
 )
 
-// GitLog is told about every write to Git. Servers that share the work use it to
+// GitLog is told about every write to Git, and about every change that is sent to an agent, for
+// which nobody asks Git for anything. Servers that share the work use it to
 // agree on who writes, and to keep what they are about to do.
 type GitLog interface {
 	// Begin is called before Git is asked for anything, with correction when only an
@@ -58,6 +59,8 @@ type Begun struct {
 	ChangeID string
 	// Unfinished is when a write began of which nobody saw the end, or the zero time.
 	Unfinished time.Time
+	// Proposed is the record that was saved for a change that an agent applies, or nil.
+	Proposed *autoscalingv1alpha1.ChangeRecord
 }
 
 // NotAllowedError means that nothing may be written to Git any more.
@@ -73,11 +76,14 @@ type NotAllowedError struct {
 
 func (e *NotAllowedError) Error() string { return e.Message }
 
-// ApplyToGit is writeback.Apply for the Git provider of the Atelier. req has what was written
-// afterwards.
+// ApplyToGit is writeback.Apply for the Git provider of the Atelier, or lets the agent apply req.
+// req has what was written afterwards.
 func (e *Engine) ApplyToGit(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req *writeback.Request,
 ) (*writeback.Result, error) {
+	if req.Agent != nil {
+		return e.sendToAgent(ctx, t, req)
+	}
 	return e.writeToGit(ctx, t, atelier, req, false, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
 		if err := e.checkController(ctx, p, t, atelier, *req); err != nil {
 			return nil, err
@@ -160,26 +166,38 @@ func (e *Engine) writeToGit(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req *writeback.Request, correction bool,
 	write func(p provider.Provider, unfinished time.Time) (*writeback.Result, error),
 ) (*writeback.Result, error) {
-	attempt := func(unfinished time.Time) (*writeback.Result, error) {
+	attempt := func(begun Begun) (*writeback.Result, error) {
 		p, err := e.GitProvider(ctx, atelier)
 		if err != nil {
 			return nil, err
 		}
-		return write(p, unfinished)
+		return write(p, begun.Unfinished)
 	}
 	if e.GitLog == nil {
-		return attempt(time.Time{})
+		return attempt(Begun{})
 	}
+	return e.logged(ctx, t, req, correction, attempt, func(refused *NotAllowedError) {
+		if refused.CloseLow > 0 {
+			e.closeLow(ctx, t, atelier, *req, refused)
+		}
+	})
+}
+
+// logged calls attempt between Begin and End of the GitLog, and notAllowed when it refuses that.
+func (e *Engine) logged(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool,
+	attempt func(Begun) (*writeback.Result, error), notAllowed func(*NotAllowedError),
+) (*writeback.Result, error) {
 	var result *writeback.Result
 	begun, err := e.GitLog.Begin(ctx, t, req, correction)
 	if err == nil {
-		result, err = attempt(begun.Unfinished)
+		result, err = attempt(begun)
 	}
 	if err == nil {
-		result.ChangeID = begun.ChangeID
+		result.ChangeID, result.Proposed = begun.ChangeID, begun.Proposed
 	}
-	if refused := (*NotAllowedError)(nil); errors.As(err, &refused) && refused.CloseLow > 0 {
-		e.closeLow(ctx, t, atelier, *req, refused)
+	if refused := (*NotAllowedError)(nil); errors.As(err, &refused) {
+		notAllowed(refused)
 	}
 	if again := e.GitLog.End(ctx, err); !again.IsZero() {
 		if next := t.Status.NextAnalysisTime; next == nil || again.Before(next.Time) {
@@ -296,11 +314,14 @@ func RecordsOf(
 	return before, written
 }
 
-// ProposedChange returns the record of a change of t that has no pull request yet. It has the
+// ProposedChange returns the record of a change of t that wasn't applied yet. It has the
 // signals from before the change as well: when the server is killed, nothing else keeps them.
 func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
 	r := autoscalingv1alpha1.ChangeRecord{
 		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
+	}
+	if req.Agent != nil {
+		r.Applied = &autoscalingv1alpha1.ChangeApplied{}
 	}
 	r.Before, r.Written = RecordsOf(req.Updates, req.Live)
 	if req.Autoscaler != nil {

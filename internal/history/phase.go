@@ -37,11 +37,34 @@ const (
 	Ignored      Phase = "ignored"
 	Withdrawn    Phase = "withdrawn"
 	Rejected     Phase = "rejected"
+	// These are only for what an agent applies. Applying takes the place of opened and merged.
+	Applying   Phase = "applying"
+	Undone     Phase = "undone"
+	Superseded Phase = "superseded"
+	Failed     Phase = "failed"
 )
 
-// PhaseOf returns the phase of a change with a pull request. A record doesn't
-// tell whether a closed one is ignored.
+// PhaseOf returns the phase of a change with a pull request, or that an agent has. A record
+// doesn't tell whether a closed pull request is ignored.
 func PhaseOf(r *autoscalingv1alpha1.ChangeRecord) Phase {
+	if r.Applied == nil {
+		return pullRequestPhase(r)
+	}
+	switch r.Applied.Phase {
+	case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedUndone:
+		return Undone
+	case autoscalingv1alpha1.AppliedSuperseded:
+		return Superseded
+	case autoscalingv1alpha1.AppliedFailed:
+		return Failed
+	}
+	if phase := pullRequestPhase(r); phase != Opened && phase != Merged {
+		return phase
+	}
+	return Applying
+}
+
+func pullRequestPhase(r *autoscalingv1alpha1.ChangeRecord) Phase {
 	switch r.State {
 	case provider.StateClosed:
 		return Closed

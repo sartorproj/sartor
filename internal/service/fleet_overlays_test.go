@@ -144,9 +144,9 @@ func TestFleetChanges(t *testing.T) {
 	got := fleetChanges([]autoscalingv1alpha1.Tailoring{web, api}, FleetQuery{}, start, timestamps)
 	value := func(v float64) *float64 { return &v }
 	assert.Equal(t, []FleetEvent{
-		{Time: "2026-12-01T10:30:00Z", Type: "merged", Provider: "github", Number: 3, Verification: "AwaitingRollout", URL: "https://example.com/pull/3", Namespace: "apps", Tailoring: "example-web"},
-		{Time: "2026-12-01T12:30:00Z", Type: "merged", Provider: "gitlab", Number: 4, Verification: "Verified", URL: "https://example.com/pull/4", Namespace: "apps", Tailoring: "example-web", CPUCores: value(6), MemoryGiB: value(8)},
-		{Time: "2026-12-01T13:00:00Z", Type: "merged", Provider: "github", Number: 7, Verification: "Verified", URL: "https://example.com/pull/7", Namespace: "apps", Tailoring: "example-api", CPUCores: value(-6), MemoryGiB: value(-8)},
+		{Time: "2026-12-01T10:30:00Z", Type: "merged", ApplyWith: "pullRequest", Provider: "github", Number: 3, Verification: "AwaitingRollout", URL: "https://example.com/pull/3", Namespace: "apps", Tailoring: "example-web"},
+		{Time: "2026-12-01T12:30:00Z", Type: "merged", ApplyWith: "pullRequest", Provider: "gitlab", Number: 4, Verification: "Verified", URL: "https://example.com/pull/4", Namespace: "apps", Tailoring: "example-web", CPUCores: value(6), MemoryGiB: value(8)},
+		{Time: "2026-12-01T13:00:00Z", Type: "merged", ApplyWith: "pullRequest", Provider: "github", Number: 7, Verification: "Verified", URL: "https://example.com/pull/7", Namespace: "apps", Tailoring: "example-api", CPUCores: value(-6), MemoryGiB: value(-8)},
 	}, got.Events)
 	assert.Equal(t, "2026-12-01T08:00:00Z", got.EventsFrom, "the oldest record with values")
 	assert.Equal(t, []any{0.0, 0.0, 0.0, 0.0, 0.0}, floats(got.Savings.CPUCores), "both take effect before 13:00")

@@ -71,7 +71,7 @@ func TestApproval_DatabaseLost(t *testing.T) {
 	}
 	apply := func(a *approving, s *Fleet) error {
 		a.exec("UPDATE approvals SET try_at = now()")
-		return s.applyApproved(a.t.Context())
+		return inLanes(a.t.Context(), s, s.applyApproved)
 	}
 	pending := func(a *approving) { a.pending() }
 	requests := func(n int, last approval.State) func(*approving) {

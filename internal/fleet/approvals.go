@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -43,7 +44,8 @@ import (
 
 const (
 	// applyAgain is when what somebody approved is tried again.
-	applyAgain      = time.Minute
+	applyAgain = time.Minute
+	// approvedAtOnce and approvedPerPass are for each cluster.
 	approvedAtOnce  = 4
 	approvedPerPass = 20
 
@@ -142,7 +144,7 @@ func (g *gitLog) gate(
 		return gate{}, err
 	}
 	p := proposal{
-		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
+		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching, req.Agent != nil), rules: policies.RulesOf(matching, override),
 		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
@@ -154,7 +156,7 @@ func (g *gitLog) gate(
 		}
 		if !p.rules.Equal(g.rules) {
 			// The analysis didn't know that somebody has to be asked for higher values.
-			return gate{}, policiesChanged()
+			return gate{}, g.policiesChanged()
 		}
 		return gate{stop: refuse(engine.ReasonWaitingForApproval, "A policy requires an approval before the open pull request is corrected", p.closeLow)}, nil
 	}
@@ -169,16 +171,16 @@ func (g *gitLog) gate(
 	}
 	if p.terms == nil && p.approved {
 		// These would be the values of the last analysis, and it can be incomplete.
-		return gate{}, policiesChanged()
+		return gate{}, g.policiesChanged()
 	}
 	if p.terms == nil {
 		if err := p.end(ctx, "No policy requires an approval for this workload any more"); err != nil {
 			return gate{}, err
 		}
-		return p.propose(ctx)
+		return p.propose(ctx, nil)
 	}
 	if !p.rules.Equal(g.rules) {
-		return gate{}, policiesChanged()
+		return gate{}, g.policiesChanged()
 	}
 	return p.withApproval(ctx)
 }
@@ -206,8 +208,13 @@ type proposal struct {
 	cooldown            time.Duration
 }
 
-func (p *proposal) propose(ctx context.Context) (out gate, err error) {
+// propose saves the change. before is its record from an earlier time, or nil.
+func (p *proposal) propose(ctx context.Context, before *autoscalingv1alpha1.ChangeRecord) (out gate, err error) {
 	p.change.Record = engine.ProposedChange(p.t, *p.req, p.fleet.Now())
+	if p.agent {
+		engine.KeepKills(&p.change.Record, before)
+		out.Proposed = &p.change.Record
+	}
 	p.change.ID, out.Unfinished, err = history.Propose(ctx, p.tx, p.job, p.change, p.req.Repository, p.req.Branch)
 	out.ChangeID = p.change.ID
 	return out, err
@@ -229,7 +236,20 @@ func (p *proposal) giveUp(ctx context.Context, stop *engine.NotAllowedError, mes
 	return gate{stop: stop}, history.Withdraw(ctx, p.tx, p.job, message)
 }
 
+// leaveGit withdraws a proposal that was for Git, which doesn't have it, when the agent applies the
+// changes now.
+func (p *proposal) leaveGit(ctx context.Context) error {
+	if !p.agent || p.old == nil || p.old.Held || p.old.Record.Applied != nil {
+		return nil
+	}
+	p.old, p.last = nil, nil
+	return history.Withdraw(ctx, p.tx, p.job, "The agent of the cluster applies the changes now")
+}
+
 func (p *proposal) withApproval(ctx context.Context) (gate, error) {
+	if err := p.leaveGit(ctx); err != nil {
+		return gate{}, err
+	}
 	p.change.Held = true
 	by := actor.From(ctx)
 	if approval.ByItself(by) && p.old != nil && p.old.Held {
@@ -247,15 +267,18 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
-	if content.Edits, err = policies.EditsOf(ctx, p.tx, policies.Workload(p.change.Workload), p.matching, p.override); err != nil {
-		return gate{}, err
-	}
-	asking, err := approval.RequestersOf(ctx, p.tx, by, content.Edits)
+	asking, err := p.requesters(ctx, by, &content)
 	if err != nil {
 		return gate{}, err
 	}
+	if p.agent && asking.Unknown && !p.approved && !p.terms.AllowSelf {
+		return gate{stop: p.requesterUnknown()}, nil // Others can have asked for it too.
+	}
 	if p.counts(content) {
 		return p.again(ctx, asking)
+	}
+	if p.approved && p.agent && p.old != nil && !p.old.Held {
+		return gate{}, &unconfirmedError{errors.New("the workload or its policies have changed since it was asked")}
 	}
 	if p.approved {
 		const message = "The workload, its pull request or its policies changed after the approval"
@@ -266,14 +289,49 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 			"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
 			"The open pull request has about these values already")
 	}
+	if stop, message, err := p.holdUp(ctx, content); err != nil {
+		return gate{}, err
+	} else if stop != nil {
+		return p.giveUp(ctx, stop, message)
+	}
+	return p.askFor(ctx, content, asking)
+}
+
+// requesters returns who asks for content, and puts the edits into it that can be the cause.
+func (p *proposal) requesters(ctx context.Context, by actor.Actor, content *approval.Content) (asking approval.Requesters, err error) {
+	if content.Edits, err = policies.EditsOf(ctx, p.tx, policies.Workload(p.change.Workload), p.matching, p.override); err != nil {
+		return asking, err
+	}
+	if p.agent {
+		return approval.AgentRequestersOf(ctx, p.tx, by, content.Edits)
+	}
+	return approval.RequestersOf(ctx, p.tx, by, content.Edits)
+}
+
+// holdUp returns why nobody is asked for content now, also in short for the last request, or nil.
+func (p *proposal) holdUp(ctx context.Context, content approval.Content) (*engine.NotAllowedError, string, error) {
 	rejected, err := approval.RecentlyRejected(ctx, p.tx, content, p.minChange, p.cooldown)
 	if err != nil {
-		return gate{}, err
+		return nil, "", err
 	}
 	if rejected != nil {
-		return p.giveUp(ctx, refuse(engine.ReasonRejected, fmt.Sprintf("Recommendations calculated but nothing written to Git: %s rejected about the same values: %s",
-			rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
+		return refuse(engine.ReasonRejected, fmt.Sprintf("%s: %s rejected about the same values: %s", nothing(p.agent), rejected.DecidedBy.Name, rejected.Comment),
+			p.closeLow), "Somebody has rejected about the same values before", nil
 	}
+	if !p.agent {
+		return nil, "", nil
+	}
+	// The values that count are only known when the agent is done.
+	applied, err := appliedIn(ctx, p.run.objects(), p.req.Target.Namespace)
+	if err != nil || !busy(applied, p.t, "") {
+		return nil, "", err
+	}
+	return refuse(reasonEarlier, nothing(true)+" yet: the agent isn't done with the change before", 0),
+		"The agent isn't done with the change before", nil
+}
+
+// askFor asks for content once it is known what would change in Git.
+func (p *proposal) askFor(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
 	unknown, err := p.changes(content)
 	if err != nil {
 		return gate{}, err
@@ -288,7 +346,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	case p.known.err != nil:
 		return gate{}, p.known.err
 	}
-	if len(p.known.edits) == 0 {
+	if len(p.known.edits) == 0 && !p.agent {
 		return p.nothingToWrite(ctx)
 	}
 	content.FileChanges = p.known.edits
@@ -316,6 +374,10 @@ func (p *proposal) nothingToWrite(ctx context.Context) (gate, error) {
 // changes makes sure that it is known what writing content changes in Git. Otherwise it returns
 // what has to be found out.
 func (p *proposal) changes(content approval.Content) (*unknownWrite, error) {
+	if p.agent {
+		p.known = &preview{}
+		return nil, nil // Nothing changes in Git.
+	}
 	closing := p.closeLow > 0
 	digest, err := approval.Content{Place: content.Place, Values: content.Values}.Digest()
 	if err != nil {
@@ -351,7 +413,7 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 		return gate{unknown: unknown}, nil
 	case p.known.err != nil && (p.last.State != approval.Pending || p.closeLow == 0 && !gitAway(p.known.err)):
 		return gate{}, p.known.err
-	case p.known.err == nil && len(p.known.edits) == 0 && p.last.State == approval.Pending:
+	case p.known.err == nil && len(p.known.edits) == 0 && p.last.State == approval.Pending && !p.agent:
 		return p.nothingToWrite(ctx)
 	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
 		content := p.last.Content
@@ -369,7 +431,11 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 			return gate{}, err
 		}
 	}
-	out, err := p.propose(ctx)
+	var before *autoscalingv1alpha1.ChangeRecord
+	if p.old != nil {
+		before = &p.old.Record
+	}
+	out, err := p.propose(ctx, before)
 	switch {
 	case err != nil:
 		return gate{}, err
@@ -389,7 +455,10 @@ func (p *proposal) ask(ctx context.Context, content approval.Content, asking app
 			return gate{}, err
 		}
 	}
-	out, err := p.propose(ctx)
+	if p.agent && asking.Unknown && !p.terms.AllowSelf {
+		return p.giveUp(ctx, p.requesterUnknown(), "Nobody knows who asked for the change")
+	}
+	out, err := p.propose(ctx, nil)
 	if err != nil {
 		return gate{}, err
 	}
@@ -404,18 +473,21 @@ func refuse(reason, message string, closeLow int32) *engine.NotAllowedError {
 	return &engine.NotAllowedError{Blocked: engine.Blocked{Reason: reason, Message: message}, CloseLow: closeLow}
 }
 
-func policiesChanged() error {
+func (g *gitLog) policiesChanged() error {
 	return foundError{refuse(engine.ReasonPullRequestFound,
-		"Recommendations calculated but nothing written to Git yet: the policies have just changed. The next analysis takes them into account", 0)}
+		nothing(g.agent)+" yet: the policies have just changed. The next analysis takes them into account", 0)}
 }
 
 // waiting says that the proposal waits for a decision.
 func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 	reason, wait := engine.ReasonWaitingForApproval, history.WaitApproval
-	message := "Recommendations calculated but nothing written to Git: a policy requires that somebody approves the change first"
+	message := nothing(g.agent) + ": a policy requires that somebody approves the change first"
+	if g.agent {
+		message = nothing(g.agent) + ": somebody has to approve the change first"
+	}
 	if !g.configured() {
 		reason, wait = engine.ReasonSignInRequired, history.WaitSignIn
-		message = "Recommendations calculated but nothing written to Git: a policy requires an approval, and nobody can approve anything, because sign-in is turned off"
+		message = nothing(g.agent) + ": a policy requires an approval, and nobody can approve anything, because sign-in is turned off"
 	}
 	g.wait = &history.Wait{Code: wait, Message: message}
 	return refuse(reason, message, closeLow)
@@ -480,25 +552,34 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 		if err != nil {
 			return err
 		}
-		terms := policies.ApprovalFor(matching)
+		terms := policies.ApprovalFor(matching, req.Agent != nil)
 		if terms == nil || !policies.RulesOf(matching, override).Equal(r.Content.Rules) {
-			return policiesChanged()
+			return g.policiesChanged()
 		}
 		now, err := approval.Last(ctx, tx, r.ChangeID)
 		if err != nil {
 			return err
 		}
 		if now == nil || now.ID != r.ID || now.State != approval.Approved && now.State != approval.Used {
-			return foundError{refuse(engine.ReasonPullRequestFound, "Recommendations calculated but nothing written to Git yet: the approval has just ended", 0)}
+			return foundError{refuse(engine.ReasonPullRequestFound, nothing(g.agent)+" yet: the approval has just ended", 0)}
 		}
 		if !g.configured() {
 			stop = g.waiting(0)
 			return nil
 		}
+		if now.TooUnknown() {
+			stop = g.requesterUnknown()
+			return g.endAsked(ctx, tx, now, approval.Unusable{State: approval.Ended, Message: "Nobody knows who asked for the change"})
+		}
 		err = now.Check(ctx, tx, g.fleet.People)
 		var unusable *approval.Unusable
 		if !errors.As(err, &unusable) {
+			g.using = now
 			return cmp.Or(err, now.Use(ctx, tx, g.job))
+		}
+		if g.agent && now.State == approval.Used {
+			stop = &unconfirmedError{unusable}
+			return nil
 		}
 		if now.Open() {
 			if err := now.End(ctx, tx, *unusable); err != nil {
@@ -515,6 +596,16 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 		return nil
 	})
 	return cmp.Or(err, stop)
+}
+
+// endAsked ends the request r and its proposal.
+func (g *gitLog) endAsked(ctx context.Context, tx pgx.Tx, r *approval.Request, why approval.Unusable) error {
+	if r.Open() {
+		if err := r.End(ctx, tx, why); err != nil {
+			return err
+		}
+	}
+	return history.Withdraw(ctx, tx, g.job, why.Message)
 }
 
 // closed tells whether the open pull request was closed since Begin.
@@ -549,7 +640,7 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	if err != nil {
 		return err
 	}
-	if r != nil {
+	if r != nil && !g.agent {
 		for i, c := range t.Status.Changes {
 			if c.PRNumber != t.Status.PRNumber || c.PRUrl != t.Status.PRUrl {
 				continue
@@ -597,13 +688,17 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 }
 
 // applyApproved applies what somebody has approved in the clusters that this server can analyze.
-func (f *Fleet) applyApproved(ctx context.Context) error {
+func (f *Fleet) applyApproved(ctx context.Context, l *lanes) error {
 	ready, err := f.ready(ctx)
-	if err != nil || len(ready) == 0 {
-		return err
+	for _, id := range ready {
+		l.begin(ctx, "apply the approved changes", strconv.FormatInt(id, 10), func(ctx context.Context) error { return f.applyIn(ctx, id) })
 	}
-	due, err := approval.Claim(ctx, f.DB, ready, applyAgain, approvedPerPass)
-	if err != nil {
+	return err
+}
+
+func (f *Fleet) applyIn(ctx context.Context, cluster int64) error {
+	due, err := approval.Claim(ctx, f.DB, []int64{cluster}, applyAgain, approvedPerPass)
+	if err != nil || len(due) == 0 {
 		return err
 	}
 	slots := make(chan struct{}, approvedAtOnce)
@@ -631,8 +726,8 @@ func (f *Fleet) apply(ctx context.Context, d approval.Due) error {
 	}
 	ctx = actor.Into(ctx, d.RequestedBy)
 	log := f.Log.WithValues("cluster", d.Cluster, "namespace", key.Namespace, "name", key.Name)
-	return f.withAnalysis(ctx, d.Cluster, key, true, func(ctx context.Context, run *analysis, w *service.Writing) error {
-		req, err := w.Prepare(ctx, log)
+	return f.withAnalysis(ctx, d.Cluster, key, writeOptions{write: true}, func(ctx context.Context, run *analysis, w *service.Writing) error {
+		req, err := run.prepareApproved(ctx, w, d.Change, log)
 		if service.Blocks(err) {
 			why := &approval.Unusable{State: approval.Ended, Message: err.Error()}
 			return approval.GiveUp(actor.Into(ctx, actor.From(context.Background())), f.DB, d.Change,

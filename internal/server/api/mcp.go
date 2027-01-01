@@ -244,6 +244,9 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
 				"or above its runtime memory cap floor (notes lists what that and a default maxChangePercent changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
 				"namespace is exactly \"*\", which applies in every namespace. " +
+				"A policy can require that somebody approves a change first, or let the agent of the cluster apply changes without Git " +
+				"(applyWith is agent), which always needs an approval. Then the workload is skipped with the reason waitingForApproval: " +
+				"a request for the change was made, which only a person who is signed in to the web UI can approve. " +
 				"By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value " +
 				"from -> to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload " +
 				"applied (with the pull request and commit), skipped (with the reason) or failed (with the error). " +

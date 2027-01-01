@@ -84,11 +84,12 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		scope := needed.Within(can)
 		role := string(access.For(needed.Action))
 		switch {
+		case needed.Action == access.Halt && !caller.Authenticated:
+			return nil, keyRequired("This always needs an API key with the role " + role)
 		case !scope.Nowhere():
 			return next(context.WithValue(ctx, permittedKey{}, scope), w, r, request)
 		case needed.Action == access.Administer && !caller.Authenticated:
-			return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
-				Detail: "This always needs an API key with the role " + role + `, and this server has no API keys yet. "server keys create" makes one`}
+			return nil, keyRequired("This always needs an API key with the role " + role)
 		case can.Nowhere():
 			return nil, forbidden("This needs the role " + role)
 		case needed.Reach == access.Everywhere:
@@ -96,6 +97,11 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		}
 		return nil, forbidden("This needs rights for whole clusters")
 	}
+}
+
+func keyRequired(why string) error {
+	return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
+		Detail: why + `, and this server has no API keys yet. "server keys create" makes one`}
 }
 
 var sessionRequired = &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeSessionRequired,

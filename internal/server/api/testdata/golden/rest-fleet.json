@@ -11,6 +11,7 @@
     "dataFrom": "\u003ctime\u003e",
     "events": [
      {
+      "applyWith": "pullRequest",
       "cluster": "",
       "cpuCores": -6,
       "memoryGiB": -8,
@@ -87,6 +88,7 @@
     "dataFrom": "\u003ctime\u003e",
     "events": [
      {
+      "applyWith": "pullRequest",
       "cluster": "",
       "cpuCores": -6,
       "memoryGiB": -8,

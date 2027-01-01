@@ -55,7 +55,7 @@ const (
 	undonePeriod = 24 * time.Hour
 	keepUndone   = 20
 	// pausedByAgent is who has paused then.
-	pausedByAgent = "agent"
+	pausedByAgent = autoscalingv1alpha1.PausedByAgent
 )
 
 // The reasons in the notices of a namespace.

@@ -97,6 +97,8 @@ func decisionProblem(err error) error {
 		{approval.ErrOwn, http.StatusForbidden, auth.CodeOwnRequest, "You asked for this change, or changed a policy or the override that it can come from, so somebody else has to approve it"},
 		{approval.ErrDiffers, http.StatusConflict, auth.CodeChangeDiffers, "The change isn't what you saw any more. Look at it again"},
 		{approval.ErrDecided, http.StatusConflict, auth.CodeAlreadyDecided, "Somebody has already decided about this change"},
+		{approval.ErrRequesterUnknown, http.StatusConflict, auth.CodeRequesterUnknown, "Nobody knows who asked for this change, so it could be you. " +
+			"Somebody has to ask again, signed in or with a personal token"},
 		{approval.ErrEnded, http.StatusConflict, auth.CodeApprovalEnded, "The change doesn't wait for a decision any more"},
 	} {
 		if errors.Is(err, p.err) {
@@ -122,7 +124,7 @@ func (h *handler) oneChange(ctx context.Context, id string) (*history.Change, er
 	return &changes[0], nil
 }
 
-// addApprovals adds what is known about the approvals of changes.
+// addApprovals adds what is known about the approvals of changes, and about those that agents apply.
 func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 	if h.Database == nil || len(changes) == 0 {
 		return nil
@@ -133,6 +135,9 @@ func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 	}
 	found, err := approval.Of(ctx, h.Database, ids)
 	if err != nil {
+		return err
+	}
+	if err := h.addApplied(ctx, changes); err != nil {
 		return err
 	}
 	for _, c := range changes {
@@ -214,6 +219,8 @@ func (h *handler) mayDecide(ctx context.Context, r *approval.Request) *MayDecide
 		return problem(asProblem(decisionProblem(approval.ErrForbidden)), false)
 	case !r.AllowSelf && r.Include(person.ID):
 		return problem(asProblem(decisionProblem(approval.ErrOwn)), true)
+	case r.TooUnknown():
+		return problem(asProblem(decisionProblem(approval.ErrRequesterUnknown)), true)
 	case slices.ContainsFunc(r.Content.OtherNamespaces(), func(namespace string) bool {
 		return !auth.CallerOf(ctx).Scope(access.Approve).Includes(w.Cluster, namespace)
 	}):

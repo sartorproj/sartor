@@ -96,7 +96,9 @@ func newGuardedWith(t *testing.T, settings *signintest.Settings) *guarded {
 const otherPage = "https://dashboard.example.com"
 
 // newGuardedOn returns one more server with the same database, and with these keys in its Secret.
-func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool) *guarded {
+func newGuardedOn(
+	t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool, more ...func(*handlerOptions),
+) *guarded {
 	log, lines := audit.NewLog(db, "home", logr.Discard()), &logs{}
 	options := handlerOptions{apiKeys: keys, clusterName: "home", enableMCP: true,
 		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1, corsOrigins: []string{otherPage}}
@@ -107,9 +109,13 @@ func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, 
 		options.signIn, err = flags.start(db, log, lines.logger())
 		require.NoError(t, err)
 	}
+	for _, change := range more {
+		change(&options)
+	}
 	h := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}).Build())
 	h.SetAudit(log)
+	h.SetFleet(options.fleet)
 	return &guarded{T: t, Handler: newHandler(h, options), db: db, keys: options.databaseKeys, log: log, logs: lines,
 		signIn: options.signIn}
 }

@@ -17,10 +17,12 @@ limitations under the License.
 package approval
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -138,20 +140,73 @@ func RequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, edits []polici
 			continue
 		}
 		r.add(a)
-		creator := actor.Actor{}
-		if a.Kind == actor.APIKey && a.ID != "" {
-			err := tx.QueryRow(ctx, "SELECT created_by FROM api_keys WHERE id = $1", a.ID).Scan(&creator)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return r, err
-			}
+		creator, err := policies.PersonBehind(ctx, tx, a)
+		if err != nil {
+			return r, err
 		}
-		if creator.Kind == actor.Person && creator.ID != "" {
-			r.add(creator)
+		if creator != nil {
+			r.add(*creator)
 		} else {
 			r.Unknown = true
 		}
 	}
 	return r, nil
+}
+
+// AgentRequestersOf is RequestersOf for a change that an agent applies, which nobody can approve while
+// Unknown is true. So an edit of somebody unknown counts for it only until somebody known edits the
+// same policy or override again.
+func AgentRequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, edits []policies.Edit) (Requesters, error) {
+	all, err := RequestersOf(ctx, tx, by, edits)
+	if err != nil || !all.Unknown {
+		return all, err
+	}
+	asking, err := RequestersOf(ctx, tx, by, nil)
+	if err != nil {
+		return all, err
+	}
+	unknown, err := unknownEdits(ctx, tx, edits)
+	all.Unknown = asking.Unknown || len(unknown) > 0
+	return all, err
+}
+
+// unknownEdits returns the last edit of each policy, and of the override, that somebody unknown edited
+// and nobody known has edited since.
+func unknownEdits(ctx context.Context, tx pgx.Tx, edits []policies.Edit) ([]policies.Edit, error) {
+	known := map[string]time.Time{} // by policy
+	var unknown []policies.Edit
+	for _, e := range edits {
+		r, err := RequestersOf(ctx, tx, e.By, nil)
+		if err != nil {
+			return nil, err
+		}
+		if r.Unknown {
+			unknown = append(unknown, e)
+		} else if !r.None() && e.At.After(known[e.Policy]) {
+			known[e.Policy] = e.At
+		}
+	}
+	slices.SortStableFunc(unknown, func(a, b policies.Edit) int {
+		return cmp.Or(strings.Compare(a.Policy, b.Policy), b.At.Compare(a.At))
+	})
+	unknown = slices.CompactFunc(unknown, func(a, b policies.Edit) bool { return a.Policy == b.Policy })
+	return slices.DeleteFunc(unknown, func(e policies.Edit) bool { return known[e.Policy].After(e.At) }), nil
+}
+
+// UnknownEdits returns the edits because of which an agent can't change w, as nobody knows who made
+// them, at most one of each policy and of the override. matching and o are those of w; o can be nil.
+func UnknownEdits(
+	ctx context.Context, db *database.DB, w policies.Workload, matching []policies.Policy, o *policies.Override,
+) (unknown []policies.Edit, err error) {
+	err = db.InTx(ctx, func(tx pgx.Tx) error {
+		edits, err := policies.EditsOf(ctx, tx, w, matching, o)
+		if err != nil {
+			return err
+		}
+		unknown, err = unknownEdits(ctx, tx, edits)
+		return err
+	})
+	return unknown, err
 }
 
 func (r *Requesters) add(a actor.Actor) {
@@ -175,6 +230,12 @@ func (r Requesters) None() bool { return len(r.Actors) == 0 && !r.Unknown }
 // Include tells whether the person with this id is one of them.
 func (r Requesters) Include(person string) bool {
 	return slices.ContainsFunc(r.Actors, func(a actor.Actor) bool { return a.Kind == actor.Person && a.ID == person })
+}
+
+// TooUnknown tells whether r can't be approved, because the agent would apply it without another
+// look, and whoever approves it can be the one who asked for it.
+func (r *Request) TooUnknown() bool {
+	return r.Content.ApplyWith == WithAgent && r.Unknown && !r.AllowSelf
 }
 
 // Join adds others to those who asked for r, which is pending. When nobody knows who one of them
@@ -228,13 +289,17 @@ func (r *Request) details() map[string]any {
 	}
 	c := r.Content
 	details := map[string]any{
-		"digest": r.Digest, "applyWith": c.ApplyWith, "repository": c.Repository, "branch": c.BaseBranch, "path": c.Path, "headBranch": c.Branch,
+		"digest": r.Digest, "applyWith": c.ApplyWith,
 		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names, "ruleChanges": c.Edits,
-		"fileChanges": append([]writeback.FileEdit{}, c.FileChanges...),
 	}
 	if c.Edits == nil {
 		details["ruleChanges"] = []policies.Edit{}
 	}
+	if c.ApplyWith != WithPullRequest {
+		return details
+	}
+	details["repository"], details["branch"], details["path"], details["headBranch"] = c.Repository, c.BaseBranch, c.Path, c.Branch
+	details["fileChanges"] = append([]writeback.FileEdit{}, c.FileChanges...)
 	if c.HelmValuePath != "" {
 		details["helmValuePath"] = c.HelmValuePath
 	}
@@ -430,6 +495,9 @@ func Decide(ctx context.Context, db *database.DB, people People, d Decision) err
 		if d.Approve && !r.AllowSelf && r.Include(d.Person) {
 			return ErrOwn
 		}
+		if d.Approve && r.TooUnknown() {
+			return ErrRequesterUnknown
+		}
 		if d.Approve {
 			if may, err = mayBeside(ctx, tx, people, d.Person, r.Content); err != nil {
 				return err
@@ -534,7 +602,7 @@ type Due struct {
 
 // Claim returns approved changes that nobody has tried to apply for a while, for the clusters
 // with these ids. Those whose write has failed are among them, less and less often, as long as
-// the approval would count.
+// the approval would count. An agent is asked again when nobody saw its answer.
 func Claim(ctx context.Context, db *database.DB, clusters []int64, again time.Duration, limit int) (due []Due, err error) {
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var d Due
@@ -547,7 +615,8 @@ func Claim(ctx context.Context, db *database.DB, clusters []int64, again time.Du
 			SELECT a.id, p.id AS change, p.tailoring_cluster, j.kind, j.key, p.requested_by
 			FROM approvals a JOIN change_proposals p ON p.id = a.change_id JOIN jobs j ON j.id = p.job_id
 			WHERE (a.state = 'approved' OR a.state = 'used' AND NOT p.held AND NOT EXISTS (
-					SELECT FROM approvals n WHERE n.change_id = a.change_id AND n.id > a.id)) AND a.try_at <= now() AND a.expires_at > now() AND j.cluster_id = ANY($1)
+					SELECT FROM approvals n WHERE n.change_id = a.change_id AND n.id > a.id)
+					AND NOT EXISTS (SELECT FROM change_undos u WHERE u.change_id = p.id)) AND a.try_at <= now() AND a.expires_at > now() AND j.cluster_id = ANY($1)
 				AND (j.leased_until IS NULL OR j.leased_until <= now())
 			ORDER BY a.decided_at LIMIT $3 FOR UPDATE OF a SKIP LOCKED
 		)

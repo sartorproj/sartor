@@ -110,7 +110,8 @@ func TestReadSignals(t *testing.T) {
 	}
 	got, err = ReadSignals(context.Background(), src, in)
 	assert.EqualError(t, err, "timeout")
-	assert.Empty(t, got, "a part must not count as all")
+	require.Len(t, got, 1, "what is known comes with the error")
+	assert.True(t, got[0].OOMKillsAtLeast)
 }
 
 func TestCompareSignals_AtLeastWithRestarts(t *testing.T) {

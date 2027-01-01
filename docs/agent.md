@@ -51,10 +51,7 @@ To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.y
 
 ### Changes of running pods
 
-> [!IMPORTANT]
-> This is the part of the agent only. No server asks for such changes yet, so for now the flag has no effect beyond the object `AppliedResources`.
-
-With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It is off by default, needs Kubernetes 1.36 or newer, and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
+With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It only does that for workloads that [a policy](policies.md#changes-without-git) selects for it, after a person has approved the change. It is off by default, needs Kubernetes 1.36 or newer, and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
 
 - **Running pods** are changed in place, without a restart: first one, and if that does well for 10 minutes, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
 - **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload.
@@ -91,13 +88,13 @@ If you start the agent again with stricter limits, they also count for changes t
 kubectl get appliedresources applied -n shop -o yaml
 ```
 
-**Stop at once,** also when the agent or the server is away. New pods get the values of their workload again, and the agent changes nothing any more, so it doesn't undo anything either. Running pods stay as they are:
+**Stop at once,** also when the agent or the server is away. While the server is there, you can [do it with the API](policies.md#changes-without-git) as well. New pods get the values of their workload again, and the agent changes nothing any more, so it doesn't undo anything either. Running pods stay as they are:
 
 ```bash
 kubectl patch appliedresources applied -n shop --type merge -p '{"stopped":true,"stoppedBy":null}'
 ```
 
-Only `kubectl` can end a stop that was made this way: the same command with `"stopped":false`. To turn everything off, first stop it, and then delete the policy, its binding and the permissions, and remove the flag.
+Only `kubectl` can end a stop that was made this way: the same command with `"stopped":false`. To turn everything off, first stop it, and then delete the policy, its binding and the permissions, and remove the flag. Until the policy is deleted, new pods can still get values of earlier changes, also from an agent without the flag. That is why the server keeps showing what the agent reported last.
 
 **Room on the nodes.** To see if a node has room for more, the agent has to list the nodes and the pods of all namespaces. That permission is in `config/agent/nodes_role.yaml`. Without it, the notice `NodesNotReadable` says what doesn't happen:
 
@@ -109,6 +106,8 @@ When a node has no room, the notice is `NoRoom`. The agent tries again every 30 
 **Values that need a restart**, for example because the container has `resizePolicy: RestartContainer`, come with the next new pod. **It changes nothing** for pods on Windows or with resources for the whole pod, for workloads with a VerticalPodAutoscaler that changes them, and where [an annotation](policies.md#who-may-write-to-git) stops writes. A quota or LimitRange that the values don't fit stops the change before it begins.
 
 If one of these is only added while a change is on its way, the change is held up, and the notice says why. No more running pods are changed. Those that were changed already keep their values, and new pods still get them, until somebody undoes the change.
+
+**Only what was approved is set.** A change names all values that pods get, also those that stay and those that a LimitRange adds. The agent refuses one that leaves a value out.
 
 With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 
@@ -304,7 +303,7 @@ With `--enable-analysis`, the server analyzes the Tailorings of all clusters wit
 | `--analysis-interval` | `6h` | The least time between two analyses of a Tailoring, which also pick up its changes. New ones are analyzed within 10 minutes |
 | `--auto-discover` | `false` | Also scan these clusters for workloads without a Tailoring, and `--auto-discover-interval` says how often. The results are in the API v2 under `/discovery` |
 
-Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. [Policies and overrides](policies.md) can change the settings of many workloads at once. **Without `--enable-git-writeback` the server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
+Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. [Policies and overrides](policies.md) can change the settings of many workloads at once. **Without `--enable-git-writeback` the server only recommends:** it never writes to Git or asks an agent for a change, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
 
 **Metrics** come from the backend of the agent if it has `--prometheus-url` or [`--clickhouse-config`](#clickhouse), or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
 
@@ -326,7 +325,7 @@ With `--enable-git-writeback`, the server opens and updates pull requests for th
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--enable-git-writeback` | `false` | Open pull requests. Needs `--enable-analysis` |
+| `--enable-git-writeback` | `false` | Allow changes of any kind: pull requests, and also [changes without Git](policies.md#changes-without-git), which need this flag but no Git provider. Needs `--enable-analysis` |
 | `--pr-check-interval` | `5m` | How often the state of an open pull request is checked, at least `1m` |
 
 The provider, its token and `prSettings` come from the [Atelier](configuration.md) in the cluster of the server, whose Secret the server must be able to read. The repository and the file come from the Tailoring, or for a [workload without one](policies.md#workloads-without-a-tailoring) from its override. Agents know nothing about Git.

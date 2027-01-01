@@ -28,6 +28,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // MetricsSource says where the usage of the workloads in a cluster is read from.
@@ -99,6 +100,12 @@ type Place struct {
 	HadController bool
 	// CanMark tells whether the agent keeps marks, see Store.NewMark.
 	CanMark bool
+	// CanApply tells whether the agent can change the pods of the cluster.
+	CanApply bool
+	// ApplyLimits are what the agent allows for a change, or nil if it hasn't said.
+	ApplyLimits *podvalues.Limits
+	// UID is that of the namespace kube-system, and Kubernetes the version of the cluster.
+	UID, Kubernetes string
 }
 
 // Places returns the clusters whose agents have registered.
@@ -107,8 +114,8 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 		var p Place
 		var capabilities []string
 		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected, &p.Controller,
-			&p.Leftover, &p.LeftoverUnread, &p.HadController)
-		p.CanMark = slices.Contains(capabilities, agentlink.CapabilityMark)
+			&p.Leftover, &p.LeftoverUnread, &p.HadController, &p.UID, &p.Kubernetes, &p.ApplyLimits)
+		p.CanMark, p.CanApply = slices.Contains(capabilities, agentlink.CapabilityMark), slices.Contains(capabilities, agentlink.CapabilityApply)
 		p.CanQuery, p.ClickHouse = canQuery(capabilities), slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)
@@ -116,7 +123,8 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 	}, `SELECT c.id, c.name, COALESCE(NULLIF(a.metrics_label, ''), c.name), a.metrics_source, a.capabilities, a.snapshot_at IS NOT NULL,
 			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false),
 			EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2),
-			a.collectors @? $3::jsonpath, a.collectors @? $4::jsonpath, a.had_controller
+			a.collectors @? $3::jsonpath, a.collectors @? $4::jsonpath, a.had_controller,
+			COALESCE(a.cluster_uid, ''), a.kubernetes_version, a.apply_limits
 		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin, ProblemControllerRunning,
 		leftover(`@.state == "active" && !exists(@.omitted)`), leftover(`@.state == "failed"`))
 	return list, err

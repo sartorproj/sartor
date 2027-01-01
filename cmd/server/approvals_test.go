@@ -53,14 +53,21 @@ type asking struct {
 	alice, approver *signintest.Browser
 }
 
-func newAsking(t *testing.T) *asking { return askingOn(newMCPSignIn(t)) }
+func newAsking(t *testing.T) *asking {
+	a := newAskingWith(t)
+	fleettest.NewCluster(t, a.db, "east")
+	return a
+}
+
+func newAskingWith(t *testing.T, more ...func(*handlerOptions)) *asking {
+	return askingOn(newMCPSignIn(t, more...))
+}
 
 func askingOn(s *signedIn) *asking {
 	a := &asking{signedIn: s, alice: s.as(admins)}
 	a.approver = a.member("shop", "approver", "shop")
 	require.Equal(s, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/ask",
 		`{"priority": 5, "guardrails": {"approval": {"required": true}}}`).Code)
-	fleettest.NewCluster(s.T, s.db, "east")
 	return a
 }
 
@@ -117,7 +124,7 @@ func (a *asking) change(namespace string, by actor.Actor) (id string) {
 		if err != nil {
 			return err
 		}
-		_, err = approval.Ask(ctx, tx, &c, content, asked, *policies.ApprovalFor(matching))
+		_, err = approval.Ask(ctx, tx, &c, content, asked, *policies.ApprovalFor(matching, false))
 		return err
 	}))
 	return id
@@ -325,6 +332,7 @@ func TestApprovals_DatabaseLost(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			u := newUnsteady(t)
 			a := askingOn(u.signedIn)
+			fleettest.NewCluster(t, a.db, "east")
 			id := a.change("shop", nobodyAsked)
 			digest := a.read(a.alice, id).Approval.Digest
 			for n := 1; ; n++ {

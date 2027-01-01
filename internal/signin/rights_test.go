@@ -244,6 +244,39 @@ func TestAttack_May_RemovedLater(t *testing.T) {
 	})
 }
 
+func TestApprovers(t *testing.T) {
+	where := func(s *signin.Service) access.Scope {
+		t.Helper()
+		scope, err := s.Approvers(t.Context())
+		require.NoError(t, err)
+		return scope
+	}
+	assert.True(t, where(nil).Nowhere())
+	const rule = insertRule + "('shop', 'group', 'main', 'shop', 'approver', '{ea*}', '{shop}', " + system + ")"
+	for name, removal := range removals {
+		t.Run(name, func(t *testing.T) {
+			s, db, p := newRights(t)
+			assert.True(t, where(s).Nowhere(), "no rule")
+			exec(t, db, insertRule+"('operators', 'group', 'main', 'shop', 'operator', NULL, NULL, "+system+")")
+			assert.True(t, where(s).Nowhere(), "an operator can't approve")
+			exec(t, db, "DELETE FROM access_rules")
+			exec(t, db, rule)
+			assert.True(t, where(s).Includes("east", "shop"))
+			for _, place := range [][2]string{{"east", "other"}, {"west", "shop"}, {"east", ""}} {
+				assert.False(t, where(s).Includes(place[0], place[1]), place)
+			}
+			exec(t, db, removal)
+			assert.False(t, where(s).Includes("east", "shop"))
+			exec(t, db, "UPDATE users SET groups = $1", []string{signintest.AdminGroup})
+			if name != "bob is deleted" {
+				assert.True(t, where(s).All(), "an admin can approve")
+				exec(t, db, "UPDATE users SET issuer = $1", p.URL+"/old")
+				assert.True(t, where(s).Nowhere(), "the settings don't have this identity provider")
+			}
+		})
+	}
+}
+
 // waitForLock returns when somebody waits for what tx has locked.
 func waitForLock(t *testing.T, db *database.DB, tx pgx.Tx) {
 	t.Helper()

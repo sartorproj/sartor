@@ -116,7 +116,12 @@ func merge(server, controller autoscalingv1alpha1.TailoringStatus) autoscalingv1
 	}
 	out.Changes = slices.Clone(last.Changes)
 	for _, c := range other.Changes {
-		at := slices.IndexFunc(out.Changes, func(l autoscalingv1alpha1.ChangeRecord) bool { return l.PRNumber == c.PRNumber && l.PRUrl == c.PRUrl })
+		at := slices.IndexFunc(out.Changes, func(l autoscalingv1alpha1.ChangeRecord) bool {
+			if l.Applied != nil || c.Applied != nil {
+				return l.ID == c.ID
+			}
+			return l.PRNumber == c.PRNumber && l.PRUrl == c.PRUrl
+		})
 		if at < 0 {
 			out.Changes = append(out.Changes, c)
 			continue
