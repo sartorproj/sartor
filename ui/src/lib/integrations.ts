@@ -18,7 +18,7 @@ export const integrationState = (state: string): { label: string; tone: Tone } =
 
 export const integrationPath = (id: string): string => `/integrations/${encodeURIComponent(id)}`;
 
-const KINDS: Record<Kind, string> = { alerts: 'Alerts', messaging: 'Messages', metrics: 'Metrics', logs: 'Logs', promotions: 'Promotions' };
+const KINDS: Record<Kind, string> = { alerts: 'Alerts', messaging: 'Messages', metrics: 'Metrics', logs: 'Logs', promotions: 'Promotions', forwarding: 'Forwarding' };
 
 export const kindText = (kinds: string[]): string => kinds.map((k) => (Object.hasOwn(KINDS, k) ? KINDS[k as Kind] : k)).join(', ');
 
@@ -40,6 +40,7 @@ export interface Group {
 
 const GROUPS: Array<{ id: string; label: string; note: string; kinds: string[] }> = [
   { id: 'alerts', label: 'Alerts', note: 'Send their alerts to Sartor', kinds: ['alerts'] },
+  { id: 'forwarding', label: 'Forwarding', note: 'Get the alerts of Alertmanager from Sartor', kinds: ['forwarding'] },
   { id: 'messages', label: 'Messages', note: 'Get messages from Sartor', kinds: ['messaging'] },
   { id: 'metrics', label: 'Metrics and logs', note: 'Sartor reads usage and logs there', kinds: ['metrics', 'logs'] },
   { id: 'git', label: 'Git and deployments', note: 'Where changes go, and what brings them into the clusters', kinds: ['promotions'] },
@@ -50,11 +51,15 @@ const LATEST = (i: Integration) => [i.checkedAt, i.lastSignalAt, ...(i.clusters 
 /** A single sentence in a row has no full stop, and more than one do. */
 const rowText = (message: string) => sentence(/[.!?] /.test(message) && !/[.!?]$/.test(message) ? `${message}.` : message);
 
+const forwardingText = ({ waiting, failed, lastSentAt }: Schemas['ForwardingStatus'], now: number): string =>
+  [lastSentAt ? `Last alert sent ${ago(lastSentAt, now)}` : 'Nothing was sent yet', waiting > 0 && `${waiting} waiting`, failed > 0 && `${failed} given up today`].filter(Boolean).join(', ');
+
 /** One line about an integration: what is wrong, or when Sartor last heard of it. */
 export function contactText(i: Integration, now: number): string | undefined {
   if (i.message) return rowText(i.message);
   if (i.state === 'failed') return 'Sartor could not reach it';
   if (i.state === 'notConfigured') return undefined;
+  if (i.forwarding) return forwardingText(i.forwarding, now);
   const latest = LATEST(i);
   if (!latest) return i.testable ? 'Nobody has tested it yet' : undefined;
   return i.lastSignalAt === latest ? `Last alert ${ago(latest, now)}` : i.checkedAt === latest ? `Checked ${ago(latest, now)}` : `Last contact ${ago(latest, now)}`;
@@ -80,7 +85,7 @@ export function settingsRows(settings: Schemas['Settings'] | undefined): Row[] {
 /** Each integration once, in the first group that it fits, and the ones that are set up first. */
 export function groupIntegrations(items: Integration[], settings: Schemas['Settings'] | undefined, now: number): Group[] {
   const placed = new Map<string, string>();
-  for (const i of items) placed.set(i.id, (GROUPS.find((g) => i.kinds.some((k) => g.kinds.includes(k))) ?? GROUPS[2]).id);
+  for (const i of items) placed.set(i.id, (GROUPS.find((g) => i.kinds.some((k) => g.kinds.includes(k))) ?? { id: 'metrics' }).id);
   const last = (state: string) => (state === 'failed' ? 0 : state === 'notConfigured' ? 2 : 1);
   return GROUPS.map(({ id, label, note }) => ({
     id,
