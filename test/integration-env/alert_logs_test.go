@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/sartorproj/sartor/internal/integration"
 )
 
 const (
@@ -62,6 +65,30 @@ type alertLogs struct {
 	} `json:"items"`
 }
 
+// visibleIn writes lines and waits until they can be read, which the collector doesn't. A
+// service without them isn't asked again for 10 minutes.
+func visibleIn(store logStore) func(*testing.T, []logLine) {
+	return func(t *testing.T, lines []logLine) {
+		t.Helper()
+		store.write(t, lines)
+		reader := store.reader(t, nil)
+		eventually(t, "the lines are there", time.Minute, func(ctx context.Context) error {
+			for _, l := range lines {
+				got, err := reader.Logs(ctx, integration.LogQuery{
+					Cluster: l.cluster, Namespace: l.namespace, Pods: []string{l.pod}, Container: l.container, From: l.at.Add(-time.Second), To: l.at.Add(time.Second),
+				})
+				if err == nil && !slices.ContainsFunc(got.Lines, func(g integration.LogLine) bool { return g.Time.Equal(l.at) }) {
+					err = fmt.Errorf("the line of %s isn't there", l.at)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+}
+
 func (l alertLogs) text() string {
 	var out strings.Builder
 	for _, item := range l.Items {
@@ -85,7 +112,7 @@ func TestAlertLogSources(t *testing.T) {
 	c := cluster(t)
 	a := &logAlerts{
 		sartor: newSartor(t, c, "--role", "operator"), loki: toLoki(nodePort(t, c, 30310), "labels", "cluster", "namespace", "pod", "container"),
-		clickhouse: toCollector(nodePort(t, c, 30318)),
+		clickhouse: visibleIn(logStores(t, c)["ClickHouse with the collector"]),
 	}
 	t.Cleanup(a.checkLogs)
 	a.recording(t)

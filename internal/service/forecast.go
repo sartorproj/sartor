@@ -59,7 +59,7 @@ func (s *Service) Forecast(
 	ctx context.Context, q ContainerQuery, cfg strategy.ForecastConfig, horizon time.Duration, confidence float64,
 ) (*ForecastResponse, error) {
 	if q.Window < horizon {
-		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.Window, horizon)}
+		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", metrics.WindowText(q.Window), metrics.WindowText(horizon))}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.ForecastTimeout)

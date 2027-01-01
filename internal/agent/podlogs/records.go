@@ -19,6 +19,7 @@ package podlogs
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sartorproj/sartor/internal/integration"
@@ -88,8 +89,9 @@ func (t *tail) together(records []Record, group, places []int) {
 		t.before.readKey([]byte(r.Text))
 		l := line{at: r.At, text: r.Text}
 		// A service can have messages of many lines, which are fine as long as they have no
-		// control characters: cleaning those takes longer.
-		if r.Size > maxWhole && (len(r.Text) < r.Size || redact.Readings(r.Text) != 1) {
+		// control characters: cleaning those takes longer. None is cut before it is cleaned,
+		// because the cut could go through a secret that isn't recognized then.
+		if r.Size > maxWhole && (len(r.Text) < r.Size || len(r.Text) > maxCleanBytes || redact.Readings(r.Text) != 1) {
 			l.note = leftOutLong(r.Size)
 		}
 		t.leaveOut(&l, inKey)
@@ -112,6 +114,18 @@ func (t *tail) together(records []Record, group, places []int) {
 		t.before.maybeKey = max(0, t.before.maybeKey-len(group))
 	}
 }
+
+// IsNote reports whether this is there instead of a line.
+func IsNote(text string) bool {
+	switch text {
+	case leftOutUnfinished, leftOutKey, leftOutValue, leftOutRest, leftOutTogether:
+		return true
+	}
+	return strings.HasPrefix(text, "[A line of ") && strings.HasSuffix(text, tooLong)
+}
+
+// InKey reports whether this is there instead of a line of a private key.
+func InKey(text string) bool { return text == leftOutKey }
 
 // Clean does for the lines of several containers what Reader does for those of one: it
 // returns the last ones, without what may be secret or personal. The oldest record is

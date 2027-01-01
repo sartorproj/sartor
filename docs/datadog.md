@@ -113,7 +113,7 @@ Logs are only read for a pod whose cluster is known, for up to 3 pods that an al
 
 - Before anything leaves the reader, passwords, tokens, cookies, keys, email addresses, card numbers and IBANs are replaced with `REDACTED`. This finds what looks like one. It can't find everything, so keep secrets out of logs.
 - If Datadog only searched a part of the logs, the result is marked as incomplete. If it found nothing in that part, that is an error, and not "no logs".
-- A line that is longer than 32 KiB and has control characters is left out. The line after a very long one can be left out too, because it may be the rest of it.
+- A line that is longer than 256 KiB is left out, and so is one over 32 KiB with control characters. A note is there instead. The line after a very long one can be left out too, because it may be the rest of it.
 - Logs from before a restart are not marked as such.
 - Logs that aren't indexed can't be found.
 

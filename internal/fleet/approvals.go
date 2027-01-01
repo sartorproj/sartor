@@ -105,6 +105,10 @@ func (g *gitLog) pass(
 			if out.stop != nil && known != nil && known.err == nil && req.KeepHigher && req.Raise == nil {
 				out.stop.Compared, out.stop.Kept = true, known.Kept
 			}
+			if out.stop != nil {
+				// Nothing is written, and these say whether the open pull request is too low.
+				filled.NoShrink = req.NoShrink
+			}
 			*req = filled
 			return out, nil
 		}
