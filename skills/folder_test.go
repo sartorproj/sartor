@@ -189,8 +189,9 @@ func TestInstall(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "scripts", "gone.sh"), []byte("old"), 0o644))
 	}
 	content := func(t *testing.T, dir string) []string {
-		var names []string
-		for name, text := range files(t, dir, func(string) bool { return true }) {
+		found := files(t, dir, func(string) bool { return true })
+		names := make([]string, 0, len(found))
+		for name, text := range found {
 			relative, err := filepath.Rel(dir, name)
 			require.NoError(t, err)
 			names = append(names, relative+"="+text)
@@ -235,7 +236,7 @@ func TestInstall(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, existing := range []bool{false, true} {
-				dir, want := t.TempDir(), []string(nil)
+				dir, want := t.TempDir(), []string{}
 				if existing {
 					old(t, dir)
 					want = before
