@@ -99,9 +99,9 @@ func (r *drainRig) step() {
 	require.NoError(r, r.fleet.drainIn(r.Context(), clusters.Place{Name: "east", UID: "uid-east"}))
 }
 
-func (r *drainRig) exec(sql string, args ...any) {
+func (r *drainRig) exec(sql string) {
 	r.Helper()
-	_, err := r.db.Exec(r.Context(), sql, args...)
+	_, err := r.db.Exec(r.Context(), sql)
 	require.NoError(r, err)
 }
 

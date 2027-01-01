@@ -293,14 +293,14 @@ func (c *drainCheck) block(b DrainBlocker) {
 }
 
 func (c *drainCheck) blockNode(code Code, temporary bool, format string, args ...any) {
-	c.block(DrainBlocker{Code: code, Object: Object{Kind: "Node", Name: c.node.Name}, Temporary: temporary, Message: fmt.Sprintf(format, args...)})
+	c.block(DrainBlocker{Code: code, Object: Object{Kind: kindNode, Name: c.node.Name}, Temporary: temporary, Message: fmt.Sprintf(format, args...)})
 }
 
 func (c *drainCheck) blockPod(p *pod, code Code, temporary bool, message, fix, warning string) {
 	w := p.workload()
 	b := DrainBlocker{Code: code, Object: w, Workload: &w, Temporary: temporary, Message: message}
 	if fix != "" {
-		b.Fix = &Fix{Text: fix, Warning: warning}
+		b.Fix = &Fix{Text: fix, Warning: warning, Git: gitFix(code, p)}
 	}
 	c.block(b)
 }
@@ -325,9 +325,9 @@ func (c *drainCheck) checkNode() {
 		c.blockNode(CodeNodeState, true, "The node isn't ready.")
 	}
 	for _, name := range []string{annotationDisrupt, annotationScale} {
-		if v := n.Annotations[name]; v != "" && v != "false" {
+		if v := n.Annotations[name]; v != "" && v != notSet {
 			c.block(DrainBlocker{
-				Code: CodeNodeAnnotation, Object: Object{Kind: "Node", Name: n.Name}, Message: fmt.Sprintf("The node %s has the annotation %s: %q.", n.Name, name, v),
+				Code: CodeNodeAnnotation, Object: Object{Kind: kindNode, Name: n.Name}, Message: fmt.Sprintf("The node %s has the annotation %s: %q.", n.Name, name, v),
 				Fix: &Fix{Text: "Remove the annotation from the node, and from what sets it.", Warning: "Its pods can be moved then."},
 			})
 		}
@@ -338,7 +338,7 @@ func (c *drainCheck) checkNode() {
 		}
 		if why := c.disturbed(o); why != "" {
 			c.block(DrainBlocker{
-				Code: CodeOtherNode, Object: Object{Kind: "Node", Name: o.Name}, Temporary: true,
+				Code: CodeOtherNode, Object: Object{Kind: kindNode, Name: o.Name}, Temporary: true,
 				Message: fmt.Sprintf("The node %s %s. Only one node of a cluster goes at a time.", o.Name, why),
 			})
 			break
@@ -553,7 +553,7 @@ func (c *drainCheck) checkUnsafe(p *pod) {
 // checkDoNotDisrupt counts on every node, whatever removes it.
 func (c *drainCheck) checkDoNotDisrupt(p *pod) {
 	value, w := p.shape.Annotations[annotationDisrupt], p.workload()
-	if value == "" || value == "false" {
+	if value == "" || value == notSet {
 		return
 	}
 	if d, err := time.ParseDuration(value); err == nil && d > 0 && p.Started > 0 {

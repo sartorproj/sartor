@@ -59,7 +59,7 @@ func cordonOf(n *corev1.Node) cordoned {
 		var fields struct {
 			Spec map[string]json.RawMessage `json:"f:spec"`
 		}
-		if json.Unmarshal(m.FieldsV1.Raw, &fields) != nil {
+		if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil {
 			return byOthers // It can't be read, so it isn't known.
 		}
 		if _, ok := fields.Spec["f:unschedulable"]; !ok {
@@ -115,7 +115,7 @@ func (d *Drainer) patchNode(ctx context.Context, name, version string, label, un
 // keep leaves the cordon as it is.
 const keep = "keep"
 
-var errNotOurs = errors.New("Kubernetes doesn't say that the cordon is from Sartor")
+var errNotOurs = errors.New("the cordon isn't from Sartor, as far as Kubernetes knows")
 
 // cordon cordons the node that was checked. It is an error if the node changed since.
 func (d *Drainer) cordon(ctx context.Context, name, version, drain string) error {

@@ -139,9 +139,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
 	fs.BoolVar(&f.drainNodes, "drain-nodes", false,
-		"If set, the server can ask the agent to empty a node whose pods fit on others: it cordons the node and evicts its "+
-			"pods one after the other, and the node autoscaler removes it. The agent checks everything itself before each step. "+
-			"Requires --collect-nodes and the permissions in drain_role.yaml.")
+		"If set, the server can ask the agent to empty a node whose pods fit on others: it cordons the node "+
+			"and evicts its pods one after the other, and the node autoscaler removes it. The agent checks everything itself "+
+			"before each step. Requires --collect-nodes and the permissions in drain_role.yaml.")
 	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
 		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
 			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
@@ -406,16 +406,8 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
 	}
 
-	if f.drainNodes {
-		drainer, err := newDrainer(cfg, namespace, &o)
-		if err != nil {
-			return err
-		}
-		if err := mgr.Add(drainer); err != nil {
-			return err
-		}
-		o.Drains = drainer
-		setupLog.Info("Nodes can be drained")
+	if err := f.addDrainer(mgr, cfg, namespace, &o); err != nil {
+		return err
 	}
 
 	if f.servesForecasts() {
@@ -512,23 +504,30 @@ func newApplier(cfg *rest.Config, options apply.Options, o *agent.Options) (*app
 	return apply.New(options), nil
 }
 
-// newDrainer has a client of its own too, because the Lease has to be renewed in time.
-func newDrainer(cfg *rest.Config, namespace string, o *agent.Options) (*drain.Drainer, error) {
+// addDrainer gives the drainer a client of its own too, because the Lease has to be renewed in time.
+func (f flags) addDrainer(mgr manager.Manager, cfg *rest.Config, namespace string, o *agent.Options) error {
+	if !f.drainNodes {
+		return nil
+	}
 	reader, err := nodescollect.NewReader(cfg)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	reader.Identify = true
 	cfg = rest.CopyConfig(cfg)
 	cfg.QPS, cfg.Burst, cfg.Timeout = 20, 40, 30*time.Second
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return drain.New(drain.Options{
-		Client: c, Reader: reader, ClusterUID: o.ClusterUID, Namespace: namespace, Name: cmp.Or(os.Getenv("POD_NAME"), o.Instance),
+	drainer := drain.New(drain.Options{
+		Client: c, Reader: reader, ClusterUID: o.ClusterUID,
+		Namespace: namespace, Name: cmp.Or(os.Getenv("POD_NAME"), o.Instance),
 		ID: fmt.Sprintf("%s_%016x", o.Instance, rand.Uint64()), Log: ctrl.Log.WithName("drain"),
-	}), nil
+	})
+	o.Drains = drainer
+	setupLog.Info("Nodes can be drained")
+	return mgr.Add(drainer)
 }
 
 // describeCluster finds out what doesn't change while the agent runs.

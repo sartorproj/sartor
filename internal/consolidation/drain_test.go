@@ -28,6 +28,8 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 )
 
 const agentPod = "sartor-agent"
@@ -53,7 +55,7 @@ func (w *world) drains(t *testing.T, change ...func(*DrainOptions)) *Drains {
 }
 
 func (p *DrainPlan) codes() []string {
-	out := []string{}
+	out := make([]string, 0, len(p.Blockers))
 	for _, b := range p.Blockers {
 		text := string(b.Code)
 		if b.Temporary {
@@ -293,4 +295,36 @@ func TestDrainNeedsUIDs(t *testing.T) {
 	w := drainWorlds([]corev1.Pod{aPod("web", "a")}, nil)["karpenter"]
 	d := NewDrains(w.facts(t), DrainOptions{CollectedAt: now, AgentNamespace: "shop", AgentName: "web"})
 	assert.Contains(t, d.Plan("a").codes(), "notReadable")
+}
+
+// What a pull request can change is offered with the fix, and nothing else is.
+func TestGitFix(t *testing.T) {
+	thing := owned("example.com/v1", "Thing", "x")
+	for name, r := range map[string]struct {
+		pod  corev1.Pod
+		code Code
+		want *GitFix
+	}{
+		"safe-to-evict":  {aPod("web", "a", note(safeToEvict, "false")), CodeNotSafeToEvict, &GitFix{Annotation: safeToEvict}},
+		"do-not-disrupt": {aPod("web", "a", note(doNotDisrupt, "true")), CodeDoNotDisrupt, &GitFix{Annotation: doNotDisrupt}},
+		"volumes": {aPod("web", "a", volume("tmp", emptyDir), volume("data", emptyDir), note(safeVolumes, "tmp")), CodeLocalStorage,
+			&GitFix{Annotation: safeVolumes, Value: "tmp,data"}},
+		"another controller":        {aPod("x", "a", thing), CodeCustomController, &GitFix{Annotation: safeToEvict, Value: "true"}},
+		"a bare pod":                {aPod("once", "a", bare, note(safeToEvict, "false")), CodeNotSafeToEvict, nil},
+		"no controller":             {aPod("once", "a", bare), CodePodWithoutController, nil},
+		"do-not-disrupt for a time": {aPod("web", "a", note(doNotDisrupt, "72h")), CodeDoNotDisrupt, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := drainWorlds([]corev1.Pod{r.pod}, nil)["karpenter"].drains(t).Plan("a")
+			i := slices.IndexFunc(plan.Blockers, func(b DrainBlocker) bool { return b.Code == r.code })
+			require.GreaterOrEqual(t, i, 0, "%+v", plan.Blockers)
+			var got *GitFix
+			if f := plan.Blockers[i].Fix; f != nil {
+				got = f.Git
+			}
+			assert.Equal(t, r.want, got)
+		})
+	}
+	assert.Equal(t, &GitFix{OneAtATime: true}, gitFix(CodePDBNeverAllows, &pod{owner: &agentv1.PodOwner{Kind: "ReplicaSet"}}))
+	assert.Nil(t, gitFix(CodePDBNeverAllows, &pod{owner: &agentv1.PodOwner{Kind: "Thing"}}), "Kubernetes refuses maxUnavailable there")
 }

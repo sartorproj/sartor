@@ -70,7 +70,7 @@ func AskDrain(ctx context.Context, tx pgx.Tx, cluster string, d Drain, plan *con
 
 func (r *Request) drainDetails() map[string]any {
 	return map[string]any{
-		"digest": r.Digest, "applyWith": r.Content.ApplyWith, "requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf,
+		detailDigest: r.Digest, "applyWith": r.Content.ApplyWith, "requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf,
 		"node": r.Content.Drain.Node,
 	}
 }

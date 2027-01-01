@@ -126,6 +126,7 @@ var features = []feature{
 		}
 		return ""
 	}},
+	{"draining", noDraining},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

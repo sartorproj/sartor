@@ -66,7 +66,7 @@ func (f finding) fixed() *Fix {
 	if f.fix == "" {
 		return nil
 	}
-	return &Fix{Text: f.fix, Warning: f.fixWarning}
+	return &Fix{Text: f.fix, Warning: f.fixWarning, Git: gitFix(f.code, f.pod)}
 }
 
 func (o Object) String() string {
@@ -205,9 +205,15 @@ func budgets(list []*agentv1.NodePoolBudget, reason string, now time.Time) (Effe
 
 func clock(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
+const (
+	kindNode = "Node"
+	// notSet is what an annotation says that is the same as none.
+	notSet = "false"
+)
+
 func nodeAnnotation(n *node, name string) finding {
 	return finding{
-		code: CodeNodeAnnotation, effect: Blocks, object: Object{Kind: "Node", Name: n.Name}, since: time.Unix(n.Created, 0),
+		code: CodeNodeAnnotation, effect: Blocks, object: Object{Kind: kindNode, Name: n.Name}, since: time.Unix(n.Created, 0),
 		message: fmt.Sprintf(`The node %s has the annotation %s: "true".`, n.Name, name),
 		fix:     "Remove the annotation from the node, and from what sets it.", fixWarning: "Its pods can be moved then.",
 	}

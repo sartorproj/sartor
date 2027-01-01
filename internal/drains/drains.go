@@ -63,6 +63,12 @@ type Settings struct {
 	SettledAt time.Time
 }
 
+// These are in the details of events, and fieldMode also is a field in the API.
+const (
+	fieldMode     = "mode"
+	detailMessage = "message"
+)
+
 // Defaults are the settings of a cluster without any.
 func Defaults() Settings {
 	return Settings{Mode: Off, MaxPerDay: 3, ReadyTimeout: 5 * time.Minute, RemovalTimeout: 30 * time.Minute}
@@ -72,7 +78,7 @@ func Defaults() Settings {
 func (s Settings) Check() (field, problem string) {
 	switch {
 	case !slices.Contains([]Mode{Off, DryRun, On}, s.Mode):
-		return "mode", "use off, dryRun or on"
+		return fieldMode, "use off, dryRun or on"
 	case s.MaxPerDay < 1 || s.MaxPerDay > drain.MaxPerDay:
 		return "maxNodesPerDay", fmt.Sprintf("use 1 to %d", drain.MaxPerDay)
 	case s.ReadyTimeout < drain.MinReadyTimeout || s.ReadyTimeout > drain.MaxReadyTimeout:
@@ -270,7 +276,7 @@ func (s *Store) Save(ctx context.Context, cluster string, next Settings, by acto
 			return err
 		}
 		details := map[string]any{
-			"mode": next.Mode, "maxNodesPerDay": next.MaxPerDay, "readyTimeoutSeconds": int(next.ReadyTimeout.Seconds()),
+			fieldMode: next.Mode, "maxNodesPerDay": next.MaxPerDay, "readyTimeoutSeconds": int(next.ReadyTimeout.Seconds()),
 			"removalTimeoutSeconds": int(next.RemovalTimeout.Seconds()), "allowSelfApproval": next.AllowSelf, "was": last.Mode,
 		}
 		err = audit.Record(ctx, tx, audit.Event{Actor: by, Action: audit.DrainSettings, Details: details,
@@ -313,7 +319,7 @@ func (d *Drain) end(ctx context.Context, tx pgx.Tx, result drain.Result, reason 
 	if !asked {
 		return nil
 	}
-	e := audit.Event{Action: audit.DrainEnded, Result: audit.Succeeded, Details: map[string]any{"result": result, "message": message}}
+	e := audit.Event{Action: audit.DrainEnded, Result: audit.Succeeded, Details: map[string]any{"result": result, detailMessage: message}}
 	if reason != "" {
 		e.Details["reason"] = reason
 	}
@@ -341,7 +347,7 @@ func (d *Drain) stop(ctx context.Context, tx pgx.Tx, by actor.Actor, why string)
 	if err != nil {
 		return err
 	}
-	return d.record(ctx, tx, audit.Event{Actor: by, Action: audit.DrainStop, Details: map[string]any{"message": why}})
+	return d.record(ctx, tx, audit.Event{Actor: by, Action: audit.DrainStop, Details: map[string]any{detailMessage: why}})
 }
 
 // ErrEnded means that the drain is over.
@@ -351,7 +357,7 @@ var ErrEnded = errors.New("the drain is over already")
 func (s *Store) Stop(ctx context.Context, cluster, id string, by actor.Actor, why string) error {
 	return s.withOpen(ctx, cluster, id, func(tx pgx.Tx, d *Drain, _ Settings) error {
 		if d.State == Planned {
-			if err := d.record(ctx, tx, audit.Event{Actor: by, Action: audit.DrainStop, Details: map[string]any{"message": why}}); err != nil {
+			if err := d.record(ctx, tx, audit.Event{Actor: by, Action: audit.DrainStop, Details: map[string]any{detailMessage: why}}); err != nil {
 				return err
 			}
 			text := by.Name + " withdrew the plan"

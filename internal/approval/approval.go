@@ -301,6 +301,9 @@ func Ask(ctx context.Context, tx pgx.Tx, c *history.Change, content Content, by 
 	return r, r.record(ctx, tx, c, audit.ApprovalRequested, details)
 }
 
+// detailDigest is in the details of events.
+const detailDigest = "digest"
+
 func (r *Request) details() map[string]any {
 	names := []string{}
 	for _, p := range r.Content.Rules.Policies {
@@ -310,7 +313,7 @@ func (r *Request) details() map[string]any {
 	}
 	c := r.Content
 	details := map[string]any{
-		"digest": r.Digest, "applyWith": c.ApplyWith,
+		detailDigest: r.Digest, "applyWith": c.ApplyWith,
 		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names, "ruleChanges": c.Edits,
 	}
 	if c.Edits == nil {
@@ -432,7 +435,7 @@ func (r *Request) Use(ctx context.Context, tx pgx.Tx, job history.JobRef) error 
 		return ErrDecided
 	}
 	r.State = Used
-	return history.Release(ctx, tx, job, map[string]any{"approvedBy": r.DecidedBy, "digest": r.Digest})
+	return history.Release(ctx, tx, job, map[string]any{"approvedBy": r.DecidedBy, detailDigest: r.Digest})
 }
 
 // Moved gives the used approvals of a change to the one whose open pull request got the values.

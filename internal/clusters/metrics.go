@@ -102,6 +102,8 @@ type Place struct {
 	CanMark bool
 	// CanApply tells whether the agent can change the pods of the cluster.
 	CanApply bool
+	// CanDrain tells whether the agent can empty nodes.
+	CanDrain bool
 	// ApplyLimits are what the agent allows for a change, or nil if it hasn't said.
 	ApplyLimits *podvalues.Limits
 	// UID is that of the namespace kube-system, and Kubernetes the version of the cluster.
@@ -123,6 +125,7 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 			p.ForecastAddress = ""
 		}
 		p.CanMark, p.CanApply = slices.Contains(capabilities, agentlink.CapabilityMark), slices.Contains(capabilities, agentlink.CapabilityApply)
+		p.CanDrain = slices.Contains(capabilities, agentlink.CapabilityDrain)
 		p.CanQuery, p.ClickHouse = canQuery(capabilities), slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)

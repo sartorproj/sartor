@@ -268,15 +268,14 @@ func (s *Store) Found(ctx context.Context, cluster string, asked Settings, a *co
 		if err != nil || d != nil {
 			return err
 		}
-		_, err = s.add(ctx, tx, id, cluster, settings, a.Plan, prices[a.Plan.Node], nil)
-		return err
+		return s.add(ctx, tx, id, cluster, settings, a.Plan, prices[a.Plan.Node], nil)
 	})
 }
 
 // add makes p the plan of the cluster, and asks for an approval if it can be executed.
 func (s *Store) add(
 	ctx context.Context, tx pgx.Tx, cluster int64, name string, settings Settings, p *consolidation.DrainPlan, price *consolidation.NodePrice, by *actor.Actor,
-) (*Drain, error) {
+) error {
 	d := &Drain{ID: newID(), Cluster: name, Node: p.Node, State: Planned, DryRun: settings.Mode != On, Plan: p, Price: price, By: by}
 	blocked := len(p.Blockers) > 0
 	if blocked {
@@ -290,22 +289,22 @@ func (s *Store) add(
 		}
 		var err error
 		if values[i], err = json.Marshal(v); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO node_drains (id, cluster_id, node, state, dry_run, plan, price, requested_by, result, message, ended_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $4 = 'ended' THEN now() END)`,
 		d.ID, cluster, d.Node, d.State, d.DryRun, values[0], values[1], values[2], d.Result, d.Message)
 	if err != nil || d.DryRun {
-		return d, err
+		return err
 	}
 	var requesters approval.Requesters
 	if by != nil {
 		if requesters, err = approval.RequestersOf(ctx, tx, *by, nil); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return d, s.ask(ctx, tx, d, settings, requesters)
+	return s.ask(ctx, tx, d, settings, requesters)
 }
 
 func (s *Store) ask(ctx context.Context, tx pgx.Tx, d *Drain, settings Settings, by approval.Requesters) (err error) {
@@ -373,7 +372,7 @@ func (s *Store) Request(ctx context.Context, cluster string, w Wanted) error {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.Event{Actor: w.By, Action: audit.DrainRequest,
-			Object: audit.Object{Type: audit.TypeNode, Cluster: cluster, Kind: "Node", Name: w.Node}, Details: map[string]any{"mode": settings.Mode}})
+			Object: audit.Object{Type: audit.TypeNode, Cluster: cluster, Kind: "Node", Name: w.Node}, Details: map[string]any{fieldMode: settings.Mode}})
 	})
 }
 
@@ -412,8 +411,7 @@ func (s *Store) Answered(ctx context.Context, cluster string, w Wanted, p *conso
 				return err
 			}
 		}
-		_, err = s.add(ctx, tx, id, cluster, settings, p, price, &w.By)
-		return err
+		return s.add(ctx, tx, id, cluster, settings, p, price, &w.By)
 	})
 }
 

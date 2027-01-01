@@ -175,7 +175,7 @@ func (w *world) pod(namespace, name, node string, owner *appsv1.Deployment) {
 }
 
 // deployment runs pods on these nodes at first.
-func (w *world) deployment(name string, on ...string) *appsv1.Deployment {
+func (w *world) deployment(name string, on ...string) {
 	w.t.Helper()
 	replicas := int32(len(on))
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name}, Spec: appsv1.DeploymentSpec{
@@ -195,10 +195,9 @@ func (w *world) deployment(name string, on ...string) *appsv1.Deployment {
 		}
 		return ready == len(on)
 	}, "%s isn't ready", name)
-	return d
 }
 
-func (w *world) pdb(app string, least int) *policyv1.PodDisruptionBudget {
+func (w *world) pdb(app string, least int) {
 	w.t.Helper()
 	m := intstr.FromInt(least)
 	b := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: app}, Spec: policyv1.PodDisruptionBudgetSpec{
@@ -208,7 +207,6 @@ func (w *world) pdb(app string, least int) *policyv1.PodDisruptionBudget {
 	w.eventually(func() bool {
 		return w.get(b) && b.Status.ObservedGeneration == b.Generation && b.Status.ExpectedPods > 0
 	}, "no status of the budget")
-	return b
 }
 
 func (w *world) get(o client.Object) bool {
@@ -463,9 +461,9 @@ func (w *world) ended(id string, result Result, reason Reason) *Record {
 	return r
 }
 
-func (w *world) assertFree(name string) {
+func (w *world) assertFree() {
 	w.t.Helper()
-	n := w.getNode(name)
+	n := w.getNode("a")
 	require.NotNil(w.t, n)
 	assert.False(w.t, n.Spec.Unschedulable, "the node is cordoned")
 	assert.NotContains(w.t, n.Labels, NodeLabel)
@@ -518,7 +516,7 @@ func TestPodsNotReady(t *testing.T) {
 	w.unready.Store(true)
 	require.NoError(t, a.Begin(t.Context(), a.order("d1")))
 	r := w.ended("d1", RolledBack, NotReady)
-	w.assertFree("a")
+	w.assertFree()
 	assert.Equal(t, []PodState{PodGone, PodWaiting}, []PodState{r.Pods[0].State, r.Pods[1].State}, "the other pod stays")
 	w.unready.Store(false)
 	w.eventually(func() bool { return len(a.planOf("a").Blockers) == 0 }, "blocked")
@@ -582,7 +580,7 @@ func TestChangesMeanwhile(t *testing.T) {
 			if r.check != nil {
 				r.check(w)
 			} else {
-				w.assertFree("a")
+				w.assertFree()
 			}
 			if r.result != Removed {
 				assert.True(t, slices.ContainsFunc(w.pods(), func(p corev1.Pod) bool { return p.Labels["app"] == "zoo" && p.Spec.NodeName == "a" }), "the second pod stays")
@@ -618,7 +616,7 @@ func TestBudgetAtTheLastMoment(t *testing.T) {
 	r := w.ended("d1", RolledBack, Blocked)
 	assert.Equal(t, PodWaiting, r.Pods[0].State)
 	assert.EqualValues(t, 1, tries.Load())
-	w.assertFree("a")
+	w.assertFree()
 	for _, p := range w.pods() {
 		assert.NotContains(t, p.Name, "web-5d9-1", "nothing was evicted")
 	}
@@ -657,7 +655,7 @@ func TestNotStarted(t *testing.T) {
 			assert.True(t, w.getNode("a").Spec.Unschedulable, "the cordon of somebody else stays")
 			w.cordon("a", false)
 		}
-		w.assertFree("a")
+		w.assertFree()
 	}
 	for name, r := range map[string]struct {
 		change func(*agentv1.StartDrain)
@@ -679,7 +677,7 @@ func TestNotStarted(t *testing.T) {
 		err := a.Begin(t.Context(), m)
 		assert.ErrorContains(t, err, r.text, name)
 		assert.True(t, apply.Refused(err), name)
-		w.assertFree("a")
+		w.assertFree()
 	}
 }
 
@@ -690,7 +688,7 @@ func TestNotRemovedAndBudget(t *testing.T) {
 	a := w.agent("one")
 	require.NoError(t, a.Begin(t.Context(), a.order("d1", func(m *agentv1.StartDrain) { m.RemovalTimeout = durationpb.New(time.Second) })))
 	w.ended("d1", RolledBack, NotRemoved)
-	w.assertFree("a")
+	w.assertFree()
 	w.deployment("api", "a")
 	err := a.Begin(t.Context(), a.order("d2", func(m *agentv1.StartDrain) { m.MaxPerDay = 1 }))
 	assert.ErrorContains(t, err, "24 hours")
@@ -731,7 +729,7 @@ func TestCrash(t *testing.T) {
 			w.stuck.Store(false)
 			next := w.agent("two")
 			w.ended("d1", RolledBack, Restarted)
-			w.assertFree("a")
+			w.assertFree()
 			w.eventually(func() bool { return len(next.Report().GetDrains()) == 1 }, "the next one doesn't know it")
 		})
 	}
@@ -773,7 +771,7 @@ func TestCrash(t *testing.T) {
 		require.NoError(t, w.admin.Delete(t.Context(), &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: LeaseName}}))
 		w.agent("two")
 		w.eventually(func() bool { return !w.getNode("a").Spec.Unschedulable }, "the node stays cordoned")
-		w.assertFree("a")
+		w.assertFree()
 	})
 	t.Run("and the state can't be read", func(t *testing.T) {
 		w := newWorld(t)
@@ -792,7 +790,7 @@ func TestCrash(t *testing.T) {
 		}, "no change")
 		next := w.agent("two")
 		w.eventually(func() bool { return !w.getNode("a").Spec.Unschedulable }, "the node stays cordoned")
-		w.assertFree("a")
+		w.assertFree()
 		w.deployment("api", "a")
 		w.eventually(func() bool { return w.stored("unknown") != nil }, "not repaired")
 		assert.ErrorContains(t, next.Begin(t.Context(), next.order("d2")), "save the settings")
@@ -809,7 +807,7 @@ func TestShutdown(t *testing.T) {
 	w.eventually(func() bool { return w.getNode("a").Spec.Unschedulable }, "not cordoned")
 	a.stop()
 	w.ended("d1", RolledBack, Restarted)
-	w.assertFree("a")
+	w.assertFree()
 }
 
 func TestStopAndDisconnect(t *testing.T) {
@@ -835,7 +833,7 @@ func TestStopAndDisconnect(t *testing.T) {
 	assert.Error(t, a.Stop(t.Context(), &agentv1.StopDrain{ClusterUid: "x", Drain: "d1"}))
 	require.NoError(t, a.Stop(t.Context(), &agentv1.StopDrain{ClusterUid: uidOfCluster, Drain: "d1", Message: "Somebody stopped it."}))
 	assert.Equal(t, "Somebody stopped it.", w.ended("d1", RolledBack, Stopped).Message)
-	w.assertFree("a")
+	w.assertFree()
 	require.NoError(t, a.Stop(t.Context(), &agentv1.StopDrain{ClusterUid: uidOfCluster, Drain: "d1"}))
 
 	w.stuck.Store(false)
@@ -845,7 +843,7 @@ func TestStopAndDisconnect(t *testing.T) {
 	w.until("d2", Evicting)
 	close(heartbeat)
 	w.ended("d2", RolledBack, Disconnected)
-	w.assertFree("a")
+	w.assertFree()
 }
 
 // Two installations of Sartor on one cluster get one drain at a time.
@@ -877,11 +875,11 @@ func TestTwoAgents(t *testing.T) {
 		return nil
 	})
 	w.ended(id, RolledBack, Restarted)
-	w.assertFree("a")
+	w.assertFree()
 	first.setBefore(nil)
 	time.Sleep(time.Second)
 	assert.Equal(t, RolledBack, w.stored(id).Result)
-	w.assertFree("a")
+	w.assertFree()
 }
 
 func TestResultsThatStay(t *testing.T) {
@@ -900,7 +898,7 @@ func TestResultsThatStay(t *testing.T) {
 
 func TestCordonOf(t *testing.T) {
 	entry := func(manager, fields string) metav1.ManagedFieldsEntry {
-		return metav1.ManagedFieldsEntry{Manager: manager, FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
+		return metav1.ManagedFieldsEntry{Manager: manager, FieldsV1: metav1.NewFieldsV1(fields)}
 	}
 	ours := entry(manager, `{"f:spec":{"f:unschedulable":{}}}`)
 	for name, r := range map[string]struct {

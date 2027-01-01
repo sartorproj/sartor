@@ -63,8 +63,8 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 20)
-	assert.Equal(t, []string{"accessRules", "agents", "alertEvidence", "alertFixes", "alertLogs", "alertRoutes", "alerts", "apiKeys", "approvals", "auditEvents", "clusterChanges", "consolidation", "discovery", "gitWriteback", "incidents", "integrations", "longHistory", "messages", "policies", "promotions", "webhooks"}, *info.Features)
+	assert.Len(t, info.Missing, 21)
+	assert.Equal(t, []string{"accessRules", "agents", "alertEvidence", "alertFixes", "alertLogs", "alertRoutes", "alerts", "apiKeys", "approvals", "auditEvents", "clusterChanges", "consolidation", "discovery", "draining", "gitWriteback", "incidents", "integrations", "longHistory", "messages", "policies", "promotions", "webhooks"}, *info.Features)
 	assert.Equal(t, Caller{Role: "admin", Grants: []Grant{{Role: access.Admin}}}, info.Caller)
 
 	var clusters ClusterList
@@ -256,8 +256,8 @@ func TestSpecification(t *testing.T) {
 	}
 
 	for path, item := range c.spec.Paths.Map() {
-		// The others need a database: see TestWebhooks, TestPolicies, TestApplying and, in cmd/server, TestSignIn.
-		if op := item.Get; op != nil && op.OperationID != "getApplying" && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "sign-in", "alerts", "recorded"}, op.Tags[0]) {
+		// The others need a database: see TestWebhooks, TestPolicies, TestApplying, TestDraining_Answers and, in cmd/server, TestSignIn.
+		if op := item.Get; op != nil && !slices.Contains([]string{"getApplying", "getDraining", "getDrain"}, op.OperationID) && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "sign-in", "alerts", "recorded"}, op.Tags[0]) {
 			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}
