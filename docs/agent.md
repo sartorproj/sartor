@@ -10,7 +10,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 |---|---|
 | **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
 | **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
-| **Writes** | The status of Tailorings, and with [`--forecast-bind-address`](#answering-keda-with-the-forecast) the forecasts, in ConfigMaps. The server can't make it change a workload. A forecast only has an effect where the ScaledObject has the trigger, which Sartor adds only over Git. KEDA then scales on it without Git, within the limits of that ScaledObject, and never to fewer pods than its other triggers ask for, unless somebody adds a formula (`scalingModifiers`). With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods |
+| **Writes** | The status of Tailorings, and with [`--forecast-bind-address`](#answering-keda-with-the-forecast) the forecasts, in ConfigMaps. The server can't make it change a workload. A forecast only has an effect where the ScaledObject has the trigger, which Sartor adds only over Git. KEDA then scales on it without Git, within the limits of that ScaledObject, and never to fewer pods than its other triggers ask for, unless somebody adds a formula (`scalingModifiers`). With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods, and with [`--drain-nodes`](#emptying-nodes) the cordon of nodes, and evictions |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
 
@@ -40,6 +40,20 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 **Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
 
 When it is turned off, the server deletes the snapshot and the report. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB. The report adds about 30 KiB for 500 nodes and 260 KiB for 5,000.
+
+### Emptying nodes
+
+With `--drain-nodes`, the server can ask the agent to [empty a node](consolidation.md#emptying-nodes), so that its autoscaler removes it. It only does that after an admin has turned it on for the cluster and a person has approved the plan for exactly that node and its pods. It is off by default, and without the flag the agent has neither the permissions nor the code that runs.
+
+It needs [`--collect-nodes`](#nodes-and-pods), and these permissions, which let the agent patch nodes, evict pods, and use the Lease `sartor-consolidation` in `kube-system`. It can't delete a pod or a node:
+
+```bash
+kubectl apply -f config/agent/drain_role.yaml
+```
+
+Kubernetes can't limit the permission to the cordon, so the agent could change other fields of a node, such as labels and taints. It changes only `spec.unschedulable` and the label `sartor.sartorproj.io/drain`.
+
+The agent never evicts itself. It knows its own pod by `POD_NAME`, or else by the name of its host, and refuses every node while it doesn't find that pod. Before you turn this off or uninstall the agent, [set the mode to `off`](consolidation.md#when-something-breaks), so that no node stays cordoned.
 
 ### Start times of pods
 
@@ -487,6 +501,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
+| `--drain-nodes` | `false` | Let the server [empty nodes](#emptying-nodes). Needs `--collect-nodes` and `config/agent/drain_role.yaml` |
 | `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
 | `--apply-namespaces` and other `--apply-` flags | | See [Changes of running pods](#changes-of-running-pods) |
 | `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
@@ -592,6 +607,8 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_refusals_total` | Refusals by the server, by `reason` |
 | `sartor_agent_queries_total` | Queries from the server, by `result` |
 | `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
+| `sartor_agent_drains_total` | Nodes that were [emptied](#emptying-nodes) or not, by `result` and `reason` |
+| `sartor_agent_drain_evictions_total` | Pods that were evicted for that |
 | `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
 | `sartor_agent_node_collection_duration_seconds` | How long it took |
 | `sartor_agent_apply_policy_installed` | 1 while the admission policy for new pods is there and unchanged |

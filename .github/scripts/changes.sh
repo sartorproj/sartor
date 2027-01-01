@@ -7,10 +7,11 @@
 #   go            generated files, lint, unit tests, builds
 #   product       what is in the binaries: images, real tools, security scans
 #   real_cluster  the tests of the changes of running pods
+#   real_drain    the tests that empty nodes
 #   ui            the web UI
 set -euo pipefail
 
-docs=false go=false product=false real_cluster=false ui=false
+docs=false go=false product=false real_cluster=false real_drain=false ui=false
 
 while IFS= read -r file; do
   case "$file" in
@@ -31,7 +32,7 @@ while IFS= read -r file; do
     .github/actionlint.yaml)
       go=true ;;
     .github/workflows/* | .github/actions/* | .github/scripts/*)
-      docs=true go=true product=true real_cluster=true ui=true ;;
+      docs=true go=true product=true real_cluster=true real_drain=true ui=true ;;
     .github/* | .gitignore | .devcontainer/* | .pre-commit-config.yaml | LICENSE | PROJECT | codecov.yml)
       docs=true ;;
     ui/*)
@@ -39,6 +40,8 @@ while IFS= read -r file; do
     # What tests read decides, whatever it's called.
     internal/agent/apply/*_test.go | internal/agent/apply/testdata/*)
       go=true real_cluster=true ;;
+    cmd/server/real*_test.go | test/drain/*)
+      go=true real_drain=true ;;
     test/integration-env/*)
       go=true product=true ;;
     *_test.go | */testdata/* | test/*)
@@ -47,6 +50,10 @@ while IFS= read -r file; do
       docs=true ;;
     skills/*)
       docs=true ;;
+    internal/agent/drain/* | internal/consolidation/* | internal/drains/* | internal/nodes/* | config/agent/drain_role.yaml)
+      go=true product=true real_drain=true ;;
+    go.mod | go.sum)
+      go=true product=true real_cluster=true real_drain=true ;;
     # What internal/agent/apply doesn't import. TestRealCluster compares this with "go list".
     internal/fleet/* | internal/server/* | internal/messages/* | internal/integration/* | \
       internal/notification/* | internal/signin/* | internal/webhook/* | internal/gitops/* | \
@@ -66,4 +73,5 @@ echo "docs=$docs"
 echo "go=$go"
 echo "product=$product"
 echo "real_cluster=$real_cluster"
+echo "real_drain=$real_drain"
 echo "ui=$ui"

@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,6 +78,8 @@ type whole struct {
 	server, agent *process
 	usage         atomic.Pointer[fleettest.Prometheus]
 	started       time.Time
+	// agentEnv and agentArgs are what the agent gets besides what it always needs.
+	agentEnv, agentArgs []string
 }
 
 type process struct {
@@ -202,7 +205,6 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 	if path == "" {
 		t.Skip(kubeconfigEnv + " not set; there is no cluster to test with")
 	}
-	databaseURL := databasetest.URL(t)
 	cfg, err := clientcmd.BuildConfigFromFlags("", path)
 	require.NoError(t, err)
 	crds := envtest.CRDInstallOptions{Paths: []string{"../../config/crd/bases"}, ErrorIfPathMissing: true}
@@ -211,25 +213,12 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 	kube, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 
-	provider := signintest.NewProvider(t, "main")
-	settings := signintest.NewSettings(t, provider)
-	r = &whole{kube: kube, dir: t.TempDir(), binaries: t.TempDir(), started: time.Now()}
-	r.asking = &asking{signedIn: &signedIn{guarded: &guarded{T: t}, main: provider, settings: settings}}
-	r.usage.Store(&fleettest.Prometheus{Containers: []string{"app"}, CPU: 0.06, Memory: 60 << 20})
+	r = &whole{asking: &asking{signedIn: &signedIn{guarded: &guarded{T: t}}}, kube: kube, binaries: t.TempDir(), started: time.Now()}
 	for name, pkg := range map[string]string{"server": ".", "agent": "../agent"} {
 		build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(r.binaries, name), pkg)
 		out, err := build.CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			for _, name := range []string{"server", "agent"} {
-				data, _ := os.ReadFile(filepath.Join(r.dir, name+".log"))
-				t.Logf("%s:\n%s", name, data)
-			}
-		}
-	})
-
 	r.clean()
 	for _, name := range []string{"shop", other, agentIn} {
 		require.NoError(t, kube.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}))
@@ -243,6 +232,28 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 	atelier.Spec.GitProvider.Type = autoscalingv1alpha1.GitProviderGitHub
 	atelier.Spec.GitProvider.SecretRef = corev1.SecretReference{Name: "none", Namespace: "none"}
 	require.NoError(t, client.IgnoreAlreadyExists(kube.Create(t.Context(), atelier)))
+	startServer, startAgent = r.programs(cfg, path, "sartor-agent-token")
+	return r, startServer, startAgent
+}
+
+// programs sets up a server with a database of its own, and an agent for it, whose token goes into
+// the Secret.
+func (r *whole) programs(cfg *rest.Config, path, tokenSecret string) (startServer, startAgent func()) {
+	t := r.T
+	t.Helper()
+	databaseURL := databasetest.URL(t)
+	provider := signintest.NewProvider(t, "main")
+	settings := signintest.NewSettings(t, provider)
+	r.dir, r.main, r.settings = t.TempDir(), provider, settings
+	r.usage.Store(&fleettest.Prometheus{Containers: []string{"app"}, CPU: 0.06, Memory: 60 << 20})
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, name := range []string{"server", "agent"} {
+				data, _ := os.ReadFile(filepath.Join(r.dir, name+".log"))
+				t.Logf("%s:\n%s", name, data)
+			}
+		}
+	})
 
 	ca := filepath.Join(r.dir, "ca")
 	require.NoError(t, os.Mkdir(ca, 0o700))
@@ -253,9 +264,9 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 		require.NoError(t, err, string(out))
 	}
 	command("agent-ca", "create", "--dir", ca)
-	command("clusters", "setup", "east", "--ca-dir", ca, "--token-secret", agentIn+"/sartor-agent-token")
+	command("clusters", "setup", "east", "--ca-dir", ca, "--token-secret", agentIn+"/"+tokenSecret)
 	var secret corev1.Secret
-	require.NoError(t, kube.Get(t.Context(), client.ObjectKey{Namespace: agentIn, Name: "sartor-agent-token"}, &secret))
+	require.NoError(t, r.kube.Get(t.Context(), client.ObjectKey{Namespace: agentIn, Name: tokenSecret}, &secret))
 	for name, data := range secret.Data {
 		require.NoError(t, os.WriteFile(filepath.Join(r.dir, name), data, 0o600))
 	}
@@ -283,12 +294,12 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 	prometheus := httpServer(t, func(w http.ResponseWriter, req *http.Request) { r.usage.Load().ServeHTTP(w, req) })
 	own := r.kubeconfigOfAgent(kubernetes.NewForConfigOrDie(cfg), cfg.Host, cfg.CAData)
 	startAgent = func() {
-		r.agent = r.run("agent", []string{"KUBECONFIG=" + own, "POD_NAMESPACE=" + agentIn},
-			"--server=grpcs://"+agents, "--token-file="+filepath.Join(r.dir, "token"),
-			"--server-ca-hash-file="+filepath.Join(r.dir, "ca-hash"), "--prometheus-url="+prometheus,
-			"--apply-namespaces=shop", "--collect-nodes", "--record-changes", "--health-probe-bind-address=0")
+		r.agent = r.run("agent", append([]string{"KUBECONFIG=" + own, "POD_NAMESPACE=" + agentIn}, r.agentEnv...),
+			append([]string{"--server=grpcs://" + agents, "--token-file=" + filepath.Join(r.dir, "token"),
+				"--server-ca-hash-file=" + filepath.Join(r.dir, "ca-hash"), "--prometheus-url=" + prometheus,
+				"--apply-namespaces=shop", "--collect-nodes", "--record-changes", "--health-probe-bind-address=0"}, r.agentArgs...)...)
 	}
-	return r, startServer, startAgent
+	return startServer, startAgent
 }
 
 func httpServer(t *testing.T, h http.HandlerFunc) string {

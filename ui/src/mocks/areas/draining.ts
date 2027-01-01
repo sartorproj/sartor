@@ -57,7 +57,7 @@ const search = (ago: Ago): Draining['search'] => ({
   blocked: [
     { ...PLAN, node: 'node-a1', nodeUID: 'uid-a1', evict: [], stay: [], collectedAt: ago(0.05), blockers: [budget] },
     { ...PLAN, node: 'node-a4', nodeUID: 'uid-a4', evict: [], stay: [], collectedAt: ago(0.05), blockers: [{ code: 'pdbNotNow', object: { group: 'policy', kind: 'PodDisruptionBudget', namespace: 'search', name: 'query-api' }, message: 'A rollout is running, and until it is done no pod may move.', temporary: true }] },
-    { ...PLAN, node: 'node-g1', nodeUID: 'uid-g1', evict: [], stay: [], collectedAt: ago(0.05), blockers: [{ code: 'gpu', object: { kind: 'Node', name: 'node-g1' }, message: 'It has GPUs, and Sartor can’t tell whether their work can be interrupted.', temporary: false }] },
+    { ...PLAN, node: 'node-g1', nodeUID: 'uid-g1', evict: [], stay: [], collectedAt: ago(0.05), blockers: [{ code: 'gpu', object: { group: 'apps', kind: 'Deployment', namespace: 'search', name: 'embedder' }, message: 'Pods of Deployment search/embedder use a GPU (nvidia.com/gpu). They can take long to start, and may lose their work.', fix: 'Set the annotation cluster-autoscaler.kubernetes.io/safe-to-evict: "true" on the pods if they can be moved at any time.', temporary: false }] },
   ],
 });
 

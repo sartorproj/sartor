@@ -45,7 +45,7 @@ const DRAIN_CODES: Record<string, string> = {
   nothingToMove: 'Nothing to move',
   job: 'Pod of a job',
   localVolume: 'Data on the disk of the node',
-  gpu: 'Node with GPUs',
+  gpu: 'Pod uses a GPU',
   podNotReady: 'Pod isn’t ready',
   podLeaving: 'Pod is being deleted',
   toleratesCordon: 'Pod comes back to cordoned nodes',
