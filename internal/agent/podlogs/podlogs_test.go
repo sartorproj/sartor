@@ -36,6 +36,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
@@ -242,7 +243,8 @@ func TestReader_Cleans(t *testing.T) {
 	}{
 		"colours":                 {[]string{"\x1b[32mINFO\x1b[0m ready"}, []string{"INFO ready"}, 0},
 		"colours in a secret":     {[]string{"\x1b[1mpassword\x1b[0m=\x1b[33mhunter2!x\x1b[0m"}, []string{"password=REDACTED"}, 1},
-		"colours before a secret": {[]string{"user\x1b[0m" + aws}, []string{leftOutUnclear}, 0},
+		"colours before a secret": {[]string{"user\x1b[0mghp_" + strings.Repeat("a1", 18)}, []string{leftOutUnclear}, 0},
+		"colours before a key":    {[]string{"user\x1b[0m" + aws}, []string{"userREDACTED"}, 1},
 		"invisible characters":    {[]string{"pass\u200bword=hunter2!x"}, []string{leftOutUnclear}, 0},
 		"title of the window":     {[]string{"a\x1b]0;title\x07b\rc"}, []string{"ab c"}, 0},
 		"binary":                  {[]string{"a\x00b", "\x01\x02\x03\xff\xfe\xfd", "ok"}, []string{leftOutBinary, leftOutBinary, "ok"}, 0},
@@ -470,6 +472,184 @@ func FuzzTail(f *testing.F) {
 	})
 }
 
+// Invented, and each is recognised by another rule.
+var inventedTokens = []string{
+	"AKIA" + "QX7ZPL3MWN8RVT2K", "ghp_" + "Zq8Lw3Xn5Vb7Kt2Mr9Pd4Hs6Jf1Gc0YaUeIo", "sk-" + "qWz7xLm3vNk9pRt5sYb2hJd8", "xoxb-" + "73190-Zk4Wm9Xq2Ln7",
+	"npm_" + "Hq3Zt8Lw5Xn2Vb7Kr9Mp4Ds6Jf1Gc0YaUeIo", "AIza" + "Rk7Wq2Zx9Lm4Vn8Bt3Hp6Jd1Fs5Gy0CeUaIo",
+}
+
+// What both ways to read a control character leave is compared, not how much they remove.
+func TestCleanLine_Readings(t *testing.T) {
+	const reset = "\x1b[0m"
+	aws, github, openAI := inventedTokens[0], inventedTokens[1], inventedTokens[2]
+	for name, text := range map[string]string{
+		"another secret in each":         "x" + reset + aws + " sk-" + reset + openAI[3:],
+		"another one of other kinds":     "x" + reset + github + " sk-" + reset + openAI[3:],
+		"the other way round":            "sk-" + reset + openAI[3:] + " x" + reset + github,
+		"both before and inside":         "x" + reset + github[:12] + reset + github[12:],
+		"before, inside and after":       "x" + reset + github[:12] + reset + github[12:20] + reset + github[20:] + reset + "y",
+		"more than can be tried":         "x" + reset + github[:9] + reset + github[9:14] + reset + github[14:20] + reset + github[20:30] + reset + github[30:],
+		"a character of no width":        "x\u200b" + github[:12] + "\u2060" + github[12:],
+		"a variation selector":           github[:3] + "\ufe0f" + github[3:],
+		"colours in JSON":                `{"msg":"\u001b[32m` + github + `\u001b[0m"}`,
+		"colours in JSON inside":         `{"msg":"` + github[:3] + `\u001b[0m` + github[3:] + `"}`,
+		"colours in JSON in JSON":        `{"msg":"{\"msg\":\"\\u001b[1;32m` + github + `\\u001b[0m\"}"}`,
+		"colours in a URL":               "q=%1B%5B1%3B32m" + github,
+		"colours in octal":               `\033[32m` + github,
+		"a line end in JSON":             `{"msg":"keys:\n` + github + `\t` + openAI + `"}`,
+		"one right after another":        aws + aws + openAI,
+		"right after the mask":           "REDACTED" + github,
+		"colours after the mask":         "REDACTED" + reset + github,
+		"a value that begins like one":   "password=REDACTED-" + github[4:],
+		"a path that begins like one":    "password: REDACTED/" + github[4:],
+		"a second word after the mask":   "password=REDACTED " + github[4:],
+		"one in a password":              "password=" + reset + aws + openAI,
+		"one in quotes with an escape":   `password="a\"b` + github[4:] + `"`,
+		"a cookie with colours":          "Cookie: a=" + reset + github[4:] + "; b=" + reset + openAI[3:],
+		"a name that is allowed, or not": "com" + reset + "pass: " + github[4:],
+	} {
+		clean, _, times := cleanLine(text)
+		assert.Empty(t, leaked(clean, github, openAI, aws), "%s: %q", name, clean)
+		assert.LessOrEqual(t, times, 1<<maxInWord)
+	}
+	// Ordinary colours cost nothing.
+	for text, want := range map[string]string{
+		"\x1b[36mINFO\x1b[0m[0000] ready  \x1b[36mport\x1b[0m=8080 \x1b[36mhost\x1b[0m=web": "INFO[0000] ready  port=8080 host=web",
+		`{"msg":"\u001b[32mready\u001b[0m"}`:                                                `{"msg":"ready"}`,
+		"caf\u00e9 \U0001F469\u200d\U0001F4BB \u2764\ufe0f":                                 "caf\u00e9 \U0001F469\U0001F4BB \u2764",
+	} {
+		clean, n, _ := cleanLine(text)
+		assert.Equal(t, want, clean)
+		assert.Zero(t, n)
+	}
+}
+
+// A name or the edge of a key can be on another line than the secret, and have colours in it.
+func TestReader_ColoursAcrossLines(t *testing.T) {
+	const secret, colour = "Zq7unlikely9Kw3", "\x1b[0m"
+	k := newKube(t)
+	for name, lines := range map[string][]string{
+		"a name":                 {"com" + colour + "pass:", secret},
+		"colours in the value":   {"password" + colour + ":", secret[:5] + colour + secret[5:]},
+		"the beginning of a key": {"-----BEGIN RSA PRIVATE" + colour + "KEY-----", secret, "-----END RSA PRIVATE KEY-----"},
+		"the end of a key":       {strings.Repeat("aB3x", 16), secret, "-----END RSA PRIVATE" + colour + "KEY-----"},
+	} {
+		k.says(logOf(append(lines, "after it")...))
+		got := texts(k.read())
+		assert.Empty(t, leaked(strings.Join(got, "\n"), secret), "%s: %q", name, got)
+		assert.Equal(t, "after it", got[len(got)-1], name)
+	}
+}
+
+// leaked returns a part of a secret that is in text, also with something invisible in it.
+func leaked(text string, secrets ...string) string {
+	const part = 10
+	text = withoutSpaces(withoutControls(text, ""))
+	for _, s := range secrets {
+		for i := 0; i+part <= len(s); i++ {
+			if strings.Contains(text, s[i:i+part]) {
+				return s[i : i+part]
+			}
+		}
+	}
+	return ""
+}
+
+var invisible = []string{
+	"\x1b[0m", "\x1b[1;31m", "\u009b32m", "\x1b]0;title\x07", "\u200b", "\u00ad", "\ufeff", "\x7f", "\x01", "\ufe0f", `\u001b[0m`, `\\u001b[31m`, `\x1b[0m`, `\033[1m`, "%1B%5B0m", `\u200b`,
+}
+
+// Whatever is between, in and around secrets, and however many there are: none gets out.
+func TestCleanLine_NoSecretSurvives(t *testing.T) {
+	r := mrand.New(mrand.NewSource(3))
+	pick := func(from []string) string { return from[r.Intn(len(from))] }
+	const letters = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	random := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = letters[r.Intn(len(letters))]
+		}
+		return string(b) + "7kQ"
+	}
+	named := []string{"password=%s", `"password":"%s"`, "api_key: '%s'", `{\"client_secret\":\"%s\"}`, "--token %s", "Authorization: Bearer %s", "password%%3D%s", "https://user:%s@db.example/x", "&quot;secret&quot;:&quot;%s&quot;"}
+	words := []string{"INFO", "user", "é", "日本", "level=info", "REDACTED", "x", "{}", "[0000]", "a:b", "took 12ms", "-", "\"ok\"", "\\"}
+	between := []string{" ", " ", " ", ", ", "\t", " | ", "\r"}
+	hide := func(s string, most int) string {
+		end, out := len(s), ""
+		for range r.Intn(most + 1) {
+			at := r.Intn(end + 1)
+			for !utf8.ValidString(s[:at]) {
+				at--
+			}
+			// One in another one would leave some of it in the text.
+			out, end = pick(invisible)+s[at:end]+out, at
+		}
+		return s[:end] + out
+	}
+	shown, total := 0, 20_000
+	if testing.Short() {
+		total = 2000
+	}
+	for i := range total {
+		var b strings.Builder
+		var secrets []string
+		for range 1 + r.Intn(4) {
+			var part string
+			switch r.Intn(3) {
+			case 0:
+				part = pick(words)
+			case 1:
+				part = pick(inventedTokens)
+				secrets = append(secrets, part)
+			default:
+				s := random(12 + r.Intn(20))
+				part, secrets = fmt.Sprintf(pick(named), s), append(secrets, s)
+			}
+			b.WriteString(hide(part, 2))
+			if r.Intn(4) == 0 {
+				b.WriteString(pick(invisible))
+			} else {
+				b.WriteString(pick(between))
+			}
+		}
+		clean, n, _ := cleanLine(b.String())
+		if n > 0 {
+			shown++
+		}
+		require.Empty(t, leaked(clean, secrets...), "line %d: %q became %q", i, b.String(), clean)
+	}
+	assert.Greater(t, shown, total/4, "most lines must not only be left out")
+}
+
+func FuzzCleanLine(f *testing.F) {
+	f.Add("x", "y", uint8(0), uint8(9), uint8(20), uint8(0))
+	f.Add(`{"msg":"`, `"}`, uint8(3), uint8(3), uint8(40), uint8(1))
+	f.Add("REDACTED", "REDACTED", uint8(0), uint8(0), uint8(0), uint8(2))
+	f.Fuzz(func(t *testing.T, before, after string, first, second, third, which uint8) {
+		secret := inventedTokens[int(which)%len(inventedTokens)]
+		places := []int{int(first) % 64, int(second) % 64, int(third) % 64}
+		slices.Sort(places)
+		hidden := secret
+		for n, at := range slices.Backward(places) {
+			if at <= len(secret) {
+				hidden = hidden[:at] + invisible[(int(which)+n)%len(invisible)] + hidden[at:]
+			}
+		}
+		if leaked(before, secret) != "" || leaked(after, secret) != "" {
+			t.Skip()
+		}
+		for _, edge := range []string{" ", "\x1b[0m"} {
+			text := before + edge + hidden + edge + after
+			if withoutControls(before+edge+secret, "") != withoutControls(before, "")+withoutControls(edge, "")+secret {
+				continue // The secret is then the rest of a control character, and a part of it is gone.
+			}
+			if clean, _, _ := cleanLine(text); leaked(clean, secret) != "" {
+				t.Errorf("%q became %q", text, clean)
+			}
+		}
+	})
+}
+
 func TestWithoutControls(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain text":         "plain text",
@@ -547,6 +727,58 @@ func TestReader_ReadCap(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, tail.more)
 	assert.Len(t, tail.lines, 202)
+}
+
+// counted says how much was read of something without an end.
+type counted struct {
+	begin string
+	read  int
+	after func()
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	if c.read < len(c.begin) {
+		copy(p, c.begin[c.read:])
+	}
+	c.read += len(p)
+	if c.after != nil {
+		c.after()
+	}
+	return len(p), nil
+}
+
+// The cap also holds within a line.
+func TestReader_ReadCapInLine(t *testing.T) {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for name, test := range map[string]struct {
+		begin string
+		want  []string
+	}{
+		"the first line": {stamp + " ", nil},
+		"a later line":   {stamp + " one\n" + stamp + " two\n" + stamp + " ", []string{"one", "two"}},
+	} {
+		log := &counted{begin: test.begin}
+		got, err := readTail(t.Context(), log, since, until, 202)
+		require.NoError(t, err)
+		assert.Equal(t, maxRead, log.read, name)
+		assert.True(t, got.more && got.full, name)
+		var lines []string
+		for _, l := range got.lines {
+			lines = append(lines, l.text)
+		}
+		assert.Equal(t, test.want, lines, "%s: the one that wasn't finished is left out", name)
+		assert.Equal(t, len(test.want) == 0, got.last.IsZero(), name)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	log := &counted{begin: stamp + " ", after: cancel}
+	_, err := readTail(ctx, log, since, until, 202)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.LessOrEqual(t, log.read, 64<<10, "it stops within a line")
 }
 
 // A short, fixed run of the fuzz test, so that it is part of every test run.

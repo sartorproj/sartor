@@ -18,6 +18,7 @@ package record
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -64,6 +65,8 @@ type workload struct {
 	rolling string
 	// ruledBy is the version of the ControllerRevision that began it, or empty.
 	ruledBy string
+	// template is a hash of that of its pods, and ruled the one of that ControllerRevision.
+	template, ruled uint64
 	// done is whether the last version seen was finished rolling out, and available
 	// how many were available in it. A ControllerRevision that arrives later can
 	// end the rollout with them.
@@ -86,7 +89,7 @@ const waitFor = time.Hour
 // join gives a workload that is seen for the first time the rollout that waits for it.
 func (r *Recorder) join(k agentlink.Key, o *unstructured.Unstructured, w *workload) {
 	if first, ok := r.waiting[k]; ok && first.uid == o.GetUID() {
-		w.rolledOut, w.rolling, w.ruledBy = first.rolledOut, first.rolling, first.ruledBy
+		w.rolledOut, w.rolling, w.ruledBy, w.ruled = first.rolledOut, first.rolling, first.ruledBy, first.ruled
 	}
 	delete(r.waiting, k)
 }
@@ -132,6 +135,7 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 	if old == nil || o.GetGeneration() == 0 || o.GetGeneration() != old.generation {
 		next.generation = o.GetGeneration()
 		next.fields = w.fieldsOfSpec(o)
+		next.template = w.templateOf(mapAt(o.Object, "spec"))
 		next.configs = configsOf(o.Object["spec"])
 	}
 	manager, touched := managerOf(o)
@@ -199,6 +203,21 @@ func (r *Recorder) fieldsOfSpec(o *unstructured.Unstructured) []field {
 		return []field{{path: unique.Make("spec"), hash: r.hasher.sumOf(o.Object["spec"])}}
 	}
 	return fields
+}
+
+// templateOf returns a hash of the template in the spec of a workload, which is the same
+// for its ControllerRevision.
+func (r *Recorder) templateOf(spec map[string]any) uint64 {
+	template := maps.Clone(mapAt(spec, "template"))
+	delete(template, "$patch")
+	if metadata := maps.Clone(mapAt(template, "metadata")); metadata != nil {
+		// Some versions of Kubernetes write it, and others leave it out.
+		if metadata["creationTimestamp"] == nil {
+			delete(metadata, "creationTimestamp")
+		}
+		template["metadata"] = metadata
+	}
+	return r.hasher.sumOf(template)
 }
 
 // timeOf returns at, unless it can't be when something happened that was seen just now.
@@ -342,7 +361,7 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 	}
 	// The controller makes the revision before it writes the status of the rollout, and
 	// they are watched on their own. In an older object everything can still be ready.
-	if w.ruledBy != "" && !newer(o.GetResourceVersion(), w.ruledBy) {
+	if w.ruledBy != "" && (!newer(o.GetResourceVersion(), w.ruledBy) || !w.shows()) {
 		return
 	}
 	done, _, message := finished(k, o)
@@ -355,6 +374,10 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 		r.endRollout(k, o.GetUID(), w, deadlineExceeded, message)
 	}
 }
+
+// shows tells whether the last version seen is of the revision that is being rolled out.
+// The next revision can already have taken its place, and its status is then of that one.
+func (w *workload) shows() bool { return w.template == w.ruled }
 
 // finished tells whether o shows its rollout finished, how many are available in it,
 // and why it failed, or "".
@@ -451,11 +474,12 @@ func (w revisions) seen(o *unstructured.Unstructured, live bool) {
 		}
 		w.waiting[owner] = early{of, uid, w.now()}
 	}
-	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", mapAt(o.Object, "data", "spec")))
+	data := mapAt(o.Object, "data", "spec")
+	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", data))
 	w.rollout(owner, uid, of, strconv.FormatInt(revision, 10), images, w.now())
-	of.ruledBy = o.GetResourceVersion()
+	of.ruledBy, of.ruled = o.GetResourceVersion(), w.templateOf(data)
 	// The workload can already be finished, before this revision was seen.
-	if of.done && newer(of.version, of.ruledBy) {
+	if of.done && newer(of.version, of.ruledBy) && of.shows() {
 		w.endRollout(owner, uid, of, "Completed", "")
 		of.rolling = ""
 	}

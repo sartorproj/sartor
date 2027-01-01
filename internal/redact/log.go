@@ -31,6 +31,9 @@ const (
 	keyEnd   = `(?:-{4,5}(?:[ +]|%20)?END[A-Z0-9 +%]*PRIVATE(?:[ +]|%20)KEY(?:(?:[ +]|%20)BLOCK)?(?:[ +]|%20)?-{0,5}|Private-MAC: ?\w*)`
 )
 
+// edge is where a token can begin.
+const edge = `(?:\b|` + placeholder + `|\\[nrtbf])`
+
 // secretName is what the value of a secret can have as a name.
 const secretName = `(?i)([\w.-]*(?:pass(?:word|wd|phrase|code)?|pwd|secret|token|otp|mnemonic|credentials?` +
 	`|(?:api|access|private|secret|account|encryption|signing|master|routing|shared|auth|license|deploy|client)[ _.-]?key` +
@@ -75,14 +78,16 @@ var (
 	objectRE       = regexp.MustCompile(`^\{\s*(?:\\*["']|[\w.-]+\s*[:=]|\})`)
 	objectValueRE  = regexp.MustCompile(`(?i)^\{[^{}]*?\bvalue(?:\\*["'])?\s*[:=]\s*(\\*["'])?`)
 
-	moreTokensRE = regexp.MustCompile(`\b(?:(?:AKIA|ASIA)[A-Z0-9]{16}\b|AIza[\w-]{35}|ya29\.[\w-]{20,}|GOCSPX-[\w-]{20,}` +
+	// A token can also follow what was removed right before it, or an escaped line end.
+	moreTokensRE = regexp.MustCompile(`((?:AKIA|ASIA)[A-Z0-9]{16})|` + edge + `(AIza[\w-]{35}|ya29\.[\w-]{20,}|GOCSPX-[\w-]{20,}` +
 		`|xox[a-z]-[\w-]{10,}|xapp-[\w-]{10,}|[srp]k_(?:live|test)_\w{10,}|whsec_[\w+/=-]{16,}|sk-[\w-]{20,}` +
 		`|npm_[A-Za-z0-9]{36}|SG\.[\w-]{16,}\.[\w-]{16,}|hv[sbr]\.[\w-]{20,}|dckr_pat_[\w-]{20,}|hf_[A-Za-z0-9]{20,}` +
 		`|pypi-[\w-]{20,}|shp(?:at|ss|ca|pa)_\w{20,}|dop_v1_\w{20,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}` +
 		// Keys in base64: of a PEM file, of the types PKCS #1 and #8, and of OpenSSH.
 		`|(?:LS0tLS1CRUdJTi|MII[A-Za-z0-9+/]{60}|MC4CAQAwBQYDK2Vw|b3BlbnNzaC1rZXktdjE)[A-Za-z0-9+/=]*)`)
-	emailRE = regexp.MustCompile(`([\p{L}\p{N}_.%+-]+)@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.\p{L}{2,}`)
-	ibanRE  = regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?:[ -]?[A-Z0-9]){11,30}`)
+	gitTokensRE = regexp.MustCompile(edge + `(` + strings.ReplaceAll(tokenRE.String(), `\b`, ``) + `)`)
+	emailRE     = regexp.MustCompile(`([\p{L}\p{N}_.%+-]+)@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.\p{L}{2,}`)
+	ibanRE      = regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?:[ -]?[A-Z0-9]){11,30}`)
 	// Digits as on a card: all together or in groups.
 	digitsRE = regexp.MustCompile(`[0-9]+(?:[ -][0-9]+)*`)
 )
@@ -193,11 +198,16 @@ func (l *logLine) values() {
 	if l.has("@") {
 		l.replace(hostRE, 1, func(s string) bool { return !strings.HasSuffix(s, placeholder) })
 	}
-	if l.has("eyJ", "github_pat_", "glpat-", "gloas-", "gldt-", "glcbt-", "glsoat-", "gh") {
-		l.replace(tokenRE, 0, nil)
-	}
-	if l.has(tokenParts...) {
-		l.replace(moreTokensRE, 0, nil)
+	// Without the first of two tokens, the next one begins after it.
+	for before := -1; before != l.removed; {
+		before = l.removed
+		if l.has("eyJ", "github_pat_", "glpat-", "gloas-", "gldt-", "glcbt-", "glsoat-", "gh") {
+			l.replace(gitTokensRE, 1, nil)
+		}
+		if l.has(tokenParts...) {
+			l.replace(moreTokensRE, 1, nil)
+			l.replace(moreTokensRE, 2, nil)
+		}
 	}
 	if lowered := lowerASCII(l.text); strings.Contains(lowered, "bearer") || strings.Contains(lowered, "basic") {
 		l.replace(logAuthRE, 1, nil)
@@ -350,8 +360,8 @@ func Next(line string) Follows {
 }
 
 var (
-	logAuthRE = regexp.MustCompile(`(?i)\b(?:bearer|basic) ([\w.~+/=-]{16,})`)
-	basicRE   = regexp.MustCompile(`(?i)\bbasic ([A-Za-z0-9+/]{8,}={0,2})`)
+	logAuthRE = regexp.MustCompile(`(?i)(?:\b|\\[nrtbf])(?:bearer|basic) ([\w.~+/=-]{16,})`)
+	basicRE   = regexp.MustCompile(`(?i)(?:\b|\\[nrtbf])basic ([A-Za-z0-9+/]{8,}={0,2})`)
 )
 
 type logLine struct {
@@ -509,7 +519,8 @@ func (l *logLine) named() {
 		}
 		spans = append(spans, value)
 		from = max(from, value.end)
-		in.at = max(in.at, from)
+		in.read(l.text, value.start) // The quote before it is closed after it.
+		in.at, in.before = max(in.at, from), 0
 	}
 	l.remove(spans)
 }
@@ -594,8 +605,6 @@ func (l *logLine) value(m nameMatch, in *quotes) (span, bool) {
 	switch {
 	case noSecretRE.MatchString(value), value == placeholder, countNameRE.MatchString(name) && countRE.MatchString(value):
 		return span{}, false
-	case strings.HasPrefix(value, placeholder) && !isWordChar(value[len(placeholder)]):
-		return span{}, false
 	}
 	return span{start, end}, true
 }
@@ -632,7 +641,7 @@ const enoughWords = 300
 // more returns how long the other words are that belong to a value without quotes.
 func more(name, value, line string) (size int) {
 	rest := line[min(len(value), len(line)):]
-	if !strings.HasPrefix(rest, " ") || value == placeholder {
+	if !strings.HasPrefix(rest, " ") {
 		return 0
 	}
 	for at := 0; at < len(rest); {

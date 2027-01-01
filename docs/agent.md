@@ -235,7 +235,7 @@ When something is missing, `status` and `message` in the answer say why:
 | Status | Meaning |
 |--------|---------|
 | `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started again after a restart |
-| `partial` | `message` says what is missing. A container can have no log yet because it hasn't started, or write so much that all its lines are from before the alert |
+| `partial` | `message` says what is missing. A container can have no log yet because it hasn't started, or write so much that all its lines are from before the alert. Logs that were read earlier than the rest are also deleted earlier |
 | `pending` | The server hasn't asked yet |
 | `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
 | `notAllowed` | The agent lacks the permission |
