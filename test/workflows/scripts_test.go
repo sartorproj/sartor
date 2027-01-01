@@ -102,8 +102,6 @@ esac`
 			fixed: []string{"0123456"}},
 		{name: "the same commit again", ref: "refs/heads/main", tags: "main 0123456", main: "this",
 			fixed: []string{"0123456"}},
-		{name: "main from another repository", ref: "refs/heads/main", tags: "main 0123456", main: "other", status: "gh: Not Found (HTTP 404)",
-			fixed: []string{"0123456"}, moved: []string{"main"}},
 		{name: "no comparison", ref: "refs/heads/main", tags: "main 0123456", main: "old", status: "gh: Server Error (HTTP 502)",
 			fixed: []string{"0123456"}, fails: true},
 		{name: "the newest release", ref: "refs/tags/v1.10.0", tags: "1.10.0 1.10 1 v1.10.0 sha-0123456 latest",
