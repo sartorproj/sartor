@@ -256,7 +256,7 @@ func (e *Engine) correctOpenPullRequest(
 	}
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL,
-			"corrected", slices.Concat(result.Shortfall.Corrected, result.Shortfall.Raised))
+			"corrected", slices.Concat(result.Shortfall.Corrected, result.Shortfall.NoLonger(), result.Shortfall.Raised))
 	}
 	if result != nil && result.PR != nil && (result.CommitSHA != "" || len(result.Shortfall.Found) > 0) {
 		req.Updates = nil
@@ -347,9 +347,9 @@ func correctedText(result *writeback.Result, providerType string) string {
 		return ""
 	}
 	text, wording := "", provider.WordingFor(providerType)
-	if result.CommitSHA != "" && len(result.Shortfall.Corrected) > 0 {
+	if lowered := slices.Concat(result.Shortfall.Corrected, result.Shortfall.NoLonger()); result.CommitSHA != "" && len(lowered) > 0 {
 		text += fmt.Sprintf(". %s was corrected: it no longer lowers %s",
-			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(result.Shortfall.Corrected, "; "))
+			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(lowered, "; "))
 	}
 	if result.CommitSHA != "" && len(result.Shortfall.Raised) > 0 {
 		text += fmt.Sprintf(". %s was updated, because the workload needs more now: it raises %s",

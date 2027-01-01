@@ -1,0 +1,363 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package writeback
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
+)
+
+const scaled = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests: {cpu: 400m, memory: 256Mi}
+            limits: {cpu: 800m, memory: 512Mi}
+        - name: proxy
+          resources:
+            requests: {cpu: 200m, memory: 128Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: api
+spec:
+  targetRef: {kind: Deployment, name: api}
+  resourcePolicy:
+    containerPolicies:
+      - containerName: api
+        minAllowed: {cpu: 300m, memory: 200Mi}
+      - containerName: "*"
+        minAllowed: {cpu: 150m}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: api
+spec:
+  scaleTargetRef: {name: api}
+  triggers:
+    - type: cpu
+      metricType: Utilization
+      metadata: {value: "60"}
+    - type: memory
+      metricType: Utilization
+      metadata: {value: "70", containerName: proxy}
+    - type: cron
+      metadata: {start: 0 8 * * *}
+`
+
+func both(cpu, memory string) *writer.ResourceValues {
+	out := &writer.ResourceValues{}
+	if cpu != "" {
+		out.CPU = q(cpu)
+	}
+	if memory != "" {
+		out.Memory = q(memory)
+	}
+	return out
+}
+
+func recorded(v *writer.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+	if v == nil {
+		return nil
+	}
+	return &autoscalingv1alpha1.ResourceValues{CPU: v.CPU, Memory: v.Memory}
+}
+
+func recordFor(name string, requests, limits *writer.ResourceValues) autoscalingv1alpha1.ContainerResourcesRecord {
+	return autoscalingv1alpha1.ContainerResourcesRecord{
+		Name: name, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: recorded(requests), Limits: recorded(limits)},
+	}
+}
+
+// openWith has an open pull request for content with updates.
+func openWith(t *testing.T, content string, req Request, updates ...writer.ResourceUpdate) (*fake.Provider, Request) {
+	t.Helper()
+	p := fake.New("main", map[string]string{req.Path: content})
+	req.Updates = updates
+	result, err := Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	require.NotNil(t, result.PR)
+	req.Change = &autoscalingv1alpha1.ChangeRecord{PRNumber: result.PR.Number, State: provider.StateOpen}
+	for _, u := range updates {
+		req.Change.Written = append(req.Change.Written, recordFor(u.ContainerName, u.Requests, u.Limits))
+		req.Change.Before = append(req.Change.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: req.Live[u.ContainerName]})
+	}
+	return p, req
+}
+
+func describeAll(p Plan) string {
+	lines := make([]string, 1, 1+len(p.Updates))
+	lines[0] = "Changes:"
+	value := func(v *writer.ResourceValues) string {
+		text := "-"
+		if v != nil && v.CPU != nil {
+			text = v.CPU.String()
+		}
+		if v != nil && v.Memory != nil {
+			return text + "/" + v.Memory.String()
+		}
+		return text + "/-"
+	}
+	for _, u := range p.Updates {
+		lines = append(lines, fmt.Sprintf("%s %s %s", u.ContainerName, value(u.Requests), value(u.Limits)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// TestFix_LowersNothing adds a fix to a pull request that lowers values, and then has analyses that
+// want other values there.
+func TestFix_LowersNothing(t *testing.T) {
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+	req.Containers = []string{"api", "proxy"}
+	req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{
+		"api":   recordFor("", both("400m", "256Mi"), both("800m", "512Mi")).ResourceRequirements,
+		"proxy": recordFor("", both("200m", "128Mi"), both("", "128Mi")).ResourceRequirements,
+	}
+	p, req := openWith(t, scaled, req,
+		writer.ResourceUpdate{ContainerName: "api", Requests: both("100m", "100Mi"), Limits: both("200m", "200Mi")},
+		writer.ResourceUpdate{ContainerName: "proxy", Requests: both("50m", "64Mi"), Limits: both("", "64Mi")})
+	file := func() string {
+		content, ok := p.File(req.Branch, "a.yaml")
+		require.True(t, ok)
+		return content
+	}
+	lowered := file()
+	for _, want := range []string{"minAllowed: {cpu: 100m, memory: 100Mi}", "minAllowed: {cpu: 50m}", `value: "240"`, `value: "140"`} {
+		require.Contains(t, lowered, want, lowered)
+	}
+
+	fix := req
+	fix.Updates = []writer.ResourceUpdate{{ContainerName: "api", Limits: both("", "615Mi")}}
+	fix.Raise = &Raise{Why: "An alert", Describe: describeAll}
+	edits, err := Preview(t.Context(), p, fix, false)
+	require.NoError(t, err)
+	assert.Len(t, edits, 12, "whoever approves the fix sees all of it: %s", strings.Join(editLines(edits), "\n"))
+	fix.Approved = edits
+	result, err := Apply(t.Context(), p, fix)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(scaled, "memory: 512Mi", "memory: 615Mi", 1), file())
+	assert.Contains(t, p.Body(1), "Changes:\napi -/- -/615Mi\n")
+	assert.Contains(t, p.Body(1), "no longer lowers:**\n\n- the cpu limit of container api from 800m to 200m\n- the cpu request of container api from 400m to 100m\n")
+	assert.Len(t, result.Shortfall.Restored, 7)
+
+	Restore(req.Change, result.Shortfall.Restored)
+	assert.Empty(t, req.Change.Written, "it changed nothing else")
+	assert.Empty(t, req.Change.Before)
+	req.Change.Written = []autoscalingv1alpha1.ContainerResourcesRecord{recordFor("api", nil, both("", "615Mi"))}
+	req.Change.Before = []autoscalingv1alpha1.ContainerResourcesRecord{recordFor("api", both("400m", "256Mi"), both("800m", "512Mi"))}
+	req.Change.Fix = &autoscalingv1alpha1.ChangeFix{Values: req.Change.Written}
+
+	// An analysis wants less, with other bounds, and more for the other container.
+	req.Describe = describeAll
+	req.VPABounds = map[string]map[string]writer.VPABounds{"api": {"api": {MinAllowed: both("100m", "100Mi")}}}
+	before, commits := file(), p.Commits()
+	req.Updates = []writer.ResourceUpdate{
+		{ContainerName: "api", Requests: both("100m", "100Mi"), Limits: both("200m", "200Mi")},
+		{ContainerName: "proxy", Requests: both("50m", "128Mi"), Limits: both("", "128Mi")},
+	}
+	edits, err = Preview(t.Context(), p, req, false)
+	require.NoError(t, err)
+	assert.Empty(t, edits)
+	result, err = Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeUnchanged, result.Outcome)
+	assert.True(t, result.OnlyRaised)
+	assert.Empty(t, result.Raised)
+	assert.Equal(t, commits, p.Commits())
+
+	req.Updates[1].Requests, req.Updates[1].Limits = both("50m", "150Mi"), both("", "150Mi")
+	result, err = Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	before = strings.Replace(before, "{cpu: 200m, memory: 128Mi}", "{cpu: 200m, memory: 150Mi}", 1)
+	assert.Equal(t, strings.Replace(before, "{memory: 128Mi}", "{memory: 150Mi}", 1), file())
+	require.Len(t, result.Raised, 1)
+	assert.Nil(t, result.Raised[0].Requests.CPU)
+	assert.Contains(t, p.Body(1), "Changes:\napi -/- -/615Mi\nproxy -/150Mi -/150Mi")
+
+	// Without the fix it is as ever.
+	req.Change.Fix = nil
+	result, err = Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	assert.False(t, result.OnlyRaised)
+	assert.Contains(t, file(), "cpu: 100m, memory: 100Mi")
+}
+
+// TestFix_Floor has other values in the base branch, live and in the open pull request with the fix.
+func TestFix_Floor(t *testing.T) {
+	const values = "api:\n  resources:\n    requests:\n      cpu: %s\n      memory: %s\n    limits:\n      cpu: %s\n      memory: %s\n"
+	type four = [4]string // The cpu and memory request, and the cpu and memory limit.
+	for name, tt := range map[string]struct {
+		base, live, open, written, update, want four
+		dropped                                 []string
+	}{
+		"less than in Git": {
+			base: four{"100m", "32Mi", "1", "256Mi"}, live: four{"100m", "32Mi", "100m", "32Mi"}, open: four{"100m", "39Mi", "1", "256Mi"},
+			written: four{"", "39Mi"}, update: four{"50m", "39Mi", "120m", "39Mi"}, want: four{"100m", "39Mi", "1", "256Mi"},
+		},
+		"less than live": {
+			base: four{"100m", "32Mi", "100m", "32Mi"}, live: four{"2", "1Gi", "2", "1Gi"}, open: four{"100m", "32Mi", "100m", "32Mi"},
+			update: four{"1", "512Mi", "1", "512Mi"}, want: four{"100m", "32Mi", "100m", "32Mi"},
+		},
+		"more than both": {
+			base: four{"100m", "32Mi", "100m", "32Mi"}, live: four{"200m", "64Mi", "200m", "64Mi"}, open: four{"100m", "32Mi", "100m", "32Mi"},
+			update: four{"300m", "128Mi", "300m", "128Mi"}, want: four{"300m", "128Mi", "300m", "128Mi"},
+		},
+		"a request above the limit in Git": {
+			base: four{"100m", "32Mi", "100m", "32Mi"}, live: four{"100m", "32Mi", "400m", "512Mi"}, open: four{"100m", "32Mi", "100m", "32Mi"},
+			update: four{"300m", "128Mi"}, want: four{"300m", "128Mi", "400m", "512Mi"},
+		},
+		"written lower before": {
+			base: four{"100m", "32Mi", "1", "256Mi"}, live: four{"100m", "32Mi", "100m", "32Mi"}, open: four{"50m", "39Mi", "500m", "39Mi"},
+			written: four{"50m", "39Mi", "500m", "39Mi"}, want: four{"100m", "39Mi", "1", "256Mi"},
+		},
+		"written lower than live": {
+			base: four{"100m", "32Mi", "100m", "32Mi"}, live: four{"400m", "512Mi", "400m", "512Mi"}, open: four{"50m", "20Mi", "100m", "32Mi"},
+			written: four{"50m", "20Mi"}, want: four{"400m", "512Mi", "400m", "512Mi"},
+		},
+		"lowered by somebody else": {
+			base: four{"100m", "128Mi", "1", "256Mi"}, live: four{"100m", "128Mi", "1", "256Mi"}, open: four{"100m", "128Mi", "1", "200Mi"},
+			written: four{"", "", "", "180Mi"}, want: four{"100m", "128Mi", "1", "200Mi"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			of := func(v four) (requests, limits *writer.ResourceValues) { return both(v[0], v[1]), both(v[2], v[3]) }
+			text := func(v four) string { return fmt.Sprintf(values, v[0], v[1], v[2], v[3]) }
+			req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+			requests, limits := of(tt.live)
+			req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", requests, limits).ResourceRequirements}
+			p, req := openWith(t, "api: {}\n", req, writer.ResourceUpdate{ContainerName: "api", Requests: both("1", "1Mi")})
+			p.SetFile("main", "values.yaml", text(tt.base))
+			p.SetFile(req.Branch, "values.yaml", text(tt.open))
+			requests, limits = of(tt.written)
+			req.Change.Written = []autoscalingv1alpha1.ContainerResourcesRecord{recordFor("api", requests, limits)}
+			req.Change.Before = []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "api", ResourceRequirements: req.Live["api"]}}
+			req.Change.Fix = &autoscalingv1alpha1.ChangeFix{}
+			requests, limits = of(tt.update)
+			req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: requests, Limits: limits}}
+			if tt.update == (four{}) {
+				// Nothing is written but what is too low.
+				result, err := CorrectOpen(t.Context(), p, req, describeAll)
+				require.NoError(t, err)
+				assert.Equal(t, tt.open != tt.want, result.CommitSHA != "")
+			} else {
+				edits, err := Preview(t.Context(), p, req, false)
+				require.NoError(t, err)
+				req.Approved = append([]FileEdit{}, edits...)
+				_, err = Apply(t.Context(), p, req)
+				require.NoError(t, err)
+			}
+			content, _ := p.File(req.Branch, "values.yaml")
+			assert.Equal(t, text(tt.want), content)
+		})
+	}
+}
+
+// withoutBase has no files in the base branch.
+type withoutBase struct{ *fake.Provider }
+
+func (p withoutBase) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if ref == "main" {
+		return nil, provider.ErrNotFound
+	}
+	return p.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+// TestFix_BaseBranch has a base branch that can't be compared with.
+func TestFix_BaseBranch(t *testing.T) {
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+	p, req := openWith(t, deployment+vpaForAPI, req, cpuUpdate("80m")...)
+	req.Change.Fix = &autoscalingv1alpha1.ChangeFix{}
+	req.Updates = cpuUpdate("90m")
+	p.SetFile("main", "a.yaml", "a: [")
+	_, err := Apply(t.Context(), p, req)
+	require.ErrorContains(t, err, "a.yaml@main")
+	_, err = CorrectOpen(t.Context(), p, req, describeAll)
+	require.ErrorContains(t, err, "a.yaml@main")
+
+	// The pull request adds the file, so only what is live counts.
+	away := withoutBase{p}
+	req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("85m", ""), nil).ResourceRequirements}
+	_, err = Apply(t.Context(), away, req)
+	require.NoError(t, err)
+	content, _ := p.File(req.Branch, "a.yaml")
+	assert.Contains(t, content, "cpu: 90m")
+}
+
+// TestFix_SharedValues has two containers with the same values in Git, which run with different ones.
+func TestFix_SharedValues(t *testing.T) {
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+	req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{
+		"api": recordFor("", both("300m", ""), nil).ResourceRequirements, "proxy": recordFor("", both("200m", ""), nil).ResourceRequirements,
+	}
+	p, req := openWith(t, "api:\n  resources:\n    requests:\n      cpu: 100m\n", req, cpuUpdate("50m")...)
+	req.Updates = nil
+	req.Change.Written = append(req.Change.Written, recordFor("proxy", both("50m", ""), nil))
+	req.Change.Before = append(req.Change.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: "proxy", ResourceRequirements: req.Live["proxy"]})
+	req.Change.Fix = &autoscalingv1alpha1.ChangeFix{}
+	_, err := CorrectOpen(t.Context(), p, req, describeAll)
+	require.NoError(t, err)
+	content, _ := p.File(req.Branch, "values.yaml")
+	assert.Contains(t, content, "cpu: 300m", "the highest of both")
+}
+
+// TestFix_LimitOfVPA has a request that somebody else lowered, and a limit that Sartor did.
+func TestFix_LimitOfVPA(t *testing.T) {
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+	p, req := openWith(t, scaled, req, writer.ResourceUpdate{ContainerName: "api", Limits: both("", "300Mi")})
+	content, _ := p.File(req.Branch, "a.yaml")
+	edited := strings.Replace(content, "memory: 200Mi", "memory: 90Mi", 1)
+	require.NotEqual(t, content, edited)
+	p.SetFile(req.Branch, "a.yaml", edited)
+	req.Updates, req.Change.Fix = nil, &autoscalingv1alpha1.ChangeFix{}
+	_, err := CorrectOpen(t.Context(), p, req, describeAll)
+	require.NoError(t, err)
+	content, _ = p.File(req.Branch, "a.yaml")
+	assert.Contains(t, content, "memory: 512Mi")
+	assert.Contains(t, content, "memory: 90Mi", "a limit has nothing to do with it")
+}
+
+// TestFix_OfAnotherPullRequest has a record with a fix that isn't about the open pull request.
+func TestFix_OfAnotherPullRequest(t *testing.T) {
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+	p, req := openWith(t, deployment, req, cpuUpdate("90m")...)
+	req.Change.Fix, req.Change.PRNumber = &autoscalingv1alpha1.ChangeFix{}, 99
+	req.Updates = cpuUpdate("80m")
+	result, err := Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	assert.False(t, result.OnlyRaised)
+	content, _ := p.File(req.Branch, "a.yaml")
+	assert.Contains(t, content, "cpu: 80m")
+}

@@ -209,7 +209,7 @@ func previewOpen(ctx context.Context, p provider.Provider, req Request, open *pr
 	if err != nil {
 		return nil, err
 	}
-	_, r, _, _, err := renderOpen(files, req, open)
+	_, r, _, _, err := renderOpen(ctx, p, files, req, open)
 	if err != nil {
 		return nil, err
 	}

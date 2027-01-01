@@ -45,6 +45,15 @@ func (r Request) onlyRaising(content []byte) (_ Request, higher bool, err error)
 	if r.Raise == nil || len(r.Updates) == 0 {
 		return r, false, nil
 	}
+	return r.raising(content, func(string) (writer.ResourceUpdate, error) { return writer.ResourceUpdate{}, nil })
+}
+
+// raising returns r without the values that aren't higher than those in the file and those of
+// least, and whether there are any.
+func (r Request) raising(content []byte, least func(container string) (writer.ResourceUpdate, error)) (_ Request, higher bool, err error) {
+	if len(r.Updates) == 0 {
+		return r, false, nil
+	}
 	inFile, err := r.inFile(content)
 	if err != nil {
 		return r, false, fmt.Errorf("%s: %w", r.Path, err)
@@ -55,11 +64,23 @@ func (r Request) onlyRaising(content []byte) (_ Request, higher bool, err error)
 		if err != nil {
 			return r, false, fmt.Errorf("%s: %w", r.Path, err)
 		}
+		floor, err := least(u.ContainerName)
+		if err != nil {
+			return r, false, err
+		}
 		requests, limits := copied(u.Requests), copied(u.Limits)
-		have, haveLimits := copied(file.Requests), copied(file.Limits)
+		inGit := copied(file.Limits)
+		have, haveLimits := largest(copied(file.Requests), copied(floor.Requests)), largest(inGit, copied(floor.Limits))
 		wantRequests, wantLimits := *requests, *limits
 		requests.CPU, limits.CPU = raise(requests.CPU, limits.CPU, have.CPU, haveLimits.CPU)
 		requests.Memory, limits.Memory = raise(requests.Memory, limits.Memory, have.Memory, haveLimits.Memory)
+		// The limit in the file can be too low for the request, when another one is higher.
+		if limits.CPU == nil && less(inGit.CPU, requests.CPU) {
+			limits.CPU = haveLimits.CPU
+		}
+		if limits.Memory == nil && less(inGit.Memory, requests.Memory) {
+			limits.Memory = haveLimits.Memory
+		}
 		for _, v := range [][2]*resource.Quantity{
 			{wantRequests.CPU, requests.CPU}, {wantRequests.Memory, requests.Memory}, {wantLimits.CPU, limits.CPU}, {wantLimits.Memory, limits.Memory},
 		} {
@@ -109,7 +130,7 @@ func copied(v *writer.ResourceValues) *writer.ResourceValues {
 }
 
 func (r Request) raised() []writer.ResourceUpdate {
-	if r.Raise == nil {
+	if r.Raise == nil && !r.onlyRaise {
 		return nil
 	}
 	return r.Updates
@@ -123,7 +144,11 @@ func (r Request) describe() Request {
 
 // describeWhole describes what was in the open pull request before as well.
 func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
-	if r.Raise == nil || r.Raise.Describe == nil {
+	describe := r.Describe
+	if r.Raise != nil {
+		describe = r.Raise.Describe
+	}
+	if describe == nil || r.Raise == nil && !r.onlyRaise {
 		return r
 	}
 	change := &autoscalingv1alpha1.ChangeRecord{}
@@ -140,7 +165,7 @@ func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
 		change.Before = append(change.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: r.Live[u.ContainerName]})
 	}
 	plan, _, _ := pullRequestPlan(change, updates, 0)
-	r.Body = r.Raise.Describe(plan)
+	r.Body = describe(plan)
 	return r
 }
 

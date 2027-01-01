@@ -558,3 +558,70 @@ spec:
 	assert.False(t, note.KeepsScalingPoint)
 	assert.Contains(t, strings.Join(note.Details, "\n"), "trigger 0 (cpu): Utilization stays at 60%")
 }
+
+// An earlier Update with lower requests lowered what the autoscalers keep at least. Only what belongs to
+// requests that are restored gets the values of base again.
+func TestRestoreAutoscalers(t *testing.T) {
+	const vpa = `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: web
+spec:
+  targetRef:
+    kind: Deployment
+    name: web
+  resourcePolicy:
+    containerPolicies:
+      - containerName: "*"
+        minAllowed:
+          cpu: 200m
+      - containerName: app
+        minAllowed:
+          cpu: 500m
+          memory: 1Gi # keep
+        maxAllowed:
+          memory: 2Gi
+`
+	target := ManifestTarget{Kind: "Deployment", Name: "web"}
+	any := func(string, string) bool { return true }
+	restore := func(content, base string, restored func(container, res string) bool) string {
+		t.Helper()
+		out, err := RestoreAutoscalers([]byte(content), []byte(base), target, restored)
+		require.NoError(t, err)
+		return string(out)
+	}
+	base := webDeployment + vpa + scaledObject
+	lower := strings.NewReplacer("cpu: 200m", "cpu: 20m", "memory: 1Gi #", "memory: 32Mi #", "cpu: 500m\n          memory", "cpu: 50m\n          memory", "memory: 2Gi", "memory: 1900Mi").Replace(vpa)
+	require.NotEqual(t, vpa, lower)
+	out := restore(webDeployment+lower+scaledObject, base, any)
+	policies := []string{"spec", "resourcePolicy", "containerPolicies"}
+	assert.Equal(t, "200m", lookup(t, out, 1, append(policies, "0", "minAllowed", "cpu")...))
+	assert.Equal(t, "500m", lookup(t, out, 1, append(policies, "1", "minAllowed", "cpu")...))
+	assert.Equal(t, "1Gi", lookup(t, out, 1, append(policies, "1", "minAllowed", "memory")...))
+	assert.Equal(t, "1900Mi", lookup(t, out, 1, append(policies, "1", "maxAllowed", "memory")...), "not a minimum")
+	assert.Contains(t, out, "# keep")
+
+	out = restore(webDeployment+lower+scaledObject, base, func(container, res string) bool { return container == "app" && res == "memory" })
+	assert.Equal(t, "20m", lookup(t, out, 1, append(policies, "0", "minAllowed", "cpu")...))
+	assert.Equal(t, "50m", lookup(t, out, 1, append(policies, "1", "minAllowed", "cpu")...))
+	assert.Equal(t, "1Gi", lookup(t, out, 1, append(policies, "1", "minAllowed", "memory")...))
+
+	higher := strings.Replace(vpa, "memory: 1Gi", "memory: 3Gi", 1)
+	assert.Equal(t, webDeployment+higher, restore(webDeployment+higher, base, any), "only what is lower")
+	elsewhere := strings.Replace(lower, "    name: web", "    name: other", 1)
+	assert.Equal(t, webDeployment+elsewhere, restore(webDeployment+elsewhere, base, any), "of another workload")
+	assert.Equal(t, webDeployment+lower, restore(webDeployment+lower, webDeployment, any), "base has none")
+
+	looser := updateWebWith(t, webDeployment+scaledObject, appUpdate("100m", "64Mi"), RawOptions{}).Content
+	require.NotEqual(t, "80", lookup(t, string(looser), 1, "spec", "triggers", "3", "metadata", "value"))
+	out = restore(string(looser), base, any)
+	assert.Equal(t, "60", lookup(t, out, 1, "spec", "triggers", "0", "metadata", "value"))
+	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"))
+	assert.Equal(t, string(looser), restore(string(looser), base, func(string, string) bool { return false }))
+
+	for _, files := range [][2]string{{"a: [", base}, {base, "a: ["}} {
+		_, err := RestoreAutoscalers([]byte(files[0]), []byte(files[1]), target, any)
+		assert.Error(t, err)
+	}
+}

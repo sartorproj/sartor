@@ -94,6 +94,18 @@ func keepFix(t *autoscalingv1alpha1.Tailoring, plan *writeback.Plan, shared bool
 	}
 }
 
+// holdForFix keeps plan from lowering anything while the open pull request has a fix. That waits
+// until it is merged or closed. hold is the one that there is anyway, or nil.
+func holdForFix(t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, hold *writeback.Hold) *writeback.Hold {
+	if openFix(t) == nil {
+		return hold
+	}
+	return &writeback.Hold{
+		Why:              fmt.Sprintf("the open %s has a fix for an alert. Sartor lowers values again once it is merged or closed", PullRequestWording(&t.Status).Name),
+		MinChangePercent: MinChangePercent(atelier),
+	}
+}
+
 func copyValues(v *writer.ResourceValues) *writer.ResourceValues {
 	if v == nil {
 		return nil

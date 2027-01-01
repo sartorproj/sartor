@@ -563,3 +563,88 @@ func sortedNames(m map[string]*ResourceValues) []string {
 	sort.Strings(names)
 	return names
 }
+
+// RestoreAutoscalers sets what an earlier Update made less careful, because of lower requests, back
+// to what base has: a minAllowed of a VPA that is lower, and a Utilization percentage of a
+// ScaledObject that is higher. restored tells for which requests, where an empty container
+// means any.
+func RestoreAutoscalers(content, base []byte, target ManifestTarget, restored func(container, res string) bool) ([]byte, error) {
+	f, err := parseYAMLFile(content)
+	if err != nil {
+		return nil, err
+	}
+	old, err := parseYAMLFile(base)
+	if err != nil {
+		return nil, err
+	}
+	before := map[string]*yaml.Node{}
+	autoscalersOf(old, target, func(kind, name string, spec *yaml.Node) { before[kind+" "+name] = spec })
+	autoscalersOf(f, target, func(kind, name string, spec *yaml.Node) {
+		was := before[kind+" "+name]
+		if was == nil {
+			return
+		}
+		if kind == KindScaledObject {
+			restorePercentages(f, findKey(spec, "triggers"), findKey(was, "triggers"), restored)
+			return
+		}
+		policies, had := findKey(findKey(spec, "resourcePolicy"), "containerPolicies"), findKey(findKey(was, "resourcePolicy"), "containerPolicies")
+		if policies == nil || had == nil {
+			return
+		}
+		for _, p := range had.Content {
+			container := scalarValue(findKey(p, "containerName"))
+			policy := findPolicy(policies, container)
+			if container == "*" {
+				container = ""
+			}
+			for _, res := range []string{resourceCPU, resourceMemory} {
+				least := findKey(policy, "minAllowed")
+				is, want := parseQuantity(findKey(least, res)), findKey(findKey(p, "minAllowed"), res)
+				if q := parseQuantity(want); is != nil && q != nil && is.Cmp(*q) < 0 && restored(container, res) {
+					f.setScalar(least, res, want.Value)
+				}
+			}
+		}
+	})
+	return f.render()
+}
+
+// autoscalersOf calls do for the VPAs and ScaledObjects of target in f.
+func autoscalersOf(f *yamlFile, target ManifestTarget, do func(kind, name string, spec *yaml.Node)) {
+	for i := range f.docs {
+		doc, err := f.rootMapping(i)
+		if err != nil {
+			continue
+		}
+		kind, spec := scalarValue(findKey(doc, "kind")), findKey(doc, "spec")
+		if kind == KindVerticalPodAutoscaler && refMatches(findKey(spec, "targetRef"), target, "") ||
+			kind == KindScaledObject && refMatches(findKey(spec, "scaleTargetRef"), target, "Deployment") {
+			do(kind, scalarValue(findKey(findKey(doc, "metadata"), "name")), spec)
+		}
+	}
+}
+
+func restorePercentages(f *yamlFile, triggers, had *yaml.Node, restored func(container, res string) bool) {
+	if triggers == nil || had == nil || len(triggers.Content) != len(had.Content) {
+		return
+	}
+	percentage := func(t *yaml.Node) (meta *yaml.Node, res, container string, value float64) {
+		meta, res = findKey(t, "metadata"), scalarValue(findKey(t, "type"))
+		metric := scalarValue(findKey(t, "metricType"))
+		if metric == "" {
+			metric = scalarValue(findKey(meta, "type"))
+		}
+		if metric == "Utilization" && (res == resourceCPU || res == resourceMemory) {
+			value, _ = strconv.ParseFloat(strings.TrimSpace(scalarValue(findKey(meta, valueKey))), 64)
+		}
+		return meta, res, scalarValue(findKey(meta, "containerName")), value
+	}
+	for i, t := range triggers.Content {
+		meta, res, container, is := percentage(t)
+		was, resBefore, containerBefore, want := percentage(had.Content[i])
+		if res == resBefore && container == containerBefore && want > 0 && is > want && restored(container, res) {
+			f.setScalar(meta, valueKey, scalarValue(findKey(was, valueKey)))
+		}
+	}
+}

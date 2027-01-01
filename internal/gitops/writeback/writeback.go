@@ -124,6 +124,11 @@ type Request struct {
 	VPABounds map[string]map[string]writer.VPABounds
 	// Raise is set when values may only be raised in Git; nil writes Updates as they are.
 	Raise *Raise
+	// Describe renders the description from everything that the open pull request changes. It is
+	// set while that has a fix, and then used for updates without Raise.
+	Describe func(Plan) string
+	// onlyRaise is set when nothing may get lower: with Raise, and while the pull request has a fix.
+	onlyRaise bool
 	// Approved are the only values that may change in Git, or nil when nobody has to approve them.
 	Approved []FileEdit
 }
@@ -157,8 +162,10 @@ type Result struct {
 	// Shortfall is what the open pull request took from containers in
 	// Request.NoShrink; nil without an open pull request.
 	Shortfall *Shortfall
-	// Raised are the updates that a request with Raise wrote, or that Git has already.
+	// Raised are the updates that were written when OnlyRaised is set.
 	Raised []writer.ResourceUpdate
+	// OnlyRaised is set for a request with Raise, and when the open pull request has a fix.
+	OnlyRaised bool
 	// Higher is set when Git has some of the values of such a request already, or higher ones.
 	Higher bool
 	// ChangeID is the id for the record of the change if it is new, or "".
@@ -412,14 +419,14 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	req, r, short, higher, err := renderOpen(files, req, open)
+	req, r, short, higher, err := renderOpen(ctx, p, files, req, open)
 	if err != nil {
 		return nil, err
 	}
-	if req.nothingToRaise() {
-		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher}, nil
+	if req.nothingToRaise() && len(r.changes) == 0 {
+		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher, OnlyRaised: true}, nil
 	}
-	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher}
+	result := &Result{Outcome: OutcomeUnchanged, PR: open, OnlyRaised: req.onlyRaise, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
@@ -439,18 +446,21 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 
 // renderOpen renders req for the files of open, with the corrections that it needs. The request
 // that it returns has only what is raised, if req only raises values.
-func renderOpen(files map[string][]byte, req Request, open *provider.PullRequest) (_ Request, r *rendered, short *Shortfall, higher bool, err error) {
-	if req, higher, err = req.onlyRaising(files[req.Path]); err != nil {
-		return req, nil, nil, false, err
-	}
-	if req.nothingToRaise() {
-		return req, &rendered{}, nil, higher, nil
+func renderOpen(
+	ctx context.Context, p provider.Provider, files map[string][]byte, req Request, open *provider.PullRequest,
+) (_ Request, r *rendered, short *Shortfall, higher bool, err error) {
+	if req.carriesFix(open) {
+		base, err := readBase(ctx, p, req)
+		if err != nil {
+			return req, nil, nil, false, err
+		}
+		return renderRaising(files, base, req, open)
 	}
 	if short, err = inspect(files[req.Path], req, open); err != nil {
 		return req, nil, nil, false, err
 	}
 	r, err = render(files, req, slices.Concat(req.Updates, short.Corrections))
-	return req, r, short, higher, err
+	return req, r, short, false, err
 }
 
 // updateWarning adds or removes the warning about unknown throttling in the
@@ -477,7 +487,7 @@ func renderResources(content []byte, req Request, updates []writer.ResourceUpdat
 		SkipMissingContainers:  req.LiveFromPods,
 		KeepUtilizationTargets: req.AlignedResources,
 		VPABounds:              req.VPABounds,
-		OnlyRaise:              req.Raise != nil,
+		OnlyRaise:              req.Raise != nil || req.onlyRaise,
 	}
 	if req.Definition != nil && (req.Type == autoscalingv1alpha1.WriteBackTypeRaw || req.Type == autoscalingv1alpha1.WriteBackTypeKustomize) {
 		res, err := writer.UpdateDefined(content, target, updates, writer.DefinedOptions{

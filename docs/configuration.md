@@ -635,7 +635,7 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 The `Ready` condition and the pull request description name the raised values. Sartor doesn't close the pull request. When nothing is left to change, or only less than `minChangePercent`, both say that it can be closed. Requests, limits and scaling targets of other containers and workloads stay as they are.
 
-Commits other people pushed to the branch are kept: Sartor commits on top of them, and only raises values that are still the ones it wrote. A low value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+Commits other people pushed to the branch are kept: Sartor commits on top of them, and only raises values that are still the ones it wrote. A low value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported. The correction needs an analysis, so a pull request merged before the next one is not corrected. While a pull request has a [fix for an alert](alerts.md), Sartor lowers nothing in it, and what Git's base branch or the running workload has more of is set back.
 
 **What to check yourself:** some low values stay in the pull request, and Sartor names them with the reason in the `Ready` condition. They are also in the condition `PRNeedsCheck`, which is only there while there is something to check, and in `pullRequest.warning` of [API v2](api-v2.md). These are:
 

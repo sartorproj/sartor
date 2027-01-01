@@ -402,34 +402,37 @@ func TestFix_ApprovalInsteadOfNormal(t *testing.T) {
 	assert.Contains(t, a.git.Body(1), "because of an alert")
 }
 
-// TestFix_LowerCPUBesides has an open pull request with a fix, in which an approved analysis has
-// lowered cpu, when the container is throttled.
-func TestFix_LowerCPUBesides(t *testing.T) {
+// lowered lets Sartor close the open pull request with a fix: the container has more than that by
+// now, and was killed with it.
+func (a *approving) lowered() {
+	a.Helper()
+	a.workload.Spec.Template.Spec.Containers[0].Resources = deployment("800Mi").Spec.Template.Spec.Containers[0].Resources
+	a.east.Send(a.T, a.objects()...)
+	a.signal(map[string]float64{"oom_memory": 800 << 20})
+	a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+	a.analyze()
+	require.Equal(a, provider.StateClosed, a.git.PullRequests()[0].State)
+}
+
+// TestFix_LessWhileOpen has an open pull request with an approved fix, when less is recommended,
+// and then one that Sartor closes.
+func TestFix_LessWhileOpen(t *testing.T) {
 	a := newApproving(t)
-	next := func(signals map[string]float64) {
-		a.mu.Lock()
-		maps.Copy(a.signals, signals)
-		a.mu.Unlock()
-		a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
-		a.analyze()
-	}
 	a.ask(person(ann))
 	require.NoError(t, a.decide(bob, true))
 	a.apply()
-	next(map[string]float64{"oom_kills": 0, "oom_events": 0})
-	require.NoError(t, a.decide(bob, true))
-	a.apply()
-	require.Contains(t, a.file(), "cpu: 250m")
-	require.Len(t, a.git.PullRequests(), 1)
+	before := a.file()
+	a.signal(map[string]float64{"oom_kills": 0, "oom_events": 0})
+	a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+	a.analyze()
+	assert.Equal(t, before, a.file())
+	assert.Zero(t, a.number("SELECT count(*) FROM approvals WHERE state = 'pending'"), "nobody is asked for what has to wait")
 
-	next(map[string]float64{"throttled_percent": 60})
-	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
-	assert.Contains(t, a.git.Comments(1)[0], "cpu")
-	assert.NotContains(t, a.git.Comments(1)[0], "memory", "that is the fix")
-
+	a.signal(map[string]float64{"oom_kills": 1, "oom_events": 1})
+	a.lowered()
+	assert.Contains(t, a.git.Comments(1)[0], "memory")
 	const says = "Sartor closed the pull request with an earlier fix, because values in it were too low by then. "
 	assert.Contains(t, a.fix().Message, says)
-	next(map[string]float64{"throttled_percent": 0, "oom_kills": 1, "oom_events": 1})
 	for range 2 {
 		assert.Contains(t, a.ready().Message, says)
 	}
@@ -440,7 +443,7 @@ func TestFix_LowerCPUBesides(t *testing.T) {
 	a.apply()
 	require.Len(t, a.git.PullRequests(), 2)
 	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[1].State)
-	assert.Contains(t, a.file(), "memory: 615Mi")
+	assert.Contains(t, a.file(), "memory: 960Mi")
 	assert.NotContains(t, a.file(), "cpu: 250m")
 }
 
@@ -778,28 +781,69 @@ func TestFix_LessInGit(t *testing.T) {
 	})
 }
 
+// TestFix_LimitStaysInGit has a higher memory limit in Git than live when a normal analysis wants to
+// change the open pull request with the fix.
+func TestFix_LimitStaysInGit(t *testing.T) {
+	requests, rest, _ := strings.Cut(manifest, "limits:")
+	rest = strings.ReplaceAll(strings.ReplaceAll(rest, "memory: 512Mi", "memory: 2Gi"), "cpu: 500m", "cpu: 2")
+	check := func(t *testing.T, w *world) {
+		t.Helper()
+		// It was killed again, and needs a little more than the fix has.
+		w.signal(map[string]float64{"oom_memory": 615 << 20})
+		w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+		w.analyze()
+	}
+	right := func(t *testing.T, w *world) {
+		t.Helper()
+		assert.Contains(t, limitOf(w.file()), "memory: 2Gi")
+		assert.Contains(t, limitOf(w.file()), "cpu: 2\n")
+		assert.Contains(t, w.file(), "memory: 738Mi")
+		assert.Contains(t, w.file(), "cpu: 500m")
+		assert.Equal(t, 1, strings.Count(w.git.Body(1), "| Memory | "), "it lists only the request")
+		assert.Contains(t, w.git.Body(1), "because of an alert")
+		x := w.fix()
+		assert.Equal(t, AlreadyOpen, x.State, x.Message)
+		c, err := w.change(t.Context(), x.Change)
+		require.NoError(t, err)
+		require.Len(t, c.Record.Written, 1)
+		assert.Nil(t, c.Record.Written[0].Limits, "it changes no limit")
+		assert.Equal(t, "738Mi", c.Record.Written[0].Requests.Memory.String())
+	}
+	t.Run("at once", func(t *testing.T) {
+		w := newWorld(t)
+		w.git.SetFile("main", "web.yaml", requests+"limits:"+rest)
+		_, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+		require.NoError(t, err)
+		check(t, w)
+		right(t, w)
+	})
+	t.Run("approved", func(t *testing.T) {
+		a := newApproving(t)
+		a.git.SetFile("main", "web.yaml", requests+"limits:"+rest)
+		a.ask(person(ann))
+		require.NoError(t, a.decide(bob, true))
+		a.apply()
+		check(t, a.world)
+		assert.Equal(t, []string{"spec.template.spec.containers[name=app].resources.requests.memory 615Mi 738Mi"}, changesOf(a.request()))
+		require.NoError(t, a.decide(bob, true))
+		a.apply()
+		right(t, a.world)
+	})
+}
+
 // TestFix_OpenedAgain has a pull request that Sartor closed. A person opens it again, and closes it later.
 func TestFix_OpenedAgain(t *testing.T) {
 	a := newApproving(t)
-	next := func(signals map[string]float64) {
-		a.signal(signals)
-		a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
-		a.analyze()
-	}
 	a.ask(person(ann))
 	require.NoError(t, a.decide(bob, true))
 	a.apply()
-	next(map[string]float64{"oom_kills": 0, "oom_events": 0})
-	require.NoError(t, a.decide(bob, true))
-	a.apply()
-	next(map[string]float64{"throttled_percent": 60})
+	a.lowered()
 	require.Contains(t, a.fix().Message, "Sartor closed the pull request")
 	for _, state := range []string{provider.StateOpen, provider.StateClosed} {
 		a.git.SetPRState(1, state, false)
 		a.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
 		a.track(state)
 	}
-	a.signal(map[string]float64{"throttled_percent": 0, "oom_kills": 1, "oom_events": 1})
 	assert.NotContains(t, a.ready().Message, "Sartor closed")
 }
 

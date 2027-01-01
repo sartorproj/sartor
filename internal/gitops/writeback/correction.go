@@ -65,6 +65,9 @@ type Shortfall struct {
 	// Kept describes the values that stay too low, because Sartor cannot tell
 	// that it wrote them.
 	Kept []string
+	// Restored are the values that were raised to what the base branch has or what is live,
+	// because the pull request has a fix.
+	Restored []Restored
 }
 
 // OpenLowers reports whether the recorded values of an open pull request are
@@ -120,22 +123,29 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	if err != nil {
 		return nil, err
 	}
-	short, err := inspect(files[req.Path], req, open)
+	var r *rendered
+	var short *Shortfall
+	if req.carriesFix(open) {
+		req, r, short, _, err = renderOpen(ctx, p, files, req, open)
+	} else {
+		short, err = inspect(files[req.Path], req, open)
+	}
 	if err != nil {
 		return nil, err
 	}
 	result := &Result{Outcome: OutcomeUnchanged, Shortfall: short}
-	if len(short.Corrections) == 0 {
+	if len(short.Corrections)+len(short.Restored) == 0 {
 		if len(short.Kept)+len(short.Edited)+len(short.Found) > 0 {
 			result.PR = open
 		}
 		return result, nil
 	}
 
-	req.VPABounds = boundsOf(req.VPABounds, short.Corrections)
-	r, err := render(files, req, short.Corrections)
-	if err != nil {
-		return nil, err
+	if r == nil {
+		req.VPABounds = boundsOf(req.VPABounds, short.Corrections)
+		if r, err = render(files, req, short.Corrections); err != nil {
+			return nil, err
+		}
 	}
 	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
@@ -492,6 +502,7 @@ func shortfallSection(short *Shortfall, wording provider.Wording) string {
 		}
 	}
 	list("Set back to the running values. This "+wording.Name+" no longer lowers:", short.Corrected)
+	list("Set back to what Git has or what is running, because a fix for an alert doesn't lower anything. This "+wording.Name+" no longer lowers:", short.NoLonger())
 	list("Raised, because the workload needs more now than when this "+wording.Name+" was last updated:", short.Raised)
 	list("Check before merging. Somebody else changed these values, so Sartor left them. This "+wording.Name+" sets:", short.Edited)
 	list("Check before merging. This "+wording.Name+" still lowers these values of containers that ran short, and Sartor cannot tell that it wrote them:", short.Kept)

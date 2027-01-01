@@ -69,9 +69,38 @@ func TestKeepFix(t *testing.T) {
 	keepFix(tl, other, true)
 	assert.Equal(t, "615Mi", other.Updates[0].Limits.Memory.String(), "all containers have the same values")
 
+	before := &writeback.Hold{Why: "another reason"}
+	assert.Contains(t, holdForFix(tl, &autoscalingv1alpha1.Atelier{}, nil).Why, "has a fix for an alert")
+	assert.Contains(t, holdForFix(tl, &autoscalingv1alpha1.Atelier{}, before).Why, "has a fix for an alert")
+
 	tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+	assert.Same(t, before, holdForFix(tl, &autoscalingv1alpha1.Atelier{}, before))
 	merged := plan("app", "520Mi")
 	keepFix(tl, merged, false)
 	assert.Equal(t, "520Mi", merged.Updates[0].Limits.Memory.String())
 	assert.Empty(t, fixReason(tl))
+}
+
+// TestRestoredRecord has a normal change that wrote less, and then a fix in the same pull request that
+// sets a part of it back.
+func TestRestoredRecord(t *testing.T) {
+	tl := mmTailoring("api")
+	pr := &provider.PullRequest{Number: 7, URL: "https://example.com/7"}
+	normal := []writer.ResourceUpdate{{
+		ContainerName: "app", Requests: &writer.ResourceValues{CPU: q("100m"), Memory: q("32Mi")}, Limits: &writer.ResourceValues{Memory: q("39Mi")},
+	}}
+	recordWrittenChange(&tl.Status, writeback.Request{Updates: normal}, &writeback.Result{PR: pr}, time.Now())
+	tl.Status.PRNumber, tl.Status.PRUrl, tl.Status.PRState = 7, pr.URL, autoscalingv1alpha1.PRStateOpen
+	require.Equal(t, "39Mi", tl.Status.Changes[0].Written[0].Limits.Memory.String())
+
+	raised := []writer.ResourceUpdate{{ContainerName: "app", Requests: &writer.ResourceValues{Memory: q("64Mi")}}}
+	recordWrittenChange(&tl.Status, writeback.Request{Updates: raised, Raise: &writeback.Raise{Why: "An alert"}},
+		&writeback.Result{PR: pr, Raised: raised}, time.Now())
+	wrote := tl.Status.Changes[0].Written[0]
+	assert.Equal(t, "64Mi", wrote.Requests.Memory.String())
+	assert.Equal(t, "100m", wrote.Requests.CPU.String())
+
+	// What a later normal analysis wants isn't what was written.
+	recordWrittenChange(&tl.Status, writeback.Request{Updates: normal}, &writeback.Result{PR: pr, OnlyRaised: true}, time.Now())
+	assert.Equal(t, "64Mi", tl.Status.Changes[0].Written[0].Requests.Memory.String())
 }

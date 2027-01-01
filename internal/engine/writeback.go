@@ -225,7 +225,7 @@ func (e *Engine) prepareWriteBack(
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
 	guard := e.WriteBackGuard(ctx, tailoring, atelier, logger)
-	guard.Hold = hold
+	guard.Hold = holdForFix(tailoring, atelier, hold)
 	plan := writeback.BuildPlan(recommendations, live, guard)
 	if !KillsUnread(tailoring) {
 		// Only what is approved is written until then, which this would take for too low.
@@ -252,6 +252,13 @@ func (e *Engine) prepareWriteBack(
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
 	req.Body = fixReason(tailoring) + buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
+	if fix := openFix(tailoring); fix != nil {
+		why, target, git := fix.Why, req.TargetName(), req.Provider
+		req.Describe = func(p writeback.Plan) string {
+			p.Notes = plan.Notes
+			return why + buildPRBody(tailoring, p, target, git)
+		}
+	}
 	return req, plan, nil
 }
 
