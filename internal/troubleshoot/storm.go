@@ -58,7 +58,7 @@ const (
 	lastLength       = 2200
 	lastBytes        = 4000
 	severityCritical = "critical"
-	// unseenAtMost is how long the last words wait for the router to look at all alerts.
+	// unseenAtMost is how long a summary waits for the router to look at all alerts.
 	unseenAtMost = time.Minute
 	keepStorms   = 30 * 24 * time.Hour
 	stillFiring  = "Still firing"
@@ -206,8 +206,9 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	late := o.now.Sub(o.started) >= stormAtMost
 	over := o.ended || lately < stormLimit || late
 	closes := over && s.firing == 0 || late
-	if closes && s.unseen && o.now.Sub(o.due) < unseenAtMost {
-		return nil // Nothing changes the last words, and the router looks at the others in a moment.
+	if s.unseen && o.now.Sub(o.due) < unseenAtMost {
+		// Not every chat can change what it says, and the router looks at the others in a moment.
+		return nil
 	}
 	limits := t.limits(o.to.Destination)
 	post := o.needsPost(s, limits, over, closes)
@@ -267,8 +268,8 @@ func release(ctx context.Context, tx pgx.Tx, id int64) error {
 	_, err := tx.Exec(ctx, `WITH free AS (
 			UPDATE alert_notices n SET storm_id = NULL, state = 'firing' FROM alerts a
 			WHERE n.storm_id = $1 AND a.id = n.alert_id AND (a.state = 'firing' OR n.state = 'firing') RETURNING n.alert_id
-		)
-		UPDATE alert_watches w SET due_at = now() FROM free WHERE w.alert_id = free.alert_id`, id)
+		), again AS (SELECT alert_id FROM alert_watches WHERE alert_id IN (SELECT alert_id FROM free) ORDER BY alert_id FOR UPDATE)
+		UPDATE alert_watches w SET due_at = now() FROM again WHERE w.alert_id = again.alert_id`, id)
 	return err
 }
 

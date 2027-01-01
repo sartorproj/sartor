@@ -34,6 +34,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -50,7 +51,7 @@ import (
 )
 
 const (
-	evidenceKind = "collect-evidence"
+	evidenceKind = alerts.EvidenceJob
 
 	workers     = 20
 	perCluster  = 2
@@ -214,7 +215,11 @@ func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to ke
 		return err
 	}
 	return t.DB.InTx(ctx, func(tx pgx.Tx) error {
-		// What is about an earlier workload or start is of no use any more.
+		// What is about an earlier workload or start is of no use any more, and maybe not for
+		// those who see the alert now.
+		if is, err := placeOf(ctx, tx, a.id, "FOR SHARE"); err != nil || is != a.version() {
+			return err
+		}
 		var same bool
 		err := tx.QueryRow(ctx, "SELECT generation = $2 AND place = $3 FROM alert_watches WHERE alert_id = $1 FOR UPDATE", a.id, a.generation, a.place).Scan(&same)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !same {
@@ -540,18 +545,17 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 			missing = append(missing, "Restarts, OOM kills and throttling couldn't be read")
 			break
 		}
-		unknown, early := len(all) == 0, false
+		early := false
 		for name, s := range all {
 			c := container(name)
-			c.Throttled, c.Restarts, c.OOMKills, c.LastOOMKill = s.ThrottledPercent, s.Restarts, s.OOMKills, s.LastOOMKill
+			c.Throttled, c.Restarts, c.OOMKills, c.OOMKillsAtLeast, c.LastOOMKill = s.ThrottledPercent, s.Restarts, s.OOMKills, s.OOMKillsAtLeast, s.LastOOMKill
 			if a.now.Sub(a.started) < countedAfter {
 				c.Restarts, early = notZero(c.Restarts, early)
 				c.OOMKills, early = notZero(c.OOMKills, early)
 			}
-			unknown = unknown || s.Restarts == nil || s.OOMKills == nil || s.ThrottledPercent == nil
 		}
-		if unknown {
-			missing = append(missing, "The metrics don't have all of restarts, OOM kills and throttling")
+		if unknown := untold(all); len(unknown) > 0 {
+			missing = append(missing, "The metrics don't tell this of every container: "+strings.Join(unknown, ", "))
 		}
 		if early {
 			missing = append(missing, "Restarts and OOM kills since the alert aren't counted yet")
@@ -574,6 +578,24 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 	return nil
 }
 
+// untold names what the metrics don't say about all containers.
+func untold(all map[string]metrics.SafetySignals) (names []string) {
+	restarts, kills, throttling := len(all) == 0, len(all) == 0, len(all) == 0
+	for _, s := range all {
+		restarts, kills, throttling = restarts || s.Restarts == nil, kills || s.OOMKills == nil, throttling || s.ThrottledPercent == nil
+	}
+	if restarts {
+		names = append(names, "restarts")
+	}
+	if kills {
+		names = append(names, "OOM kills")
+	}
+	if throttling {
+		names = append(names, "throttling")
+	}
+	return names
+}
+
 // killedBefore returns the OOM kills around the start that were known when the usage was
 // collected before.
 func (t *Troubleshooter) killedBefore(ctx context.Context, a *subject) (map[string]*time.Time, error) {
@@ -583,7 +605,7 @@ func (t *Troubleshooter) killedBefore(ctx context.Context, a *subject) (map[stri
 	out := map[string]*time.Time{}
 	for _, c := range last.Containers {
 		for _, at := range []*time.Time{c.KilledBefore, c.LastOOMKill} {
-			if at != nil && out[c.Container] == nil && a.causes(*at) {
+			if at != nil && out[c.Container] == nil && a.causesRounded(*at) {
 				out[c.Container] = at
 			}
 		}

@@ -186,6 +186,296 @@ func TestPlace_LabelsChange(t *testing.T) {
 	}
 }
 
+// The logs are for those who may see the workload they are of.
+func TestPlace_LogsStayBehind(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+		kept    bool
+	}{
+		"the same":        {"east", aboutWeb(), true},
+		"other workload":  {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"other cluster":   {"west", aboutWeb(), false},
+		"unknown cluster": {"north", aboutWeb(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := placesFixture(t)
+			f.exec("INSERT INTO clusters (name) VALUES ('west')")
+			f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+			s := aboutWebSignal("x")
+			f.signed("1", s)
+			id := f.one().ID
+			f.exec(`INSERT INTO alert_logs (alert_id, pod, container, previous, generation, source, sealed, line_count, truncated, redacted, expires_at)
+				VALUES ($1, '', '', false, 1, 'agent', '', 1, false, 0, now() + interval '1 day')`, id)
+			f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT 'alert-logs', id, cluster_id, '1' FROM alerts")
+			s.Cluster, s.Labels = c.cluster, c.labels
+			f.signed("2", s)
+			require.Equal(t, id, f.one().ID)
+			var logs, reads bool
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&logs, &reads) },
+				"SELECT EXISTS (SELECT FROM alert_logs), EXISTS (SELECT FROM jobs WHERE kind = 'alert-logs')"))
+			assert.Equal(t, []bool{c.kept, c.kept}, []bool{logs, reads})
+		})
+	}
+}
+
+// So is the evidence. The router looks at the alert next, whatever it is about by then.
+func TestPlace_EvidenceStaysBehind(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+		kept    bool
+	}{
+		"the same":           {"east", aboutWeb(), true},
+		"other workload":     {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"no workload there":  {"east", labels("namespace", "bank"), false},
+		"other cluster":      {"west", aboutWeb(), false},
+		"unknown cluster":    {"north", aboutWeb(), false},
+		"less known than it": {"east", labels("namespace", "shop"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := placesFixture(t)
+			f.exec("INSERT INTO clusters (name) VALUES ('west')")
+			f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+			s, other := aboutWebSignal("x"), aboutWebSignal("y")
+			other.GroupKey = "other"
+			f.signed("1", s, other)
+			for _, a := range f.list() {
+				f.exec("INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) VALUES ($1, 'x', 'x', 1, now(), now())", a.ID)
+				f.exec("INSERT INTO alert_evidence (alert_id, kind, generation, status, message) VALUES ($1, 'changes', 1, 'ready', ''), ($1, 'usage', 1, 'ready', '')", a.ID)
+				f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $2, id, cluster_id, '1' FROM alerts WHERE id = $1", a.ID, EvidenceJob)
+			}
+			s.Cluster, s.Labels = c.cluster, c.labels
+			f.signed("2", s)
+			require.Len(t, f.list(), 2)
+			var evidence, collects, looks int
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&evidence, &collects, &looks) },
+				`SELECT (SELECT count(*) FROM alert_evidence), (SELECT count(*) FROM jobs WHERE kind = $1),
+					(SELECT count(*) FROM alert_watches WHERE place = '' AND due_at <= now())`, EvidenceJob))
+			if c.kept {
+				assert.Equal(t, []int{4, 2, 0}, []int{evidence, collects, looks})
+			} else {
+				assert.Equal(t, []int{2, 1, 1}, []int{evidence, collects, looks}, "only that of the other alert stays")
+			}
+		})
+	}
+}
+
+func aboutWebSignal(id string) integration.Signal {
+	return integration.Signal{
+		Type: integration.AlertSignal, Fingerprint: id, GroupKey: "g", State: integration.Firing, Severity: integration.Warning,
+		Title: "before", Description: "before", SourceURL: "https://before.example.com", Cluster: "east", Labels: aboutWeb(),
+	}
+}
+
+// foreign returns the signal with another text and other labels.
+func foreign(s integration.Signal, cluster string, l map[string]string) integration.Signal {
+	s.Cluster, s.Labels, s.Severity = cluster, l, integration.Critical
+	s.Title, s.Description, s.SourceURL = "foreign", "foreign", "https://foreign.example.com"
+	return s
+}
+
+func placesFixture(t *testing.T) *fixture {
+	f := newFixture(t)
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.hook("east", "east")
+	f.hook("all")
+	return f
+}
+
+// What names a cluster that isn't known isn't about the one of its alert any more. Keys
+// for that cluster would read about another one.
+func TestPlace_ClusterChangesToUnknown(t *testing.T) {
+	for _, alone := range []bool{true, false} {
+		t.Run(fmt.Sprint("alone: ", alone), func(t *testing.T) {
+			f := placesFixture(t)
+			if alone {
+				f.signed("1", aboutWebSignal("x"))
+			} else {
+				f.signed("1", aboutWebSignal("x"), aboutWebSignal("y"))
+			}
+			id := f.one().ID
+			moves := foreign(aboutWebSignal("x"), "west", labels("namespace", "shop", "deployment", "web"))
+			f.signed("2", moves)
+			f.signed("3", moves)
+
+			for _, scope := range []visible.Scope{shopOnly, eastOnly} {
+				assert.NotContains(t, f.shown(scope), "foreign")
+				assert.Equal(t, alone, f.shown(scope) == "[]")
+			}
+			assert.NotContains(t, fmt.Sprint(f.sent("east")), "foreign")
+			moved := 0
+			for _, a := range f.list() {
+				if a.Cluster == "" {
+					assert.Equal(t, []any{"firing", "", "foreign", 1, alone}, []any{a.State, a.Name, a.Title, a.SignalCount, a.ID == id})
+					moved++
+				}
+			}
+			assert.Equal(t, 1, moved)
+			if alone {
+				assert.Equal(t, []string{"alert.fired east firing before", "alert.resolved east lost before"}, f.sent("east"))
+				assert.Equal(t, []string{"alert.fired east firing before", "alert.resolved east lost before", "alert.fired firing foreign"}, f.sent("all"))
+			} else {
+				a := f.detail(id)
+				assert.Equal(t, []any{"firing", "web", "before", "warning", 1}, []any{a.State, a.Name, a.Title, a.Severity, a.SignalCount})
+			}
+
+			// It is from there again.
+			f.signed("4", aboutWebSignal("x"))
+			for _, a := range f.list() {
+				if a.State == "firing" {
+					assert.Equal(t, []string{"east", "web", "before"}, []string{a.Cluster, a.Name, a.Title})
+				}
+			}
+		})
+	}
+}
+
+// Without the cluster or the namespace, nothing says that an alert is about something else.
+// It stays, but its new text may be about that.
+func TestPlace_SaysLess(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+	}{
+		"no cluster":                    {"", labels("namespace", "shop", "deployment", "web")},
+		"no cluster, another namespace": {"", labels("namespace", "bank", "deployment", "vault")},
+		"no namespace":                  {"east", labels("cluster", "east", "deployment", "web")},
+		"nothing":                       {"", labels()},
+	} {
+		for _, alone := range []bool{true, false} {
+			t.Run(fmt.Sprint(name, ", alone: ", alone), func(t *testing.T) {
+				f := placesFixture(t)
+				first := []integration.Signal{aboutWebSignal("x")}
+				if !alone {
+					first = append(first, aboutWebSignal("y"))
+				}
+				f.signed("1", first...)
+				id := f.one().ID
+				check := func(state string) {
+					t.Helper()
+					a := f.one()
+					assert.Equal(t, []string{id, state, "east", "web"}, []string{a.ID, a.State, a.Cluster, a.Name})
+					assert.Equal(t, []string{"before", "before", "https://before.example.com"}, []string{a.Title, a.Description, a.SourceURL})
+					for _, scope := range []visible.Scope{shopOnly, eastOnly} {
+						assert.Contains(t, f.shown(scope), "before")
+						assert.NotContains(t, f.shown(scope), "foreign")
+					}
+				}
+				less := foreign(aboutWebSignal("x"), c.cluster, c.labels)
+				f.signed("2", less)
+				check("firing")
+				f.signed("3", less)
+				check("firing")
+				if !alone {
+					f.signed("4", aboutWebSignal("y"))
+					check("firing")
+				}
+				for _, hook := range []string{"east", "all"} {
+					assert.Equal(t, []string{"alert.fired east firing before"}, f.sent(hook))
+				}
+
+				less.State = integration.Resolved
+				last := []integration.Signal{less}
+				if !alone {
+					y := aboutWebSignal("y")
+					y.State = integration.Resolved
+					last = append(last, y)
+				}
+				f.signed("5", last...)
+				check("resolved")
+				for _, hook := range []string{"east", "all"} {
+					assert.Equal(t, []string{"alert.fired east firing before", "alert.resolved east resolved before"}, f.sent(hook))
+				}
+			})
+		}
+	}
+}
+
+// A text that says again what it is about is used.
+func TestPlace_SaysItAgain(t *testing.T) {
+	f := placesFixture(t)
+	f.signed("1", aboutWebSignal("x"))
+	f.signed("2", foreign(aboutWebSignal("x"), "", labels()))
+	again := aboutWebSignal("x")
+	again.Title = "after"
+	f.signed("3", again)
+	assert.Equal(t, "after", f.one().Title)
+	assert.Contains(t, f.shown(shopOnly), "after")
+}
+
+// An alert that goes to another cluster takes its new text with it, also without a namespace.
+func TestPlace_MovesWithItsText(t *testing.T) {
+	f := placesFixture(t)
+	f.exec("INSERT INTO clusters (name) VALUES ('west')")
+	f.signed("1", aboutWebSignal("x"))
+	f.signed("2", foreign(aboutWebSignal("x"), "west", labels()))
+	assert.Equal(t, []string{"west", "foreign"}, []string{f.one().Cluster, f.one().Title})
+	assert.NotContains(t, f.shown(visible.Exactly([]string{"west"})), "before")
+	assert.Equal(t, "[]", f.shown(eastOnly))
+}
+
+// The setting names a cluster now that Sartor doesn't have yet.
+func TestPlace_CorrectedToUnknownCluster(t *testing.T) {
+	for _, setting := range [][2]string{{"SARTOR_ALERTMANAGER_CLUSTER", "west"}, {"SARTOR_ALERTMANAGER_CLUSTER_LABEL", "site"}} {
+		for _, again := range []bool{false, true} {
+			t.Run(fmt.Sprint(setting[0], ", sent again: ", again), func(t *testing.T) {
+				db := databasetest.New(t)
+				f := fixtureFor(t, db, "SARTOR_ALERTMANAGER_CLUSTER", "east")
+				f.agent("east", true)
+				f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+				l := labels("namespace", "shop", "deployment", "web", "site", "west")
+				f.alertmanager(amBody("g", amAlert{"x", l, time.Hour, firing}))
+				id := f.one().ID
+				require.Equal(t, "web", f.one().Name)
+
+				f = fixtureFor(t, db, setting[0], setting[1])
+				if again {
+					f.pass(4 * time.Hour)
+					f.alertmanager(amBody("g", amAlert{"x", l, 5 * time.Hour, firing}))
+				} else {
+					f.placed()
+				}
+				assert.Equal(t, []string{id, "firing", ""}, []string{f.one().ID, f.one().State, f.one().Cluster})
+				assert.Equal(t, "[]", f.shown(shopOnly))
+				f.exec("INSERT INTO clusters (name) VALUES ('west')")
+				f.placed()
+				assert.Equal(t, []string{id, "west"}, []string{f.one().ID, f.one().Cluster})
+			})
+		}
+	}
+}
+
+// What is private has no cluster, which doesn't say that it is from another one. Nothing of
+// its old text stays.
+func TestPlace_PrivateStays(t *testing.T) {
+	f := newFixture(t)
+	f.agent("east", true)
+	s := integration.Signal{Type: integration.AlertSignal, Fingerprint: "x", GroupKey: "g", State: integration.Firing, Title: "before", Cluster: "east", Labels: aboutWeb()}
+	f.signed("1", s)
+	f.signed("2", integration.Signal{Type: integration.AlertSignal, Fingerprint: "x", State: integration.Firing, Restricted: true})
+	assert.Equal(t, []string{"east", "Restricted alert"}, []string{f.one().Cluster, f.one().Title})
+	assert.NotContains(t, f.shown(eastOnly), "before")
+}
+
+// Of an alert that has too many labels, some are left out, maybe also the one with the
+// cluster. So the job can't tell that it is from elsewhere.
+func TestPlace_LeftOutLabelsSayNothing(t *testing.T) {
+	db := databasetest.New(t)
+	f := fixtureFor(t, db, "SARTOR_ALERTMANAGER_CLUSTER", "east")
+	f.exec("INSERT INTO clusters (name) VALUES ('east')")
+	many := labels("namespace", "shop")
+	for i := range maxLabels {
+		many[fmt.Sprint("label", i)] = "x"
+	}
+	f.alertmanager(amBody("g", amAlert{"x", many, time.Hour, firing}))
+	require.Equal(t, "east", f.one().Cluster)
+	f = fixtureFor(t, db, "SARTOR_ALERTMANAGER_CLUSTER", "unknown")
+	f.placed()
+	assert.Equal(t, "east", f.one().Cluster)
+}
+
 // A signal that is about something else now is left out when there is no room for it. The
 // alert says what it is about, so it can't stay there.
 func TestPlace_LabelsChange_NoRoom(t *testing.T) {
@@ -285,9 +575,10 @@ func TestPlace_FixStaysBehind(t *testing.T) {
 		labels  map[string]string
 		kept    bool
 	}{
-		"the same":       {"east", aboutWeb(), true},
-		"other workload": {"east", labels("namespace", "bank", "deployment", "vault"), false},
-		"other cluster":  {"west", aboutWeb(), false},
+		"the same":        {"east", aboutWeb(), true},
+		"other workload":  {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"other cluster":   {"west", aboutWeb(), false},
+		"unknown cluster": {"north", aboutWeb(), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

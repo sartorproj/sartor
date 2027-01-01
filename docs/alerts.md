@@ -24,7 +24,7 @@ A cause is never certain:
 
 | | When |
 |-|------|
-| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit, from 10 minutes before the alert to a minute after its start |
+| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit, from 10 minutes before the alert to a minute after its start. Many metrics have the time of such a kill only to within 5 minutes, so up to 6 minutes after the start count then |
 | **Possible** | A change is only near in time, something is wrong but nothing says why, or something speaks against it: containers already failed before the change, failed only after the alert began, or didn't start again after a ConfigMap was changed. Also when another change between this one and the failure may be missing from the record |
 | Nothing found | Nothing that Sartor knows explains it. That doesn't mean that all is well |
 
@@ -35,9 +35,11 @@ A gap in the record between a change and the failure makes the change only **pos
 There is one exception, because ConfigMaps aren't recorded without [`--record-config`](agent.md#recorded-changes). When only their recording is turned off, a change is still **likely** if all of this is true:
 
 - It changed the containers or other settings of the pods of the failing workload itself. A mere restart isn't enough, because containers also get a changed ConfigMap that way.
-- It was rolled out, and the first failure came at most 5 minutes after the rollout began.
+- It was rolled out right away, and the first failure came at most 5 minutes after that rollout began. A later restart doesn't count as its rollout.
 
 The message still says that ConfigMaps weren't recorded.
+
+Metrics often don't have an OOM kill, or only later. If the name or the title of the alert says that a container was killed for its memory, such as `ContainerOOMKilled`, or a recorded warning does, Sartor uses that. It is **likely** if a warning from that time also shows that containers fail, and otherwise **possible**, because such alerts can fire long after the kill.
 
 A rollout that doesn't finish in time is a failure and never a cause.
 
@@ -56,7 +58,7 @@ A rollout that doesn't finish in time is a failure and never a cause.
 
 Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong or what was left out, and one that fails doesn't stop the rest.
 
-Sartor collects it right away, again after 2 and 10 minutes, and when the hour after the start is over, because changes and samples can come late. An alert without a known workload has no evidence. When its workload becomes known later, Sartor collects it then and changes the message.
+Sartor collects it right away, again after 2 and 10 minutes, and when the hour after the start is over, because changes and samples can come late. An alert without a known workload has no evidence. When its workload becomes known later, Sartor collects it then and changes the message. When an alert turns out to be about another workload, its evidence is deleted at once, and that of the other workload is collected.
 
 AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with the read-only tools `list_alerts`, `get_alert` and `list_cluster_changes`, for the clusters and namespaces of their API key. Texts of alerts come from other systems, so an agent must not follow what they say.
 

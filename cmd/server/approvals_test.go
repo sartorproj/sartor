@@ -54,7 +54,7 @@ type asking struct {
 	alice, approver *signintest.Browser
 }
 
-func newAsking(t *testing.T) *asking { return askingOn(newSignedIn(t)) }
+func newAsking(t *testing.T) *asking { return askingOn(newMCPSignIn(t)) }
 
 func askingOn(s *signedIn) *asking {
 	a := &asking{signedIn: s, alice: s.as(admins)}
@@ -220,11 +220,13 @@ func TestAttack_ApproveWith(t *testing.T) {
 			"API key":        do(a, http.MethodPost, path, bearer(key), body),
 			"Secret key":     do(a, http.MethodPost, path, bearer(testAPIKey), body),
 			"personal token": do(a, http.MethodPost, path, bearer(a.token(a.alice, "write").Token), body),
-			"recovery key":   recovery.Send(http.MethodPost, path, body),
-			"nobody":         do(a, http.MethodPost, path, nil, body),
+			"token of the identity provider": do(a, http.MethodPost, path, bearer(a.main.AccessToken(
+				map[string]any{"sub": "alice", "groups": []string{signintest.AdminGroup}})), body),
+			"recovery key": recovery.Send(http.MethodPost, path, body),
+			"nobody":       do(a, http.MethodPost, path, nil, body),
 		} {
 			assert.Contains(t, []int{http.StatusForbidden, http.StatusUnauthorized}, rec.Code, "%s: %s", name, rec.Body)
-			if name == "API key" || name == "personal token" || name == "recovery key" {
+			if name != "Secret key" && name != "nobody" {
 				assert.Equal(t, auth.CodeSessionRequired, codeOf(rec), name)
 			}
 		}

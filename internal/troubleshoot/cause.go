@@ -77,8 +77,10 @@ const (
 	// More than that, and what people do about the alert would look like its cause.
 	late = 15 * time.Second
 	// stale is how long before the start an OOM kill is too old to be more than a hint.
-	// Metrics have its time to within five minutes.
 	stale = 10 * time.Minute
+	// rounded is how much later than an OOM kill the time can be that metrics have for it,
+	// if they only know the interval.
+	rounded = 5 * time.Minute
 	// startsWithin is how much later than the start something can still belong to it.
 	startsWithin = time.Minute
 	// rightAfter is how long after a rollout a failure still clearly belongs to it.
@@ -92,6 +94,9 @@ const (
 // completed is the reason of a rollout that came to its end.
 const completed = "Completed"
 
+// firstRevision is that of a workload that was just created.
+const firstRevision = "1"
+
 // failures are the reasons of warnings that say that pods don't run as they should.
 var failures = map[string]string{
 	"BackOff": "containers fail again and again", "CrashLoopBackOff": "containers fail again and again",
@@ -101,6 +106,11 @@ var failures = map[string]string{
 	"FailedMount": "a volume can't be mounted", "FailedAttachVolume": "a volume can't be attached",
 	"FailedCreate": "pods can't be created", "FailedCreatePodSandBox": "pods can't be started", "Evicted": "pods were evicted",
 	"FailedPostStartHook": "containers can't start", "ProgressDeadlineExceeded": "a rollout doesn't come to an end",
+}
+
+// failsAgain tells whether a warning says that a container didn't stay up.
+func failsAgain(c *clusterchanges.Change) bool {
+	return c.Reason == "BackOff" || c.Reason == "CrashLoopBackOff"
 }
 
 type rules struct {
@@ -118,6 +128,15 @@ type rules struct {
 // causes tells whether something at that time can have caused the alert, and isn't too old.
 func (a *subject) causes(at time.Time) bool {
 	return !at.Before(a.started.Add(-stale)) && !at.After(a.started.Add(startsWithin))
+}
+
+// isRounded tells whether a time from metrics is only the end of an interval. Those end at
+// full 5 minutes, and an exact time is hardly ever one of these.
+func isRounded(at time.Time) bool { return at.Equal(at.Truncate(rounded)) }
+
+// causesRounded is causes for a time from metrics, which can be too late.
+func (a *subject) causesRounded(at time.Time) bool {
+	return a.causes(at) || isRounded(at) && at.After(a.started) && a.causes(at.Add(-rounded))
 }
 
 // assess returns the likely cause of an alert. It never says that all is well.
@@ -155,6 +174,9 @@ func assess(a *subject, e *Evidence) Cause {
 		}
 	}
 	if best != nil {
+		if best.Kind != OutOfMemory && r.a.aboutKill() {
+			best.Reasons = append(best.Reasons, saysKill)
+		}
 		best.Missing = r.missing()
 		return *best
 	}
@@ -215,15 +237,16 @@ func onlyReplicas(c *clusterchanges.Change) bool {
 	return !slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool { return f.Path != "spec.replicas" })
 }
 
-// memory is about a container that was killed because it had no more memory.
-func (r *rules) memory() *Cause {
-	var name string
-	var at time.Time
+// killed finds the container that was killed because of its memory nearest to the start.
+// exact is false when metrics only know the interval. patched is the recorded change with which
+// the agent raised its memory.
+func (r *rules) killed() (name string, at time.Time, exact bool, patched string) {
 	consider := func(container string, when *time.Time) {
 		if when == nil || when.Before(r.a.started.Add(-near)) || when.After(r.a.started.Add(around)) {
 			return
 		}
-		if can := r.a.causes(*when); at.IsZero() || can && !r.a.causes(at) || can == r.a.causes(at) && when.Sub(r.a.started).Abs() < at.Sub(r.a.started).Abs() {
+		can, could := r.a.causesRounded(*when), r.a.causesRounded(at)
+		if at.IsZero() || can && !could || can == could && when.Sub(r.a.started).Abs() < at.Sub(r.a.started).Abs() {
 			name, at = container, *when
 		}
 	}
@@ -236,21 +259,34 @@ func (r *rules) memory() *Cause {
 			consider(c.Container, &c.Signals.LastOOMKill.Time)
 		}
 	}
-	patched := ""
 	for i := range r.e.Changes.Items {
 		if c := &r.e.Changes.Items[i]; c.Kind == clusterchanges.OOMPatch && c.At.Sub(r.a.started) >= -near && len(c.Fields) > 0 {
 			container, _ := fieldOf(c.Fields[0].Path)
 			consider(container, &c.At)
+			exact = exact || at.Equal(c.At)
 			patched = c.ChangeID
 		}
 	}
+	exact = exact || !isRounded(at)
+	if warned := r.warnedOf(at); !exact && !at.IsZero() && warned != nil {
+		at, exact = *warned, true
+	}
+	return name, at, exact, patched
+}
+
+// memory is about a container that was killed because it had no more memory.
+func (r *rules) memory() *Cause {
+	name, at, exact, patched := r.killed()
 	old := at.Before(r.a.started.Add(-stale))
 	if at.IsZero() || old && r.trigger != nil && r.trigger.At.After(at) {
-		return nil
+		return r.toldMemory()
 	}
-	when := "about " + apart(at, r.a.started)
-	if at.Sub(r.a.started).Abs() < time.Minute {
-		when = "around the start of the alert"
+	when, can := aroundTime(at, r.a.started), r.a.causesRounded(at)
+	if exact {
+		when, can = apart(at, r.a.started), r.a.causes(at)
+	}
+	if told := r.toldMemory(); (old || !can) && told != nil && told.Confidence == Likely {
+		return told // Metrics only have the last kill, and this is about an earlier one.
 	}
 	c := &Cause{
 		Confidence: Likely, Kind: OutOfMemory,
@@ -260,9 +296,158 @@ func (r *rules) memory() *Cause {
 	if old {
 		c.Confidence = Possible
 		c.Reasons = append(c.Reasons, "That is a while before, so the alert can have another cause")
-	} else if !r.a.causes(at) {
+	} else if !can {
 		c.Confidence = Possible
 		c.Reasons = append(c.Reasons, "That is after the start, so the alert can have another cause")
+	}
+	if r.a.aboutKill() {
+		c.Reasons = append(c.Reasons, saysKill)
+	}
+	c.Reasons = append(c.Reasons, r.kills(name)...)
+	r.addLimits(c, name, at)
+	return c
+}
+
+// warnedOf returns when Kubernetes warned about the kill that metrics have at a rounded time.
+func (r *rules) warnedOf(at time.Time) (found *time.Time) {
+	for i := range r.e.Changes.Items {
+		x := &r.e.Changes.Items[i]
+		if !warnsOfKill(x) || x.At.Before(at.Add(-rounded-time.Minute)) || x.At.After(at.Add(time.Minute)) {
+			continue
+		}
+		if found == nil || x.At.Sub(r.a.started).Abs() < found.Sub(r.a.started).Abs() {
+			found = &x.At
+		}
+	}
+	return found
+}
+
+func warnsOfKill(c *clusterchanges.Change) bool {
+	return c.Kind == clusterchanges.KubernetesEvent && killRE.MatchString(c.Reason+" "+c.Message)
+}
+
+// aroundTime is apart for a rounded time, and doesn't tell more than is known.
+func aroundTime(at, start time.Time) string {
+	first, last := start.Sub(at), start.Sub(at.Add(-rounded))
+	switch {
+	case first >= time.Minute:
+		return fmt.Sprintf("about %d to %d minutes before the alert", int(first.Minutes()), int(last.Minutes()))
+	case last >= -startsWithin:
+		return "around the start of the alert. The metrics know the time only to within " + plural(int(rounded.Minutes()), "minute")
+	}
+	return fmt.Sprintf("about %d to %d minutes after the alert", int(-last.Minutes()), int(-first.Minutes()))
+}
+
+// saysKill is a reason for a cause when the alert itself is about such a kill.
+const saysKill = "The alert itself says that a container was killed because it ran out of memory"
+
+// killRE finds the words for such a kill. That memory is only short isn't one.
+var killRE = regexp.MustCompile(`(?:OOM|Oom|\b[Oo]om)[ _-]?[Kk]ill|(?i:\bran out of memory|out[ _-]?of[ _-]?memory[ _-]?kill)`)
+
+// aboutKill tells whether the name of the alert or its title says that a container was
+// killed because of its memory.
+func (a *subject) aboutKill() bool {
+	return killRE.MatchString(a.title) || slices.ContainsFunc(a.rules, killRE.MatchString)
+}
+
+// toldMemory is about such a kill that the metrics don't have, but the alert or a recorded
+// warning does.
+func (r *rules) toldMemory() *Cause {
+	var reasons []string
+	if r.a.aboutKill() {
+		reasons = append(reasons, saysKill)
+	}
+	failing, warned := "", false
+	for i := range r.e.Changes.Items {
+		x := &r.e.Changes.Items[i]
+		if x.Kind != clusterchanges.KubernetesEvent || !r.a.causes(x.At) {
+			continue
+		}
+		switch text := describe(x) + ", " + apart(x.At, r.a.started); {
+		case warnsOfKill(x):
+			if !warned {
+				reasons, warned = append(reasons, "Kubernetes warned about it: "+text), true
+			}
+		case failing == "" && failsAgain(x):
+			failing = text
+		}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	none := len(r.e.Usage.Containers) > 0
+	for _, c := range r.e.Usage.Containers {
+		none = none && c.OOMKills != nil && *c.OOMKills == 0
+	}
+	c := &Cause{Confidence: Possible, Kind: OutOfMemory, Summary: "A container needed more memory than its limit and was killed", Reasons: reasons}
+	name := r.container()
+	if name != "" {
+		c.Summary = "The container " + name + " needed more memory than its limit and was killed"
+	}
+	if failing != "" {
+		c.Reasons = append(c.Reasons, failing)
+	}
+	c.Reasons = append(c.Reasons, r.kills(name)...)
+	if n := r.restarts(); n > 0 {
+		c.Reasons = append(c.Reasons, restartedText(n))
+	}
+	switch {
+	case none:
+		c.Reasons = append(c.Reasons, "The metrics have no such kill in the hour before the alert, so it can be older")
+	case failing != "" || warned:
+		c.Confidence = Likely
+	default:
+		c.Reasons = append(c.Reasons, "It isn't known when that was")
+	}
+	if t := r.trigger; t != nil {
+		c.Change = t.ChangeID
+		c.Reasons = append(c.Reasons, describe(t)+" "+apart(t.At, r.a.started)+r.bySartor(t))
+	}
+	r.addLimits(c, name, r.a.started)
+	return c
+}
+
+// kills says how often a container was killed, or all of them when the name is empty.
+func (r *rules) kills(name string) []string {
+	n, atLeast := int32(0), false
+	for _, c := range r.e.Usage.Containers {
+		if c.OOMKills != nil && (name == "" || c.Container == name) {
+			n, atLeast = n+*c.OOMKills, atLeast || c.OOMKillsAtLeast
+		}
+	}
+	if n == 0 || n == 1 && !atLeast {
+		return nil // The kill itself is a reason already.
+	}
+	return []string{"The metrics have " + killsText(n, atLeast) + " around the alert"}
+}
+
+func killsText(n int32, atLeast bool) string {
+	if atLeast {
+		return "at least " + plural(int(n), "such kill")
+	}
+	return plural(int(n), "such kill")
+}
+
+// container is the one that the alert is about, or empty. Labels can also name the exporter
+// that the numbers come from, so it has to be one of the workload.
+func (r *rules) container() string {
+	var found []string
+	for _, name := range r.a.containers {
+		if slices.ContainsFunc(r.e.Usage.Containers, func(c ContainerUsage) bool { return c.Container == name }) ||
+			slices.ContainsFunc(r.e.Sizing.Containers, func(c ContainerSizing) bool { return c.Container == name }) {
+			found = append(found, name)
+		}
+	}
+	if len(found) != 1 {
+		return ""
+	}
+	return found[0]
+}
+
+// addLimits says what the memory limit of a container is, and whether it was lowered before.
+func (r *rules) addLimits(c *Cause, name string, at time.Time) {
+	if name == "" {
+		return
 	}
 	c.Reasons = append(c.Reasons, r.limits(name)...)
 	for i := range r.e.Changes.Items {
@@ -274,7 +459,6 @@ func (r *rules) memory() *Cause {
 		c.Reasons = append(c.Reasons, "Its memory limit was lowered "+apart(x.At, r.a.started)+r.bySartor(x))
 		break
 	}
-	return c
 }
 
 // limits says what the memory limit of a container is, and what it should be.
@@ -306,14 +490,23 @@ func lowersMemory(c *clusterchanges.Change, container string) bool {
 	})
 }
 
-// failed is about pods that don't run, with the change before that if there is one.
-func (r *rules) failed() *Cause {
-	restarts := int32(0)
+// restarts is how often containers were started again around the alert, as far as that is known.
+func (r *rules) restarts() (n int) {
 	for _, c := range r.e.Usage.Containers {
 		if c.Restarts != nil {
-			restarts += *c.Restarts
+			n += int(*c.Restarts)
 		}
 	}
+	return n
+}
+
+func restartedText(n int) string {
+	return "Containers were restarted at least " + times(n) + " around the alert"
+}
+
+// failed is about pods that don't run, with the change before that if there is one.
+func (r *rules) failed() *Cause {
+	restarts := r.restarts()
 	if len(r.failing) == 0 && (restarts == 0 || r.trigger == nil) {
 		return nil
 	}
@@ -338,7 +531,7 @@ func (r *rules) failed() *Cause {
 		reasons = append(reasons, plural(more, "other thing")+" went wrong as well")
 	}
 	if restarts > 0 {
-		reasons = append(reasons, "Containers were restarted at least "+times(int(restarts))+" around the alert")
+		reasons = append(reasons, restartedText(restarts))
 	}
 	t := r.trigger
 	if t == nil {
@@ -375,7 +568,7 @@ func (r *rules) failed() *Cause {
 // restarted tells whether containers were started between a change and the first failure.
 func (r *rules) restarted(t *clusterchanges.Change) bool {
 	first := &r.failing[0]
-	return first.Reason == "BackOff" || first.Reason == "CrashLoopBackOff" || slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
+	return failsAgain(first) || slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
 		return first.Reason != "FailedScheduling" && c.Kind == clusterchanges.Rollout && c.At.After(t.At) && c.At.Before(first.At)
 	})
 }
@@ -418,7 +611,8 @@ func (r *rules) brokeItself(t *clusterchanges.Change) bool {
 		return true
 	}) && slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
 		since := first.Sub(c.At)
-		return c.Kind == clusterchanges.Rollout && r.triggers(&c) && own(&c) && c.At.After(t.At.Add(-time.Minute)) && since >= -time.Minute && since <= rightAfter
+		// Only the rollout of this change counts, and not that of a later restart.
+		return c.Kind == clusterchanges.Rollout && r.triggers(&c) && own(&c) && c.At.Sub(t.At).Abs() < time.Minute && since >= -time.Minute && since <= rightAfter
 	})
 }
 
@@ -580,10 +774,12 @@ func describe(c *clusterchanges.Change) string {
 		return "The rollout of " + name + " was completed"
 	case c.Kind == clusterchanges.Rollout && c.Reason != "Started":
 		return "The rollout of " + name + " doesn't come to an end"
+	case c.Kind == clusterchanges.Rollout && c.Revision == firstRevision:
+		return name + " was created" + details(c)
 	case c.Kind == clusterchanges.Rollout:
-		return name + " was rolled out" + details(c.Fields)
+		return name + " was rolled out" + details(c)
 	case c.Kind == clusterchanges.OOMPatch:
-		return "The agent raised the memory of " + name + details(c.Fields)
+		return "The agent raised the memory of " + name + details(c)
 	case c.Kind == clusterchanges.KubernetesEvent:
 		text := cmp.Or(failures[c.Reason], c.Reason)
 		if m := firstLine(c.Message); m != "" {
@@ -596,14 +792,14 @@ func describe(c *clusterchanges.Change) string {
 	case c.Reason == "Created", c.Reason == "Deleted":
 		return name + " was " + strings.ToLower(c.Reason)
 	}
-	return name + " was changed" + details(c.Fields)
+	return name + " was changed" + details(c)
 }
 
 // details names up to three fields, those that changed.
-func details(fields []clusterchanges.Field) string {
+func details(c *clusterchanges.Change) string {
 	var out []string
 	more := 0
-	for _, f := range fields {
+	for _, f := range c.Fields {
 		if f.Before != nil && f.After != nil && *f.Before == *f.After {
 			continue // It is only there to say what it is.
 		}
@@ -617,7 +813,11 @@ func details(fields []clusterchanges.Field) string {
 			what += " of " + container
 		}
 		shown := field == "image" || field == "spec.replicas" || strings.HasPrefix(field, "resources.")
-		if shown && !f.Withheld && (f.Before != nil || f.After != nil) {
+		switch {
+		case !shown || f.Withheld || f.Before == nil && f.After == nil:
+		case c.Kind == clusterchanges.Rollout && f.Before == nil:
+			what += " " + valueOf(f.After) // What was before isn't known, or there was nothing.
+		default:
 			what += " " + valueOf(f.Before) + " → " + valueOf(f.After)
 		}
 		out = append(out, what)

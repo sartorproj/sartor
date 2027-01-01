@@ -127,6 +127,8 @@ spec:
 - [API Reference](docs/api-reference.md)
 - [Database](docs/database.md) - A longer history and API keys with roles
 - [Alertmanager](docs/alertmanager.md) - Receive the alerts of Prometheus
+- [incident.io](docs/incident-io.md) - Receive alerts and incidents
+- [PagerDuty](docs/pagerduty.md) - Receive incidents
 - [Sign-in](docs/sign-in.md) - Let people sign in with OpenID Connect
 - [Agents](docs/agent.md) - Connect more clusters to one server
 - [Policies](docs/policies.md) - How to size many workloads, and the limits to keep to

@@ -184,14 +184,22 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) any {
 	return map[string]any{"access_token": "idp-access-token", "refresh_token": "idp-refresh-token", "token_type": "Bearer", "id_token": p.issued}
 }
 
-// SignWith returns a JWT.
-func SignWith(key *rsa.PrivateKey, kid string, claims map[string]any) string {
-	options := (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid)
+// SignAs returns a JWT with this type in its header.
+func SignAs(kind string, key *rsa.PrivateKey, kid string, claims map[string]any) string {
+	options := (&jose.SignerOptions{}).WithHeader("kid", kid)
+	if kind != "" {
+		options = options.WithType(jose.ContentType(kind))
+	}
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, options)
 	if err != nil {
 		panic(err)
 	}
 	return signed(signer, claims)
+}
+
+// SignWith returns a JWT.
+func SignWith(key *rsa.PrivateKey, kid string, claims map[string]any) string {
+	return SignAs("JWT", key, kid, claims)
 }
 
 // SignWithOwnKey returns a JWT that has the key to check it in its header.
@@ -268,6 +276,45 @@ func NewSettings(t testing.TB, providers ...*Provider) Settings {
 	s.Write(t, "main-client-secret", clientSecret+"\n")
 	s.WriteFile(t, Config(providers...))
 	return s
+}
+
+const (
+	// Scope is the one that tokens for MCP need.
+	Scope = "sartor"
+	// Resource is the address of the MCP server, for which the tokens are.
+	Resource = PublicURL + "/mcp"
+)
+
+// SCIMToken is the token of the provider with this id.
+func SCIMToken(id string) string { return "scim-token-of-the-provider-called-" + id }
+
+// UseSCIM lets these providers, which must be all, send people and groups, and clients of MCP use
+// access tokens of the first one.
+func (s Settings) UseSCIM(t testing.TB, providers ...*Provider) {
+	t.Helper()
+	text := Config(providers...)
+	for _, p := range providers {
+		s.Write(t, p.ID+"-scim-token", SCIMToken(p.ID)+"\n")
+		text = strings.Replace(text, "{id: "+p.ID+",", "{scim: {enabled: true, tokenFiles: ["+p.ID+"-scim-token]}, id: "+p.ID+",", 1)
+	}
+	s.WriteFile(t, text+MCPConfig(providers[0]))
+}
+
+// MCPConfig returns the part of the settings for access tokens of p.
+func MCPConfig(p *Provider) string {
+	return fmt.Sprintf("mcp: {provider: %s, scope: %s}\n", p.ID, Scope)
+}
+
+// AccessToken returns one that a client of MCP got from the provider. claims are added, and those that
+// are nil are removed.
+func (p *Provider) AccessToken(claims map[string]any) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now().Unix()
+	all := map[string]any{"iss": p.URL, "aud": Resource, "sub": "someone", "iat": now, "exp": now + 300, "azp": "some-client", "scope": "openid " + Scope}
+	maps.Copy(all, claims)
+	maps.DeleteFunc(all, func(_ string, v any) bool { return v == nil })
+	return SignWith(p.Key, p.Kid, all)
 }
 
 // Config returns the text of the settings.

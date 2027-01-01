@@ -18,11 +18,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +34,10 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/alertmanager"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // TestMCP_Alerts asks for alerts and changes with keys for all clusters, for one and for a namespace.
@@ -64,12 +70,13 @@ func TestMCP_Alerts(t *testing.T) {
 	}
 	exec(`INSERT INTO alert_evidence (alert_id, kind, generation, status, message, data)
 		VALUES ('1', 'usage', 1, 'partial', 'No CPU',
-		'{"containers": [{"container": "app", "oomKills": 2, "memory": [{"at": "2026-01-01T00:00:00Z", "value": 1048576},
+		'{"containers": [{"container": "app", "oomKills": 2, "oomKillsAtLeast": true, "memory": [{"at": "2026-01-01T00:00:00Z", "value": 1048576},
 			{"at": "2026-01-01T00:01:00Z", "value": 3145728}, {"at": "2026-01-01T00:02:00Z"}]}]}'),
 		('1', 'changes', 1, 'ready', '', '{"items": [],
 			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7, "Kinds": ["spec"]}]}'),
 		('1', 'sartorChanges', 1, 'ready', '', '{"items": [{"Record": {"prNumber": 7, "prUrl": "https://git.example.com/7",
-			"state": "merged", "mergedAt": "2026-01-01T00:00:00Z", "rolledOutAt": "2026-01-01T00:05:00Z"}}]}'),
+			"state": "merged", "mergedAt": "2026-01-01T00:00:00Z", "rolledOutAt": "2026-01-01T00:05:00Z"}},
+			{"Proposed": true, "Record": {"createdAt": "2026-01-01T00:10:00Z"}}]}'),
 		('1', 'promotions', 1, 'ready', '', '{"items": [{"Cluster": "west", "Project": "shop", "Stage": "prod",
 			"Phase": "Succeeded", "Workloads": [{"Cluster": "east", "Namespace": "shop", "Name": "web"}]}]}')`)
 
@@ -127,7 +134,8 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.Equal(t, "ready", alert.Evidence.Promotions.Status)
 	require.Len(t, alert.Evidence.Promotions.Items, 1)
 	assert.Equal(t, "prod", alert.Evidence.Promotions.Items[0].Stage)
-	require.Len(t, alert.Evidence.SartorChanges.Items, 1)
+	require.Len(t, alert.Evidence.SartorChanges.Items, 2)
+	assert.Equal(t, api.MCPPullRequest{State: "proposed"}, alert.Evidence.SartorChanges.Items[1])
 	assert.Equal(t, 7, alert.Evidence.SartorChanges.Items[0].Number)
 	assert.NotNil(t, alert.Evidence.SartorChanges.Items[0].MergedAt)
 	require.Len(t, alert.Evidence.Usage.Containers, 1)
@@ -135,6 +143,7 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.InDelta(t, 3.0, *usage.MaxMemoryMiB, 0)
 	assert.Nil(t, usage.MaxCPUCores, "it isn't known, which isn't 0")
 	assert.EqualValues(t, 2, *usage.OOMKills)
+	assert.True(t, usage.OOMKillsAtLeast)
 	assert.EqualValues(t, 7, alert.Evidence.Changes.Gaps[0].Dropped)
 	assert.Equal(t, []string{"spec"}, alert.Evidence.Changes.Gaps[0].Types)
 	get(shop, "1")
@@ -218,4 +227,69 @@ func TestNamesOf(t *testing.T) {
 	require.ErrorContains(t, err, "--cluster-name")
 	_, err = namesOf("local", "sartor")
 	require.ErrorContains(t, err, "--public-url")
+}
+
+// The evidence of an alert is for those who see what it was about when it was collected.
+func TestMCP_AlertMoves(t *testing.T) {
+	_, db, handler := newMCPFleet(t, analyzedWith(256, time.Now()), map[string]*autoscalingv1alpha1.Tailoring{"east": analyzedWith(512, time.Now())})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	in := func(namespace string) answers {
+		t.Helper()
+		token, _, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{
+			Name: namespace, Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{namespace}, CreatedBy: actor.Actor{Kind: actor.System},
+		}, time.Hour)
+		require.NoError(t, err)
+		session, err := connect(t, srv.URL+mcpPath, bearer(token))
+		require.NoError(t, err)
+		return answers{T: t, mcp: session}
+	}
+	set := integration.Load([]integration.Provider{alertmanager.Provider}, func(name string) (string, bool) {
+		if name != "SARTOR_ALERTMANAGER_TOKEN" {
+			return "", false
+		}
+		return "invented-token-of-an-alertmanager", true
+	}, integration.Deps{})
+	kinds, err := targetkind.New(targetkind.Config{})
+	require.NoError(t, err)
+	received := receivedAlerts(db, set, kinds)
+	deliver := func(namespace string) {
+		t.Helper()
+		h := http.Header{"Authorization": {"Bearer invented-token-of-an-alertmanager"}}
+		visit, err := received.Begin("alertmanager", "192.0.2.1:1234", h)
+		require.NoError(t, err)
+		defer visit.End()
+		require.NoError(t, visit.Deliver(t.Context(), h, fmt.Appendf(nil, `{"version": "4", "groupKey": "g", "alerts": [{"status": "firing",
+			"fingerprint": "f", "startsAt": %q, "labels": {"alertname": "x", "cluster": "east", "namespace": %q}}]}`,
+			time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), namespace)))
+	}
+	is := func(namespace string) {
+		t.Helper()
+		_, err := db.Exec(t.Context(), `UPDATE alerts SET namespace = $1, api_group = 'apps', kind = 'Deployment',
+			name = 'web', unmatched = ''`, namespace)
+		require.NoError(t, err)
+	}
+	save := func(message string) {
+		t.Helper()
+		_, err := db.Exec(t.Context(), `INSERT INTO alert_evidence (alert_id, kind, generation, status, message, data)
+			SELECT id, 'usage', generation, 'partial', $1, '{}' FROM alerts`, message)
+		require.NoError(t, err)
+	}
+	shop, bank := in("shop"), in("bank")
+	deliver("shop")
+	is("shop")
+	save("Of the shop")
+	id := ""
+	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&id) }, "SELECT id FROM alerts"))
+	one := map[string]any{"id": id}
+	assert.Contains(t, shop.tool("get_alert", one), "Of the shop")
+	bank.refused("get_alert", one, "no such alert")
+
+	deliver("bank")
+	shop.refused("get_alert", one, "no such alert")
+	is("bank") // Its workload becomes known.
+	assert.NotContains(t, bank.tool("get_alert", one), "Of the shop")
+	save("Of the bank")
+	assert.Contains(t, bank.tool("get_alert", one), "Of the bank")
+	shop.refused("get_alert", one, "no such alert")
 }

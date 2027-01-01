@@ -176,6 +176,10 @@ func TestJudge(t *testing.T) {
 		"an old kill": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			return outOfMemory(killed.Add(-20 * time.Minute))
 		}, reason: "CauseUnclear"},
+		// Metrics that only know the interval have a time of up to 5 minutes later.
+		"a kill 4 minutes after the start": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			return outOfMemory(killed.Add(5 * time.Minute))
+		}},
 		"only the analysis knows the kill": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
 			e.Usage.Containers = nil

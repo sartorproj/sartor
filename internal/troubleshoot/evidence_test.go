@@ -168,7 +168,7 @@ func TestCause(t *testing.T) {
 			s := quiet()
 			s.OOMKills, s.LastOOMKill = new(int32(1)), new(time.Now().Add(-10*time.Minute))
 			w.signals(s)
-		}, Likely, OutOfMemory, "It was killed around the start of the alert", "about"},
+		}, Likely, OutOfMemory, "It was killed within a minute of the alert", "about"},
 		"throttling": {func(w *world) {
 			s := quiet()
 			s.ThrottledPercent = new(60.0)

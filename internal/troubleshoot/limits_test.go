@@ -405,6 +405,7 @@ func TestRouter_Listings(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
 	w.signals(quiet())
+	w.timing.keep = time.Hour // However slow the test is.
 	var n, asked atomic.Int32
 	list := w.Tailorings
 	w.Tailorings = func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) { n.Add(1); return list(ctx) }

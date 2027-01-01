@@ -49,6 +49,8 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `session.create`, `session.end`, `session.refused` | Somebody [signed in](sign-in.md) or out, or was refused. Refused attempts are counted for each address |
 | `session.recover`, `session.end_all` | Somebody used the recovery key, or all sessions and personal tokens were ended |
 | `personal_token.create`, `personal_token.revoke`, `user.end_sessions` | A personal token was made or revoked, or an admin ended the sessions of a person |
+| `user.create`, `user.update`, `user.disable`, `user.enable`, `user.delete`, `group.create`, `group.update`, `group.delete` | An identity provider sent this [over SCIM](sign-in.md#people-and-groups-over-scim) |
+| `scim.remove_members` | The database was [restored](sign-in.md#after-a-restore), so nobody is in a group that this identity provider sent, until it sends the members again. `details.members` counts them |
 | `access.refused` | Somebody with an API key tried to change something without the right to. `object.name` is the operation. The same again is recorded once a minute, and `details.attempts` counts what was left out |
 | `audit_log.export`, `audit_log.prune` | Events were downloaded, or deleted because of their age |
 | `settings.update` | The server was started with other options than the last time |
@@ -69,7 +71,7 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
-| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later or changes, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP or for an alert, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
 - **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.

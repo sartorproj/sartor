@@ -26,6 +26,7 @@ import (
 const (
 	FeatureIntegrations   = "integrations"
 	FeatureAlerts         = "alerts"
+	FeatureIncidents      = "incidents"
 	FeatureMessages       = "messages"
 	FeatureAlertEvidence  = "alertEvidence"
 	FeatureAlertLogs      = "alertLogs"
@@ -117,6 +118,7 @@ var features = []feature{
 		}
 		return ""
 	}},
+	{FeatureIncidents, needsDatabaseFor("Incidents need a PostgreSQL database")},
 	{"approvals", func(h *handler) string {
 		if !h.canApprove() {
 			return "Nobody can approve changes, because people can't sign in"
