@@ -108,6 +108,9 @@ type Engine struct {
 	// TriggerSeen tells what came of the trigger in a ScaledObject of the
 	// workload of t. It is nil where ForecastTrigger is.
 	TriggerSeen func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, scaledObject string) (TriggerSeen, error)
+	// OtherWriters adds to status.gitOps what else writes to the files that the
+	// Tailoring changes. Nil means that nobody knows.
+	OtherWriters func(context.Context, *autoscalingv1alpha1.Tailoring, *autoscalingv1alpha1.Atelier) error
 
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time

@@ -267,6 +267,7 @@ func TestAttack_PageTokens(t *testing.T) {
 		"/overrides?name=%s", "/fit-profiles?namespace=%s", "/discovery/workloads?search=%s", "/discovery/workloads?namespace=%s", "/discovery/skipped?namespace=%s",
 		"/analytics/savings?namespace=%s", "/analytics/top-gains?namespace=%s", "/analytics/fleet?namespace=%s", "/analytics/verified-savings?namespace=%s",
 		"/policies?search=%s", "/clusters?search=%s", "/alerts?namespace=%s", "/alerts?name=%s",
+		"/promotions?name=%s", "/promotions?namespace=%s", "/promotion-stages?name=%s", "/promotion-stages?namespace=%s",
 	} {
 		ask := func(what string) string {
 			rec := c.send(http.MethodGet, fmt.Sprintf(template, what), reader...)

@@ -194,7 +194,9 @@ func removeSecrets(message string, secrets []string) string {
 
 // escapeRE matches a character that is escaped for a URL, JSON or HTML, also
 // more than once.
-var escapeRE = regexp.MustCompile(`(?i)%(?:25)*([0-9a-f]{2})|\\+u00([0-9a-f]{2})|\\+(/)|&#x0*([0-9a-f]{1,2});|&#0*([0-9]{1,3});`)
+var escapeRE = regexp.MustCompile(`(?i)%(?:25)*([0-9a-f]{2})|\\+(?:u00|x)([0-9a-f]{2})|\\+(/)|&#x0*([0-9a-f]{1,2});|&#0*([0-9]{1,3});|&(quot|apos|amp|lt|gt);`)
+
+var htmlNames = map[string]byte{"quot": '"', "apos": '\'', "amp": '&', "lt": '<', "gt": '>'}
 
 // unescape returns message without escapes, and where each of its bytes starts
 // in message, followed by the length of message.
@@ -207,12 +209,15 @@ func unescape(message string) (string, []int) {
 		}
 	}
 	for _, m := range escapeRE.FindAllStringSubmatchIndex(message, -1) {
-		for group, base := range map[int]int{1: 16, 2: 16, 3: 0, 4: 16, 5: 10} {
+		for group, base := range map[int]int{1: 16, 2: 16, 3: 0, 4: 16, 5: 10, 6: 0} {
 			start, end := m[2*group], m[2*group+1]
 			if start < 0 {
 				continue
 			}
 			c := uint64(message[start])
+			if group == 6 {
+				c = uint64(htmlNames[strings.ToLower(message[start:end])])
+			}
 			if base != 0 {
 				var err error
 				if c, err = strconv.ParseUint(message[start:end], base, 8); err != nil {

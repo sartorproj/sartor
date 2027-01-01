@@ -703,9 +703,28 @@ func TestRecorder_ConfigMapOfManyWorkloads(t *testing.T) {
 	assert.Equal(t, "data[b.yaml]", changes[0].GetFields()[1].GetPath())
 
 	own := parse(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: kube-root-ca.crt, namespace: new}, data: {a: b}}`)
-	leader := parse(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: lock, namespace: shop, annotations: {control-plane.alpha.kubernetes.io/leader: x}}}`)
 	r.see(own)
-	r.see(leader)
+	assert.Empty(t, r.take())
+
+	// Renewing a leader lease only changes its annotation, so it isn't recorded,
+	// while data changes on a ConfigMap with that annotation still are.
+	const lock = `{apiVersion: v1, kind: ConfigMap, metadata: {name: lock, namespace: shop, annotations: {control-plane.alpha.kubernetes.io/leader: x}}}`
+	r.see(parse(t, lock))
+	r.clock = r.clock.Add(repeatWithin)
+	r.flush()
+	require.Len(t, r.take(), 1)
+	r.see(edit(t, lock, ": x", ": y"))
+	r.clock = r.clock.Add(repeatWithin)
+	r.flush()
+	assert.Empty(t, r.take())
+	r.see(parse(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: settings, namespace: shop, annotations: {control-plane.alpha.kubernetes.io/leader: x}}, data: {a: "4", "b.yaml": "2"}}`))
+	r.clock = r.clock.Add(repeatWithin)
+	r.flush()
+	changes = r.take()
+	require.Len(t, changes, 1)
+	require.Len(t, changes[0].GetFields(), 1)
+	assert.Equal(t, "data.a", changes[0].GetFields()[0].GetPath())
+
 	names := forecast.ConfigMaps()
 	require.Len(t, names, 8)
 	r.IgnoreConfigMaps("sartor", names...)
@@ -1343,6 +1362,71 @@ func TestRecorder_StartsWhenOldPodsAreGone(t *testing.T) {
 			r.listed(edit(t, web, ready, "observedGeneration: 1, replicas: 2, updatedReplicas: 2, availableReplicas: 0, conditions: [{type: Progressing, reason: "+reason+"}]"))
 			r.see(parse(t, web))
 			assert.Equal(t, want, r.lines())
+		})
+	}
+}
+
+// A Deployment that failed long before the agent started isn't recorded as failed
+// at its next status change, with that time.
+func TestRecorder_OldFailureIsNotRecordedLater(t *testing.T) {
+	const ready = "observedGeneration: 1, replicas: 2, updatedReplicas: 2, availableReplicas: 2"
+	stuck := func(available int) *unstructured.Unstructured {
+		return edit(t, web, ready, fmt.Sprintf("observedGeneration: 1, replicas: 2, updatedReplicas: 2, availableReplicas: %d, conditions: [{type: Progressing, status: \"False\", reason: ProgressDeadlineExceeded, message: timed out, lastTransitionTime: \"2026-01-02T00:00:00Z\"}]", available))
+	}
+	r := newTester(t, false)
+	r.listed(stuck(0))
+	r.see(stuck(1))
+	assert.Empty(t, r.lines(), "the failure was long before the agent started")
+	r.see(stuck(2))
+	assert.Equal(t, []string{"rollout web Completed 1 availableReplicas=>2 replicas=2>2"}, r.lines())
+}
+
+// A StatefulSet or DaemonSet that is finished before its ControllerRevision arrives
+// is completed then, not at its next status change.
+func TestRecorder_CompletedBecomesKnownWithItsRevision(t *testing.T) {
+	const workload = `{apiVersion: apps/v1, kind: %s, metadata: {name: db, namespace: shop, uid: d, generation: %d, resourceVersion: "%d"}, spec: {%s
+		template: {spec: {containers: [{name: db, image: "db:%d"}]}}}, status: {observedGeneration: %d, %s}}`
+	for _, tt := range []struct{ kind, spec, old, done, notready string }{
+		{
+			"StatefulSet", "replicas: 2,", "currentRevision: a, updateRevision: a, readyReplicas: 2, availableReplicas: 2",
+			"currentRevision: b, updateRevision: b, readyReplicas: 2, availableReplicas: 2",
+			"currentRevision: b, updateRevision: b, readyReplicas: 1, availableReplicas: 1",
+		},
+		{
+			"DaemonSet", "", "desiredNumberScheduled: 3, updatedNumberScheduled: 3, numberAvailable: 3",
+			"desiredNumberScheduled: 3, updatedNumberScheduled: 3, numberAvailable: 3",
+			"desiredNumberScheduled: 3, updatedNumberScheduled: 2, numberAvailable: 2",
+		},
+	} {
+		t.Run(tt.kind, func(t *testing.T) {
+			object := func(generation, version, observed int, status string) *unstructured.Unstructured {
+				return parse(t, fmt.Sprintf(workload, tt.kind, generation, version, tt.spec, generation, observed, status))
+			}
+			revision := func(number, version int) *unstructured.Unstructured {
+				return parse(t, fmt.Sprintf(`{apiVersion: apps/v1, kind: ControllerRevision, metadata: {name: db-%d, namespace: shop, resourceVersion: "%d",
+					ownerReferences: [{apiVersion: apps/v1, kind: %s, name: db, uid: d, controller: true}]}, revision: %d,
+					data: {spec: {template: {spec: {containers: [{name: db, image: "db:%d"}]}}}}}`, number, version, tt.kind, number, number))
+			}
+			r := newTester(t, false)
+			r.version = 9
+			r.listed(object(1, 0, 1, tt.old))
+			r.of("ControllerRevision").Seen(revision(1, 5))
+			r.take()
+			r.of(tt.kind).Seen(object(2, 50, 2, tt.done))
+			r.take()
+			at := r.clock
+			r.of("ControllerRevision").Seen(revision(2, 41))
+			changes := r.take()
+			require.Len(t, changes, 2, "Started and Completed of revision 2")
+			assert.Equal(t, "Started", changes[0].GetReason())
+			assert.Equal(t, "Completed", changes[1].GetReason())
+			for _, c := range changes {
+				assert.True(t, c.GetAt().AsTime().Equal(at), "at %v, not %v", c.GetAt().AsTime(), at)
+			}
+			r.clock = r.clock.Add(72 * time.Hour)
+			r.of(tt.kind).Seen(object(2, 900, 2, tt.notready))
+			r.of(tt.kind).Seen(object(2, 901, 2, tt.done))
+			assert.Empty(t, r.take(), "the rollout isn't completed again")
 		})
 	}
 }

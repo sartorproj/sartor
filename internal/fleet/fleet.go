@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/kargo/promotions"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -493,6 +494,9 @@ func (f *Fleet) prepare(
 			others, err := f.others(ctx, home.Name, key)
 			return others, run.interrupted.note(ctx, err)
 		},
+	}
+	run.engine.OtherWriters = func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) error {
+		return run.interrupted.note(ctx, promotions.Warn(ctx, f.DB, t, atelier))
 	}
 	run.engine.Decide = func(
 		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
