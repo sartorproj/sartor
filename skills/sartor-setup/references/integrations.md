@@ -59,7 +59,7 @@ receivers:
   - name: sartor
     webhook_configs:
       - url: http://sartor-server.sartor-system.svc.cluster.local:8080/api/v2/alert-receivers/alertmanager
-        max_alerts: 1000
+        max_alerts: 500
         http_config:
           authorization:
             type: Bearer
@@ -72,7 +72,10 @@ receivers:
 amtool config routes test --config.file=FILE severity=critical namespace=NAMESPACE
 ```
 
-   Without `amtool` here, run it in the pod of Alertmanager. Say before you apply it that a new mount restarts Alertmanager: silences can get lost, and alerts that fire can be sent again.
+   Without `amtool` here, run it in the pod of Alertmanager. Say before you apply it:
+
+   - **Everything that fires is sent once more, to everybody,** because the existing routes are one level deeper now. PagerDuty and others can take that for something new, and incidents that are open there may have to be closed by hand. Best do it while little fires. Going back has the same effect.
+   - A new mount restarts Alertmanager, and silences can get lost.
 
 5. It is `connected` after the first alert. `/api/v2/alerts` shows the alert, and under its id also whether a message was sent. **Don't send a test alert on your own:** it goes to everybody on call. Say who would get it, and let the user decide or wait for a real one.
 
