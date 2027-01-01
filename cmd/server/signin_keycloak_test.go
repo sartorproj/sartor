@@ -17,12 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -62,6 +64,71 @@ func visit(t *testing.T, client *http.Client, location string) (*http.Response, 
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	return resp, string(page)
+}
+
+// TestIDPToken_Keycloak has a client that gets its tokens from a real identity provider.
+func TestIDPToken_Keycloak(t *testing.T) {
+	address := os.Getenv(keycloakURL)
+	if address == "" {
+		t.Skip(keycloakURL + " is not set")
+	}
+	issuer := strings.TrimSuffix(address, "/") + "/realms/sartor"
+	provider := &signintest.Provider{ID: "main"}
+	settings := signintest.NewSettings(t, provider)
+	settings.Write(t, "main-scim-token", signintest.SCIMToken("main"))
+	settings.WriteFile(t, fmt.Sprintf(`publicURL: http://localhost:8080
+adminGroup: {provider: main, id: admins}
+providers:
+  - id: main
+    type: oidc
+    issuer: %q
+    clientID: sartor
+    clientSecretFile: main-client-secret
+    scim: {enabled: true, tokenFiles: [main-scim-token]}
+mcp: {provider: main, scope: sartor}
+`, issuer))
+	s := &provisioned{&signedIn{guarded: newGuardedWith(t, &settings), settings: settings}}
+	token := func(scope string) string {
+		form := url.Values{"grant_type": {"password"}, "client_id": {"mcp-client"}, "username": {"alice"},
+			"password": {"alice"},
+			"scope":    {scope}}
+		post, err := http.NewRequestWithContext(t.Context(), http.MethodPost, issuer+"/protocol/openid-connect/token",
+			strings.NewReader(form.Encode()))
+		require.NoError(t, err)
+		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := http.DefaultClient.Do(post)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		var out struct {
+			AccessToken string `json:"access_token"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+		require.NotEmpty(t, out.AccessToken)
+		return out.AccessToken
+	}
+	first := token("openid sartor")
+	s.invalid(first, "SCIM hasn't sent her")
+	parts := strings.Split(first, ".")
+	require.Len(t, parts, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	var claims struct{ Sub string }
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	id := s.user(claims.Sub)
+	s.group("Admins", "admins", id)
+
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	valid := token("openid sartor")
+	s.works(valid)
+	assert.Equal(t, "admin", s.caller(bearer(valid)).Role)
+	session, err := connect(t, srv.URL+mcpPath, bearer(valid))
+	require.NoError(t, err)
+	assert.Contains(t, listToolNames(t, session), applyTool)
+	s.invalid(token("openid"), "without the scope it isn't for Sartor")
+	require.Equal(t, http.StatusOK, s.patch("/Users/"+id, `{"op": "replace", "path": "active", "value": false}`).Code)
+	s.invalid(valid)
+	s.invalid(token("openid sartor"))
 }
 
 // TestSignIn_Keycloak signs in at a real identity provider.

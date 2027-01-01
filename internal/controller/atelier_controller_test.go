@@ -73,7 +73,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -94,7 +94,7 @@ var _ = Describe("Atelier Controller", func() {
 				return err == nil
 			}, timeout, interval).Should(BeTrue())
 
-			Expect(createdAtelier.Spec.Prometheus.URL).Should(Equal("http://prometheus:9090"))
+			Expect(createdAtelier.Spec.Prometheus.URL).Should(Equal(refusingURL))
 			Expect(createdAtelier.Spec.GitProvider.Type).Should(Equal(autoscalingv1alpha1.GitProviderGitHub))
 		})
 
@@ -106,7 +106,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -153,7 +153,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -182,7 +182,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitLab,
@@ -213,7 +213,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderBitbucket,
@@ -255,7 +255,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -291,7 +291,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -354,7 +354,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -409,7 +409,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -461,7 +461,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -472,7 +472,7 @@ var _ = Describe("Atelier Controller", func() {
 					},
 					OpenCost: &autoscalingv1alpha1.OpenCostConfig{
 						Enabled:            true,
-						URL:                "http://opencost.opencost:9003",
+						URL:                refusingURL,
 						InsecureSkipVerify: false,
 					},
 				},
@@ -486,7 +486,7 @@ var _ = Describe("Atelier Controller", func() {
 			}, timeout, interval).Should(BeTrue())
 
 			Expect(created.Spec.OpenCost.Enabled).Should(BeTrue())
-			Expect(created.Spec.OpenCost.URL).Should(Equal("http://opencost.opencost:9003"))
+			Expect(created.Spec.OpenCost.URL).Should(Equal(refusingURL))
 		})
 
 		It("Should validate the pricing configuration", func() {
@@ -494,7 +494,7 @@ var _ = Describe("Atelier Controller", func() {
 				return k8sClient.Create(ctx, &autoscalingv1alpha1.Atelier{
 					ObjectMeta: metav1.ObjectMeta{Name: atelierName},
 					Spec: autoscalingv1alpha1.AtelierSpec{
-						Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus:9090"},
+						Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: refusingURL},
 						GitProvider: autoscalingv1alpha1.GitProviderConfig{
 							Type:      autoscalingv1alpha1.GitProviderGitHub,
 							SecretRef: corev1.SecretReference{Name: "github-token", Namespace: "default"},
@@ -548,7 +548,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
@@ -638,7 +638,7 @@ var _ = Describe("Atelier Controller", func() {
 				},
 				Spec: autoscalingv1alpha1.AtelierSpec{
 					Prometheus: autoscalingv1alpha1.PrometheusConfig{
-						URL: "http://prometheus:9090",
+						URL: refusingURL,
 					},
 					GitProvider: autoscalingv1alpha1.GitProviderConfig{
 						Type: autoscalingv1alpha1.GitProviderGitHub,
