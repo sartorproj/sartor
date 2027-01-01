@@ -478,7 +478,7 @@ func TestAttack_ApprovalShown(t *testing.T) {
 			`UPDATE change_proposals SET record = jsonb_set(record, '{written}', '[{"name":"app","requests":{"cpu":"900m"}}]')`,
 			"UPDATE approvals SET state = 'ended', ended_at = now()",
 			`INSERT INTO approvals (change_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
-				SELECT change_id, workload_id, 'sha256:new', jsonb_set(content, '{updates,0,Requests,CPU}', '"900m"'), requesters, false, false, valid_for, expires_at FROM approvals`,
+				SELECT change_id, workload_id, 'sha256:new', jsonb_set(content, '{written,0,Requests,CPU}', '"900m"'), requesters, false, false, valid_for, expires_at FROM approvals`,
 		} {
 			if _, err := tx.Exec(t.Context(), sql); err != nil {
 				return err

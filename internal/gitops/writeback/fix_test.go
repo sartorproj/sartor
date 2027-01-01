@@ -162,7 +162,7 @@ func TestFix_LowersNothing(t *testing.T) {
 	fix := req
 	fix.Updates = []writer.ResourceUpdate{{ContainerName: "api", Limits: both("", "615Mi")}}
 	fix.Raise = &Raise{Why: "An alert", Describe: describeAll}
-	edits, err := Preview(t.Context(), p, fix, false)
+	edits, err := previewEdits(t.Context(), p, fix, false)
 	require.NoError(t, err)
 	assert.Len(t, edits, 12, "whoever approves the fix sees all of it: %s", strings.Join(editLines(edits), "\n"))
 	fix.Approved = edits
@@ -188,7 +188,7 @@ func TestFix_LowersNothing(t *testing.T) {
 		{ContainerName: "api", Requests: both("100m", "100Mi"), Limits: both("200m", "200Mi")},
 		{ContainerName: "proxy", Requests: both("50m", "128Mi"), Limits: both("", "128Mi")},
 	}
-	edits, err = Preview(t.Context(), p, req, false)
+	edits, err = previewEdits(t.Context(), p, req, false)
 	require.NoError(t, err)
 	assert.Empty(t, edits)
 	result, err = Apply(t.Context(), p, req)
@@ -273,7 +273,7 @@ func TestFix_Floor(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tt.open != tt.want, result.CommitSHA != "")
 			} else {
-				edits, err := Preview(t.Context(), p, req, false)
+				edits, err := previewEdits(t.Context(), p, req, false)
 				require.NoError(t, err)
 				req.Approved = append([]FileEdit{}, edits...)
 				_, err = Apply(t.Context(), p, req)
@@ -387,6 +387,14 @@ func TestFix_WithForecastTrigger(t *testing.T) {
 	assert.Contains(t, file, `value: "60"`, "as in Git, like the request")
 	assert.Contains(t, file, "http://sartor/forecast")
 	assert.Equal(t, "The forecast.", forecastSection(p.Body(1)))
+}
+
+func previewEdits(ctx context.Context, p provider.Provider, req Request, closing bool) ([]FileEdit, error) {
+	out, err := Preview(ctx, p, req, closing)
+	if err != nil {
+		return nil, err
+	}
+	return out.Edits, nil
 }
 
 // TestFix_ReadsAnchors has a limit of 2Gi in Git that is written in different ways, and 512Mi live.

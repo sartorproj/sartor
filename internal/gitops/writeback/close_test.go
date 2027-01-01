@@ -374,7 +374,7 @@ func TestPreview_GitFails(t *testing.T) {
 			for n := 1; ; n++ {
 				p, req := opened(t)
 				p.left, p.err = n, err
-				edits, got := Preview(ctx, p, req, closing)
+				edits, got := previewEdits(ctx, p, req, closing)
 				if got == nil && p.left > 0 {
 					break
 				}
@@ -407,7 +407,7 @@ func TestPreview_Refuses(t *testing.T) {
 			req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
 			req.Updates, req.Approved = cpuUpdate("300m"), []FileEdit{}
 			change(p, &req)
-			_, err := Preview(ctx, p, req, false)
+			_, err := previewEdits(ctx, p, req, false)
 			require.Error(t, err)
 			_, err = Apply(ctx, p, req)
 			require.Error(t, err)
@@ -417,7 +417,7 @@ func TestPreview_Refuses(t *testing.T) {
 	t.Run("in the open pull request", func(t *testing.T) {
 		p, req := opened(t)
 		p.SetFile(req.Branch, "a.yaml", "kind: Other\n")
-		_, err := Preview(ctx, p, req, false)
+		_, err := previewEdits(ctx, p, req, false)
 		require.Error(t, err)
 	})
 }

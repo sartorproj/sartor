@@ -148,7 +148,7 @@ func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 			c.Approval = approvalOf(r, readable(ctx), time.Now())
 			if r.Open() {
 				// The change was read before, and can have other values than those of the digest.
-				c.Before, c.Written = engine.RecordsOf(r.Content.Updates, r.Content.Live)
+				c.Before, c.Written = engine.RecordsOf(r.Content.Writes(), r.Content.Live)
 				c.Autoscaling = nil
 				if a := r.Content.Autoscaler; a != nil {
 					c.Autoscaling = changedTargets(a.Converted)

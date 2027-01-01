@@ -34,7 +34,7 @@ import (
 // others returns what else a write changes, as kind/namespace/name.
 func others(t *testing.T, req Request, files map[string]string) (out []string) {
 	t.Helper()
-	edits, err := Preview(context.Background(), fake.New("main", files), req, false)
+	edits, err := previewEdits(context.Background(), fake.New("main", files), req, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, edits)
 	for _, e := range edits {

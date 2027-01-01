@@ -52,6 +52,9 @@ type Content struct {
 	Values
 	// FileChanges is every value that changes in Git, also those that follow from Values.
 	FileChanges []writeback.FileEdit `json:"fileChanges"`
+	// Written are those of Updates that are written. The others are as high in Git already. It is
+	// nil when that isn't known.
+	Written []writer.ResourceUpdate `json:"written,omitzero"`
 	// Rules are what was in force when the values were calculated.
 	Rules policies.Rules `json:"rules"`
 	// Edits are those of policies and of the override that can be the cause.
@@ -121,6 +124,9 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 		},
 		Rules: rules, Texts: Texts{Title: req.Title, Body: req.Body, CommitMessage: req.CommitMessage},
 	}
+	if req.HasFix() && intoOpen {
+		c.VPABounds, c.AlignedResources = nil, nil // They aren't written there.
+	}
 	if r := req.Raise; r != nil {
 		c.OnlyRaises, c.Texts.Why, c.Texts.Notes = true, r.Why, r.Notes
 	}
@@ -137,6 +143,19 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 	}
 	var out Content
 	return out, json.Unmarshal(encoded, &out)
+}
+
+// Writes returns the values that are written for containers.
+func (c Content) Writes() []writer.ResourceUpdate {
+	if c.Written != nil {
+		return c.Written
+	}
+	return c.Updates
+}
+
+// Preview adds what is known about the write of c.
+func (c *Content) Preview(p writeback.Previewed) {
+	c.FileChanges, c.Written, c.Texts.Body = p.Edits, append([]writer.ResourceUpdate{}, p.Updates...), p.Body
 }
 
 // Bounds are those of a container in the policy of a VerticalPodAutoscaler.

@@ -150,9 +150,19 @@ func Raising(ctx context.Context, p provider.Provider, req Request) ([]writer.Re
 	return raising.Updates, err
 }
 
-// Preview returns every value that Apply would change in Git now, and writes nothing. With
-// closing, the open pull request is about to be closed, which can fail.
-func Preview(ctx context.Context, p provider.Provider, req Request, closing bool) ([]FileEdit, error) {
+// Previewed is what Apply would write now.
+type Previewed struct {
+	// Edits are all values that change in Git.
+	Edits []FileEdit
+	// Updates are the values of the request that are written, and Body describes them. A request
+	// that only raises values has fewer than it asks for.
+	Updates []writer.ResourceUpdate
+	Body    string
+}
+
+// Preview returns what Apply would change in Git now, and writes nothing. With closing, the open
+// pull request is about to be closed, which can fail.
+func Preview(ctx context.Context, p provider.Provider, req Request, closing bool) (*Previewed, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -163,7 +173,7 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 	if err != nil {
 		return nil, err
 	}
-	out := []FileEdit{}
+	out := &Previewed{Edits: []FileEdit{}}
 	if open == nil || closing {
 		base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
 		if err != nil {
@@ -186,35 +196,43 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 				return nil, err
 			}
 		}
-		if out, err = req.editsOf(files, r.changes); err != nil {
+		if out.Edits, err = req.editsOf(files, r.changes); err != nil {
 			return nil, err
 		}
+		out.Updates, out.Body = raising.Updates, raising.describe().Body
 	}
 	if open == nil {
 		return out, nil
 	}
-	edits, err := previewOpen(ctx, p, req, open)
+	inOpen, err := previewOpen(ctx, p, req, open)
 	if limited := (*provider.RateLimitError)(nil); err != nil && (!closing || provider.Unavailable(err) || errors.As(err, &limited)) {
 		return nil, err
 	}
-	// Otherwise nothing can be written to the pull request, which is about to be closed anyway.
-	for _, e := range edits {
-		if NotCovered(out, []FileEdit{e}) != nil {
-			e.OpenPullRequest = closing
-			out = append(out, e)
+	if !closing {
+		return inOpen, nil
+	}
+	if err != nil {
+		// Nothing can be written to the pull request, which is about to be closed anyway.
+		return out, nil
+	}
+	for _, e := range inOpen.Edits {
+		if NotCovered(out.Edits, []FileEdit{e}) != nil {
+			e.OpenPullRequest = true
+			out.Edits = append(out.Edits, e)
 		}
 	}
 	return out, nil
 }
 
-func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) ([]FileEdit, error) {
+func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Previewed, error) {
 	files, err := readOpen(ctx, p, req, open)
 	if err != nil {
 		return nil, err
 	}
-	_, r, _, _, err := renderOpen(ctx, p, files, req, open)
+	req, r, short, _, err := renderOpen(ctx, p, files, req, open)
 	if err != nil {
 		return nil, err
 	}
-	return req.editsOf(files, r.changes)
+	edits, err := req.editsOf(files, r.changes)
+	return &Previewed{Edits: edits, Updates: req.Updates, Body: req.describeWhole(short.Corrections).Body}, err
 }

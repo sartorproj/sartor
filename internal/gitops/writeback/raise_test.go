@@ -189,7 +189,7 @@ func TestPreview_OnlyRaises(t *testing.T) {
 			req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
 			req.Updates = cpuUpdate(tt.cpu)
 			req.Raise = &Raise{Describe: func(Plan) string { return "" }}
-			edits, err := Preview(t.Context(), p, req, false)
+			edits, err := previewEdits(t.Context(), p, req, false)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tt.want, editLines(edits))
 			assert.Zero(t, p.Commits())
@@ -200,14 +200,14 @@ func TestPreview_OnlyRaises(t *testing.T) {
 			assert.Equal(t, len(tt.want) > 0, len(p.PullRequests()) == 1)
 
 			// The open pull request has it all now.
-			edits, err = Preview(t.Context(), p, req, false)
+			edits, err = previewEdits(t.Context(), p, req, false)
 			require.NoError(t, err)
 			assert.Empty(t, edits)
 			if len(tt.want) == 0 {
 				return
 			}
 			req.Updates = cpuUpdate("400m")
-			edits, err = Preview(t.Context(), p, req, false)
+			edits, err = previewEdits(t.Context(), p, req, false)
 			require.NoError(t, err)
 			require.NotEmpty(t, edits)
 			_, err = Apply(t.Context(), p, req)

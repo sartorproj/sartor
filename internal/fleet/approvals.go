@@ -74,8 +74,8 @@ type unknownWrite struct {
 // preview is what a write would change in Git.
 type preview struct {
 	digest string
-	edits  []writeback.FileEdit
-	err    error
+	writeback.Previewed
+	err error
 }
 
 // maxPreviews is how often one write asks Git what it would change, when that changes meanwhile.
@@ -109,7 +109,10 @@ func (g *gitLog) pass(
 			if err != nil {
 				return err
 			}
-			known.edits, err = writeback.Preview(ctx, p, u.req, u.closing)
+			written, err := writeback.Preview(ctx, p, u.req, u.closing)
+			if err == nil {
+				known.Previewed = *written
+			}
 			return err
 		})
 		if err := ctx.Err(); err != nil {
@@ -212,7 +215,11 @@ type proposal struct {
 }
 
 func (p *proposal) propose(ctx context.Context) (out gate, err error) {
-	p.change.Record = engine.ProposedChange(p.t, *p.req, p.fleet.Now())
+	req := *p.req
+	if p.terms != nil && p.known != nil && p.known.err == nil {
+		req.Updates = p.known.Updates
+	}
+	p.change.Record = engine.ProposedChange(p.t, req, p.fleet.Now())
 	p.change.ID, out.Unfinished, err = history.Propose(ctx, p.tx, p.job, p.change, p.req.Repository, p.req.Branch)
 	out.ChangeID = p.change.ID
 	return out, err
@@ -288,7 +295,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if p.needless() {
 		return p.nothingToWrite(ctx, content)
 	}
-	content.FileChanges = p.known.edits
+	content.Preview(p.known.Previewed)
 	return p.ask(ctx, content, asking, cmp.Or(p.changed(content), "Sartor calculated other values"))
 }
 
@@ -309,7 +316,7 @@ func (p *proposal) changed(content approval.Content) string {
 // needless tells whether there is nothing to approve: Git has all values already, or only the open
 // pull request hasn't, which is about to be closed. When it couldn't be closed before, it needs them.
 func (p *proposal) needless() bool {
-	return !slices.ContainsFunc(p.known.edits, func(e writeback.FileEdit) bool {
+	return !slices.ContainsFunc(p.known.Edits, func(e writeback.FileEdit) bool {
 		return !e.OpenPullRequest || engine.NotClosed(&p.t.Status)
 	})
 }
@@ -394,13 +401,13 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 		return gate{}, p.known.err
 	case p.known.err == nil && p.needless() && p.last.State == approval.Pending:
 		return p.nothingToWrite(ctx, p.last.Content)
-	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
+	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.Edits) != nil:
 		content := p.last.Content
-		if content.OnlyRaises && content.FileChanges != nil && writeback.OtherFields(content.FileChanges, p.known.edits) {
+		if content.OnlyRaises && content.FileChanges != nil && writeback.OtherFields(content.FileChanges, p.known.Edits) {
 			// Its text doesn't name all of that. The alert offers a fix that does.
 			return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, lowerInGit, p.closeLow), lowerInGit)
 		}
-		content.FileChanges = p.known.edits
+		content.Preview(p.known.Previewed)
 		why := "The files in Git changed, so it would write something else"
 		if p.last.Content.FileChanges == nil { // It is from a version that didn't have them.
 			why = "The request has no list of what changes in Git, which Sartor shows by now"
