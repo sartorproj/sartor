@@ -345,7 +345,7 @@ func TestProvider_Discover(t *testing.T) {
 	}))
 	defer srv.Close()
 	now := time.Now()
-	p := newProvider(ProviderConfig{ID: "main", Issuer: srv.URL, ClientID: "sartor"}, "https://sartor.example.com", newClient(), func() time.Time { return now })
+	p := newProvider(ProviderConfig{ID: "main", Type: providerOIDC, Issuer: srv.URL, ClientID: "sartor"}, "https://sartor.example.com", newClient(), func() time.Time { return now })
 
 	// A request that ends early says nothing about the provider.
 	canceled, cancel := context.WithCancel(t.Context())
@@ -379,7 +379,7 @@ func TestProvider_Waits(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	p := newProvider(ProviderConfig{ID: "main", Issuer: srv.URL, ClientID: "sartor"}, "https://sartor.example.com", newClient(), time.Now)
+	p := newProvider(ProviderConfig{ID: "main", Type: providerOIDC, Issuer: srv.URL, ClientID: "sartor"}, "https://sartor.example.com", newClient(), time.Now)
 	first := make(chan error)
 	go func() {
 		_, err := p.discover(t.Context())
@@ -463,6 +463,8 @@ func TestReadRecoveryKey(t *testing.T) {
 		"abcdefghijklmnopqrstuvwxyz0123456789", "zyxwvutsrqponmlkjihgfedcba9876543210", "1212334421213344212133442121334421",
 		"my-very-long-password-for-the-server", "ThisIsTheRecoveryKeyOfOurInstallation", "CHANGEME-CHANGEME-CHANGEME-CHANGE",
 		"our-key-1234567890-for-the-server", "The-Key-Of-Us-abcdefgh-2027-Berlin",
+		"our-key-123456-for-the-big-server", "The-Key-Of-Us-ABCDEF-2027-Berlin",
+		"8f4c1a9e2b7d0356c4123456789a0f7b382d51c6e4a9b0f273851d6c9e4a2b70",
 	} {
 		got, err := read(key)
 		assert.Nil(t, got, key)
@@ -474,6 +476,7 @@ func TestReadRecoveryKey(t *testing.T) {
 	for _, key := range []string{
 		"8f4c1a9e2b7d0356c4123456e9a0f7b382d51c6e4a9b0f273851d6c9e4a2b701",
 		"d3a791c50e84b62f19abcdef7048c2e5a169f3b8d042e7c5a913f6b804d2e7a1",
+		"D3A791C50E84B62F19ABCDEF7048C2E5A169F3B8D042E7C5A913F6B804D2E7A1",
 	} {
 		got, err := read(key)
 		require.NoError(t, err, key)
