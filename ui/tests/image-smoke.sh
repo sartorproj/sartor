@@ -162,7 +162,8 @@ expect /api/v2/server-info 200 "stub uri=/api/v2/server-info key= role=" -H 'X-A
 expect "/api/v2/auth/callback/example?code=smoke-code" 200 "stub uri=/api/v2/auth/callback/example?code=smoke-code key= role=" -H 'X-API-Key: from-browser'
 expect "/api/v2//auth/callback/example?code=smoke-code" 200
 expect "/scim/v2/example/Users?filter=userName%20eq%20%22smoke-person%22" 200 "stub uri=/scim/v2/example/Users?filter=userName%20eq%20%22smoke-person%22 key= authorization=Bearer scim-token" -H 'Authorization: Bearer scim-token'
-if docker logs "${PREFIX}-signin" 2>&1 | grep -q smoke-person; then fail "$CASE: a user name of SCIM is in the log"; else pass "$CASE: no user name of SCIM in the log"; fi
+logs=$(docker logs "${PREFIX}-signin" 2>&1)
+if grep -q smoke-person <<<"$logs"; then fail "$CASE: a user name of SCIM is in the log"; else pass "$CASE: no user name of SCIM in the log"; fi
 expect /mcp 200 "stub uri=/mcp key= authorization=Bearer mcp-token" -H 'Authorization: Bearer mcp-token'
 expect /.well-known/oauth-protected-resource 200 "stub uri=/.well-known/oauth-protected-resource key= authorization="
 expect /.well-known/oauth-protected-resource/mcp 200 "stub uri=/.well-known/oauth-protected-resource/mcp key= authorization="
@@ -181,14 +182,16 @@ expect /mcp 200 "" --data-binary "@$answer"
 truncate -s 9437185 "$answer"
 expect /scim/v2/example/Groups 413 "" --data-binary "@$answer"
 rm -f "$answer"
-if docker logs "${PREFIX}-signin" 2>&1 | grep -q smoke-code; then fail "$CASE: a sign-in code is in the log"; else pass "$CASE: no sign-in code in the log"; fi
-if docker logs "${PREFIX}-signin" 2>&1 | grep -q 'not sending SARTOR_API_KEY'; then pass "$CASE: warns about the unused key"; else fail "$CASE: no warning about the unused key"; fi
+logs=$(docker logs "${PREFIX}-signin" 2>&1)
+if grep -q smoke-code <<<"$logs"; then fail "$CASE: a sign-in code is in the log"; else pass "$CASE: no sign-in code in the log"; fi
+if grep -q 'not sending SARTOR_API_KEY' <<<"$logs"; then pass "$CASE: warns about the unused key"; else fail "$CASE: no warning about the unused key"; fi
 stop_ui signin
 
 CASE="SARTOR_SIGN_IN=true, unresolvable upstream"
 start_ui signindown -e SARTOR_API_URL=http://sartor-server.invalid:8080 -e SARTOR_SIGN_IN=true
 expect "/api/v2/auth/callback/example?code=smoke-code" 502
-if docker logs "${PREFIX}-signindown" 2>&1 | grep -q smoke-code; then fail "$CASE: a sign-in code is in the log"; else pass "$CASE: no sign-in code in the log"; fi
+logs=$(docker logs "${PREFIX}-signindown" 2>&1)
+if grep -q smoke-code <<<"$logs"; then fail "$CASE: a sign-in code is in the log"; else pass "$CASE: no sign-in code in the log"; fi
 stop_ui signindown
 
 CASE="session cookie without SARTOR_SIGN_IN"
