@@ -96,6 +96,43 @@ func TestRecordApplied_Baseline(t *testing.T) {
 	}
 }
 
+func TestKeepKills(t *testing.T) {
+	type signals = autoscalingv1alpha1.ContainerSignals
+	record := func(hours int, list ...signals) *autoscalingv1alpha1.ChangeRecord {
+		return &autoscalingv1alpha1.ChangeRecord{Baseline: list, BaselineWindow: &metav1.Duration{Duration: time.Duration(hours) * time.Hour}}
+	}
+	app := func(kills int32, atLeast bool) signals {
+		return signals{Name: "app", OOMKills: &kills, OOMKillsAtLeast: atLeast}
+	}
+	unread := signals{Name: "app"}
+	for name, tt := range map[string]struct {
+		before *autoscalingv1alpha1.ChangeRecord
+		now    signals
+		kept   bool
+	}{
+		"nothing before":             {nil, unread, false},
+		"no signals before":          {&autoscalingv1alpha1.ChangeRecord{}, unread, false},
+		"not known before either":    {record(1, unread), unread, false},
+		"not read now":               {record(1, app(2, false)), unread, true},
+		"maybe more now":             {record(1, app(2, false)), app(2, true), true},
+		"more now, and maybe others": {record(1, app(2, false)), app(3, true), false},
+		"never exact":                {record(1, app(0, true)), app(0, true), false},
+		"read now":                   {record(1, app(2, false)), app(0, false), false},
+		"another container":          {record(1, signals{Name: "side", OOMKills: new(int32(0))}), app(0, false), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := record(2, tt.now)
+			want := c
+			if tt.kept {
+				want = tt.before
+			}
+			want = want.DeepCopy()
+			KeepKills(c, tt.before)
+			assert.Equal(t, want, c)
+		})
+	}
+}
+
 // TestRecordApplied_WatchedAgain has a second change that the agent undoes, so that all pods can
 // have the values of the first one again.
 func TestRecordApplied_WatchedAgain(t *testing.T) {

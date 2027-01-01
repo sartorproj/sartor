@@ -141,6 +141,20 @@ func TestInCluster_UnreadKillsApproved(t *testing.T) {
 			assert.Equal(t, r.ID, a.request().ID)
 			assert.Equal(t, approval.Used, a.request().State)
 			assert.Equal(t, r.ChangeID, a.entry().Change)
+
+			// What was known when somebody was asked tells later whether there are more.
+			a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching)
+			c := a.analyzeNow().Changes[0]
+			require.Len(t, c.Baseline, 1)
+			require.NotNil(t, c.Baseline[0].OOMKills)
+			assert.Zero(t, *c.Baseline[0].OOMKills)
+			assert.Equal(t, autoscalingv1alpha1.VerificationObserving, c.Verification.Phase)
+			a.kills(true, "")
+			c = a.analyzeNow().Changes[0]
+			assert.Equal(t, autoscalingv1alpha1.VerificationRegressed, c.Verification.Phase, c.Verification.Message)
+			a.orders()
+			assert.Equal(t, autoscalingv1alpha1.AppliedUndoing, a.entry().Phase)
+			assert.True(t, a.entry().OnlyMore)
 		})
 	}
 }

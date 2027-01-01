@@ -59,6 +59,8 @@ type Begun struct {
 	ChangeID string
 	// Unfinished is when a write began of which nobody saw the end, or the zero time.
 	Unfinished time.Time
+	// Proposed is the record that was saved for a change that an agent applies, or nil.
+	Proposed *autoscalingv1alpha1.ChangeRecord
 }
 
 // NotAllowedError means that nothing may be written to Git any more.
@@ -192,7 +194,7 @@ func (e *Engine) logged(
 		result, err = attempt(begun)
 	}
 	if err == nil {
-		result.ChangeID = begun.ChangeID
+		result.ChangeID, result.Proposed = begun.ChangeID, begun.Proposed
 	}
 	if refused := (*NotAllowedError)(nil); errors.As(err, &refused) {
 		notAllowed(refused)

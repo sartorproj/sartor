@@ -160,6 +160,7 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 	c := AppliedChange(&t.Status, result.ChangeID)
 	if c == nil {
 		record := ProposedChange(t, req, now)
+		KeepKills(&record, result.Proposed)
 		record.ID = result.ChangeID
 		c = InsertApplied(&t.Status, record)
 	}
@@ -380,6 +381,7 @@ func recordEntry(
 		if SameTarget(c.Target, s.ObservedTarget) && s.LastAnalysis != nil && c.MergedAt != nil && s.LastAnalysis.Timestamp.Before(c.MergedAt) {
 			setPodCount(c, s.LastAnalysis)
 			setBaseline(c, s.LastAnalysis)
+			KeepKills(c, before)
 		}
 		inheritBaseline(c, earlier)
 		c.Verification = &autoscalingv1alpha1.ChangeVerification{
@@ -393,6 +395,25 @@ func recordEntry(
 		before.Applied = c.Applied // How many pods have the values isn't worth a new version.
 	}
 	return !equality.Semantic.DeepEqual(before, c)
+}
+
+// KeepKills gives c the signals that it had before, when somebody was asked for it, if the OOM kills
+// of a container can't be read any more. Otherwise nobody could tell later whether there are more.
+// before is the same change, or nil.
+func KeepKills(c, before *autoscalingv1alpha1.ChangeRecord) {
+	if before == nil {
+		return
+	}
+	lost := func(was autoscalingv1alpha1.ContainerSignals) bool {
+		if was.OOMKills == nil || was.OOMKillsAtLeast {
+			return false
+		}
+		i := slices.IndexFunc(c.Baseline, func(s autoscalingv1alpha1.ContainerSignals) bool { return s.Name == was.Name })
+		return i < 0 || c.Baseline[i].OOMKills == nil || c.Baseline[i].OOMKillsAtLeast && *c.Baseline[i].OOMKills <= *was.OOMKills
+	}
+	if slices.ContainsFunc(before.Baseline, lost) {
+		c.Baseline, c.BaselineWindow = before.DeepCopy().Baseline, before.BaselineWindow.DeepCopy()
+	}
 }
 
 // inheritBaseline takes over what is known from before the last change whose values pods got. If it

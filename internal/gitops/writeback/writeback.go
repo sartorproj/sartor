@@ -179,6 +179,8 @@ type Result struct {
 	ChangeID string
 	// Message says why the outcome is OutcomeRefused.
 	Message string
+	// Proposed is the record from before an agent was asked, or nil.
+	Proposed *autoscalingv1alpha1.ChangeRecord
 }
 
 // rendered is the outcome of rendering the request at one ref.

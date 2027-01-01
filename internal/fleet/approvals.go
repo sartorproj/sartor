@@ -177,7 +177,7 @@ func (g *gitLog) gate(
 		if err := p.end(ctx, "No policy requires an approval for this workload any more"); err != nil {
 			return gate{}, err
 		}
-		return p.propose(ctx)
+		return p.propose(ctx, nil)
 	}
 	if !p.rules.Equal(g.rules) {
 		return gate{}, g.policiesChanged()
@@ -208,8 +208,13 @@ type proposal struct {
 	cooldown            time.Duration
 }
 
-func (p *proposal) propose(ctx context.Context) (out gate, err error) {
+// propose saves the change. before is its record from an earlier time, or nil.
+func (p *proposal) propose(ctx context.Context, before *autoscalingv1alpha1.ChangeRecord) (out gate, err error) {
 	p.change.Record = engine.ProposedChange(p.t, *p.req, p.fleet.Now())
+	if p.agent {
+		engine.KeepKills(&p.change.Record, before)
+		out.Proposed = &p.change.Record
+	}
 	p.change.ID, out.Unfinished, err = history.Propose(ctx, p.tx, p.job, p.change, p.req.Repository, p.req.Branch)
 	out.ChangeID = p.change.ID
 	return out, err
@@ -426,7 +431,11 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 			return gate{}, err
 		}
 	}
-	out, err := p.propose(ctx)
+	var before *autoscalingv1alpha1.ChangeRecord
+	if p.old != nil {
+		before = &p.old.Record
+	}
+	out, err := p.propose(ctx, before)
 	switch {
 	case err != nil:
 		return gate{}, err
@@ -449,7 +458,7 @@ func (p *proposal) ask(ctx context.Context, content approval.Content, asking app
 	if p.agent && asking.Unknown && !p.terms.AllowSelf {
 		return p.giveUp(ctx, p.requesterUnknown(), "Nobody knows who asked for the change")
 	}
-	out, err := p.propose(ctx)
+	out, err := p.propose(ctx, nil)
 	if err != nil {
 		return gate{}, err
 	}
