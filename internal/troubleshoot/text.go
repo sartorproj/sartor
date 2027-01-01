@@ -113,11 +113,13 @@ func facts(a *subject, e *Evidence) []integration.Fact {
 	} else {
 		add("Workload", "not known: "+oneLine(cmp.Or(a.unmatched, "nothing in the alert names one"), 250))
 	}
-	since := clock(a.started)
-	if a.ended != nil && !a.isFiring() {
-		since += ", for " + length(a.ended.Sub(a.started))
+	if !a.aroundEnd {
+		since := clock(a.started)
+		if a.ended != nil && !a.isFiring() {
+			since += ", for " + length(a.ended.Sub(a.started))
+		}
+		add(sinceLabel, since)
 	}
-	add(sinceLabel, since)
 	if a.signals > 1 {
 		add(alertsLabel, fmt.Sprintf("%d, of which %s", a.signals, fire(a.firing)))
 	}
@@ -136,7 +138,7 @@ func facts(a *subject, e *Evidence) []integration.Fact {
 	for i := range e.Promotions.Items {
 		// People here may see this cluster, and not that of Kargo.
 		if p := &e.Promotions.Items[i]; p.Cluster == a.cluster {
-			add("Promotion", p.Project+"/"+p.Stage+": "+p.Phase+", created "+apart(p.CreatedAt, a.started))
+			add("Promotion", p.Project+"/"+p.Stage+": "+p.Phase+", created "+a.apart(p.CreatedAt))
 			break
 		}
 	}
@@ -196,7 +198,7 @@ func changeLines(a *subject, e *Evidence) (out []integration.ChangeLine, more in
 	slices.SortStableFunc(list, func(x, y clusterchanges.Change) int { return x.At.Compare(y.At) })
 	out = make([]integration.ChangeLine, 0, len(list))
 	for i := range list {
-		out = append(out, integration.ChangeLine{At: list[i].At, Text: short(describe(&list[i])+", "+apart(list[i].At, a.started), 280)})
+		out = append(out, integration.ChangeLine{At: list[i].At, Text: short(describe(&list[i])+", "+a.apart(list[i].At), 280)})
 	}
 	return out, more
 }

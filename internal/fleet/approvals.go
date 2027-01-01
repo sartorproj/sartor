@@ -74,8 +74,8 @@ type unknownWrite struct {
 // preview is what a write would change in Git.
 type preview struct {
 	digest string
-	edits  []writeback.FileEdit
-	err    error
+	writeback.Previewed
+	err error
 }
 
 // maxPreviews is how often one write asks Git what it would change, when that changes meanwhile.
@@ -109,7 +109,10 @@ func (g *gitLog) pass(
 			if err != nil {
 				return err
 			}
-			known.edits, err = writeback.Preview(ctx, p, u.req, u.closing)
+			written, err := writeback.Preview(ctx, p, u.req, u.closing)
+			if err == nil {
+				known.Previewed = *written
+			}
 			return err
 		})
 		if err := ctx.Err(); err != nil {
@@ -212,7 +215,11 @@ type proposal struct {
 }
 
 func (p *proposal) propose(ctx context.Context) (out gate, err error) {
-	p.change.Record = engine.ProposedChange(p.t, *p.req, p.fleet.Now())
+	req := *p.req
+	if p.terms != nil && p.known != nil && p.known.err == nil {
+		req.Updates = p.known.Updates
+	}
+	p.change.Record = engine.ProposedChange(p.t, req, p.fleet.Now())
 	p.change.ID, out.Unfinished, err = history.Propose(ctx, p.tx, p.job, p.change, p.req.Repository, p.req.Branch)
 	out.ChangeID = p.change.ID
 	return out, err
@@ -240,15 +247,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if approval.ByItself(by) && p.old != nil && p.old.Held {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
-	compared := *p.req
-	if p.approved && p.last != nil {
-		compared.Updates = p.last.Content.Updates // The last analysis can have others.
-	}
-	low := writeback.OpenTooLow(compared, p.closeLow) || p.replaces()
-	if !low {
-		p.closeLow = 0
-	}
-	content, err := approval.ContentOf(p.change.Workload, &compared, p.rules, !low)
+	content, low, fix, err := p.wanted(p.keepsFix(by))
 	if err != nil {
 		return gate{}, err
 	}
@@ -259,17 +258,25 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
-	if p.counts(content) {
+	if fix || p.counts(content) {
 		return p.again(ctx, asking)
 	}
 	if p.approved {
-		const message = "The workload, its pull request or its policies changed after the approval"
+		message := cmp.Or(p.changed(content), "The change is another one") + " after the approval"
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, message, 0), message)
 	}
 	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low && p.req.InOpen(p.minChange) {
-		return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
-			"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
-			"The open pull request has about these values already")
+		// It isn't the fix of an alert while it lowers something else in Git that isn't live yet.
+		if p.req.Raise != nil {
+			if unknown, err := p.changes(content); err != nil || unknown != nil {
+				return gate{unknown: unknown}, err
+			}
+		}
+		if p.req.Raise == nil || !p.known.SetsBack {
+			return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
+				"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
+				"The open pull request has about these values already")
+		}
 	}
 	rejected, err := approval.RecentlyRejected(ctx, p.tx, content, p.minChange, p.cooldown)
 	if err != nil {
@@ -293,17 +300,33 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	case p.known.err != nil:
 		return gate{}, p.known.err
 	}
-	if len(p.known.edits) == 0 {
-		return p.nothingToWrite(ctx)
+	if p.needless() {
+		return p.nothingToWrite(ctx, content)
 	}
-	content.FileChanges = p.known.edits
-	why := "Sartor calculated other values"
-	if p.usable() && !p.last.Content.Rules.Equal(p.rules) {
-		why = "The policies or the override of the workload changed"
-	} else if p.usable() && !p.last.Content.SamePlace(content) {
-		why = "The workload, its file or its pull request changed"
+	content.Preview(p.known.Previewed)
+	return p.ask(ctx, content, asking, cmp.Or(p.changed(content), "Sartor calculated other values"))
+}
+
+// otherRules is why values that were calculated before count no longer.
+const otherRules = "The policies or the override of the workload changed"
+
+// changed says what is different since the last request, apart from the values of content, or "".
+func (p *proposal) changed(content approval.Content) string {
+	switch {
+	case !p.usable():
+		return ""
+	case !p.last.Content.Rules.Equal(p.rules):
+		return otherRules
 	}
-	return p.ask(ctx, content, asking, why)
+	return p.last.Content.Moved(content)
+}
+
+// needless tells whether there is nothing to approve: Git has all values already, or only the open
+// pull request hasn't, which is about to be closed. When it couldn't be closed before, it needs them.
+func (p *proposal) needless() bool {
+	return !slices.ContainsFunc(p.known.Edits, func(e writeback.FileEdit) bool {
+		return !e.OpenPullRequest || engine.NotClosed(&p.t.Status)
+	})
 }
 
 // replaces tells whether the approved change replaces an open pull request that could not be closed.
@@ -314,7 +337,10 @@ func (p *proposal) replaces() bool {
 }
 
 // nothingToWrite gives up because nobody has to approve what doesn't change anything.
-func (p *proposal) nothingToWrite(ctx context.Context) (gate, error) {
+func (p *proposal) nothingToWrite(ctx context.Context, content approval.Content) (gate, error) {
+	if content.OnlyRaises {
+		return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent, NothingToRaise, p.closeLow), NothingToRaise)
+	}
 	return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated. Git has these values already", p.closeLow), "Git has these values already")
 }
 
@@ -331,6 +357,31 @@ func (p *proposal) changes(content approval.Content) (*unknownWrite, error) {
 		return nil, nil
 	}
 	return &unknownWrite{digest: digest, req: content.Fill(*p.req), closing: closing}, nil
+}
+
+// wanted returns what the write asks for, and whether the open pull request is too low for that,
+// which closeLow says too afterwards. A fix that somebody asked for is kept while its place is the same.
+func (p *proposal) wanted(fix bool) (content approval.Content, low, kept bool, err error) {
+	limit, compared := p.closeLow, *p.req
+	if p.approved && p.last != nil || fix {
+		compared.Updates = p.last.Content.Updates // The last analysis can have others.
+	}
+	if low = writeback.OpenTooLow(compared, limit) || p.replaces(); !low {
+		p.closeLow = 0
+	}
+	content, err = approval.ContentOf(p.change.Workload, &compared, p.rules, !low)
+	if err == nil && fix && !p.last.Content.SamePlace(content) {
+		// The workload or its pull request is another one by now, so the analysis counts.
+		p.closeLow = limit
+		return p.wanted(false)
+	}
+	return content, low, fix, err
+}
+
+// keepsFix tells whether an analysis finds a request for the fix of an alert. Somebody asked for
+// that, so what is recommended by now doesn't take its place.
+func (p *proposal) keepsFix(by actor.Actor) bool {
+	return approval.ByItself(by) && !p.approved && p.usable() && p.last.Content.OnlyRaises && p.last.Content.Rules.Equal(p.rules)
 }
 
 // usable tells whether the last request is open, or used by a write that is tried again.
@@ -356,11 +407,15 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 		return gate{unknown: unknown}, nil
 	case p.known.err != nil && (p.last.State != approval.Pending || p.closeLow == 0 && !gitAway(p.known.err)):
 		return gate{}, p.known.err
-	case p.known.err == nil && len(p.known.edits) == 0 && p.last.State == approval.Pending:
-		return p.nothingToWrite(ctx)
-	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
+	case p.known.err == nil && p.needless() && p.last.State == approval.Pending:
+		return p.nothingToWrite(ctx, p.last.Content)
+	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.Edits) != nil:
 		content := p.last.Content
-		content.FileChanges = p.known.edits
+		if content.OnlyRaises && content.FileChanges != nil && writeback.OtherFields(content.FileChanges, p.known.Edits) {
+			// Its text doesn't name all of that. The alert offers a fix that does.
+			return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, lowerInGit, p.closeLow), lowerInGit)
+		}
+		content.Preview(p.known.Previewed)
 		why := "The files in Git changed, so it would write something else"
 		if p.last.Content.FileChanges == nil { // It is from a version that didn't have them.
 			why = "The request has no list of what changes in Git, which Sartor shows by now"
@@ -385,6 +440,9 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 	}
 	return out, nil
 }
+
+// lowerInGit is why a request for the fix of an alert ends that would raise more than it says.
+const lowerInGit = "Git has lower values than when somebody asked for the fix, so it would change more than was shown"
 
 // ask makes a new request, also for those who asked for the last one, which ends because of why.
 func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters, why string) (gate, error) {
@@ -548,26 +606,29 @@ func (g *gitLog) postpone(ctx context.Context, tx pgx.Tx) error {
 }
 
 // finish ends the proposal after it was written. What was approved belongs to the change of the
-// pull request then.
+// pull request then, and the id of the proposal leads there.
 func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error {
 	r, p, err := g.request(ctx, tx)
-	if err != nil {
+	if err != nil || p == nil {
 		return err
 	}
-	if r != nil {
-		for i, c := range t.Status.Changes {
-			if c.PRNumber != t.Status.PRNumber || c.PRUrl != t.Status.PRUrl {
-				continue
-			}
-			if id := history.ChangesOf(t, g.home)[i].ID; id != p.ID {
-				if err := approval.Moved(ctx, tx, p.ID, id); err != nil {
-					return err
-				}
-			}
+	// A status that has lost the id of its change would name one that isn't saved.
+	if err := history.Recognize(ctx, tx, t, g.home); err != nil {
+		return err
+	}
+	into := p.ID
+	for _, c := range history.ChangesOf(t, g.home) {
+		if c.Record.PRNumber == t.Status.PRNumber && c.Record.PRUrl == t.Status.PRUrl {
+			into = c.ID
 			break
 		}
 	}
-	return history.Finish(ctx, tx, g.job)
+	if r != nil && into != p.ID {
+		if err := approval.Moved(ctx, tx, p.ID, into); err != nil {
+			return err
+		}
+	}
+	return history.Finish(ctx, tx, g.job, into)
 }
 
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this
@@ -593,7 +654,7 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 		if r.Content.Rules.Equal(g.rules) {
 			return true, nil
 		}
-		message = "The policies or the override of the workload changed"
+		message = otherRules
 	}
 	if !r.Open() {
 		return false, nil
@@ -646,15 +707,29 @@ func (f *Fleet) apply(ctx context.Context, d approval.Due) error {
 		if err != nil {
 			return err
 		}
+		if asked, err := approval.Of(ctx, f.DB, []string{d.Change}); err != nil {
+			return err
+		} else if r := asked[d.Change]; r != nil && r.Content.OnlyRaises {
+			// A fix is for what the workload had then, which can be newer than the last analysis.
+			if req.Live, err = w.Engine.LiveNow(ctx, w.Tailoring, log); err != nil {
+				return err
+			}
+		}
 		run.git.approved = true
 		result, err := w.Engine.ApplyToGit(ctx, w.Tailoring, w.Atelier, &req)
 		if err != nil {
 			return err
 		}
 		log.Info("Applied an approved change", "change", d.Change, "outcome", result.Outcome)
+		if req.Raise != nil && result.PR == nil {
+			return run.results.inTx(ctx, func(tx pgx.Tx) error { return history.Withdraw(ctx, tx, run.git.job, NothingToRaise) })
+		}
 		return w.Save(ctx, key, func(t *autoscalingv1alpha1.Tailoring) { w.Engine.RecordWritten(t, req, result) })
 	})
 }
+
+// NothingToRaise is why a fix that somebody approved was given up.
+const NothingToRaise = "Git has these values already, or higher ones"
 
 // renewed is what renewRequests has done.
 type renewed struct {

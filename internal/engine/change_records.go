@@ -58,6 +58,13 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	record.Trigger = changedTrigger(record, req.Trigger)
 
 	updates := req.Updates
+	addFix(record, req)
+	if result.Shortfall != nil {
+		writeback.Restore(record, result.Shortfall.Restored)
+	}
+	if req.Raise != nil || result.OnlyRaised {
+		updates = result.Raised
+	}
 	if result.Shortfall != nil {
 		updates = slices.Concat(updates, result.Shortfall.Found, result.Shortfall.Corrections)
 	}
@@ -172,6 +179,9 @@ func RecordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 				Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Merged. The next analysis checks whether the values are live.",
 			}
 		}
+	}
+	if pr.State == provider.StateOpen && record.Fix != nil {
+		record.Fix.ClosedBecause = "" // Somebody has opened it again.
 	}
 	record.State, record.MergedAt, record.MergeCommitSHA = pr.State, mergedAt, pr.MergeCommitSHA
 }

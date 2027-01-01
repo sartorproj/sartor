@@ -54,7 +54,7 @@ var (
 	oracleRE = regexp.MustCompile(`(?i)jdbc:oracle:\w+:([^\s/@"']+/[^\s@]+)@|([^\s/@"'=:]+/[^\s/@]+)@//`)
 
 	secretNameRE = regexp.MustCompile(secretName +
-		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s+[\w:.-]+=["'][^<>]*)?>)` +
+		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s+[\w:.-]+\s*=\s*\\*["'][^<>]*|\s+)?>)` +
 		`|(\s+(?:is|was)\s+)|\s+)` +
 		// The type and the kind of block in YAML, and the kind of string in Python.
 		`(?:!{1,2}\w+\s+|[|>][-+]?\s*)?(?:[bBrRuU]{0,2}(\\*["']))?`)

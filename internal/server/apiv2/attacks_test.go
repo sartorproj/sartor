@@ -130,14 +130,8 @@ func TestAttack_NoEvent(t *testing.T) {
 	tried["testIntegration"] = true
 	// This one needs the token of a receiver. TestAttack_NoEventOfAlerts has it.
 	tried["receiveAlerts"] = true
-	// Whoever makes one of these work moves it to the steps above.
-	for _, step := range []struct{ operation, method, path, body string }{
-		{"proposeAlertFix", http.MethodPost, "/alerts/shop-alert/fix", `{"version": "x"}`},
-	} {
-		tried[step.operation] = true
-		rec := c.sendBody(step.method, step.path, step.body, admin...)
-		assert.Equal(t, http.StatusNotImplemented, rec.Code, "%s works now, so it needs a step above", step.operation)
-	}
+	// It needs a Git server. TestFix_NoEvent has it.
+	tried["proposeAlertFix"] = true
 	// TestAttack_SignIn_NoEvent in cmd/server has the first one and those for signing in, and
 	// TestApprovals_NoEvent there those for approvals.
 	elsewhere := map[string]bool{"endUserSessions": true, "approveChange": true, "rejectChange": true}

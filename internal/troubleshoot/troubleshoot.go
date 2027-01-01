@@ -257,7 +257,7 @@ type querier interface {
 // evidenceOf returns what was collected about an alert.
 func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
 	e := &Evidence{Generation: a.generation, Logs: Logs{Part: Part{Status: Off, Message: NoLogs}}}
-	if a.startKnown {
+	if a.startKnown && !a.aroundEnd {
 		e.StartsAt = new(a.started.UTC())
 	}
 	parts := e.parts()
@@ -411,7 +411,10 @@ type subject struct {
 	started time.Time
 	// startKnown is false when started is only a guess.
 	startKnown bool
-	now        time.Time
+	// aroundEnd is true when it began and ended before anyone noted it. Then started is its
+	// end, and what is looked at is the time around that.
+	aroundEnd bool
+	now       time.Time
 	// missed is true when it ended so long ago that the router doesn't look at it any more.
 	missed bool
 	// rules are the names of the alerts in it, and containers those that their labels name.
@@ -447,6 +450,10 @@ func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 		Scan(&a.receiver, &a.state, &a.severity, &a.title, &a.description, &a.sourceURL, &a.clusterID, &a.cluster, &a.namespace,
 			&a.group, &a.kind, &a.name, &a.unmatched, &a.generation, &a.opened, &a.ended, &a.seen,
 			&a.place, &a.started, &a.startKnown, &a.now, &a.missed, &a.rules, &a.containers)
+	// The first start is always known, and can be the same as the end.
+	if a.ended != nil && a.generation > 1 && !a.started.Before(*a.ended) {
+		a.started, a.aroundEnd = *a.ended, true
+	}
 	return a, err
 }
 

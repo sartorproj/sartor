@@ -99,8 +99,9 @@ func maybeKilled(g *autoscalingv1alpha1.AppliedGuard) bool {
 // KillsUnread reports whether the last analysis could not read the OOM kills of a container. Its
 // memory is then only kept, and the next analysis can lower it. Until all can be read, nothing is
 // written that nobody has approved, also when an OOM kill of another container is known.
-func KillsUnread(t *autoscalingv1alpha1.Tailoring) bool {
-	a := t.Status.LastAnalysis
+func KillsUnread(t *autoscalingv1alpha1.Tailoring) bool { return killsUnread(t.Status.LastAnalysis) }
+
+func killsUnread(a *autoscalingv1alpha1.AnalysisResult) bool {
 	return a != nil && a.Explanation != nil && slices.ContainsFunc(a.Explanation.Containers, func(c autoscalingv1alpha1.ContainerExplanation) bool {
 		return slices.ContainsFunc(c.Guards, func(g autoscalingv1alpha1.AppliedGuard) bool { return maybeKilled(&g) })
 	})
@@ -240,7 +241,7 @@ func (e *Engine) correctOpenPullRequest(
 	}
 	result, err := e.writeToGit(ctx, tailoring, atelier, &req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
 		return writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
-			return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
+			return fixReason(tailoring, plan) + writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
 		})
 	})
 	var refused *NotAllowedError
@@ -255,7 +256,7 @@ func (e *Engine) correctOpenPullRequest(
 	}
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL,
-			"corrected", slices.Concat(result.Shortfall.Corrected, result.Shortfall.Raised))
+			"corrected", slices.Concat(result.Shortfall.Corrected, result.Shortfall.NoLonger(), result.Shortfall.Raised))
 	}
 	if result != nil && result.PR != nil && (result.CommitSHA != "" || len(result.Shortfall.Found) > 0) {
 		req.Updates = nil
@@ -346,9 +347,9 @@ func correctedText(result *writeback.Result, providerType string) string {
 		return ""
 	}
 	text, wording := "", provider.WordingFor(providerType)
-	if result.CommitSHA != "" && len(result.Shortfall.Corrected) > 0 {
+	if lowered := slices.Concat(result.Shortfall.Corrected, result.Shortfall.NoLonger()); result.CommitSHA != "" && len(lowered) > 0 {
 		text += fmt.Sprintf(". %s was corrected: it no longer lowers %s",
-			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(result.Shortfall.Corrected, "; "))
+			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(lowered, "; "))
 	}
 	if result.CommitSHA != "" && len(result.Shortfall.Raised) > 0 {
 		text += fmt.Sprintf(". %s was updated, because the workload needs more now: it raises %s",

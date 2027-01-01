@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alertfix"
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
@@ -53,6 +54,7 @@ import (
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/messages"
+	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/seal"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
@@ -259,7 +261,9 @@ func main() {
 				DB: db, Integrations: integrations.Set, Alerts: received, PublicURL: publicURL, TargetKinds: targetKinds,
 				Log: setupLog.WithName("alerts"),
 			}))
-			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, watcher, setupLog, atStart, kinds...)
+			fixer := newFixer(db, analyses, watcher, auditLog, apiHandler, setupLog)
+			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, watcher, fixer,
+				setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -555,11 +559,28 @@ func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log
 	return alertlogs.New(o)
 }
 
+// newFixer returns nil when this server analyzes nothing.
+func newFixer(
+	db *database.DB, analyses *fleet.Fleet, watcher *troubleshoot.Troubleshooter, auditLog *audit.Log,
+	handler *api.Handler, log logr.Logger,
+) *alertfix.Fixer {
+	if analyses == nil {
+		return nil
+	}
+	return alertfix.New(alertfix.Options{
+		DB: db, Fleet: analyses, Evidence: watcher.Evidence, Audit: auditLog, Log: log.WithName("fixes"),
+		Prices: func(ctx context.Context) (prices pricing.Prices) {
+			handler.Service().AddDefaultPrices(ctx, &prices)
+			return prices
+		},
+	})
+}
+
 // useDatabase waits until the database is ready, and then does the jobs until ctx
 // ends. None of them waits for another one. atStart goes first, and agents can connect after it.
 func useDatabase(
 	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet,
-	logs *alertlogs.Store, watcher *troubleshoot.Troubleshooter, log logr.Logger,
+	logs *alertlogs.Store, watcher *troubleshoot.Troubleshooter, fixer *alertfix.Fixer, log logr.Logger,
 	atStart func(context.Context) error, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
@@ -585,6 +606,10 @@ func useDatabase(
 	if watcher != nil {
 		running.Go(func() { watcher.Run(ctx) })
 		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, watcher.Pool()) })
+	}
+	if fixer != nil {
+		running.Go(func() { fixer.Run(ctx) })
+		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, fixer.Pool()) })
 	}
 	for _, kind := range kinds {
 		running.Go(func() { jobs.NewRunner(db, log).Run(ctx, kind) })

@@ -17,8 +17,20 @@ limitations under the License.
 package apiv2
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"net/http"
+	"net/url"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/alertfix"
+	"github.com/sartorproj/sartor/internal/alerts"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
@@ -109,6 +121,88 @@ func usageEvidenceOf(u *troubleshoot.Usage, c *troubleshoot.ContainerUsage) Evid
 	return out
 }
 
-func (h *handler) ProposeAlertFix(context.Context, ProposeAlertFixRequestObject) (ProposeAlertFixResponseObject, error) {
-	return nil, notYet
+// noFixes says why this server can't work out what would fix an alert.
+const noFixes = "Sartor only proposes fixes for alerts in clusters that this server analyzes itself, and it has none"
+
+func (h *handler) fixOf(ctx context.Context, d *alerts.Detail) (AlertFix, error) {
+	if h.fixer == nil {
+		return AlertFix{State: FixNotPossible, Reason: optional("NotSupported"), Message: optional(noFixes)}, nil
+	}
+	x, err := h.fixer.Fix(ctx, permitted(ctx), d.ID)
+	if err != nil {
+		return AlertFix{}, err
+	}
+	if x == nil {
+		return AlertFix{}, notFound("There is no such alert, or this API key can't see it")
+	}
+	out := AlertFix{
+		State: AlertFixState(x.State), Version: optional(x.Version), Reason: optional(x.Reason), Message: optional(x.Message),
+		Before: filled(x.Before), After: filled(x.After), Change: optional(x.Change), ComputedAt: utcOf(x.ComputedAt),
+	}
+	if x.Outcome != "" {
+		out.Outcome = new(AlertFixOutcome(x.Outcome))
+	}
+	if c := x.Cost; c != nil {
+		out.CostPerMonth = &AlertFixCost{Difference: float32(c.Difference), Currency: optional(c.Currency)}
+	}
+	if t := x.Target; t != nil {
+		out.Target = &AlertFixTarget{Repository: t.Repository, Branch: optional(t.Branch), Path: t.Path}
+	}
+	if d.Name != "" && (x.State == alertfix.NotPossible || x.State == alertfix.Blocked) {
+		all, err := h.tailorings(ctx, access.Exactly([]string{d.Cluster}))
+		if err != nil {
+			return AlertFix{}, err
+		}
+		for i := range all {
+			w := history.In(cmp.Or(store.ClusterOf(&all[i]), h.Cluster), all[i].TargetIdentity())
+			if w.Cluster != d.Cluster || w.Namespace != d.Namespace || w.Group != d.Group || w.Kind != d.Kind || w.Name != d.Name || all[i].Status.LastAnalysis == nil {
+				continue
+			}
+			path := auth.PathV2 + "/clusters/" + url.PathEscape(w.Cluster) + "/namespaces/" + url.PathEscape(w.Namespace) + "/workloads/" + url.PathEscape(w.Kind) + "/" +
+				url.PathEscape(w.Name) + "/recommendation"
+			if w.Component != "" {
+				path += "?component=" + url.QueryEscape(w.Component)
+			}
+			out.Recommendation = &path
+			break
+		}
+	}
+	return out, nil
+}
+
+func (h *handler) ProposeAlertFix(ctx context.Context, r ProposeAlertFixRequestObject) (ProposeAlertFixResponseObject, error) {
+	if h.Database == nil {
+		return nil, needsDatabase("Fixes for alerts")
+	}
+	// Without any API keys, everybody has the role admin.
+	if !auth.CallerOf(ctx).Authenticated {
+		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
+			Detail: `Proposing a fix always needs an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
+	}
+	// Only alerts of workloads that the caller may write for are found.
+	_, found, err := h.troubleshooter.Evidence(ctx, permitted(ctx), r.Alert)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, notFound("There is no such alert, or this API key can't change its workload")
+	}
+	if h.fixer == nil {
+		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeFixNotPossible, Detail: noFixes}
+	}
+	c, err := h.fixer.Propose(ctx, permitted(ctx), r.Alert, r.Body.Version)
+	var not *alertfix.NotPossibleError
+	switch {
+	case errors.As(err, &not):
+		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeFixNotPossible, Detail: not.Message}
+	case errors.Is(err, alertfix.ErrChanged):
+		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeFixChanged, Detail: "The fix is another one by now. Read the alert again"}
+	case errors.Is(err, alertfix.ErrBusy):
+		return nil, &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeTimeout, Detail: "Sartor is still sending the fix to Git. Look at the alert again in a minute"}
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, notFound("There is no such alert, or this API key can't change its workload")
+	case err != nil:
+		return nil, err
+	}
+	return ProposeAlertFix202JSONResponse(h.changeOf(*c)), nil
 }

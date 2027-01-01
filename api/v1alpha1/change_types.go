@@ -94,6 +94,12 @@ type ChangeRecord struct {
 	// +listType=atomic
 	Written []ContainerResourcesRecord `json:"written"`
 
+	// Fix is what somebody asked for because of an alert. It stays in the open PR
+	// or MR: later updates write nothing lower and keep its reason. The controller
+	// doesn't set it.
+	// +optional
+	Fix *ChangeFix `json:"fix,omitempty"`
+
 	// Autoscaling holds the scaling targets that the PR or MR converts, in the
 	// same commit as the resources. Unset when it changes none.
 	// +optional
@@ -121,6 +127,21 @@ type ChangeRecord struct {
 	// only the trigger for the forecast.
 	// +optional
 	Verification *ChangeVerification `json:"verification,omitempty"`
+}
+
+// ChangeFix is a fix for an alert in a PR or MR.
+type ChangeFix struct {
+	// Why explains it in the description of the PR or MR, as Markdown.
+	// +optional
+	Why string `json:"why,omitempty"`
+
+	// Values are the requests and limits that were asked for.
+	// +listType=atomic
+	Values []ContainerResourcesRecord `json:"values"`
+
+	// ClosedBecause says why Sartor closed the PR or MR.
+	// +optional
+	ClosedBecause string `json:"closedBecause,omitempty"`
 }
 
 // ChangeAutoscaling is what a change does to the scaling targets of a workload.

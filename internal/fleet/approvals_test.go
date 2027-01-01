@@ -1483,6 +1483,58 @@ func TestApproval_AlreadyInGit(t *testing.T) {
 	})
 }
 
+// TestApproval_RaiseInGit has an open pull request that is too low, while Git has the higher values
+// already. Nobody is asked when it can be closed. Otherwise it needs them.
+func TestApproval_RaiseInGit(t *testing.T) {
+	for _, closes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("closes %t", closes), func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			if !closes {
+				a.gitProvider = uncloseable{a.git}
+			}
+			a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("168h"))
+			a.server = a.another()
+			a.approved()
+			a.apply()
+			branch := a.status(a.east, "api").BranchName
+			content, ok := a.git.File(branch, "east.yaml")
+			require.True(t, ok)
+			require.Contains(t, content, "cpu: 120m")
+			a.git.SetFile("main", "east.yaml", strings.ReplaceAll(content, "cpu: 120m", "cpu: 180m"))
+
+			a.metrics.CPU = 0.15
+			s := a.analyzeNow()
+			assert.Equal(t, engine.ReasonWriteBackSkipped, readyCondition(t, s).Reason)
+			assert.Equal(t, 1, a.count("approvals"))
+			assert.Empty(t, a.proposals())
+			if closes {
+				assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+				a.analyzeNow()
+				assert.Equal(t, 1, a.count("approvals"))
+				assert.Equal(t, 1, a.git.Commits())
+
+				// It is asked for again when Git loses it.
+				a.git.SetFile("main", "east.yaml", manifest)
+				a.analyzeNow()
+				a.raised("180m")
+				return
+			}
+			assert.Contains(t, readyCondition(t, s).Message, "could not be closed")
+			a.analyzeNow()
+			for range 2 {
+				require.Equal(t, approval.Pending, a.request().State)
+				for _, e := range a.request().Content.FileChanges {
+					assert.True(t, e.OpenPullRequest)
+				}
+				a.analyzeNow()
+			}
+			assert.Equal(t, 2, a.count("approvals"), "the request stays")
+			a.raised("180m")
+		})
+	}
+}
+
 // TestApproval_WithoutFileChanges has requests of a version that didn't list what changes in Git.
 func TestApproval_WithoutFileChanges(t *testing.T) {
 	for _, state := range []approval.State{approval.Pending, approval.Approved} {

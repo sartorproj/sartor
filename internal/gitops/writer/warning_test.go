@@ -79,3 +79,14 @@ func TestGeneratePRDescriptionDetailed_GitOps(t *testing.T) {
 	assert.Contains(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{GitOps: []string{"It is suspended.", "Two tools apply it."}}),
 		"> [!WARNING]\n> **A merge may not change the workload:**\n> - It is suspended.\n> - Two tools apply it.\n\n")
 }
+
+func TestWithGitValues(t *testing.T) {
+	const top, bottom = "### Summary\n\n", "### Changes\n\nmore\n"
+	assert.Equal(t, top+bottom, WithGitValues(top+bottom, nil, ""))
+	lower, higher := GitValue{Text: "a limit", Lower: true}, GitValue{Text: "a request"}
+	const list = "The tables compare with what is running, and these values are others in Git:\n"
+	assert.Equal(t, top+"> [!NOTE]\n> **Git has other values than what is running.** "+list+"> - a request\n\n"+bottom,
+		WithGitValues(top+bottom, []GitValue{higher}, ""))
+	assert.Equal(t, "> [!WARNING]\n> **This merge request lowers values in Git.** "+list+"> - a request\n> - a limit\n\nsomething",
+		WithGitValues("something", []GitValue{higher, lower}, provider.TypeGitLab))
+}

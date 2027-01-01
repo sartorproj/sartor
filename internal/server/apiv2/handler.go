@@ -35,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
+	"github.com/sartorproj/sartor/internal/alertfix"
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
@@ -64,8 +65,6 @@ const maxBody = 64 << 10
 
 // samlRoute takes the answers of SAML identity providers, which are long for somebody in many groups.
 const samlRoute = "POST " + auth.PathSAML + "{provider}/acs"
-
-var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
 
 // Options configure the API.
 type Options struct {
@@ -110,6 +109,8 @@ type handler struct {
 	// troubleshooter and alertRoutes are nil without a database.
 	troubleshooter *troubleshoot.Troubleshooter
 	alertRoutes    *troubleshoot.Routes
+	// fixer is nil without clusters that are analyzed here too.
+	fixer *alertfix.Fixer
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
@@ -137,6 +138,9 @@ func newHandler(o Options) *handler {
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
 		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Logs: logsOf(o.AlertLogs), Log: logr.Discard()})
 		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
+		if o.Fleet != nil {
+			h.fixer = alertfix.New(alertfix.Options{DB: o.Database, Fleet: o.Fleet, Evidence: h.troubleshooter.Evidence, Audit: o.Audit, Log: logr.Discard()})
+		}
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {

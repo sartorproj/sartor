@@ -832,3 +832,83 @@ func TestEvidence_StartsAt(t *testing.T) {
 	w.resolve("unwatched")
 	assert.Nil(t, startsAt("unwatched"), "nobody noted it, and now is not it")
 }
+
+// An alert that fires again and ends before the router looks has no known start.
+func TestEvidence_GuessedStart(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.alert("a", 72*time.Hour)
+	w.look()
+	w.resolve("a")
+	w.look()
+	w.fireAgain("a")
+	w.resolve("a")
+	w.exec("UPDATE alerts SET ended_at = now() - interval '20 minutes' WHERE id = 'a'")
+	require.Nil(t, w.evidence("a").StartsAt)
+	w.look()
+	assert.Nil(t, w.evidence("a").StartsAt, "it would begin after it ended")
+}
+
+// An alert ends, fires again and ends while the router is away. Only its end is known, so
+// that is what everything is about.
+func TestRouter_UnknownStart(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.alert("a", 72*time.Hour)
+	w.look()
+	w.collect()
+	w.look()
+	require.Len(t, w.waiting(), 1)
+
+	const image = `[{"path": "spec.template.spec.containers[name=app].image", "before": "web:v1", "after": "web:v2"}]`
+	w.change(clusterchanges.Spec, 50*time.Minute+30*time.Second, "", "", image)
+	w.change(clusterchanges.Rollout, 50*time.Minute+20*time.Second, "Started", "", image)
+	w.change(clusterchanges.KubernetesEvent, 48*time.Minute+30*time.Second, "BackOff", "Back-off restarting failed container app", "[]")
+	w.change(clusterchanges.Spec, 5*time.Minute, "", "", `[{"path": "spec.replicas", "before": "1", "after": "2"}]`)
+	w.resolve("a")
+	w.fireAgain("a")
+	w.resolve("a")
+	w.exec("UPDATE alerts SET ended_at = now() - interval '40 minutes' WHERE id = 'a'")
+	w.look()
+	w.collect()
+	w.look()
+	assert.Equal(t, []string{firstMessage + ": resolved a is wrong", firstMessage + "/reply/2/resolved: resolved It is over"}, w.waiting())
+
+	e := w.evidence("a")
+	assert.Nil(t, e.StartsAt)
+	assert.Len(t, e.Changes.Items, 3, "the last one was long after the end")
+	assert.Equal(t, Possible, e.Cause.Confidence, "nobody knows whether it was before the alert")
+	assert.Equal(t, "Deployment web was changed (image of app web:v1 → web:v2) 10 minutes before the end of the alert", e.Cause.Summary)
+	assert.Contains(t, e.Cause.Missing, "When the alert began isn't known, so this is about the time around its end")
+	m := w.content(firstMessage)
+	for _, f := range m.Facts {
+		assert.NotEqual(t, sinceLabel, f.Label)
+	}
+	require.NotEmpty(t, m.Changes)
+	for _, text := range append(strings.Split(m.Text, "\n"), m.Changes[0].Text, m.Changes[len(m.Changes)-1].Text) {
+		assert.NotRegexp(t, `(before|after|around) the alert`, text)
+	}
+	assert.Contains(t, m.Text, "first seen 8 minutes before the end of the alert")
+
+	w.fireAgain("a")
+	w.look()
+	assert.NotNil(t, w.evidence("a").StartsAt, "it is known again")
+}
+
+// What is said about times names the end when the start isn't known.
+func TestSubject_AroundEnd(t *testing.T) {
+	at := time.Date(2026, 1, 1, 10, 2, 0, 0, time.UTC)
+	for _, known := range []bool{true, false} {
+		point, edge := "the alert", "start"
+		if !known {
+			point, edge = "the end of the alert", "end"
+		}
+		a := &subject{started: at, aroundEnd: !known}
+		assert.Equal(t, "within a minute of "+point, a.apart(at))
+		assert.Equal(t, "5 minutes before "+point, a.apart(at.Add(-5*time.Minute)))
+		assert.Equal(t, "5 minutes after "+point, a.apart(at.Add(5*time.Minute)))
+		assert.Equal(t, "about 2 to 7 minutes before "+point, a.aroundTime(at.Add(-2*time.Minute)))
+		assert.Contains(t, a.aroundTime(at), "around the "+edge+" of the alert")
+		assert.Equal(t, "about 3 to 8 minutes after "+point, a.aroundTime(at.Add(8*time.Minute)))
+	}
+}

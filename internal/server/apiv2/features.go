@@ -109,6 +109,15 @@ var features = []feature{
 	}},
 	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
 	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
+	{FeatureAlertFixes, func(h *handler) string {
+		switch {
+		case h.Database == nil:
+			return "Fixes for alerts need a PostgreSQL database"
+		case h.fixer == nil:
+			return noFixes
+		}
+		return ""
+	}},
 	{FeatureIncidents, needsDatabaseFor("Incidents need a PostgreSQL database")},
 	{"approvals", func(h *handler) string {
 		if !h.canApprove() {

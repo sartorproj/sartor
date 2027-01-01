@@ -350,7 +350,7 @@ func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx
 			return err
 		}
 		if g.found {
-			return history.Finish(ctx, tx, g.job)
+			return g.finish(ctx, tx, t)
 		}
 		if !analysis {
 			return nil

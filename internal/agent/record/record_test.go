@@ -1427,6 +1427,24 @@ func TestRecorder_CompletedBecomesKnownWithItsRevision(t *testing.T) {
 			r.of(tt.kind).Seen(object(2, 900, 2, tt.notready))
 			r.of(tt.kind).Seen(object(2, 901, 2, tt.done))
 			assert.Empty(t, r.take(), "the rollout isn't completed again")
+
+			// Both are listed again after a break, and Backfill records when it started.
+			for _, kind := range []string{tt.kind, "ControllerRevision"} {
+				r.of(kind).Watching(false)
+			}
+			r.clock = r.clock.Add(30 * time.Minute)
+			at = r.clock
+			r.of(tt.kind).Seen(object(3, 950, 3, tt.done))
+			r.take()
+			r.of("ControllerRevision").Seen(revision(3, 940))
+			changes = r.take()
+			require.Len(t, changes, 1, "Completed of revision 3")
+			assert.Equal(t, "Completed 3", changes[0].GetReason()+" "+changes[0].GetRevision())
+			assert.True(t, changes[0].GetAt().AsTime().Equal(at), "at %v, not %v", changes[0].GetAt().AsTime(), at)
+			require.Len(t, r.missed, 1)
+			r.clock = r.clock.Add(72 * time.Hour)
+			r.of(tt.kind).Seen(object(3, 960, 3, tt.done))
+			assert.Empty(t, r.take(), "it isn't completed again")
 		})
 	}
 }

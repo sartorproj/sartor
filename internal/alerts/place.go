@@ -139,7 +139,7 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	// First all that change, and then what goes to others: that depends on their keys. The
 	// ids are random, so nothing may depend on their order.
 	changes := &pgx.Batch{}
-	var others []string // those about another workload now, with logs and evidence of the one before
+	var others []string // those about another workload now, with logs, evidence and a fix of the one before
 	var split []string  // the ids in the order in which they get other alerts
 	room := maxOpen - u.opened
 	lookFor := func(id string) {
@@ -205,12 +205,33 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		}
 	}
 	forgetEvidence(changes, others)
+	// What is in Git or waits for an approval belongs to the workload from before, and stays.
+	changes.Queue("DELETE FROM alert_fixes WHERE alert_id = ANY($1)", others)
 	if err := u.divide(ctx, split, order, groups, result, changes); err != nil {
+		return nil, err
+	}
+	if err := u.forgetFixJobs(ctx, others); err != nil {
 		return nil, err
 	}
 	all := &pgx.Batch{}
 	alertlogs.Forget(all, others, func() { all.QueuedQueries = append(all.QueuedQueries, changes.QueuedQueries...) })
 	return result, u.tx.SendBatch(ctx, all).Close()
+}
+
+// FixJob is the kind of the jobs that work out the fixes of alerts, one for each.
+const FixJob = "propose-fix"
+
+// forgetFixJobs stops working out fixes for alerts that are about something else from now on. It has
+// to come before the change of the alerts: those who save what became of a fix lock its job and then
+// the fix, and nobody locks one of these jobs after an alert. The jobs are locked by their keys, as
+// by those who add them.
+func (u *update) forgetFixJobs(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := u.tx.Exec(ctx, `WITH j AS (SELECT id FROM jobs WHERE kind = $1 AND key = ANY($2) ORDER BY key COLLATE "C" FOR UPDATE)
+		DELETE FROM jobs WHERE id IN (SELECT id FROM j)`, FixJob, ids)
+	return err
 }
 
 // EvidenceJob is the kind of the jobs that collect evidence for alerts, by the id of the alert.

@@ -55,6 +55,9 @@ const (
 	WaitSignIn      = "signInRequired"
 )
 
+// idPrefix begins the id that a change gets when it is proposed.
+const idPrefix = "chg_"
+
 // JobRef names the job a proposal belongs to.
 type JobRef struct{ Kind, Key string }
 
@@ -88,7 +91,7 @@ func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, b
 			unfinished = old.CreatedAt
 		}
 	}
-	fresh := "chg_" + strings.ToLower(rand.Text())
+	fresh := idPrefix + strings.ToLower(rand.Text())
 	err = tx.QueryRow(ctx, `INSERT INTO change_proposals AS old (job_id, id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name,
 			repository, branch, record, requested_by, held)
 		SELECT id, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12 FROM jobs WHERE kind = $1 AND key = $2
@@ -203,10 +206,14 @@ func Proceed(ctx context.Context, tx pgx.Tx, job JobRef) error {
 }
 
 // Finish ends the proposal of the job after it was written to Git and the change was
-// saved. The change is gone when it only updated an open pull request.
-func Finish(ctx context.Context, tx pgx.Tx, job JobRef) error {
+// saved. into is the id of the change whose pull request has the values. When that was open
+// already, the proposal is gone, and its id leads to into. See Reader.Current.
+func Finish(ctx context.Context, tx pgx.Tx, job JobRef, into string) error {
 	_, err := tx.Exec(ctx, `WITH written AS (DELETE FROM change_proposals`+ofJob+` RETURNING id, created_at)
-		UPDATE changes c SET proposed_at = w.created_at FROM written w WHERE c.id = w.id`, job.Kind, job.Key)
+		UPDATE changes c SET proposed_at = CASE WHEN c.id = w.id THEN w.created_at ELSE c.proposed_at END,
+			record = CASE WHEN c.id = w.id THEN c.record
+				ELSE jsonb_set(c.record, '{`+formerIDs+`}', COALESCE(c.record->'`+formerIDs+`', '[]') || to_jsonb(w.id)) END
+		FROM written w WHERE c.id IN (w.id, $3)`, job.Kind, job.Key, into)
 	return err
 }
 
@@ -268,7 +275,7 @@ func MoveProposal(ctx context.Context, tx pgx.Tx, from, to JobRef, w Workload, c
 
 // asks tells whether q can select changes in phase, which is one without a pull request.
 func (q *ChangeQuery) asks(phase Phase) bool {
-	if q.State != "" || q.Approval != nil && phase != Proposed {
+	if q.State != "" || (q.Approval != nil || q.IDs != nil) && phase != Proposed {
 		return false
 	}
 	return q.Phases == nil && !q.PullRequests || slices.Contains(q.Phases, phase)

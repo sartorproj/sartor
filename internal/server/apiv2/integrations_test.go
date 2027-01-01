@@ -52,7 +52,7 @@ import (
 func TestNotYet(t *testing.T) {
 	c := newTester(t, Options{}, atelier(prometheus(t)))
 	c.problem("/cluster-changes?status=x", http.StatusBadRequest, auth.CodeInvalidParameter)
-	c.problemOf(c.sendBody(http.MethodPost, "/alerts/a/fix", `{"version": "x"}`, "Content-Type", "application/json"), "/alerts/a/fix", http.StatusNotImplemented, auth.CodeInternal)
+	c.problemOf(c.sendBody(http.MethodPost, "/alerts/a/fix", `{"version": "x"}`, "Content-Type", "application/json"), "/alerts/a/fix", http.StatusNotImplemented, auth.CodeDatabaseRequired)
 
 	for _, path := range []string{"/alerts/a/evidence", "/alerts/a/logs", "/alert-routes", "/alert-routes/a"} {
 		c.problem(path, http.StatusNotImplemented, auth.CodeDatabaseRequired)
