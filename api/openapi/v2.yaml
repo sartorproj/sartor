@@ -4922,7 +4922,7 @@ components:
         stopped: {type: boolean}
         stoppedInCluster: {type: boolean, description: Whether somebody stopped it in the cluster. Only they can end that.}
         paused: {type: boolean}
-        pausedByAgent: {type: boolean, description: "Whether the agent did it by itself, because it had to undo several changes."}
+        pausedByAgent: {type: boolean, description: "Whether the agent began the pause by itself, because it had to undo several changes. It stays true when somebody has paused the changes since."}
         notices:
           type: array
           items: {$ref: "#/components/schemas/AppliedNotice"}

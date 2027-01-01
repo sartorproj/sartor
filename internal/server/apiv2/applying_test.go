@@ -183,6 +183,26 @@ func TestBrake_Ended(t *testing.T) {
 
 	_, err := db.Exec(t.Context(), `UPDATE cluster_objects SET content = content || '{"paused": true, "pausedBy": "agent", "agentPaused": true}' WHERE kind = 'AppliedResources'`)
 	require.NoError(t, err)
+	byAgent := func() (names []string) {
+		var a Applying
+		c.get(all[:strings.LastIndex(all, "/")]+"/applying", &a, admin...)
+		for _, n := range a.Namespaces {
+			assert.True(t, n.Paused, n.Name)
+			if n.PausedByAgent {
+				names = append(names, n.Name)
+			}
+		}
+		return names
+	}
+	assert.Equal(t, []string{"shop", hidden}, byAgent())
+	_, err = db.Exec(t.Context(), `UPDATE cluster_objects SET content = content || '{"pausedBy": "brk_1"}' WHERE kind = 'AppliedResources' AND namespace = 'shop'`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"shop", hidden}, byAgent(), "somebody has paused it, too")
+	_, err = db.Exec(t.Context(), `UPDATE cluster_objects SET content = content - 'agentPaused' WHERE kind = 'AppliedResources' AND namespace = 'shop'`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{hidden}, byAgent(), "only somebody has")
+	_, err = db.Exec(t.Context(), `UPDATE cluster_objects SET content = content || '{"agentPaused": true}' WHERE kind = 'AppliedResources' AND namespace = 'shop'`)
+	require.NoError(t, err)
 	assert.Nil(t, end(in("shop"), "agent").AgentPausesEnded, "nothing else ended")
 	assert.Equal(t, []string{"shop"}, *end(in("shop"), set(in("shop"), "stop")).AgentPausesEnded)
 	whole = set(all, "stop")

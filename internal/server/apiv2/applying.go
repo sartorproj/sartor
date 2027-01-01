@@ -524,7 +524,7 @@ func (h *handler) applying(ctx context.Context, cluster string) (*Applying, erro
 		}
 		a := applied[cluster][name]
 		n := ApplyingNamespace{
-			Name: name, Stopped: a.Stopped, StoppedInCluster: a.Stopped && a.StoppedBy == "", Paused: a.Paused, PausedByAgent: a.Paused && a.PausedBy == autoscalingv1alpha1.PausedByAgent,
+			Name: name, Stopped: a.Stopped, StoppedInCluster: a.Stopped && a.StoppedBy == "", Paused: a.Paused, PausedByAgent: a.Paused && a.AgentPaused,
 			Notices: noticesOf(a.Notices), Changes: []AppliedChange{},
 		}
 		for _, key := range slices.Sorted(maps.Keys(a.Workloads)) {

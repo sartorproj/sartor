@@ -1651,7 +1651,7 @@ type ApplyingNamespace struct {
 	Notices []AppliedNotice `json:"notices"`
 	Paused  bool            `json:"paused"`
 
-	// PausedByAgent Whether the agent did it by itself, because it had to undo several changes.
+	// PausedByAgent Whether the agent began the pause by itself, because it had to undo several changes. It stays true when somebody has paused the changes since.
 	PausedByAgent bool `json:"pausedByAgent"`
 	Stopped       bool `json:"stopped"`
 
