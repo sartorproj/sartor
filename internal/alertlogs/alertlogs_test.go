@@ -1325,6 +1325,38 @@ func TestTarget(t *testing.T) {
 	assert.Equal(t, []string{"restarted", "waiting", "deleted"}, got.pods)
 }
 
+// The pods that something was recorded of are deleted, and the one after them works.
+func TestStore_Replaced(t *testing.T) {
+	for _, deleted := range [][]string{{pod}, {pod, "web-6d5f7c9b8d-bbbbb", "web-6d5f7c9b8d-ccccc", "web-6d5f7c9b8d-ddddd"}} {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels("", ""))
+		for _, pod := range deleted {
+			f.recorded(pod)
+		}
+		f.work()
+		assert.Equal(t, Gone, f.get("a").Status)
+		require.Equal(t, 1, f.count("jobs"), "tried again")
+
+		w := nodes.NewWriter()
+		require.NoError(t, w.Add(&agentv1.NodeFacts{
+			Owners: []*agentv1.PodOwner{{Group: "apps", Kind: "Deployment", Name: "web"}},
+			Pods:   []*agentv1.NodePod{{Namespace: "default", Name: other, Owner: 1, Ready: true}},
+		}))
+		facts, err := w.Finish()
+		require.NoError(t, err)
+		f.exec("INSERT INTO node_snapshots (cluster_id, collected_at, partial, facts) VALUES ($1, now(), false, $2)", f.id, facts)
+		f.cluster.set(other+"/app", []string{"one"})
+		f.exec("UPDATE jobs SET run_at = now()")
+		f.work()
+		logs := f.get("a")
+		assert.Equal(t, Partial, logs.Status)
+		require.Len(t, logs.Items, 1)
+		assert.Equal(t, other, logs.Items[0].Pod)
+		assert.Zero(t, f.count("jobs"))
+	}
+}
+
 // Of a workload whose pods all work, those are read, and nodes that can't be read stop nothing.
 func TestTarget_WorkingPods(t *testing.T) {
 	f := newFixture(t)
