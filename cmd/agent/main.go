@@ -331,6 +331,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	collectors := o.Collectors
 	if f.recordChanges {
 		o.Recorder = record.New(dyn, o.Collectors, f.recordConfig, ctrl.Log.WithName("record"))
+		o.Recorder.IgnoreConfigMaps(namespace, forecast.ConfigMaps()...)
 		collectors = slices.Concat(o.Collectors, o.Recorder.Collectors())
 		err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 			o.Recorder.Run(ctx)

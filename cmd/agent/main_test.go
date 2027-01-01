@@ -422,6 +422,22 @@ func TestRun(t *testing.T) {
 		require.NoError(t, admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "settings-", Namespace: namespace}}))
 		assert.Positive(t, recordedChanges(t, "config"))
 	}, 30*time.Second, 200*time.Millisecond)
+	settled := func() float64 {
+		last := -1.0
+		require.Eventually(t, func() bool {
+			now := recordedChanges(t, "config")
+			same := now == last
+			last = now
+			return same
+		}, 30*time.Second, time.Second)
+		return last
+	}
+	before := settled()
+	for _, name := range append(forecast.ConfigMaps(), "after-them") {
+		require.NoError(t, admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}))
+	}
+	require.Eventually(t, func() bool { return recordedChanges(t, "config") > before }, 30*time.Second, 200*time.Millisecond)
+	assert.InDelta(t, before+1, settled(), 0, "the agent's own ConfigMaps aren't changes in the cluster")
 	cancel()
 	select {
 	case err := <-done:

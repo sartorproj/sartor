@@ -34,8 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
-
-	"github.com/sartorproj/sartor/internal/agentlink"
 )
 
 const (
@@ -254,7 +252,7 @@ func (s *Store) write(ctx context.Context, name string, data []byte) error {
 	switch {
 	case apierrors.IsNotFound(err):
 		m = corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: name, Labels: map[string]string{agentlink.ManagedByLabel: agentlink.ManagedByAgent}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: name, Labels: map[string]string{"app.kubernetes.io/managed-by": "sartor-agent"}},
 			BinaryData: map[string][]byte{pieceField: data},
 		}
 		err = s.Client.Create(ctx, &m)

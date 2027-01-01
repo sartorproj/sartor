@@ -557,9 +557,7 @@ func (w configMaps) deleted(k agentlink.Key) {
 
 func (w configMaps) seen(o *unstructured.Unstructured, live bool) {
 	k := keyOf(o)
-	_, elects := o.GetAnnotations()[leaderAnnotation]
-	// The agent's own, such as the forecasts for KEDA, change all the time too.
-	if elects || ownConfigs[k.Name] || o.GetLabels()[agentlink.ManagedByLabel] == agentlink.ManagedByAgent {
+	if _, elects := o.GetAnnotations()[leaderAnnotation]; elects || ownConfigs[k.Name] || w.ignored[k] {
 		return
 	}
 	old, known := w.configMaps[k]
