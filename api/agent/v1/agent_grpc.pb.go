@@ -14,6 +14,8 @@
 // Three messages make an agent change pods: ApplyChange, UndoChange and SetBrake. An
 // agent only follows them where that was turned on in its cluster, within its own
 // limits, and never changes anything but the cpu and memory of pods.
+//
+// Two more make it empty a node, StartDrain and StopDrain. See drain.proto.
 
 package agentv1
 

@@ -141,6 +141,52 @@ func (p *DrainPlan) Digest() string {
 // NodeVersion is the resourceVersion of the node that was checked.
 func (p *DrainPlan) NodeVersion() string { return p.nodeVersion }
 
+// DrainAnswer is what an agent answers when it is asked for a plan.
+type DrainAnswer struct {
+	// Plan is that of the first node that nothing keeps, or nil.
+	Plan *DrainPlan `json:"plan,omitempty"`
+	// Blocked are the nodes that were tried before, without their pods. Not all are there.
+	Blocked []*DrainPlan `json:"blocked"`
+	// Nodes is how many nodes were looked at.
+	Nodes int `json:"nodes"`
+}
+
+// maxBlocked and maxBlockers limit an answer.
+const maxBlocked, maxBlockers = 50, 10
+
+// Answer plans for the first of these nodes that can go. Without only, it tries the others
+// afterwards.
+func (d *Drains) Answer(names []string, only bool) *DrainAnswer {
+	a := &DrainAnswer{Blocked: []*DrainPlan{}}
+	if !only {
+		names = append(slices.Clone(names), d.Nodes()...)
+	}
+	tried := map[string]bool{}
+	for _, name := range names {
+		if tried[name] {
+			continue
+		}
+		tried[name] = true
+		plan := d.Plan(name)
+		if plan == nil {
+			continue // It is gone.
+		}
+		a.Nodes++
+		if len(plan.Blockers) == 0 {
+			a.Plan = plan
+			break
+		}
+		plan.Blockers = plan.Blockers[:min(len(plan.Blockers), maxBlockers)]
+		if !only {
+			plan.Evict, plan.Stay = []DrainPod{}, []DrainPod{}
+		}
+		if len(a.Blocked) < maxBlocked {
+			a.Blocked = append(a.Blocked, plan)
+		}
+	}
+	return a
+}
+
 // DrainOptions are what the facts don't say.
 type DrainOptions struct {
 	CollectedAt time.Time
@@ -410,7 +456,9 @@ func (c *drainCheck) checkPods() {
 		c.plan.Evict = append(c.plan.Evict, out)
 	}
 	for _, list := range [][]DrainPod{c.plan.Evict, c.plan.Stay} {
-		slices.SortFunc(list, func(a, b DrainPod) int { return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name)) })
+		slices.SortFunc(list, func(a, b DrainPod) int {
+			return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+		})
 	}
 	if len(c.plan.Evict) == 0 && !c.running {
 		c.blockNode(CodeNothingToMove, true, "No pod has to be moved from the node, so its autoscaler removes it by itself if it may.")

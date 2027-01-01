@@ -18,7 +18,7 @@ limitations under the License.
 // needs to know about the cluster, answers queries for metrics, and writes short
 // results into the status of Tailorings. Nothing the server can say makes it
 // change a workload. Where that is turned on, it can be asked to change the cpu and
-// memory of pods.
+// memory of pods, and to empty a node.
 package agent
 
 import (
@@ -91,6 +91,8 @@ type Options struct {
 	Changes Changes
 	// ApplyLimits are those of Changes, for the server.
 	ApplyLimits *agentv1.ApplyLimits
+	// Drains is nil unless the agent may empty nodes.
+	Drains Drains
 	// Forecasts answer KEDA, which finds them at ForecastAddress. Nil means that this is
 	// turned off.
 	Forecasts       *forecast.Store
@@ -114,6 +116,19 @@ type Changes interface {
 	Apply(ctx context.Context, m *agentv1.ApplyChange) error
 	Undo(ctx context.Context, m *agentv1.UndoChange) error
 	Brake(ctx context.Context, m *agentv1.SetBrake) error
+}
+
+// Drains empties nodes when the server asks for it.
+type Drains interface {
+	// Run answers a query for a plan.
+	Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.QueryResult) error)
+	Begin(ctx context.Context, m *agentv1.StartDrain) error
+	Stop(ctx context.Context, m *agentv1.StopDrain) error
+	// Heard says that the server is there. Without it, a drain is taken back.
+	Heard()
+	// Report is what the server should know, and Changed is readable after that changed.
+	Report() *agentv1.DrainReport
+	Changed() <-chan struct{}
 }
 
 // timing is different in tests.
@@ -457,6 +472,9 @@ func (a *Agent) describe() *agentv1.Agent {
 	}
 	if a.options.Changes != nil {
 		capabilities = append(capabilities, agentlink.CapabilityApply, collect.CapabilityApplied)
+	}
+	if a.options.Drains != nil {
+		capabilities = append(capabilities, agentlink.CapabilityDrain)
 	}
 	address := ""
 	if a.options.Forecasts != nil {

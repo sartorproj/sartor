@@ -1,0 +1,154 @@
+syntax = "proto3";
+
+// How the server has an agent empty a node, so that the autoscaler of the cluster
+// removes it.
+//
+// An agent only does this where it was turned on in its cluster. It makes the plan
+// itself, makes it again before each step, and refuses what differs from what somebody
+// approved.
+package sartor.agent.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sartorproj/sartor/api/agent/v1;agentv1";
+
+// DrainPlanQuery asks what draining a node would do. It changes nothing. The data of the
+// answer is JSON: "plan" is that of the first node that nothing keeps, and "blocked" has
+// the nodes that were tried before it with what keeps them.
+message DrainPlanQuery {
+  // nodes are the names of the nodes in the order in which they are tried. The agent tries
+  // the others afterwards, unless only is set.
+  repeated string nodes = 1;
+  bool only = 2;
+  // removal_timeout is how long the agent would wait until an empty node is removed.
+  google.protobuf.Duration removal_timeout = 3;
+}
+
+// StartDrain asks for a drain that somebody has approved. The agent answers when it has
+// stored it in the cluster, and then goes on by itself. What becomes of it is in a
+// DrainReport. The same message again changes nothing.
+message StartDrain {
+  uint64 id = 1;
+  // cluster_uid is the UID of the namespace kube-system.
+  string cluster_uid = 2;
+  // drain is the id of the drain on the server.
+  string drain = 3;
+  string node = 4;
+  string node_uid = 5;
+  // digest is that of the plan that was approved. The agent does nothing if that of its own
+  // plan is another one.
+  string digest = 6;
+  // sent_at is the time of the server. The agent refuses a message when its own clock is too
+  // far apart.
+  google.protobuf.Timestamp sent_at = 7;
+  // start_before is when the drain ends if it hasn't begun.
+  google.protobuf.Timestamp start_before = 8;
+  // max_per_day is how many nodes of the cluster can be cordoned in 24 hours, whoever asks.
+  int32 max_per_day = 9;
+  // settled_at is when a person last saved the settings of the cluster. After pods didn't get
+  // ready, the agent starts no other drain until that is later.
+  google.protobuf.Timestamp settled_at = 10;
+  // ready_timeout is how long a pod has to get ready on another node, and removal_timeout
+  // how long the autoscaler has to remove the empty node.
+  google.protobuf.Duration ready_timeout = 11;
+  google.protobuf.Duration removal_timeout = 12;
+}
+
+// StopDrain ends a drain: no other pod is evicted, and the node is uncordoned.
+message StopDrain {
+  uint64 id = 1;
+  string cluster_uid = 2;
+  string drain = 3;
+  // message is for people, and says why.
+  string message = 4;
+}
+
+// DrainReport has the drain that goes on, if there is one, and the last ones that ended.
+// The agent sends it after it connects and when something changes.
+message DrainReport {
+  repeated Drain drains = 1;
+}
+
+enum DrainPhase {
+  DRAIN_PHASE_UNSPECIFIED = 0;
+  // The plan is made again. Nothing was changed.
+  DRAIN_PHASE_CHECKING = 1;
+  DRAIN_PHASE_CORDONING = 2;
+  DRAIN_PHASE_EVICTING = 3;
+  // The node is empty, and its autoscaler has to remove it.
+  DRAIN_PHASE_WAITING = 4;
+  // No pod is evicted any more, and the node is uncordoned.
+  DRAIN_PHASE_ROLLING_BACK = 5;
+  DRAIN_PHASE_ENDED = 6;
+}
+
+enum DrainResult {
+  DRAIN_RESULT_UNSPECIFIED = 0;
+  // The node is gone.
+  DRAIN_RESULT_REMOVED = 1;
+  // Nothing was changed.
+  DRAIN_RESULT_NOT_STARTED = 2;
+  // The node is as it was, without the pods that were evicted.
+  DRAIN_RESULT_ROLLED_BACK = 3;
+  // Somebody else has cordoned or uncordoned the node, so it was left as it is.
+  DRAIN_RESULT_LEFT = 4;
+}
+
+enum DrainReason {
+  DRAIN_REASON_UNSPECIFIED = 0;
+  // The plan isn't the one that was approved.
+  DRAIN_REASON_CHANGED = 1;
+  // Something keeps the node.
+  DRAIN_REASON_BLOCKED = 2;
+  // A pod didn't go or didn't get ready in time. No other drain starts after this.
+  DRAIN_REASON_NOT_READY = 3;
+  // The autoscaler didn't remove the empty node in time.
+  DRAIN_REASON_NOT_REMOVED = 4;
+  // Somebody asked for it.
+  DRAIN_REASON_STOPPED = 5;
+  // The agent stopped or started again.
+  DRAIN_REASON_RESTARTED = 6;
+  // The agent had no connection to the server.
+  DRAIN_REASON_DISCONNECTED = 7;
+  // Somebody else has cordoned or uncordoned the node.
+  DRAIN_REASON_TAKEN_OVER = 8;
+  // Kubernetes didn't do or answer what the agent asked.
+  DRAIN_REASON_FAILED = 9;
+}
+
+message Drain {
+  string drain = 1;
+  string node = 2;
+  string node_uid = 3;
+  string digest = 4;
+  DrainPhase phase = 5;
+  // result and reason are only there at the end, and reason also while the drain is rolled
+  // back. A node that was removed has no reason.
+  DrainResult result = 6;
+  DrainReason reason = 7;
+  // message is for people.
+  string message = 8;
+  google.protobuf.Timestamp started_at = 9;
+  google.protobuf.Timestamp cordoned_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  google.protobuf.Timestamp ended_at = 12;
+  repeated DrainedPod pods = 13;
+}
+
+enum DrainedPodState {
+  DRAINED_POD_STATE_UNSPECIFIED = 0;
+  DRAINED_POD_STATE_WAITING = 1;
+  // Its eviction was asked for.
+  DRAINED_POD_STATE_EVICTING = 2;
+  // It is gone, and its workload doesn't have as many ready pods as before.
+  DRAINED_POD_STATE_GONE = 3;
+  DRAINED_POD_STATE_READY = 4;
+}
+
+message DrainedPod {
+  string namespace = 1;
+  string name = 2;
+  string uid = 3;
+  DrainedPodState state = 4;
+}

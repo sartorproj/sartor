@@ -130,7 +130,7 @@ func (a *Agent) serve(
 	defer a.presence.disconnected()
 
 	var wg sync.WaitGroup
-	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes, s.makeChanges} {
+	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes, s.makeChanges, s.reportDrains} {
 		wg.Go(func() {
 			if err := fn(); err != nil {
 				s.cancel(err)
@@ -155,6 +155,9 @@ func (s *session) receiveAll() error {
 			return fmt.Errorf("the connection was lost: %w", answer(err))
 		}
 		s.heard.Store(time.Now().UnixNano())
+		if s.options.Drains != nil {
+			s.options.Drains.Heard()
+		}
 		if err := s.receive(m); err != nil {
 			return err
 		}
@@ -220,6 +223,10 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 		s.change(m.UndoChange.GetId(), func(ctx context.Context) error { return s.options.Changes.Undo(ctx, m.UndoChange) })
 	case *agentv1.ConnectResponse_SetBrake:
 		s.brake(m.SetBrake)
+	case *agentv1.ConnectResponse_StartDrain:
+		s.drain(m.StartDrain.GetId(), func(ctx context.Context) error { return s.options.Drains.Begin(ctx, m.StartDrain) })
+	case *agentv1.ConnectResponse_StopDrain:
+		s.drain(m.StopDrain.GetId(), func(ctx context.Context) error { return s.options.Drains.Stop(ctx, m.StopDrain) })
 	}
 	return nil // Others are from a newer server.
 }
@@ -289,6 +296,11 @@ func (s *session) query(q *agentv1.Query) {
 		return
 	case q.GetPodLogs() != nil:
 		run = s.options.Logs.Run
+	case q.GetDrainPlan() != nil && s.options.Drains == nil:
+		refuse(agentv1.QueryError_QUERY_ERROR_DISABLED, errNoDrains.Error())
+		return
+	case q.GetDrainPlan() != nil:
+		run = s.options.Drains.Run
 	case s.options.Queries != nil:
 		run = s.options.Queries.Run
 	default:
@@ -344,6 +356,7 @@ func (s *session) answerCommand(id uint64, err error) {
 
 var (
 	errNoChanges = apply.Refuse("the agent doesn't change pods: set --apply-namespaces")
+	errNoDrains  = apply.Refuse("the agent doesn't empty nodes: set --drain-nodes")
 	errBusy      = errors.New("the agent has too much to do, try again later")
 )
 
@@ -374,6 +387,40 @@ func (s *session) brake(m *agentv1.SetBrake) {
 		}()
 	default:
 		go s.answerCommand(m.GetId(), errBusy)
+	}
+}
+
+// drain begins or stops a drain without waiting for changes.
+func (s *session) drain(id uint64, fn func(context.Context) error) {
+	if s.options.Drains == nil {
+		go s.answerCommand(id, errNoDrains)
+		return
+	}
+	select {
+	case s.brakes <- struct{}{}:
+		go func() {
+			defer func() { <-s.brakes }()
+			s.answerCommand(id, s.finish(fn))
+		}()
+	default:
+		go s.answerCommand(id, errBusy)
+	}
+}
+
+// reportDrains sends what the server should know about drains now, and when it changes.
+func (s *session) reportDrains() error {
+	if s.options.Drains == nil {
+		return nil
+	}
+	for {
+		if err := s.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: s.options.Drains.Report()}}); err != nil {
+			return nil // The connection is over.
+		}
+		select {
+		case <-s.options.Drains.Changed():
+		case <-s.ctx.Done():
+			return nil
+		}
 	}
 }
 

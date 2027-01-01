@@ -51,6 +51,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/drain"
 	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/agentlink"
@@ -336,6 +337,28 @@ func TestPermissions_Apply(t *testing.T) {
 		},
 		{APIGroups: applied, Resources: []string{"appliedresources"}, Verbs: []string{"create"}},
 	}, rulesOf(t, "apply_role.yaml", "ClusterRole"))
+}
+
+// With --drain-nodes, the agent can cordon nodes and ask for evictions. It can't delete
+// anything.
+func TestPermissions_Drain(t *testing.T) {
+	assert.Equal(t, []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"patch"}},
+		{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
+	}, rulesOf(t, "drain_role.yaml", "ClusterRole"))
+	leases := []string{"leases"}
+	assert.Equal(t, []rbacv1.PolicyRule{
+		{APIGroups: []string{"coordination.k8s.io"}, Resources: leases, Verbs: []string{"get", "update"}, ResourceNames: []string{drain.LeaseName}},
+		{APIGroups: []string{"coordination.k8s.io"}, Resources: leases, Verbs: []string{"create"}},
+	}, rulesOf(t, "drain_role.yaml", "Role"))
+	for _, file := range []string{"rbac.yaml", "nodes_role.yaml", "apply_role.yaml", "oom_role.yaml"} {
+		for _, r := range append(rulesOf(t, file, "ClusterRole"), rulesOf(t, file, "Role")...) {
+			assert.NotContains(t, r.Resources, "pods/eviction", file)
+			if slices.Contains(r.Resources, "nodes") {
+				assert.NotContains(t, r.Verbs, "patch", file)
+			}
+		}
+	}
 }
 
 // With --allow-pod-logs, the agent can read logs, and nothing else of a pod.

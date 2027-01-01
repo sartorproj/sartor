@@ -227,6 +227,11 @@ func at[T any](list []T, number int32) T {
 // Taints of nodes that are about to go.
 var leaving = []string{"ToBeDeletedByClusterAutoscaler", "karpenter.sh/disrupted", "karpenter.sh/disruption"}
 
+// Leaving tells whether a node is being removed by its autoscaler.
+func Leaving(n *corev1.Node) bool {
+	return n.DeletionTimestamp != nil || slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return slices.Contains(leaving, t.Key) })
+}
+
 func isTarget(n *agentv1.Node) bool {
 	return !n.Unknown && n.Ready && !n.Cordoned && !n.Deleting && !isVirtual(n) &&
 		!slices.ContainsFunc(n.Taints, func(t *agentv1.Taint) bool { return slices.Contains(leaving, t.Key) })

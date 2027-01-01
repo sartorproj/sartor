@@ -14,6 +14,8 @@
 // Three messages make an agent change pods: ApplyChange, UndoChange and SetBrake. An
 // agent only follows them where that was turned on in its cluster, within its own
 // limits, and never changes anything but the cpu and memory of pods.
+//
+// Two more make it empty a node, StartDrain and StopDrain. See drain.proto.
 
 package agentv1
 
@@ -701,6 +703,7 @@ type ConnectRequest struct {
 	//	*ConnectRequest_CommandResult
 	//	*ConnectRequest_NodeSnapshot
 	//	*ConnectRequest_ChangeBatch
+	//	*ConnectRequest_DrainReport
 	Message       isConnectRequest_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -849,6 +852,15 @@ func (x *ConnectRequest) GetChangeBatch() *ChangeBatch {
 	return nil
 }
 
+func (x *ConnectRequest) GetDrainReport() *DrainReport {
+	if x != nil {
+		if x, ok := x.Message.(*ConnectRequest_DrainReport); ok {
+			return x.DrainReport
+		}
+	}
+	return nil
+}
+
 type isConnectRequest_Message interface {
 	isConnectRequest_Message()
 }
@@ -899,6 +911,11 @@ type ConnectRequest_ChangeBatch struct {
 	ChangeBatch *ChangeBatch `protobuf:"bytes,12,opt,name=change_batch,json=changeBatch,proto3,oneof"`
 }
 
+type ConnectRequest_DrainReport struct {
+	// It has no number, so a server that doesn't know it ignores it.
+	DrainReport *DrainReport `protobuf:"bytes,20,opt,name=drain_report,json=drainReport,proto3,oneof"`
+}
+
 func (*ConnectRequest_Hello) isConnectRequest_Message() {}
 
 func (*ConnectRequest_Heartbeat) isConnectRequest_Message() {}
@@ -921,6 +938,8 @@ func (*ConnectRequest_NodeSnapshot) isConnectRequest_Message() {}
 
 func (*ConnectRequest_ChangeBatch) isConnectRequest_Message() {}
 
+func (*ConnectRequest_DrainReport) isConnectRequest_Message() {}
+
 type ConnectResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Message:
@@ -942,6 +961,8 @@ type ConnectResponse struct {
 	//	*ConnectResponse_UndoChange
 	//	*ConnectResponse_SetBrake
 	//	*ConnectResponse_Forecasts
+	//	*ConnectResponse_StartDrain
+	//	*ConnectResponse_StopDrain
 	Message       isConnectResponse_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1137,6 +1158,24 @@ func (x *ConnectResponse) GetForecasts() *Forecasts {
 	return nil
 }
 
+func (x *ConnectResponse) GetStartDrain() *StartDrain {
+	if x != nil {
+		if x, ok := x.Message.(*ConnectResponse_StartDrain); ok {
+			return x.StartDrain
+		}
+	}
+	return nil
+}
+
+func (x *ConnectResponse) GetStopDrain() *StopDrain {
+	if x != nil {
+		if x, ok := x.Message.(*ConnectResponse_StopDrain); ok {
+			return x.StopDrain
+		}
+	}
+	return nil
+}
+
 type isConnectResponse_Message interface {
 	isConnectResponse_Message()
 }
@@ -1210,6 +1249,15 @@ type ConnectResponse_Forecasts struct {
 	Forecasts *Forecasts `protobuf:"bytes,17,opt,name=forecasts,proto3,oneof"`
 }
 
+type ConnectResponse_StartDrain struct {
+	// Only for an agent with the capability drain/v1.
+	StartDrain *StartDrain `protobuf:"bytes,25,opt,name=start_drain,json=startDrain,proto3,oneof"`
+}
+
+type ConnectResponse_StopDrain struct {
+	StopDrain *StopDrain `protobuf:"bytes,26,opt,name=stop_drain,json=stopDrain,proto3,oneof"`
+}
+
 func (*ConnectResponse_Welcome) isConnectResponse_Message() {}
 
 func (*ConnectResponse_Refused) isConnectResponse_Message() {}
@@ -1243,6 +1291,10 @@ func (*ConnectResponse_UndoChange) isConnectResponse_Message() {}
 func (*ConnectResponse_SetBrake) isConnectResponse_Message() {}
 
 func (*ConnectResponse_Forecasts) isConnectResponse_Message() {}
+
+func (*ConnectResponse_StartDrain) isConnectResponse_Message() {}
+
+func (*ConnectResponse_StopDrain) isConnectResponse_Message() {}
 
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2846,6 +2898,7 @@ type Query struct {
 	//	*Query_Promql
 	//	*Query_Clickhouse
 	//	*Query_PodLogs
+	//	*Query_DrainPlan
 	Query isQuery_Query `protobuf_oneof:"query"`
 	// timeout is how long the server waits.
 	Timeout       *durationpb.Duration `protobuf:"bytes,3,opt,name=timeout,proto3" json:"timeout,omitempty"`
@@ -2924,6 +2977,15 @@ func (x *Query) GetPodLogs() *PodLogsQuery {
 	return nil
 }
 
+func (x *Query) GetDrainPlan() *DrainPlanQuery {
+	if x != nil {
+		if x, ok := x.Query.(*Query_DrainPlan); ok {
+			return x.DrainPlan
+		}
+	}
+	return nil
+}
+
 func (x *Query) GetTimeout() *durationpb.Duration {
 	if x != nil {
 		return x.Timeout
@@ -2947,11 +3009,17 @@ type Query_PodLogs struct {
 	PodLogs *PodLogsQuery `protobuf:"bytes,5,opt,name=pod_logs,json=podLogs,proto3,oneof"`
 }
 
+type Query_DrainPlan struct {
+	DrainPlan *DrainPlanQuery `protobuf:"bytes,10,opt,name=drain_plan,json=drainPlan,proto3,oneof"`
+}
+
 func (*Query_Promql) isQuery_Query() {}
 
 func (*Query_Clickhouse) isQuery_Query() {}
 
 func (*Query_PodLogs) isQuery_Query() {}
+
+func (*Query_DrainPlan) isQuery_Query() {}
 
 type PromQLQuery struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -4736,7 +4804,7 @@ var File_v1_agent_proto protoreflect.FileDescriptor
 
 const file_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x0ev1/agent.proto\x12\x0fsartor.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x0ev1/nodes.proto\"\x86\x01\n" +
+	"\x0ev1/agent.proto\x12\x0fsartor.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x0ev1/drain.proto\x1a\x0ev1/nodes.proto\"\x86\x01\n" +
 	"\x0fRegisterRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12/\n" +
 	"\x13certificate_request\x18\x02 \x01(\fR\x12certificateRequest\x12,\n" +
@@ -4752,7 +4820,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\binstance\x18\x03 \x01(\tR\binstance\x12-\n" +
 	"\x12kubernetes_version\x18\x04 \x01(\tR\x11kubernetesVersion\x12\"\n" +
 	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\x12)\n" +
-	"\x10forecast_address\x18\x06 \x01(\tR\x0fforecastAddress\"\x81\x06\n" +
+	"\x10forecast_address\x18\x06 \x01(\tR\x0fforecastAddress\"\xc4\x06\n" +
 	"\x0eConnectRequest\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x04R\x06number\x12.\n" +
 	"\x05hello\x18\x02 \x01(\v2\x16.sartor.agent.v1.HelloH\x00R\x05hello\x12:\n" +
@@ -4766,8 +4834,9 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x0ecommand_result\x18\n" +
 	" \x01(\v2\x1e.sartor.agent.v1.CommandResultH\x00R\rcommandResult\x12D\n" +
 	"\rnode_snapshot\x18\v \x01(\v2\x1d.sartor.agent.v1.NodeSnapshotH\x00R\fnodeSnapshot\x12A\n" +
-	"\fchange_batch\x18\f \x01(\v2\x1c.sartor.agent.v1.ChangeBatchH\x00R\vchangeBatchB\t\n" +
-	"\amessage\"\xd5\b\n" +
+	"\fchange_batch\x18\f \x01(\v2\x1c.sartor.agent.v1.ChangeBatchH\x00R\vchangeBatch\x12A\n" +
+	"\fdrain_report\x18\x14 \x01(\v2\x1c.sartor.agent.v1.DrainReportH\x00R\vdrainReportB\t\n" +
+	"\amessage\"\xd2\t\n" +
 	"\x0fConnectResponse\x124\n" +
 	"\awelcome\x18\x01 \x01(\v2\x18.sartor.agent.v1.WelcomeH\x00R\awelcome\x124\n" +
 	"\arefused\x18\x02 \x01(\v2\x18.sartor.agent.v1.RefusedH\x00R\arefused\x12(\n" +
@@ -4787,7 +4856,11 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\vundo_change\x18\x0f \x01(\v2\x1b.sartor.agent.v1.UndoChangeH\x00R\n" +
 	"undoChange\x128\n" +
 	"\tset_brake\x18\x10 \x01(\v2\x19.sartor.agent.v1.SetBrakeH\x00R\bsetBrake\x12:\n" +
-	"\tforecasts\x18\x11 \x01(\v2\x1a.sartor.agent.v1.ForecastsH\x00R\tforecastsB\t\n" +
+	"\tforecasts\x18\x11 \x01(\v2\x1a.sartor.agent.v1.ForecastsH\x00R\tforecasts\x12>\n" +
+	"\vstart_drain\x18\x19 \x01(\v2\x1b.sartor.agent.v1.StartDrainH\x00R\n" +
+	"startDrain\x12;\n" +
+	"\n" +
+	"stop_drain\x18\x1a \x01(\v2\x1a.sartor.agent.v1.StopDrainH\x00R\tstopDrainB\t\n" +
 	"\amessage\"\x8a\x01\n" +
 	"\x05Hello\x12,\n" +
 	"\x05agent\x18\x01 \x01(\v2\x16.sartor.agent.v1.AgentR\x05agent\x12\x12\n" +
@@ -4895,14 +4968,17 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x13certificate_request\x18\x01 \x01(\fR\x12certificateRequest\"K\n" +
 	"\x11CertificateIssued\x12 \n" +
 	"\vcertificate\x18\x01 \x01(\fR\vcertificate\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\x8d\x02\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xcf\x02\n" +
 	"\x05Query\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x126\n" +
 	"\x06promql\x18\x02 \x01(\v2\x1c.sartor.agent.v1.PromQLQueryH\x00R\x06promql\x12B\n" +
 	"\n" +
 	"clickhouse\x18\x04 \x01(\v2 .sartor.agent.v1.ClickHouseQueryH\x00R\n" +
 	"clickhouse\x12:\n" +
-	"\bpod_logs\x18\x05 \x01(\v2\x1d.sartor.agent.v1.PodLogsQueryH\x00R\apodLogs\x123\n" +
+	"\bpod_logs\x18\x05 \x01(\v2\x1d.sartor.agent.v1.PodLogsQueryH\x00R\apodLogs\x12@\n" +
+	"\n" +
+	"drain_plan\x18\n" +
+	" \x01(\v2\x1f.sartor.agent.v1.DrainPlanQueryH\x00R\tdrainPlan\x123\n" +
 	"\atimeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\atimeoutB\a\n" +
 	"\x05query\"\xa3\x01\n" +
 	"\vPromQLQuery\x12.\n" +
@@ -5201,8 +5277,12 @@ var file_v1_agent_proto_goTypes = []any{
 	(*PodLogLine)(nil),            // 60: sartor.agent.v1.PodLogLine
 	nil,                           // 61: sartor.agent.v1.ClickHouseQuery.ParametersEntry
 	(*NodeSnapshot)(nil),          // 62: sartor.agent.v1.NodeSnapshot
-	(*durationpb.Duration)(nil),   // 63: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 64: google.protobuf.Timestamp
+	(*DrainReport)(nil),           // 63: sartor.agent.v1.DrainReport
+	(*StartDrain)(nil),            // 64: sartor.agent.v1.StartDrain
+	(*StopDrain)(nil),             // 65: sartor.agent.v1.StopDrain
+	(*durationpb.Duration)(nil),   // 66: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 67: google.protobuf.Timestamp
+	(*DrainPlanQuery)(nil),        // 68: sartor.agent.v1.DrainPlanQuery
 }
 var file_v1_agent_proto_depIdxs = []int32{
 	9,  // 0: sartor.agent.v1.RegisterRequest.agent:type_name -> sartor.agent.v1.Agent
@@ -5217,91 +5297,95 @@ var file_v1_agent_proto_depIdxs = []int32{
 	46, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
 	62, // 10: sartor.agent.v1.ConnectRequest.node_snapshot:type_name -> sartor.agent.v1.NodeSnapshot
 	53, // 11: sartor.agent.v1.ConnectRequest.change_batch:type_name -> sartor.agent.v1.ChangeBatch
-	14, // 12: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
-	15, // 13: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
-	16, // 14: sartor.agent.v1.ConnectResponse.ack:type_name -> sartor.agent.v1.Ack
-	18, // 15: sartor.agent.v1.ConnectResponse.heartbeat_reply:type_name -> sartor.agent.v1.HeartbeatReply
-	19, // 16: sartor.agent.v1.ConnectResponse.resync_request:type_name -> sartor.agent.v1.ResyncRequest
-	20, // 17: sartor.agent.v1.ConnectResponse.settings:type_name -> sartor.agent.v1.Settings
-	37, // 18: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
-	38, // 19: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
-	42, // 20: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
-	44, // 21: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
-	21, // 22: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
-	32, // 23: sartor.agent.v1.ConnectResponse.set_mark:type_name -> sartor.agent.v1.SetMark
-	55, // 24: sartor.agent.v1.ConnectResponse.recorder_settings:type_name -> sartor.agent.v1.RecorderSettings
-	50, // 25: sartor.agent.v1.ConnectResponse.apply_change:type_name -> sartor.agent.v1.ApplyChange
-	51, // 26: sartor.agent.v1.ConnectResponse.undo_change:type_name -> sartor.agent.v1.UndoChange
-	52, // 27: sartor.agent.v1.ConnectResponse.set_brake:type_name -> sartor.agent.v1.SetBrake
-	33, // 28: sartor.agent.v1.ConnectResponse.forecasts:type_name -> sartor.agent.v1.Forecasts
-	9,  // 29: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
-	13, // 30: sartor.agent.v1.Hello.apply_limits:type_name -> sartor.agent.v1.ApplyLimits
-	63, // 31: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
-	0,  // 32: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
-	64, // 33: sartor.agent.v1.HeartbeatReply.time:type_name -> google.protobuf.Timestamp
-	63, // 34: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
-	24, // 35: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
-	23, // 36: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
-	1,  // 37: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
-	25, // 38: sartor.agent.v1.Object.key:type_name -> sartor.agent.v1.ObjectKey
-	27, // 39: sartor.agent.v1.Object.memory:type_name -> sartor.agent.v1.ContainerMemory
-	28, // 40: sartor.agent.v1.ContainerMemory.effective:type_name -> sartor.agent.v1.MemoryCap
-	28, // 41: sartor.agent.v1.ContainerMemory.variables:type_name -> sartor.agent.v1.MemoryCap
-	26, // 42: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
-	25, // 43: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
-	34, // 44: sartor.agent.v1.Forecasts.forecasts:type_name -> sartor.agent.v1.Forecast
-	64, // 45: sartor.agent.v1.Forecast.start:type_name -> google.protobuf.Timestamp
-	63, // 46: sartor.agent.v1.Forecast.step:type_name -> google.protobuf.Duration
-	35, // 47: sartor.agent.v1.Forecast.runs:type_name -> sartor.agent.v1.PodRun
-	64, // 48: sartor.agent.v1.Forecast.valid_until:type_name -> google.protobuf.Timestamp
-	2,  // 49: sartor.agent.v1.Forecast.withheld:type_name -> sartor.agent.v1.ForecastWithheld
-	39, // 50: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
-	40, // 51: sartor.agent.v1.Query.clickhouse:type_name -> sartor.agent.v1.ClickHouseQuery
-	58, // 52: sartor.agent.v1.Query.pod_logs:type_name -> sartor.agent.v1.PodLogsQuery
-	63, // 53: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
-	3,  // 54: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
-	61, // 55: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
-	41, // 56: sartor.agent.v1.ClickHouseQuery.tables:type_name -> sartor.agent.v1.ClickHouseTable
-	4,  // 57: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
-	64, // 58: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
-	45, // 59: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
-	48, // 60: sartor.agent.v1.ContainerChange.template:type_name -> sartor.agent.v1.ResourceValues
-	48, // 61: sartor.agent.v1.ContainerChange.from:type_name -> sartor.agent.v1.ResourceValues
-	48, // 62: sartor.agent.v1.ContainerChange.to:type_name -> sartor.agent.v1.ResourceValues
-	47, // 63: sartor.agent.v1.ApplyChange.workload:type_name -> sartor.agent.v1.WorkloadRef
-	49, // 64: sartor.agent.v1.ApplyChange.containers:type_name -> sartor.agent.v1.ContainerChange
-	64, // 65: sartor.agent.v1.ApplyChange.sent_at:type_name -> google.protobuf.Timestamp
-	64, // 66: sartor.agent.v1.ApplyChange.start_before:type_name -> google.protobuf.Timestamp
-	47, // 67: sartor.agent.v1.UndoChange.workload:type_name -> sartor.agent.v1.WorkloadRef
-	5,  // 68: sartor.agent.v1.SetBrake.brake:type_name -> sartor.agent.v1.Brake
-	64, // 69: sartor.agent.v1.ChangeBatch.recording_since:type_name -> google.protobuf.Timestamp
-	56, // 70: sartor.agent.v1.ChangeBatch.changes:type_name -> sartor.agent.v1.RecordedChange
-	64, // 71: sartor.agent.v1.ChangeBatch.dropped_from:type_name -> google.protobuf.Timestamp
-	64, // 72: sartor.agent.v1.ChangeBatch.dropped_to:type_name -> google.protobuf.Timestamp
-	54, // 73: sartor.agent.v1.ChangeBatch.gaps:type_name -> sartor.agent.v1.RecordingGap
-	64, // 74: sartor.agent.v1.RecordingGap.from:type_name -> google.protobuf.Timestamp
-	64, // 75: sartor.agent.v1.RecordingGap.to:type_name -> google.protobuf.Timestamp
-	6,  // 76: sartor.agent.v1.RecordingGap.kinds:type_name -> sartor.agent.v1.ChangeKind
-	64, // 77: sartor.agent.v1.RecorderSettings.known_until:type_name -> google.protobuf.Timestamp
-	64, // 78: sartor.agent.v1.RecordedChange.at:type_name -> google.protobuf.Timestamp
-	6,  // 79: sartor.agent.v1.RecordedChange.kind:type_name -> sartor.agent.v1.ChangeKind
-	25, // 80: sartor.agent.v1.RecordedChange.object:type_name -> sartor.agent.v1.ObjectKey
-	25, // 81: sartor.agent.v1.RecordedChange.workload:type_name -> sartor.agent.v1.ObjectKey
-	57, // 82: sartor.agent.v1.RecordedChange.fields:type_name -> sartor.agent.v1.FieldChange
-	64, // 83: sartor.agent.v1.PodLogsQuery.since:type_name -> google.protobuf.Timestamp
-	64, // 84: sartor.agent.v1.PodLogsQuery.until:type_name -> google.protobuf.Timestamp
-	64, // 85: sartor.agent.v1.PodLogsQuery.start:type_name -> google.protobuf.Timestamp
-	60, // 86: sartor.agent.v1.PodLogs.lines:type_name -> sartor.agent.v1.PodLogLine
-	64, // 87: sartor.agent.v1.PodLogLine.time:type_name -> google.protobuf.Timestamp
-	7,  // 88: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
-	10, // 89: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
-	8,  // 90: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
-	11, // 91: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
-	90, // [90:92] is the sub-list for method output_type
-	88, // [88:90] is the sub-list for method input_type
-	88, // [88:88] is the sub-list for extension type_name
-	88, // [88:88] is the sub-list for extension extendee
-	0,  // [0:88] is the sub-list for field type_name
+	63, // 12: sartor.agent.v1.ConnectRequest.drain_report:type_name -> sartor.agent.v1.DrainReport
+	14, // 13: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
+	15, // 14: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
+	16, // 15: sartor.agent.v1.ConnectResponse.ack:type_name -> sartor.agent.v1.Ack
+	18, // 16: sartor.agent.v1.ConnectResponse.heartbeat_reply:type_name -> sartor.agent.v1.HeartbeatReply
+	19, // 17: sartor.agent.v1.ConnectResponse.resync_request:type_name -> sartor.agent.v1.ResyncRequest
+	20, // 18: sartor.agent.v1.ConnectResponse.settings:type_name -> sartor.agent.v1.Settings
+	37, // 19: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
+	38, // 20: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
+	42, // 21: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
+	44, // 22: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
+	21, // 23: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
+	32, // 24: sartor.agent.v1.ConnectResponse.set_mark:type_name -> sartor.agent.v1.SetMark
+	55, // 25: sartor.agent.v1.ConnectResponse.recorder_settings:type_name -> sartor.agent.v1.RecorderSettings
+	50, // 26: sartor.agent.v1.ConnectResponse.apply_change:type_name -> sartor.agent.v1.ApplyChange
+	51, // 27: sartor.agent.v1.ConnectResponse.undo_change:type_name -> sartor.agent.v1.UndoChange
+	52, // 28: sartor.agent.v1.ConnectResponse.set_brake:type_name -> sartor.agent.v1.SetBrake
+	33, // 29: sartor.agent.v1.ConnectResponse.forecasts:type_name -> sartor.agent.v1.Forecasts
+	64, // 30: sartor.agent.v1.ConnectResponse.start_drain:type_name -> sartor.agent.v1.StartDrain
+	65, // 31: sartor.agent.v1.ConnectResponse.stop_drain:type_name -> sartor.agent.v1.StopDrain
+	9,  // 32: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
+	13, // 33: sartor.agent.v1.Hello.apply_limits:type_name -> sartor.agent.v1.ApplyLimits
+	66, // 34: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
+	0,  // 35: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
+	67, // 36: sartor.agent.v1.HeartbeatReply.time:type_name -> google.protobuf.Timestamp
+	66, // 37: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
+	24, // 38: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
+	23, // 39: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
+	1,  // 40: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
+	25, // 41: sartor.agent.v1.Object.key:type_name -> sartor.agent.v1.ObjectKey
+	27, // 42: sartor.agent.v1.Object.memory:type_name -> sartor.agent.v1.ContainerMemory
+	28, // 43: sartor.agent.v1.ContainerMemory.effective:type_name -> sartor.agent.v1.MemoryCap
+	28, // 44: sartor.agent.v1.ContainerMemory.variables:type_name -> sartor.agent.v1.MemoryCap
+	26, // 45: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
+	25, // 46: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
+	34, // 47: sartor.agent.v1.Forecasts.forecasts:type_name -> sartor.agent.v1.Forecast
+	67, // 48: sartor.agent.v1.Forecast.start:type_name -> google.protobuf.Timestamp
+	66, // 49: sartor.agent.v1.Forecast.step:type_name -> google.protobuf.Duration
+	35, // 50: sartor.agent.v1.Forecast.runs:type_name -> sartor.agent.v1.PodRun
+	67, // 51: sartor.agent.v1.Forecast.valid_until:type_name -> google.protobuf.Timestamp
+	2,  // 52: sartor.agent.v1.Forecast.withheld:type_name -> sartor.agent.v1.ForecastWithheld
+	39, // 53: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
+	40, // 54: sartor.agent.v1.Query.clickhouse:type_name -> sartor.agent.v1.ClickHouseQuery
+	58, // 55: sartor.agent.v1.Query.pod_logs:type_name -> sartor.agent.v1.PodLogsQuery
+	68, // 56: sartor.agent.v1.Query.drain_plan:type_name -> sartor.agent.v1.DrainPlanQuery
+	66, // 57: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
+	3,  // 58: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
+	61, // 59: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
+	41, // 60: sartor.agent.v1.ClickHouseQuery.tables:type_name -> sartor.agent.v1.ClickHouseTable
+	4,  // 61: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
+	67, // 62: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
+	45, // 63: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
+	48, // 64: sartor.agent.v1.ContainerChange.template:type_name -> sartor.agent.v1.ResourceValues
+	48, // 65: sartor.agent.v1.ContainerChange.from:type_name -> sartor.agent.v1.ResourceValues
+	48, // 66: sartor.agent.v1.ContainerChange.to:type_name -> sartor.agent.v1.ResourceValues
+	47, // 67: sartor.agent.v1.ApplyChange.workload:type_name -> sartor.agent.v1.WorkloadRef
+	49, // 68: sartor.agent.v1.ApplyChange.containers:type_name -> sartor.agent.v1.ContainerChange
+	67, // 69: sartor.agent.v1.ApplyChange.sent_at:type_name -> google.protobuf.Timestamp
+	67, // 70: sartor.agent.v1.ApplyChange.start_before:type_name -> google.protobuf.Timestamp
+	47, // 71: sartor.agent.v1.UndoChange.workload:type_name -> sartor.agent.v1.WorkloadRef
+	5,  // 72: sartor.agent.v1.SetBrake.brake:type_name -> sartor.agent.v1.Brake
+	67, // 73: sartor.agent.v1.ChangeBatch.recording_since:type_name -> google.protobuf.Timestamp
+	56, // 74: sartor.agent.v1.ChangeBatch.changes:type_name -> sartor.agent.v1.RecordedChange
+	67, // 75: sartor.agent.v1.ChangeBatch.dropped_from:type_name -> google.protobuf.Timestamp
+	67, // 76: sartor.agent.v1.ChangeBatch.dropped_to:type_name -> google.protobuf.Timestamp
+	54, // 77: sartor.agent.v1.ChangeBatch.gaps:type_name -> sartor.agent.v1.RecordingGap
+	67, // 78: sartor.agent.v1.RecordingGap.from:type_name -> google.protobuf.Timestamp
+	67, // 79: sartor.agent.v1.RecordingGap.to:type_name -> google.protobuf.Timestamp
+	6,  // 80: sartor.agent.v1.RecordingGap.kinds:type_name -> sartor.agent.v1.ChangeKind
+	67, // 81: sartor.agent.v1.RecorderSettings.known_until:type_name -> google.protobuf.Timestamp
+	67, // 82: sartor.agent.v1.RecordedChange.at:type_name -> google.protobuf.Timestamp
+	6,  // 83: sartor.agent.v1.RecordedChange.kind:type_name -> sartor.agent.v1.ChangeKind
+	25, // 84: sartor.agent.v1.RecordedChange.object:type_name -> sartor.agent.v1.ObjectKey
+	25, // 85: sartor.agent.v1.RecordedChange.workload:type_name -> sartor.agent.v1.ObjectKey
+	57, // 86: sartor.agent.v1.RecordedChange.fields:type_name -> sartor.agent.v1.FieldChange
+	67, // 87: sartor.agent.v1.PodLogsQuery.since:type_name -> google.protobuf.Timestamp
+	67, // 88: sartor.agent.v1.PodLogsQuery.until:type_name -> google.protobuf.Timestamp
+	67, // 89: sartor.agent.v1.PodLogsQuery.start:type_name -> google.protobuf.Timestamp
+	60, // 90: sartor.agent.v1.PodLogs.lines:type_name -> sartor.agent.v1.PodLogLine
+	67, // 91: sartor.agent.v1.PodLogLine.time:type_name -> google.protobuf.Timestamp
+	7,  // 92: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
+	10, // 93: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
+	8,  // 94: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
+	11, // 95: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
+	94, // [94:96] is the sub-list for method output_type
+	92, // [92:94] is the sub-list for method input_type
+	92, // [92:92] is the sub-list for extension type_name
+	92, // [92:92] is the sub-list for extension extendee
+	0,  // [0:92] is the sub-list for field type_name
 }
 
 func init() { file_v1_agent_proto_init() }
@@ -5309,6 +5393,7 @@ func file_v1_agent_proto_init() {
 	if File_v1_agent_proto != nil {
 		return
 	}
+	file_v1_drain_proto_init()
 	file_v1_nodes_proto_init()
 	file_v1_agent_proto_msgTypes[3].OneofWrappers = []any{
 		(*ConnectRequest_Hello)(nil),
@@ -5322,6 +5407,7 @@ func file_v1_agent_proto_init() {
 		(*ConnectRequest_CommandResult)(nil),
 		(*ConnectRequest_NodeSnapshot)(nil),
 		(*ConnectRequest_ChangeBatch)(nil),
+		(*ConnectRequest_DrainReport)(nil),
 	}
 	file_v1_agent_proto_msgTypes[4].OneofWrappers = []any{
 		(*ConnectResponse_Welcome)(nil),
@@ -5341,11 +5427,14 @@ func file_v1_agent_proto_init() {
 		(*ConnectResponse_UndoChange)(nil),
 		(*ConnectResponse_SetBrake)(nil),
 		(*ConnectResponse_Forecasts)(nil),
+		(*ConnectResponse_StartDrain)(nil),
+		(*ConnectResponse_StopDrain)(nil),
 	}
 	file_v1_agent_proto_msgTypes[31].OneofWrappers = []any{
 		(*Query_Promql)(nil),
 		(*Query_Clickhouse)(nil),
 		(*Query_PodLogs)(nil),
+		(*Query_DrainPlan)(nil),
 	}
 	file_v1_agent_proto_msgTypes[50].OneofWrappers = []any{}
 	type x struct{}
