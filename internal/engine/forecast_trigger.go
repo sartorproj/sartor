@@ -262,7 +262,14 @@ func (e *Engine) forecastTriggerStep(
 	}
 	notNextToAFallback(req, wish, rec, &others, base, open)
 	if wish.Want == TriggerRemove {
+		values := req.TriggerPlace(autoscalingv1alpha1.AutoscalerKindScaledObject, wish.ScaledObject).IsHelmValues()
 		if wish.Because == "" && others.wanted && (base.Found || open.Found) {
+			if base.Found && !values && wish.DropFallback && (ownFallback(rec, base) || others.wrote(base)) {
+				// The others can be paused, and KEDA here scales to the fallback.
+				wish.Want, wish.URL = TriggerKeep, base.URL
+				e.keepTrigger(ctx, t, c, req, wish, rec, &others, base, open, hasOpen, setReason, logger)
+				return
+			}
 			setReason(writer.ReasonSharedFile, "The file "+req.AutoscalerPath()+" is also for "+others.wanting()+
 				", where autoscaling.forecast is still write. Sartor takes the trigger out when nobody wants it any more")
 			return
@@ -435,6 +442,10 @@ func (e *Engine) handRemoved(
 	if others.foreign && rec.State != autoscalingv1alpha1.ForecastTriggerRemoved {
 		return false // Sartor takes it out itself then, maybe for another cluster.
 	}
+	if wish.NoFallback && base.HasFallback && !ownFallback(rec, base) && rec.State == autoscalingv1alpha1.ForecastTriggerInGit {
+		rec.State = "" // The same, for an old KEDA next to somebody's fallback.
+		return false
+	}
 	explain := func() bool {
 		message := "The trigger was taken out of Git. Sartor doesn't add it " +
 			"again until autoscaling.forecast goes through off or show and back to write"
@@ -535,7 +546,7 @@ func (e *Engine) removeTrigger(
 	case base.Found && hasOpen:
 		setReason("OpenPullRequest", "The open "+PullRequestWording(&t.Status).Name+" doesn't have the trigger, "+
 			"so taking it out of the base branch would not work through it. Sartor does it after it is merged or closed")
-	case base.Found && ours && e.closedLately(t, c, rec, wish.TooOld, setReason):
+	case base.Found && ours && e.closedLately(t, c, rec, urgentRemoval(wish, change(base)), setReason):
 	case base.Found:
 		if e.writeTrigger(ctx, t, c, req, wish, change(base), base, false, setReason, logger) &&
 			t.Status.ForecastTrigger != nil && wish.Because == "" {
@@ -556,6 +567,10 @@ func removes(t *autoscalingv1alpha1.Tailoring) bool {
 		return c.PRNumber == t.Status.PRNumber && c.Trigger != nil && c.Trigger.Action == autoscalingv1alpha1.ChangeTriggerRemoved &&
 			SameTarget(c.Target, new(t.TargetIdentity()))
 	})
+}
+
+func urgentRemoval(wish *TriggerWish, change writer.TriggerChange) bool {
+	return wish.TooOld || wish.DropFallback && change.RemoveFallback
 }
 
 // keepTrigger makes sure Git has the trigger with the right address, and the
@@ -731,13 +746,13 @@ func (e *Engine) writeTrigger(
 		return true
 	}
 	rec := e.triggerRecord(t, wish)
-	if change.Fallback != nil && rec.ReplacedFallbackReplicas == nil && ownFallback(rec, state) {
+	if change.Fallback != nil && (!onOpen || rec.ReplacedFallbackReplicas == nil) && ownFallback(rec, state) {
 		rec.ReplacedFallbackReplicas = state.Fallback
 	}
 	rec.URL = wish.URL
 	switch {
 	case change.RemoveFallback:
-		if result.PR != nil && rec.ReplacedFallbackReplicas == nil {
+		if result.PR != nil && (!onOpen || rec.ReplacedFallbackReplicas == nil) {
 			rec.ReplacedFallbackReplicas = state.Fallback // The base branch still has it.
 		}
 		rec.FallbackReplicas = nil

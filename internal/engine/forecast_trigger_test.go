@@ -1377,3 +1377,103 @@ func TestForecastSection(t *testing.T) {
 	wish.ExtraPodHoursPercent = nil
 	assert.Contains(t, forecastSection(wish, writer.TriggerChange{}, "pull request"), ", 0% more")
 }
+
+func TestForecastTriggerStep_OldKedaEdgeCases(t *testing.T) {
+	old := func(w TriggerWish) *TriggerWish {
+		w.NoFallback, w.DropFallback, w.FallbackProblem = true, true, "KEDA 2.16.1 is too old"
+		return &w
+	}
+	t.Run("writer paused, old cluster off takes the fallback out", func(t *testing.T) {
+		p, e, east, c := inBase(t, addWish())
+		west := east.DeepCopy()
+		west.Spec.Target.Cluster = "west"
+		west.Status.ForecastTrigger = nil
+		east.Spec.Paused = true
+		eastW := addWish()
+		westW := old(TriggerWish{Want: TriggerRemove, ScaledObject: "api", LiveHas: true, MinReplicas: 2})
+		eastW.Address, westW.Address = "http://sartor-forecast.agent.svc:8082", "http://sartor-forecast.agent.svc:8082"
+		e.Others = func(_ context.Context, tl *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			if tl.Spec.Target.Cluster == "west" {
+				return []autoscalingv1alpha1.Tailoring{*east}, nil
+			}
+			return []autoscalingv1alpha1.Tailoring{*west}, nil
+		}
+		e.ForecastTrigger = func(_ context.Context, tl *autoscalingv1alpha1.Tailoring, _ autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+			if tl.Spec.Target.Cluster == "west" {
+				return westW, nil
+			}
+			return eastW, nil
+		}
+		e.forecastTriggerStep(t.Context(), east, c, logr.Discard())
+		e.forecastTriggerStep(t.Context(), west, c, logr.Discard())
+		content, ok := p.File(west.Status.BranchName, triggerPath)
+		require.True(t, ok)
+		assert.Contains(t, content, "metrics-api", "the trigger stays for east")
+		assert.NotContains(t, content, "fallback:", "the fallback is taken out")
+	})
+	t.Run("off with old KEDA waits at most a day after closing", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		*wish = *old(TriggerWish{Want: TriggerRemove, ScaledObject: "api", LiveHas: true, MinReplicas: 2})
+		start := e.Now()
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		require.Equal(t, autoscalingv1alpha1.PRStateOpen, tl.Status.PRState)
+		closePR(p, tl, start, false)
+		e.Now = func() time.Time { return start.Add(12 * time.Hour) }
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 1, "still waiting")
+		e.Now = func() time.Time { return start.Add(25 * time.Hour) }
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 2, "proposed again after a day")
+	})
+	t.Run("removed for somebody else's fallback comes back after KEDA update", func(t *testing.T) {
+		p, e, east, c := inBase(t, addWish())
+		f, _ := p.File("main", triggerPath)
+		p.SetFile("main", triggerPath, strings.Replace(f, "replicas: 2", "replicas: 7", 1))
+		west := east.DeepCopy()
+		west.Spec.Target.Cluster = "west"
+		eastW, westW := old(*addWish()), old(*addWish())
+		eastW.Address, westW.Address = "http://sartor-forecast.agent.svc:8082", "http://sartor-forecast.agent.svc:8082"
+		e.Others = func(_ context.Context, tl *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			if tl.Spec.Target.Cluster == "west" {
+				return []autoscalingv1alpha1.Tailoring{*east}, nil
+			}
+			return []autoscalingv1alpha1.Tailoring{*west}, nil
+		}
+		e.ForecastTrigger = func(_ context.Context, tl *autoscalingv1alpha1.Tailoring, _ autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+			if tl.Spec.Target.Cluster == "west" {
+				return westW, nil
+			}
+			return eastW, nil
+		}
+		e.forecastTriggerStep(t.Context(), east, c, logr.Discard())
+		f, _ = p.File(east.Status.BranchName, triggerPath)
+		p.SetFile("main", triggerPath, f)
+		closePR(p, east, e.Now(), true)
+		e.forecastTriggerStep(t.Context(), west, c, logr.Discard())
+		e.forecastTriggerStep(t.Context(), east, c, logr.Discard())
+		assert.NotEqual(t, autoscalingv1alpha1.ForecastTriggerRemoved, west.Status.ForecastTrigger.State)
+		assert.NotEqual(t, autoscalingv1alpha1.ForecastTriggerRemoved, east.Status.ForecastTrigger.State)
+		*eastW, *westW = *addWish(), *addWish()
+		eastW.Address, westW.Address = "http://sartor-forecast.agent.svc:8082", "http://sartor-forecast.agent.svc:8082"
+		e.forecastTriggerStep(t.Context(), west, c, logr.Discard())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, west.Status.ForecastTrigger.State)
+	})
+	t.Run("new minimum merged, then downgrade takes only the fallback out", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		wish.MinReplicas = 3
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		f, _ := p.File(tl.Status.BranchName, triggerPath)
+		p.SetFile("main", triggerPath, f)
+		closePR(p, tl, e.Now(), true)
+		*wish = *old(*wish)
+		for range 3 {
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		}
+		content, ok := p.File(tl.Status.BranchName, triggerPath)
+		require.True(t, ok)
+		assert.Contains(t, content, "metrics-api", "the trigger stays")
+		assert.NotContains(t, content, "fallback:", "only the fallback goes")
+	})
+}
