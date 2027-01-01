@@ -46,7 +46,8 @@ CREATE TABLE scim_providers (
 -- Tokens of identity providers from before that time don't count, for everybody.
 ALTER TABLE sign_in ADD COLUMN ended_at timestamptz;
 
--- The database and the table in which restored_at was written. After pg_restore they are others, so
+-- The server, the database and the table in which restored_at was written, without the server if Sartor
+-- may not read its system_identifier. After pg_restore they are others, so
 -- restored_at is then from the backup, and is about an earlier restore.
 ALTER TABLE sign_in ADD COLUMN restored_in text;
 

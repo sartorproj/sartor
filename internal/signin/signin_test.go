@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/jobs"
 )
@@ -393,6 +395,61 @@ func TestProvider_Waits(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	close(answer)
 	assert.Error(t, <-first)
+}
+
+// TestEndAllRestored_Server has a database user who may read which PostgreSQL server it is, and one who
+// may not, as with some hosted ones. Both can handle a restore, and see that it was handled.
+func TestEndAllRestored_Server(t *testing.T) {
+	address := databasetest.URL(t)
+	admin := databasetest.Connect(t, address)
+	exec := func(sql string) {
+		t.Helper()
+		_, err := admin.Exec(context.WithoutCancel(t.Context()), sql)
+		require.NoError(t, err)
+	}
+	role := "sartor_test_" + strings.ToLower(rand.Text())
+	exec("CREATE ROLE " + role)
+	t.Cleanup(func() { exec("DROP OWNED BY " + role); exec("DROP ROLE " + role) })
+	exec("GRANT ALL ON ALL TABLES IN SCHEMA public TO " + role)
+	exec("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO " + role)
+	exec("REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC")
+	u, err := url.Parse(address)
+	require.NoError(t, err)
+	q := u.Query()
+	q.Set("role", role)
+	u.RawQuery = q.Encode()
+	limited, err := database.Open(u.String())
+	require.NoError(t, err)
+	t.Cleanup(limited.Close)
+	require.NoError(t, limited.PrepareOnce(t.Context(), logr.Discard()))
+
+	by := actor.Actor{Kind: actor.System, Name: "test"}
+	for _, tt := range []struct {
+		name  string
+		db    *database.DB
+		parts int
+	}{{"may read it", admin, 3}, {"may not", limited, 2}} {
+		_, _, handled, err := EndAllRestored(t.Context(), tt.db, by)
+		require.NoError(t, err, tt.name)
+		assert.Nil(t, handled, tt.name)
+		var in string
+		require.NoError(t, admin.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&in) }, "SELECT restored_in FROM sign_in"))
+		assert.Len(t, strings.Split(in, "."), tt.parts, tt.name)
+		_, _, handled, err = EndAllRestored(t.Context(), tt.db, by)
+		require.NoError(t, err, tt.name)
+		assert.NotNil(t, handled, tt.name)
+		require.NoError(t, tt.db.InTx(t.Context(), func(tx pgx.Tx) error {
+			ended, err := EndRestored(t.Context(), tx, "edge", time.Now().Add(time.Hour))
+			assert.True(t, ended, tt.name)
+			return err
+		}), tt.name)
+	}
+
+	// The same table on another server.
+	exec("UPDATE sign_in SET restored_at = clock_timestamp(), restored_in = '1' || restored_in")
+	_, _, handled, err := EndAllRestored(t.Context(), admin, by)
+	require.NoError(t, err)
+	assert.Nil(t, handled)
 }
 
 func TestReadRecoveryKey(t *testing.T) {

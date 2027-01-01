@@ -549,19 +549,29 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 const whyRestored = "The database was restored from a backup"
 
 const (
-	// thisTable is another one after pg_restore, also into the same database. Two new PostgreSQL
-	// servers can give the same numbers to both, so it has the server too when PostgreSQL lets
-	// this user read it.
-	thisTable = "CASE WHEN has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') " +
-		"THEN (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) || '.' ELSE '' END || " +
-		"(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '.' || 'sign_in'::regclass::oid"
-	// setRestored says in sign_in that a restore is handled now.
-	setRestored = "restored_at = clock_timestamp(), restored_in = " + thisTable
+	// setRestored says in sign_in that a restore is handled now. $1 is thisTable.
+	setRestored = "restored_at = clock_timestamp(), restored_in = $1"
 	// restoreHandled is whether restored_at was written after the last restore, and isn't from the
 	// backup. A copy of the files, such as a snapshot of the volume, has the same table, but PostgreSQL had to start
 	// with it.
-	restoreHandled = "(restored_in = " + thisTable + " AND restored_at > pg_postmaster_start_time())"
+	restoreHandled = "(restored_in = $1 AND restored_at > pg_postmaster_start_time())"
 )
+
+// thisTable names the table sign_in, which is another one after pg_restore, also into the same database.
+// Two new PostgreSQL servers can give the same numbers to both, so it has the server too, if this user may
+// read that. PostgreSQL checks the right for all of a statement, also for what it wouldn't run, so that is
+// a statement of its own.
+func thisTable(ctx context.Context, tx pgx.Tx) (table string, err error) {
+	var allowed bool
+	err = tx.QueryRow(ctx, `SELECT has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE'),
+		(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '.' || 'sign_in'::regclass::oid`).Scan(&allowed, &table)
+	if err != nil || !allowed {
+		return table, err
+	}
+	var server string
+	err = tx.QueryRow(ctx, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&server)
+	return server + "." + table, err
+}
 
 // EndAll ends all sessions and personal tokens, and returns how many there were. restored tells
 // that the database was restored from a backup. Then nobody is in a group from SCIM any more until the
@@ -589,8 +599,12 @@ func end(ctx context.Context, db *database.DB, by actor.Actor, restored, force b
 			sessions, tokens, err = endAll(ctx, tx, map[string]any{})
 			return err
 		}
+		table, err := thisTable(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if !force {
-			if err := tx.QueryRow(ctx, "SELECT CASE WHEN "+restoreHandled+" THEN restored_at END FROM sign_in").Scan(&handled); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT CASE WHEN "+restoreHandled+" THEN restored_at END FROM sign_in", table).Scan(&handled); err != nil {
 				return err
 			}
 		}
@@ -598,7 +612,7 @@ func end(ctx context.Context, db *database.DB, by actor.Actor, restored, force b
 		if sessions, tokens, err = endAll(ctx, tx, maps.Clone(details)); err != nil || handled != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "UPDATE sign_in SET "+setRestored); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE sign_in SET "+setRestored, table); err != nil {
 			return err
 		}
 		return removeMembers(ctx, tx, details)
@@ -615,9 +629,13 @@ func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Tim
 	if err := lockAll(ctx, tx); err != nil {
 		return false, err
 	}
+	table, err := thisTable(ctx, tx)
+	if err != nil {
+		return false, err
+	}
 	var already bool
-	err := tx.QueryRow(ctx, `UPDATE sign_in SET `+setRestored+` WHERE restored_at IS NULL OR restored_at < $1
-		RETURNING coalesce(ended_at >= $1, false)`, issued).Scan(&already)
+	err = tx.QueryRow(ctx, `UPDATE sign_in SET `+setRestored+` WHERE restored_at IS NULL OR restored_at < $2
+		RETURNING coalesce(ended_at >= $2, false)`, table, issued).Scan(&already)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
