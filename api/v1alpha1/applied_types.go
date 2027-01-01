@@ -203,6 +203,10 @@ type AppliedResources struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	PausedBy string `json:"pausedBy,omitempty"`
+	// AgentPaused is true when the agent has begun this pause by itself, also when somebody
+	// has paused the changes since. It means nothing without a pause.
+	// +optional
+	AgentPaused bool `json:"agentPaused,omitempty"`
 	// BrakeRevision is that of the last message of the server about a pause or stop. One
 	// that is older changes nothing.
 	// +optional

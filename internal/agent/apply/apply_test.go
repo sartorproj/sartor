@@ -1281,11 +1281,22 @@ func TestApplier_PausesAfterHarm(t *testing.T) {
 	for _, namespace := range []string{"shop", "blog"} {
 		require.Eventually(t, func() bool { return w.record(namespace).Paused }, 10*time.Second, 50*time.Millisecond)
 		assert.Equal(t, "agent", w.record(namespace).PausedBy)
+		assert.True(t, w.record(namespace).AgentPaused)
 	}
+	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_PAUSE, "a")))
+	assert.Equal(t, "a", w.record("blog").PausedBy)
+	assert.True(t, w.record("blog").AgentPaused, "both go on")
 	d := w.deploy("blog", "cart", 1, before)
 	assert.ErrorContains(t, a.Apply(t.Context(), change(d, 1, before, "150m//256Mi/256Mi")), "paused")
 	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_NONE, "b")))
+	assert.False(t, w.record("blog").AgentPaused)
 	assert.NoError(t, a.Apply(t.Context(), change(d, 1, before, "150m//256Mi/256Mi")))
+
+	// Somebody can end it in the cluster. A pause after that isn't the one of the agent.
+	w.patch(w.record("blog"), `{"paused":true,"pausedBy":"agent","agentPaused":true}`)
+	w.patch(w.record("blog"), `{"paused":false,"pausedBy":null}`)
+	require.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_PAUSE, "c")))
+	assert.False(t, w.record("blog").AgentPaused)
 }
 
 // What somebody has turned off for a workload, or gave to another tool, stays that way.

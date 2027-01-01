@@ -199,7 +199,7 @@ func All(registry *targetkind.Registry) []*Collector {
 // Applied returns the collector for what the agent has changed in the cluster.
 func Applied() *Collector {
 	return newCollector(targetkind.Object{Group: groupSartor, Kind: "AppliedResources", Resource: "appliedresources", Versions: []string{"v1alpha1"}},
-		CapabilityApplied, fields("stopped", "stoppedBy", "paused", "pausedBy", "brakeRevision", "undoneAt", "notices", "workloads"))
+		CapabilityApplied, fields("stopped", "stoppedBy", "paused", "pausedBy", "agentPaused", "brakeRevision", "undoneAt", "notices", "workloads"))
 }
 
 func newCollector(o targetkind.Object, capability string, reduce func(*unstructured.Unstructured) reduced) *Collector {

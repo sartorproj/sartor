@@ -425,7 +425,7 @@ func (a *Applier) pauseAfterUndoing(ctx context.Context) {
 	for _, namespace := range a.Namespaces {
 		err := a.modify(ctx, namespace, func(r *autoscalingv1alpha1.AppliedResources) error {
 			if !r.Paused {
-				r.Paused, r.PausedBy = true, pausedByAgent
+				r.Paused, r.PausedBy, r.AgentPaused = true, pausedByAgent, true
 			}
 			return nil
 		})
