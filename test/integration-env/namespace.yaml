@@ -3,7 +3,7 @@ kind: Namespace
 metadata:
   name: integration-env
 ---
-# test-host is the machine that runs the tests: it receives the alerts and
+# test-host is the machine that runs the tests. It
 # serves the Git repository and the image registry.
 apiVersion: v1
 kind: Service
