@@ -68,14 +68,15 @@ func (s *Store) due(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	// An alert that fires again after it ended has another generation, and new logs.
+	// An alert that fires again after it ended has another generation, and new logs. One that
+	// went to another cluster while its job was added needs it there.
 	_, err = s.DB.Exec(ctx, `INSERT INTO jobs (kind, key, cluster_id, version)
 		SELECT $1, a.id, a.cluster_id, a.generation::text FROM alerts a
 		WHERE a.ended_at IS NULL AND a.name <> '' AND a.cluster_id = ANY($2) AND `+startedSQL+` > now() - $3::interval
 			AND NOT EXISTS (SELECT FROM alert_logs l WHERE l.alert_id = a.id AND l.pod = '' AND l.generation = a.generation)
-			AND NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = a.id AND j.version = a.generation::text)
-		ON CONFLICT (kind, key) DO UPDATE SET version = excluded.version, run_at = now(), failures = 0
-			WHERE jobs.version <> excluded.version`, jobKind, ids, latest)
+			AND NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = a.id AND j.version = a.generation::text AND j.cluster_id = a.cluster_id)
+		ON CONFLICT (kind, key) DO UPDATE SET version = excluded.version, cluster_id = excluded.cluster_id, run_at = now(), failures = 0
+			WHERE (jobs.version, jobs.cluster_id) <> (excluded.version, excluded.cluster_id)`, jobKind, ids, latest)
 	return ids, err
 }
 
@@ -126,12 +127,17 @@ func finish(ctx context.Context, tx pgx.Tx, id string, generation int) error {
 	return err
 }
 
-// Forget removes the logs of an alert that is about another workload from now on. They are
-// for those who may see the one before. The logs of the new one are read next. It has to
-// come after the change of the alert, which save waits for.
-func Forget(changes *pgx.Batch, id string) {
-	changes.Queue("DELETE FROM alert_logs WHERE alert_id = $1", id)
+// Forget removes the logs of an alert that is about another workload from now on, which
+// change says in the same batch. They are for those who may see the one before. The logs of
+// the new one are read next.
+//
+// The job goes before the change, because one that saves locks its job and then the alert.
+// In another order, each could wait for the other. The logs go after the change: save holds
+// the alert until what it stored can be seen, and is deleted too.
+func Forget(changes *pgx.Batch, id string, change func()) {
 	changes.Queue("DELETE FROM jobs WHERE kind = $1 AND key = $2", jobKind, id)
+	change()
+	changes.Queue("DELETE FROM alert_logs WHERE alert_id = $1", id)
 }
 
 // save stores what was read, unless the alert was deleted, fired again or is about another

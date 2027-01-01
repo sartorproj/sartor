@@ -18,12 +18,14 @@ package troubleshoot
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,13 +35,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/alertmanager"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/seal"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/visible"
 )
@@ -277,15 +282,25 @@ func TestMoved_InStorm(t *testing.T) {
 	assert.NotEmpty(t, all)
 }
 
-// Alerts of Alertmanager move all the time, while two servers write messages and collect and
-// save evidence. All of them have to take their locks in the same order: else the database ends
-// one, and Alertmanager is told that its delivery failed.
+// logAgent has a log in every container, which says only in which namespace it is.
+type logAgent struct{ read atomic.Int32 }
+
+func (*logAgent) Connected(string) []string { return []string{"east"} }
+
+func (a *logAgent) PodLogs(_ context.Context, _ string, _ bool, q *agentv1.PodLogsQuery) (*agentv1.PodLogs, error) {
+	a.read.Add(1)
+	return &agentv1.PodLogs{Lines: []*agentv1.PodLogLine{{Text: "of " + q.GetNamespace()}}}, nil
+}
+
+// Alerts of Alertmanager move all the time, while two servers write messages, and collect and
+// save evidence and logs. All of them have to take their locks in the same order: else the
+// database ends one, and Alertmanager is told that its delivery failed.
 func TestMoved_AllAtOnce(t *testing.T) {
 	const token = "invented-token-of-an-alertmanager"
 	w := newWorld(t)
 	w.cluster()
 	w.signals(quiet())
-	w.exec(`UPDATE agents SET snapshot_at = now(), collectors = '[{"capability": "snapshot/v1", "group": "apps", "version": "v1", "kind": "Deployment", "state": "active"}]'`)
+	w.exec(`UPDATE agents SET snapshot_at = now(), capabilities = capabilities || '{query.pod-logs/v1}', collectors = '[{"capability": "snapshot/v1", "group": "apps", "version": "v1", "kind": "Deployment", "state": "active"}]'`)
 	for i, namespace := range []string{"shop", "bank"} {
 		w.route(namespace, int32(i+1), Content{Match: Match{Namespaces: []string{namespace}}, Destinations: []Destination{{Integration: "threads", Channel: namespace}}})
 		for n := range 8 {
@@ -310,7 +325,7 @@ func TestMoved_AllAtOnce(t *testing.T) {
 		list := make([]string, 0, 8)
 		for i := range 8 {
 			list = append(list, fmt.Sprintf(`{"status": "firing", "fingerprint": "f%d", "startsAt": %q, "annotations": {"summary": "Delivery %d"},
-				"labels": {"alertname": "x", "cluster": "east", "namespace": %q, "deployment": "web%d"}}`,
+				"labels": {"alertname": "x", "cluster": "east", "namespace": %q, "deployment": "web%d", "pod": "web%[5]d-5d8f7c9b6d-x2x4z", "container": "app"}}`,
 				i, time.Now().Add(-10*time.Minute).UTC().Format(time.RFC3339), n, namespace, i))
 		}
 		h := http.Header{"Authorization": {"Bearer " + token}}
@@ -327,11 +342,27 @@ func TestMoved_AllAtOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var others sync.WaitGroup
 	var logged sync.Map
+	key, err := seal.New(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	require.NoError(t, err)
+	agent := &logAgent{}
+	logs := alertlogs.New(alertlogs.Options{DB: w.db, Sealer: key, Agents: agent,
+		Log: funcr.New(func(_, args string) { logged.Store(args, true) }, funcr.Options{})})
+	// It looks for work when it starts, and then only every few seconds.
+	readLogs := func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		logs.Run(ctx)
+	}
 	for range 2 {
 		server := w.server()
 		server.Log = funcr.New(func(_, args string) { logged.Store(args, true) }, funcr.Options{})
 		pool := server.Pool()
 		pool.Poll = time.Millisecond
+		others.Go(func() {
+			for ctx.Err() == nil {
+				readLogs(ctx)
+			}
+		})
 		others.Go(func() { jobs.NewRunner(w.db, server.Log).RunPool(ctx, pool) })
 		others.Go(func() {
 			for ctx.Err() == nil {
@@ -348,10 +379,30 @@ func TestMoved_AllAtOnce(t *testing.T) {
 	others.Wait()
 	logged.Range(func(what, _ any) bool { assert.NotContains(t, what, "deadlock"); return true })
 
+	assert.Positive(t, agent.read.Load())
 	w.look()
 	w.collect()
 	w.look()
 	assert.Equal(t, 8, w.number("SELECT count(*) FROM alerts"), "they stay the same")
+	w.exec("UPDATE jobs SET leased_until = NULL, run_at = now() WHERE kind = 'alert-logs'")
+	require.Eventually(t, func() bool {
+		readLogs(t.Context())
+		return w.number("SELECT count(DISTINCT alert_id) FROM alert_logs") == 8
+	}, 20*time.Second, time.Millisecond)
+	require.NoError(t, w.db.Query(t.Context(), func(rows pgx.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		a, err := logs.Find(t.Context(), visible.Everything(), id)
+		require.NoError(t, err)
+		found, err := logs.Logs(t.Context(), a)
+		require.NoError(t, err)
+		for _, i := range found.Items {
+			assert.Equal(t, "of shop", i.Lines[0].Text)
+		}
+		return nil
+	}, "SELECT id FROM alerts"))
 	assert.Equal(t, 8, w.number("SELECT count(*) FROM alert_evidence WHERE kind = 'changes' AND data::text LIKE '%web:v2%' AND data::text LIKE '%\"shop\"%' AND data::text NOT LIKE '%bank%'"))
 	assert.Zero(t, w.number("SELECT count(*) FROM messages WHERE destination = 'bank' AND content::text LIKE '%shop/%' OR destination = 'shop' AND content::text LIKE '%bank/%'"))
 }

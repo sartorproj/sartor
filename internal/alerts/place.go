@@ -188,11 +188,15 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 				}
 			}
 		}
-		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
-			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
+		change := func() {
+			changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
+				id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
+		}
 		if (about{p.clusterID(), p.workload}) != u.about[id] {
-			alertlogs.Forget(changes, id)
+			alertlogs.Forget(changes, id, change)
 			moved = append(moved, id)
+		} else {
+			change()
 		}
 		u.touched[id] = true
 		for _, s := range groups[id][first] {

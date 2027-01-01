@@ -289,8 +289,9 @@ func TestSelection_BackAgain(t *testing.T) {
 	f.sync(server)
 	assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at < now() + interval '1 minute'"), "it waits for the next interval")
 	f.exec("UPDATE jobs SET run_at = now() WHERE run_at < now() + interval '1 minute'")
-	f.analyze(server)
+	stop = f.analyze(server)
 	f.waitFor(east, unnamed)
+	stop()
 
 	// Nothing is left of one that stays away.
 	f.exec("UPDATE policies SET enabled = false")
@@ -329,6 +330,42 @@ func TestSelection_LateSave(t *testing.T) {
 	_, err = server.adopt(t.Context(), s, &places[0], late)
 	require.ErrorIs(t, err, errResultChanged)
 	assert.NotNil(t, f.status(east, unnamed), "it stays where it is")
+}
+
+// TestSelection_ShortTailoring has a Tailoring that is deleted again before the server
+// has looked which workloads have none. It took the result with the pull request.
+func TestSelection_ShortTailoring(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	f.policy("all", forAll)
+	f.override(inGit)
+	own := tailoring("mine")
+	own.Spec.Target.Name = "api"
+	with := []client.Object{own, deployment("api"), namespaceObject()}
+	east := f.cluster("east", usage(0.1), with[1:]...)
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	f.eventually(func() bool { s := f.status(east, unnamed); return s != nil && s.PRNumber == 1 }, "no pull request")
+
+	east.Send(t, with...)
+	require.NoError(t, server.syncJobs(t.Context()))
+	f.waitFor(east, "mine")
+	f.eventually(func() bool {
+		return f.count("jobs WHERE kind = 'analyze' AND leased_until IS NULL AND run_at > now()") == 2
+	}, "it isn't analyzed")
+	stop()
+	require.Nil(t, f.status(east, unnamed))
+
+	east.Send(t, with[1:]...)
+	f.sync(server)
+	require.NoError(t, server.handOver(t.Context()))
+	s := f.status(east, unnamed)
+	require.NotNil(t, s, "nobody follows the pull request")
+	assert.Equal(t, 1, s.PRNumber)
+	assert.Nil(t, f.status(east, "mine"))
+	assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at < now()"), "it can have other settings")
+	assert.Len(t, git.PullRequests(), 1)
 }
 
 // TestSelection_ProposalMoves creates a Tailoring while a change waits for Git.

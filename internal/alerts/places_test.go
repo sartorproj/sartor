@@ -187,7 +187,7 @@ func TestPlace_LabelsChange(t *testing.T) {
 }
 
 // The logs are for those who may see the workload they are of.
-func TestPlace_LogsStayBehind(t *testing.T) {
+func TestPlace_LogsOfAnotherWorkload(t *testing.T) {
 	for name, c := range map[string]struct {
 		cluster string
 		labels  map[string]string
@@ -219,7 +219,8 @@ func TestPlace_LogsStayBehind(t *testing.T) {
 	}
 }
 
-// So is the evidence. The router looks at the alert next, whatever it is about by then.
+// The evidence is for those who may see the workload it is of. The router
+// looks at the alert next, whatever it is about by then.
 func TestPlace_EvidenceStaysBehind(t *testing.T) {
 	for name, c := range map[string]struct {
 		cluster string
