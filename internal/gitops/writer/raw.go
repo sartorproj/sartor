@@ -426,7 +426,7 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 
 	writeSkipped(&buf, opts.Skipped)
 
-	writeGitOps(&buf, opts.GitOps)
+	buf.WriteString(GitOpsWarnings(opts.GitOps))
 
 	// Changes section
 	buf.WriteString(changesHeading + "\n\n")
@@ -465,15 +465,18 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	return buf.String()
 }
 
-func writeGitOps(buf *bytes.Buffer, warnings []string) {
+// GitOpsWarnings tells those who review a change why a merge may not reach the workload.
+func GitOpsWarnings(warnings []string) string {
 	if len(warnings) == 0 {
-		return
+		return ""
 	}
+	var buf strings.Builder
 	buf.WriteString("> [!WARNING]\n> **A merge may not change the workload:**\n")
 	for _, w := range warnings {
-		fmt.Fprintf(buf, "> - %s\n", w)
+		fmt.Fprintf(&buf, "> - %s\n", w)
 	}
 	buf.WriteString("\n")
+	return buf.String()
 }
 
 // calculateChangePercent calculates the percentage change between two quantities.
