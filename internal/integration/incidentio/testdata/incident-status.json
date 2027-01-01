@@ -1,0 +1,28 @@
+{
+  "event_type": "public_incident.incident_status_updated_v2",
+  "public_incident.incident_status_updated_v2": {
+  "incident": {
+    "id": "01EXAMPLEINCIDENT000000001",
+    "reference": "INC-12",
+    "name": "Checkout is down",
+    "summary": "Nobody can pay.",
+    "permalink": "https://app.example.com/incidents/12",
+    "visibility": "public",
+    "mode": "standard",
+    "created_at": "2026-03-04T04:30:00Z",
+    "updated_at": "2026-03-04T05:05:00Z",
+    "last_activity_at": "2026-03-04T05:05:00Z",
+    "severity": {"id": "01EXAMPLESEVERITY000000001", "name": "Major", "description": "An invented severity", "rank": 3, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+    "incident_status": {"id": "01EXAMPLESTATUS00000000001", "name": "Closed", "category": "closed", "description": "An invented status", "rank": 1, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+    "creator": {"alert": {"id": "01EXAMPLEALERT000000000001", "title": "Checkout is slow"}},
+    "incident_role_assignments": [],
+    "custom_field_entries": [],
+    "team_ids": [],
+    "slack_team_id": "TEXAMPLE1",
+    "slack_channel_id": "CEXAMPLE1"
+  },
+  "previous_status": {"id": "01EXAMPLESTATUS00000000001", "name": "Investigating", "category": "live", "description": "An invented status", "rank": 1, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+  "new_status": {"id": "01EXAMPLESTATUS00000000002", "name": "Closed", "category": "closed", "description": "An invented status", "rank": 9, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+  "message": "It works again."
+  }
+}
