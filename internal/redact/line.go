@@ -40,7 +40,7 @@ func Line(raw string) (text string, n, times int) {
 	if isBinary(raw) {
 		return LeftOutBinary, 0, 0
 	}
-	if swallowsRE.MatchString(raw) {
+	if swallowsRE.MatchString(raw) || hasUnfinishedOSC(raw) {
 		return LeftOutUnclear, 0, 0
 	}
 	all := readings(strings.ToValidUTF8(raw, "\uFFFD"))
@@ -217,6 +217,42 @@ func MayHaveControls[T string | []byte](s T) bool {
 	}
 	for i := range len(s) {
 		if c := s[i]; c < ' ' && c != '\t' && c != '\r' && c != '\n' || c > '~' {
+			return true
+		}
+	}
+	return false
+}
+
+// HasControls reports whether s has real control characters (other than tabs and line
+// ends) or written escape sequences. Unlike MayHaveControls, it is false for ordinary
+// text with non-ASCII letters, numbers in brackets, or comparisons.
+func HasControls(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; c < ' ' && c != '\t' && c != '\r' && c != '\n' || c == 0x7f {
+			return true
+		}
+	}
+	if !hasEscaped(s) {
+		return false
+	}
+	return escapedRE.MatchString(s) || bareRE.MatchString(s) && withoutBare(s, "") != s
+}
+
+func hasUnfinishedOSC(s string) bool {
+	for i := 0; i < len(s); {
+		at := strings.Index(s[i:], "\x1b]")
+		if at < 0 {
+			return false
+		}
+		j := i + at + 2
+		for j < len(s) && s[j] != 0x07 && s[j] != '\x1b' {
+			j++
+		}
+		if j < len(s) && s[j] == 0x07 {
+			i = j + 1
+		} else if j+1 < len(s) && s[j] == '\x1b' && s[j+1] == '\\' {
+			i = j + 2
+		} else {
 			return true
 		}
 	}
