@@ -365,6 +365,11 @@ func TargetText(t TargetName) string {
 	return text
 }
 
+// TargetLine returns the line of a description that names the target.
+func TargetLine(t TargetName) string {
+	return targetPrefix + TargetText(t)
+}
+
 // DescribedTarget returns the TargetText in a PR description, or "" when it has
 // none.
 func DescribedTarget(body string) string {

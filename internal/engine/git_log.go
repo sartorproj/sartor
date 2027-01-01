@@ -320,6 +320,7 @@ func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now
 	if req.Autoscaler != nil {
 		r.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}
+	r.Trigger = changedTrigger(&r, req.Trigger)
 	if SameTarget(r.Target, t.Status.ObservedTarget) {
 		setPodCount(&r, t.Status.LastAnalysis)
 		setBaseline(&r, t.Status.LastAnalysis)

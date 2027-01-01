@@ -129,6 +129,9 @@ type Request struct {
 	Describe func(Plan) string
 	// onlyRaise is set when nothing may get lower: with Raise, and while the pull request has a fix.
 	onlyRaise bool
+	// Trigger is what ApplyTrigger does besides the requests; Apply leaves
+	// it alone, because the engine writes it in its own step.
+	Trigger *TriggerEdit
 	// Approved are the only values that may change in Git, or nil when nobody has to approve them.
 	Approved []FileEdit
 }
@@ -436,7 +439,10 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		return nil, err
 	}
 	req = req.describeWhole(short.Corrections)
-	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+conversionSection(req)+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
+	text := req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	// The trigger step wrote its section here; a new description must keep it.
+	text = withForecastSection(text, forecastSection(open.Body))
+	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
 	if err != nil {
 		return nil, err
 	}

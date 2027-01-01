@@ -688,7 +688,7 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 |-------|---------|-------------|
 | `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't make the workload scale earlier. **This can raise the recommendation**, see [below](#converting-can-recommend-more) |
 | `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
-| `forecast` | `off` | `show`: forecast the cpu load of a workload that KEDA scales, and show whether that could start pods early enough. **Nothing scales on it.** See [below](#forecasting-the-load) |
+| `forecast` | `off` | `show`: forecast the cpu load of a workload that KEDA scales, and show whether that could start pods early enough. Nothing scales on it. `write`: also let KEDA [scale on it](#scaling-on-the-forecast), through a pull request |
 
 A [policy](policies.md) can set them for many workloads.
 
@@ -780,7 +780,7 @@ Compare `containers` and `savings` in `autoscaling` of the workload with its rec
 
 #### Forecasting the load
 
-An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales.
+An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales. With `forecast: write` it also lets KEDA scale on it, see [below](#scaling-on-the-forecast).
 
 It works for workloads in clusters with an [agent](agent.md), on a server with `--enable-analysis`. Turn it on in the Tailoring, or for many workloads with a [policy](policies.md):
 
@@ -825,6 +825,36 @@ A forecast that is `ready` stays so for small changes. It becomes `paused` when 
 **While there isn't enough usage yet,** Sartor looks every hour whether it is there now, for example because you corrected the cluster label or connected another Prometheus. That takes one query for one hour of usage. How many days there are is counted once a day.
 
 **When the usage can't be read,** the last forecast stays for up to a day. A change of the clocks can make the forecast worse for up to two weeks, when the times of the load move with it.
+
+#### Scaling on the forecast
+
+With `forecast: write`, Sartor also lets KEDA scale on the forecast. It can only add pods: pods start before the load arrives, and the other triggers scale as before. It needs write-back to Git and an agent that answers KEDA (see [agent](agent.md#answering-keda-with-the-forecast)).
+
+Once the forecast is `ready`, a pull request adds a trigger named `sartor-forecast` to the ScaledObject, at the end of its triggers. Each workload has at most one pull request: the trigger goes into the open one that changes its requests, and gets one of its own only when none is open. The other triggers stay as they are. The trigger reads how many pods are needed, and that is always at least 1. With KEDA 2.17 or newer, and when all other triggers are for cpu or memory, the pull request also adds a fallback with `minReplicaCount` pods, so that KEDA scales down to the minimum when the agent doesn't answer. In Helm values Sartor adds no fallback, because the chart decides. If the forecast stops being `ready`, the trigger stays, and the agent answers 1 pod until it is `ready` again, which leaves the decision to the other triggers.
+
+Turning the mode back to `show` or `off` makes Sartor propose taking the trigger, with its fallback, out again. If somebody has changed the fallback, it stays, and the pull request says so: **KEDA 2.17 and newer refuse a ScaledObject with a fallback when all its triggers are for cpu or memory.** So when you take the trigger out by hand, take the fallback out too. If somebody takes the trigger out of Git by hand, Sartor doesn't add it again until the mode goes through `show` or `off` and back to `write`, also while the cluster still has it. A paused Tailoring keeps the trigger as it is.
+
+**When something is down,** the agent answers from the last forecast it stored, for up to a day, and after that 1 pod. The server doesn't have to be reachable for that. If the agent is down and there is a fallback, KEDA uses it after a few failed reads, and only the other triggers scale. Without a fallback, the other triggers still add pods, but nothing scales down until the agent answers again. If KEDA is down, pods are added on the cpu trigger alone, and nothing scales down.
+
+The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trigger is, what the agent answers KEDA now, and when KEDA last read it. After the merge it is `starting` with the reason `NotDeployed`, until the change is applied to the cluster. `leftOver` means that the mode is `show` but the ScaledObject still has the trigger, and the reason says how far taking it out is, or what prevents it; with `off` the API shows nothing about the forecast, also while the trigger is still there. `fallbackSupported` says whether KEDA is new enough for a fallback. `notRead` means that the ScaledObject has the trigger but KEDA doesn't reach the agent. It takes about 10 minutes until that shows.
+
+**The order of updates** before you turn on `forecast: write`:
+
+1. **KEDA to 2.17 or newer**, in every cluster. An older one works, but has no fallback, so nothing scales down while the agent is away.
+2. **The server**, then **the agents**, as [always](agent.md#operation), and turn on [answering KEDA](agent.md#answering-keda-with-the-forecast) in the agents.
+3. **`forecast: write`**, for a few workloads first.
+
+**With a policy that requires [approvals](policies.md#approvals)**, Sartor doesn't write the trigger or its fallback (`NeedsApproval`), because nobody can approve them yet. It doesn't take them out either, also not with `forecast: off` or after a downgrade of KEDA. So before you downgrade KEDA below 2.17 there, take the fallback out by hand.
+
+Before going back to an agent that can't answer KEDA, set the mode to `show` and merge the pull requests that take the trigger out. With the trigger still there, KEDA treats it like an agent that is away.
+
+**KEDA before 2.17** scales to a fallback after a single failed read, however much load there is. So with such a version, Sartor adds no fallback, and doesn't add the trigger to a ScaledObject that has one (`KedaTooOld`). **On KEDA 2.14 to 2.16, pods are therefore added but not removed while the agent is away.** They are removed again once it answers. After an update of KEDA it adds the fallback; after a downgrade it proposes taking its fallback out, or the trigger when the fallback is somebody else's. Where a policy requires approvals, it proposes neither, so take the fallback out by hand right away. If you close that pull request, a new one comes a day after Sartor's last commit, or after the cooldown if that is shorter, because the fallback can remove needed pods; the label `sartor-ignore` stops that. If an older pull request of the workload is open that doesn't have the trigger yet, Sartor waits until it is merged or closed (`OpenPullRequest`), and the fallback stays until then, so merge or close that one soon. Sartor reads the version from the labels of the autoscalers that KEDA makes, and treats an unknown one as old. KEDA 2.14 is the oldest version that is tested.
+
+**Scaling to zero.** A ScaledObject that can scale to zero gets no trigger. If you set `minReplicaCount: 0` or `idleReplicaCount` later, while the trigger is there, the workload no longer scales to zero, because KEDA sees a trigger that is always active. This keeps the pods while there is load: KEDA doesn't look at cpu and memory triggers for that. To scale to zero again, take the trigger out first.
+
+**One file for several clusters or namespaces.** All of them get the trigger with the file, also those with `forecast: off` or `show`. So Sartor adds it only when it is right for every Tailoring with this file: each agent answers KEDA at the same address, which they have when they run in the same namespace, and the ScaledObject has the same namespace and name everywhere. The oldest KEDA decides about the fallback. Otherwise the reason is `SharedFile`, and the message says which cluster is missing what. A trigger that is already there stays while an agent is missing. Sartor proposes taking it out when another namespace would get the forecast of this one, and when no Tailoring has `forecast: write` any more. Sartor doesn't know about clusters and namespaces without a Tailoring, or whose Tailoring has no `writeBack`. **If KEDA is older than 2.17 in such a cluster, the fallback can remove pods that are needed there,** as soon as one read fails. So update KEDA there before you turn on `forecast: write` for that file. In one cluster, the agent notices a second ScaledObject that reads the same forecast, and gives it to neither.
+
+Take the trigger out before uninstalling Sartor, and before removing the agent's service that it reads from, or KEDA keeps asking an address that isn't there.
 
 ### WriteBackConfig
 

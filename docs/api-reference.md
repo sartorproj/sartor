@@ -350,6 +350,7 @@ status:
 | `written` | The last values Sartor wrote to Git. A value that is absent was not written |
 | `fix` | Only when somebody asked for a [fix for an alert](alerts.md) in it: `why` is its reason, `values` are the requests and limits that were asked for. While the PR or MR is open, later updates write nothing lower and keep the reason |
 | `autoscaling` | Only when it converts [scaling targets](#fixed-scaling-targets): the `path` of the file, the `targets` with `before` and `after`, and `liveAt`, when an analysis first saw all of them in the cluster |
+| `trigger` | Only when it changes the trigger with which KEDA scales on the forecast; see [below](#the-trigger-of-the-forecast) |
 | `rolledOutAt` | When an analysis first saw the written values live, so up to one analysis interval after the rollout |
 | `baseline`, `baselineWindow` | The [signals](#oom-kills-and-throttling) of the written containers in the last analysis before the merge, and the period they cover |
 | `verification` | What happened after the merge; see [below](#verification-after-the-merge). Absent until then |
@@ -375,9 +376,29 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 - An OOM kill counts right away. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
 - The result is final: nothing that happens later changes it. `after` holds the signals since the rollout that it is based on.
 - It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, only the least number of OOM kills is known and doesn't tell whether there were more than before, or the metrics backend failed for a day after the observation.
+- A pull or merge request that changes only the trigger for the forecast has no requests or limits to verify. It has no `verification`, doesn't touch `SavingsVerified` and counts nowhere as verified, regressed or inconclusive. One that changes both is verified for its requests and limits.
 - For [jobs](target-kinds.md#jobs) a run with the new values also has to end. When none has by 7 days after `observeUntil`, it is `Inconclusive`.
 - Sartor reports a regression but does not revert the change. The next recommendation takes the OOM kills and the throttling into account.
 - A merge is only seen with `--track-pull-requests`. Pull requests merged before the upgrade are checked as well, but end as `Inconclusive` because there is no baseline.
+
+#### The Trigger of the Forecast
+
+`trigger` is on every pull or merge request that adds, updates or removes the trigger with which KEDA scales on the forecast. With an empty `written` it changes nothing else. An old record without values has neither.
+
+| Field | Description |
+|-------|-------------|
+| `scaledObject`, `url` | The ScaledObject, and where KEDA reads the forecast |
+| `action` | `added`, `updated` or `removed` |
+| `fallbackReplicas` | The pods of the fallback that it writes, 0 when it takes the fallback out. Absent when it doesn't change it |
+| `result` | What the last analysis saw after the merge; see below. Absent before |
+| `appliedAt` | When an analysis first saw the change in the cluster |
+
+| Result | Meaning |
+|--------|---------|
+| `notApplied` | The ScaledObject in the cluster isn't changed yet |
+| `applied` | It is changed. For `removed` this is final, otherwise KEDA hasn't read the trigger yet |
+| `read` | KEDA has read the trigger after the change. This is final |
+| `notRead` | KEDA hasn't read it for 10 minutes after it was applied |
 
 ### Scaling Summary
 

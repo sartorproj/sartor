@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/nodes"
 	"github.com/sartorproj/sartor/internal/seal"
@@ -452,6 +453,242 @@ func TestStore_Again(t *testing.T) {
 	assert.Equal(t, NotRecorded, f.get("old").Status)
 }
 
+// Logs were deleted only if they can have been stored for the start that the alert has now.
+func TestStore_Deleted(t *testing.T) {
+	const (
+		day     = 24 * time.Hour
+		deleted = "Logs are deleted after 7 days"
+		never   = "Logs are only read while an alert is firing, and none were stored before it ended"
+		late    = "Nobody read the logs in the 6 hours after the alert began"
+		ended   = "UPDATE alerts SET state = 'resolved', ended_at = now() - interval '1 hour'"
+		over    = "UPDATE alert_signals SET state = 'resolved'"
+		again   = "UPDATE alerts SET generation = 2"
+		since   = "UPDATE alert_signals SET starts_at = now() - interval '7 hours'"
+		watched = "INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) SELECT id, '', '', generation, now() - interval '%s', now() FROM alerts"
+	)
+	for name, test := range map[string]struct {
+		age     time.Duration
+		changes []string
+		status  Status
+		message string
+	}{
+		"it ended long ago":                     {20 * day, []string{over, "UPDATE alerts SET state = 'resolved', ended_at = now() - interval '8 days'"}, Gone, deleted},
+		"it fired for long and just ended":      {8 * day, []string{over, ended}, Gone, deleted},
+		"it fires for long":                     {8 * day, nil, Gone, deleted},
+		"it is new and ended":                   {2 * day, []string{over, ended}, NotRecorded, never},
+		"it fired again and ended":              {8 * day, []string{over, again, ended, fmt.Sprintf(watched, "2 hours")}, NotRecorded, never},
+		"it fired again, ended, and is unknown": {8 * day, []string{over, again, ended}, NotRecorded, never},
+		"it fired again long ago and ended":     {20 * day, []string{over, again, ended, fmt.Sprintf(watched, "8 days")}, Gone, deleted},
+		"it fires again":                        {8 * day, []string{again, since}, NotRecorded, late},
+		"what is known is of the time before":   {8 * day, []string{fmt.Sprintf(watched, "8 days"), again, since}, NotRecorded, late},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.alert("a", test.age, labels(pod, ""))
+			for _, sql := range test.changes {
+				f.exec(sql)
+			}
+			logs := f.get("a")
+			assert.Equal(t, test.status, logs.Status)
+			assert.Equal(t, test.message, logs.Message)
+		})
+	}
+}
+
+// recorded is a pod of web that the agent sent something about.
+func (f *fixture) recorded(pod string) {
+	f.Helper()
+	f.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name)
+		VALUES ($1, gen_random_uuid(), now(), 'kubernetesEvent', '', 'Pod', 'default', $2, 'apps', 'Deployment', 'web')`, f.id, pod)
+}
+
+// A workload can be created again with the same name. The pod before is known first.
+func TestStore_CreatedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels("", ""))
+	f.recorded(pod)
+	due := func() { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+	f.work()
+	assert.Equal(t, Gone, f.get("a").Status)
+	assert.Equal(t, []string{pod + "/app/false"}, f.cluster.asked())
+	require.Equal(t, 1, f.count("jobs"), "tried again")
+	f.recorded(other)
+	f.cluster.set(other+"/app", []string{"one"})
+	due()
+	assert.Equal(t, "one", f.get("a").Items[0].Lines[0].Text)
+	assert.Equal(t, Partial, f.get("a").Status)
+	assert.Zero(t, f.count("jobs"), "the other one doesn't come back")
+
+	f.cluster.set(other+"/app", nil)
+	f.alert("b", 45*time.Minute, labels("", ""))
+	f.work()
+	assert.Equal(t, 1, f.count("jobs"))
+	f.exec("UPDATE alert_signals SET starts_at = now() - interval '1 hour' WHERE alert_id = 'b'")
+	due()
+	assert.Zero(t, f.count("jobs"))
+	assert.Equal(t, Gone, f.get("b").Status)
+
+	// The pod that the alert names is the one that matters.
+	f.alert("c", time.Minute, labels(pod, ""))
+	f.work()
+	assert.Equal(t, Gone, f.get("c").Status)
+	assert.Zero(t, f.count("jobs"))
+}
+
+// Asking for pods that are gone takes reads of the agent, and looking for an unknown one doesn't.
+func TestResult_Again(t *testing.T) {
+	gone := &result{recorded: true, problems: []problem{{reason: reasonGone}}}
+	unknown := &result{why: "none is known", recorded: true}
+	for _, test := range []struct {
+		r     *result
+		since time.Duration
+		next  time.Duration
+	}{
+		{gone, 0, time.Minute},
+		{gone, 10 * time.Minute, time.Minute},
+		{gone, 11 * time.Minute, 10 * time.Minute},
+		{gone, 49 * time.Minute, 10 * time.Minute},
+		{gone, 50 * time.Minute, 0},
+		{unknown, 11 * time.Minute, time.Minute},
+		{unknown, 58 * time.Minute, time.Minute},
+		{unknown, 59 * time.Minute, 0},
+		{&result{problems: gone.problems}, 0, 0},
+	} {
+		assert.Equal(t, test.next, test.r.again(test.since), "%v after %s", test.r, test.since)
+	}
+	assert.Equal(t, time.Minute, reasonUnknown.again, "it stays the same")
+}
+
+// What was read stays when a later try finds less.
+func TestStore_FindsLess(t *testing.T) {
+	slow := refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT)
+	text := func(f *fixture) (out []string) {
+		for _, i := range f.get("a").Items {
+			for _, l := range i.Lines {
+				out = append(out, fmt.Sprintf("%t %s", i.Previous, l.Text))
+			}
+		}
+		return out
+	}
+	start := func(t *testing.T) *fixture {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels("", ""))
+		f.recorded(pod)
+		return f
+	}
+	due := func(f *fixture) { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+
+	t.Run("no pod is known any more", func(t *testing.T) {
+		f := start(t)
+		f.recorded(other)
+		f.cluster.set(pod+"/app", []string{"one"})
+		f.cluster.set(other+"/app", slow)
+		f.work()
+		before := f.get("a").Items
+		f.exec("DELETE FROM cluster_changes")
+		due(f)
+		logs := f.get("a")
+		assert.Equal(t, before, logs.Items, "also when they are deleted")
+		assert.Equal(t, Partial, logs.Status)
+		assert.Contains(t, logs.Message, "none is known")
+		assert.Equal(t, 1, f.count("jobs"))
+		f.exec("DELETE FROM cluster_objects")
+		f.recorded(other)
+		due(f)
+		assert.Equal(t, before, f.get("a").Items)
+		assert.Contains(t, f.get("a").Message, "names no container")
+	})
+	t.Run("pods are deleted", func(t *testing.T) {
+		f := start(t)
+		f.recorded(other)
+		f.cluster.set(pod+"/app", []string{"one"})
+		f.cluster.set(other+"/app", slow)
+		f.work()
+		f.cluster.set(pod+"/app", nil)
+		f.cluster.set(other+"/app", nil)
+		due(f)
+		assert.Equal(t, []string{"false one"}, text(f))
+		assert.Equal(t, Partial, f.get("a").Status)
+	})
+	t.Run("the log after a restart is shorter", func(t *testing.T) {
+		f := start(t)
+		f.cluster.set(pod+"/app", run{5 * time.Minute, []string{"1", "2", "3"}})
+		f.cluster.set(pod+"/app/previous", slow)
+		f.work()
+		assert.Equal(t, []string{"false 1", "false 2", "false 3"}, text(f))
+		f.cluster.set(pod+"/app/previous", run{5*time.Minute - time.Second, []string{"3", "4"}})
+		f.cluster.set(pod+"/app", run{time.Minute, []string{"5"}})
+		due(f)
+		assert.Equal(t, []string{"true 1", "true 2", "true 3", "true 4", "false 5"}, text(f))
+	})
+	t.Run("there is no room for more", func(t *testing.T) {
+		f := start(t)
+		lines := make([]string, integration.MaxLogLines)
+		for i := range lines {
+			lines[i] = fmt.Sprint(i)
+		}
+		f.cluster.set(pod+"/app", run{5 * time.Minute, lines[:len(lines)-1]})
+		f.cluster.set(pod+"/app/previous", slow)
+		f.work()
+		require.Len(t, text(f), len(lines)-1)
+		f.cluster.set(pod+"/app/previous", run{5*time.Minute - time.Second, lines})
+		f.cluster.set(pod+"/app", run{time.Minute, []string{"after"}})
+		due(f)
+		assert.Len(t, text(f), len(lines))
+		assert.Contains(t, f.get("a").Message, "Not read: "+pod+"/app. The reason: that would be too much")
+	})
+	t.Run("it restarts once more", func(t *testing.T) {
+		f := start(t)
+		f.cluster.set(pod+"/app", refused(agentv1.QueryError_QUERY_ERROR_TOO_LARGE))
+		f.cluster.set(pod+"/app/previous", run{5 * time.Minute, []string{"1", "2"}})
+		f.recorded(other)
+		f.cluster.set(other+"/app", slow)
+		f.work()
+		assert.Equal(t, []string{"true 1", "true 2"}, text(f))
+		f.cluster.set(pod+"/app/previous", run{2 * time.Minute, []string{"3"}})
+		due(f)
+		assert.Equal(t, []string{"true 1", "true 2", "true 3"}, text(f))
+	})
+}
+
+// The pod and the containers of a workload that was just created are known a moment later.
+func TestStore_NewWorkload(t *testing.T) {
+	f := newFixture(t)
+	f.alert("a", time.Minute, labels("", ""))
+	due := func() { f.exec("UPDATE jobs SET run_at = now()") }
+	f.work()
+	assert.Equal(t, NotSupported, f.get("a").Status)
+	assert.Contains(t, f.get("a").Message, "names no pod")
+	assert.Equal(t, 1, f.count("jobs"), "tried again")
+	f.recorded(pod)
+	due()
+	f.work()
+	assert.Contains(t, f.get("a").Message, "names no container")
+	assert.Equal(t, 1, f.count("jobs"), "tried again")
+	f.template("app")
+	f.cluster.set(pod+"/app", []string{"one"})
+	due()
+	f.work()
+	assert.Equal(t, Ready, f.get("a").Status)
+	assert.Equal(t, "one", f.get("a").Items[0].Lines[0].Text)
+	assert.Zero(t, f.count("jobs"))
+
+	// It isn't looked for forever.
+	f.exec("DELETE FROM cluster_changes")
+	f.alert("b", 58*time.Minute, labels("", ""))
+	f.work()
+	assert.Equal(t, 1, f.count("jobs"))
+	f.exec("UPDATE alert_signals SET starts_at = now() - interval '1 hour' WHERE alert_id = 'b'")
+	due()
+	f.work()
+	assert.Zero(t, f.count("jobs"))
+	assert.Equal(t, NotSupported, f.get("b").Status)
+	f.work()
+	assert.Zero(t, f.count("jobs"))
+}
+
 // A container can restart between two reads, and then its log is the previous one.
 func TestStore_Restarts(t *testing.T) {
 	f := newFixture(t)
@@ -679,6 +916,24 @@ func TestStore_JobOfOldCluster(t *testing.T) {
 	_, err := f.due(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1, f.count(fmt.Sprintf("jobs WHERE cluster_id = %d", f.id)))
+}
+
+// The server of the old cluster takes the job before the one of the new cluster corrects it.
+func TestStore_OldClusterTakesJob(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"of web"})
+	f.exec("INSERT INTO clusters (name) VALUES ('west')")
+	f.exec("INSERT INTO agents (cluster_id, created_by) SELECT id, '{}' FROM clusters WHERE name = 'west'")
+	f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $1, 'a', id, '1' FROM clusters WHERE name = 'west'", jobKind)
+	old := New(f.Options)
+	old.Agents = &cluster{away: true}
+	require.NoError(t, jobs.Now(t.Context(), f.db, jobKind, "a", jobTime, old.job))
+	assert.Zero(t, f.count("jobs"))
+	assert.Zero(t, f.count("alert_logs"))
+	f.work()
+	assert.Equal(t, "of web", f.get("a").Items[0].Lines[0].Text)
 }
 
 func TestForget(t *testing.T) {
@@ -1119,7 +1374,7 @@ func TestStore_DatabaseFails(t *testing.T) {
 	require.Error(t, err)
 	_, err = f.Summarize(t.Context(), "a")
 	require.Error(t, err)
-	require.Error(t, f.job(t.Context(), &jobs.Lease{Key: "a"}))
+	require.Error(t, f.job(t.Context(), &jobs.Lease{Key: "a", Cluster: f.id}))
 	assert.Empty(t, f.cluster.asked(), "nothing is read that can't be stored")
 	f.exec("ALTER TABLE away RENAME TO alert_logs")
 

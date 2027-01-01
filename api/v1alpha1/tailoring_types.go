@@ -893,6 +893,11 @@ type TailoringStatus struct {
 	// the agent of the server runs in this cluster. The server has the rest.
 	// +optional
 	Summary *ResultSummary `json:"summary,omitempty"`
+
+	// ForecastTrigger records the trigger that lets KEDA scale on the
+	// forecast: where it stands in Git and what Sartor wrote for it.
+	// +optional
+	ForecastTrigger *ForecastTrigger `json:"forecastTrigger,omitempty"`
 }
 
 // +kubebuilder:object:root=true

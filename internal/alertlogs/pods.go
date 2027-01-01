@@ -45,6 +45,8 @@ const (
 // target is what is read for an alert.
 type target struct {
 	pods, containers []string
+	// recorded is true when the pods are those that the agent sent, not those of the alert.
+	recorded bool
 	// more says what is left out, because it would be too much.
 	more []string
 }
@@ -55,6 +57,7 @@ type target struct {
 func (s *Store) targetOf(ctx context.Context, a Alert) (t target, why string, err error) {
 	pods, named := inLabels(a)
 	if len(pods) == 0 {
+		t.recorded = true
 		if pods, err = s.podsOf(ctx, a); err != nil {
 			return t, "", err
 		}

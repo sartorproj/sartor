@@ -90,13 +90,15 @@ spec:
                     type: string
                   forecast:
                     description: |-
-                      Forecast is off (the default), or show to forecast the cpu load of a
+                      Forecast is off (the default), show to forecast the cpu load of a
                       workload that KEDA scales, and to test on past load whether pods would
-                      have been ready earlier. Nothing scales on it. Only the server makes
-                      forecasts, for clusters with an agent.
+                      have been ready earlier, or write to also let KEDA scale on it. Once the
+                      tests pass, a pull request adds a trigger to the ScaledObject. It can only
+                      add pods. Only the server makes forecasts, for clusters with an agent.
                     enum:
                     - "off"
                     - show
+                    - write
                     type: string
                   utilizationTargets:
                     description: |-
@@ -958,10 +960,55 @@ spec:
                       - name
                       - namespace
                       type: object
+                    trigger:
+                      description: |-
+                        Trigger is what the PR or MR does to the trigger that lets KEDA scale on
+                        the forecast. Unset when it changes none. With an empty Written, the PR or
+                        MR changes nothing else, and there is no Verification.
+                      properties:
+                        action:
+                          description: Action is added, updated or removed.
+                          enum:
+                          - added
+                          - updated
+                          - removed
+                          type: string
+                        appliedAt:
+                          description: AppliedAt is when an analysis first saw the
+                            change in the cluster.
+                          format: date-time
+                          type: string
+                        fallbackReplicas:
+                          description: |-
+                            FallbackReplicas is the number of pods of the fallback that the change
+                            writes, 0 when it takes the fallback out. Unset when it doesn't change it.
+                          format: int32
+                          type: integer
+                        result:
+                          description: Result is what the last analysis saw. Unset
+                            until the PR or MR is merged.
+                          enum:
+                          - notApplied
+                          - applied
+                          - read
+                          - notRead
+                          type: string
+                        scaledObject:
+                          description: ScaledObject is the one with the trigger.
+                          type: string
+                        url:
+                          description: URL is where KEDA reads the forecast. Unset
+                            when the trigger is removed.
+                          type: string
+                      required:
+                      - action
+                      - scaledObject
+                      type: object
                     verification:
                       description: |-
                         Verification tells whether the workload still had enough CPU and memory
-                        after the merge. Unset until the PR or MR is merged.
+                        after the merge. Unset until the PR or MR is merged, and when it changes
+                        only the trigger for the forecast.
                       properties:
                         after:
                           description: After holds the signals of the written containers
@@ -1177,6 +1224,46 @@ spec:
                   successful one; retries back off exponentially.
                 format: int32
                 type: integer
+              forecastTrigger:
+                description: |-
+                  ForecastTrigger records the trigger that lets KEDA scale on the
+                  forecast: where it stands in Git and what Sartor wrote for it.
+                properties:
+                  fallbackReplicas:
+                    description: |-
+                      FallbackReplicas is the number of pods of the fallback that Sartor
+                      wrote, so it can tell it from one somebody else wrote.
+                    format: int32
+                    type: integer
+                  message:
+                    type: string
+                  prNumber:
+                    description: |-
+                      PRNumber and PRUrl are of the pull request that proposes it, or without a
+                      state, of the one that takes it out.
+                    type: integer
+                  prUrl:
+                    type: string
+                  reason:
+                    description: Reason and Message say why the trigger isn't there,
+                      or isn't touched.
+                    type: string
+                  replacedFallbackReplicas:
+                    description: |-
+                      ReplacedFallbackReplicas is the number that Git has until the pull
+                      request that changes the fallback or takes it out is merged.
+                    format: int32
+                    type: integer
+                  scaledObject:
+                    description: ScaledObject is the one that has the trigger.
+                    type: string
+                  state:
+                    description: State is proposed, inGit or removed.
+                    type: string
+                  url:
+                    description: URL is where KEDA reads the forecast.
+                    type: string
+                type: object
               gitOps:
                 description: |-
                   GitOps tells which GitOps tools deploy the target, as of the last analysis.

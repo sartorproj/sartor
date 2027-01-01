@@ -146,9 +146,15 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.True(t, usage.OOMKillsAtLeast)
 	assert.EqualValues(t, 7, alert.Evidence.Changes.Gaps[0].Dropped)
 	assert.Equal(t, []string{"spec"}, alert.Evidence.Changes.Gaps[0].Types)
+	assert.Equal(t, alert.OpenedAt, *alert.Evidence.StartsAt)
 	get(shop, "1")
 	assert.Zero(t, alert.Evidence.Changes.Gaps[0].Dropped)
 	assert.Empty(t, alert.Evidence.Promotions.Items, "Kargo runs in another cluster")
+	exec("UPDATE alerts SET generation = 2 WHERE id = '1'")
+	get(all, "1")
+	assert.Equal(t, alert.Signals[0].StartsAt.UTC(), *alert.Evidence.StartsAt, "it fired again")
+	assert.True(t, alert.Evidence.StartsAt.After(alert.OpenedAt))
+	exec("UPDATE alerts SET generation = 1 WHERE id = '1'")
 	for _, id := range []string{"2", "3", "nothing"} {
 		shop.refused("get_alert", map[string]any{"id": id}, "there is no such alert, or this API key can't see it")
 	}

@@ -41,6 +41,7 @@ import (
 const (
 	tagMap  = "!!map"
 	tagStr  = "!!str"
+	tagInt  = "!!int"
 	tagNull = "!!null"
 )
 
@@ -53,6 +54,8 @@ type yamlFile struct {
 	// and reformat means that one of them can't be made in the text.
 	embedded []replacement
 	reformat bool
+	// removed are the lines of entries that are gone.
+	removed []replacement
 	// refused is why the file must not be written.
 	refused error
 }
@@ -198,6 +201,48 @@ func (f *yamlFile) renameKey(mapping *yaml.Node, from, to string) {
 	key.Value = to
 }
 
+// removeKey removes a key and its value from a mapping.
+func (f *yamlFile) removeKey(mapping *yaml.Node, key string) {
+	i := findKeyIndex(mapping, key)
+	if i < 0 {
+		return
+	}
+	f.removeLines(mapping, mapping.Content[i], mapping.Content[i].Column, "")
+	mapping.Content = slices.Delete(mapping.Content, i, i+2)
+}
+
+// removeItem removes an item from a list.
+func (f *yamlFile) removeItem(list *yaml.Node, i int) {
+	f.removeLines(list, list.Content[i], list.Column, "-")
+	list.Content = slices.Delete(list.Content, i, i+1)
+}
+
+// removeLines removes an entry of parent that starts at n. Its line has the marker
+// before it, in the given column.
+func (f *yamlFile) removeLines(parent, n *yaml.Node, column int, marker string) {
+	f.structural = true
+	in := newInserter(f)
+	if isFlow(parent) || isNew(n) || len(parent.Content) <= 2 && parent.Kind == yaml.MappingNode || len(parent.Content) == 1 {
+		f.reformat = true
+		return
+	}
+	before := []rune(in.line(n.Line))[:n.Column-1]
+	if strings.TrimSpace(string(before)) != marker {
+		f.reformat = true
+		return
+	}
+	entry := n
+	if marker == "" {
+		i := slices.Index(parent.Content, n)
+		entry = &yaml.Node{Line: n.Line, Content: parent.Content[i : i+2]}
+	}
+	last, end := in.lastLine(entry, column-1), len(f.src)
+	if last < len(in.lineStarts) {
+		end = in.lineStarts[last]
+	}
+	f.removed = append(f.removed, replacement{start: in.lineStarts[n.Line-1], end: end})
+}
+
 // setText is setScalar for a value that must stay a text, such as "50".
 func (f *yamlFile) setText(mapping *yaml.Node, key, value string) {
 	edits := len(f.edits)
@@ -302,7 +347,7 @@ func (f *yamlFile) replacements() ([]replacement, bool) {
 	if f.reformat || !in.run() {
 		return nil, false
 	}
-	reps := append(in.out, f.embedded...)
+	reps := slices.Concat(in.out, f.embedded, f.removed)
 	for _, e := range f.edits {
 		// A value in a mapping that is new as a whole is inserted with it.
 		if e.node.Line == 0 {

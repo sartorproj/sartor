@@ -82,10 +82,11 @@ func (s *Store) due(ctx context.Context) ([]int64, error) {
 }
 
 // job reads the logs of an alert. What was read is kept when only some could be, and the
-// others are tried again.
+// others are tried again. A job for a cluster that the alert has left is removed, so that
+// due adds one where its agent is connected.
 func (s *Store) job(ctx context.Context, lease *jobs.Lease) error {
 	a, err := s.Find(ctx, visible.Everything(), lease.Key)
-	if errors.Is(err, ErrNotFound) || err == nil && (!a.firing || a.Name == "" || s.now().Sub(a.started) > latest) {
+	if errors.Is(err, ErrNotFound) || err == nil && (!a.firing || a.Name == "" || a.clusterID != lease.Cluster || s.now().Sub(a.started) > latest) {
 		return lease.InTx(ctx, func(tx pgx.Tx) error { return finish(ctx, tx, lease.Key, a.generation) })
 	}
 	if err != nil {

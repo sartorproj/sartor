@@ -55,6 +55,10 @@ type reason struct {
 
 const soon, patient = time.Hour, latest
 
+// often is how long after the start deleted pods are asked for every minute. Then it is how
+// long it takes until the next time.
+const often = 10 * time.Minute
+
 var (
 	reasonAway = &reason{Unavailable, "the agent of the cluster is not connected to the server that asked it", true, time.Minute, soon}
 	reasonOld  = &reason{AgentTooOld, "the agent of the cluster can't read logs", true, 0, 0}
@@ -68,7 +72,10 @@ var (
 	reasonOften     = &reason{Unavailable, "the agent was asked for too many logs in a short time", true, time.Minute, soon}
 	reasonStrange   = &reason{NotSupported, "the agent didn't answer with a log", false, 0, 0}
 	reasonNoTime    = &reason{Unavailable, "there was no time left", true, time.Minute, soon}
-	reasonNoRoom    = &reason{Partial, "that would be too much", false, 0, 0}
+	// reasonUnknown is for a workload whose pods or containers aren't known. Those of a new one
+	// are a moment later. result.why has the text.
+	reasonUnknown = &reason{status: NotSupported, again: time.Minute, within: soon}
+	reasonNoRoom  = &reason{Partial, "that would be too much", false, 0, 0}
 )
 
 func reasonOf(ctx context.Context, err error) *reason {
@@ -112,8 +119,10 @@ type problem struct {
 
 // result is what was read for an alert.
 type result struct {
-	// why is set when there was nothing that could be read.
-	why      string
+	// why is set when there was nothing that could be asked for.
+	why string
+	// recorded is that of the target.
+	recorded bool
 	items    []Item
 	problems []problem
 	more     []string
@@ -126,11 +135,11 @@ type result struct {
 func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool) (*result, error) {
 	t, why, err := s.targetOf(ctx, a)
 	if err != nil || why != "" {
-		return &result{why: why}, err
+		return &result{why: why, items: there}, err
 	}
 	r := &reading{
-		Store: s, a: a, background: background, result: &result{items: slices.Clone(there), more: t.more},
-		lines: integration.MaxLogLines, size: integration.MaxLogBytes, fresh: map[name]bool{},
+		Store: s, a: a, background: background, result: &result{items: slices.Clone(there), more: t.more, recorded: t.recorded},
+		there: there, lines: integration.MaxLogLines, size: integration.MaxLogBytes, fresh: map[name]bool{},
 	}
 	for _, i := range there {
 		r.lines, r.size = r.lines-len(i.Lines), r.size-i.size()
@@ -157,7 +166,11 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 		asks = asks[:maxReads]
 	}
 	slow := map[string]*reason{}
+	gone := map[name]bool{}
 	for n, ask := range asks {
+		if ask.previous && gone[name{ask.pod, ask.container, false}] {
+			continue // Deleted pods are asked for again and again, so once has to do.
+		}
 		if reason := slow[ask.pod]; reason != nil {
 			r.problems = append(r.problems, problem{ask, reason})
 			continue
@@ -169,6 +182,7 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 			}
 			break
 		}
+		gone[ask] = t.recorded && reason == reasonGone
 		if reason == reasonSlow || reason == reasonFailed {
 			slow[ask.pod] = reason // Its node may be the reason.
 		}
@@ -194,6 +208,8 @@ type reading struct {
 
 	a          Alert
 	background bool
+	// there are the logs of earlier tries. No line of them is lost.
+	there []Item
 	// lines and size are what there is room for.
 	lines, size int
 	// fresh are the logs that were read now.
@@ -218,6 +234,9 @@ func (r *reading) logs(ctx context.Context, n name, lines, size int) (Item, erro
 }
 
 func (r *reading) keep(i Item) {
+	if at := slices.IndexFunc(r.there, func(t Item) bool { return t.name() == i.name() }); at >= 0 {
+		i = i.with(r.there[at])
+	}
 	r.drop(i.name())
 	r.items = append(r.items, i)
 	r.fresh[i.name()] = true
@@ -266,8 +285,15 @@ func (r *reading) ask(ctx context.Context, n name, parts int) *reason {
 	// It has been restarted since it was read, or waits for that. Then Kubernetes returns the
 	// same log for both.
 	waits := r.fresh[current] && r.items[at].last().Equal(i.last())
+	if !r.fresh[current] {
+		r.keep(i.with(r.items[at]))
+		r.there = slices.DeleteFunc(slices.Clone(r.there), func(t Item) bool { return t.name() == current })
+	}
 	r.drop(current)
 	if !waits {
+		if r.lines <= 0 || r.size <= 0 {
+			return fail(current, reasonNoRoom)
+		}
 		again, err := r.logs(ctx, current, r.lines/parts, r.size/parts)
 		if err != nil {
 			return fail(current, reasonOf(ctx, err))
@@ -324,6 +350,30 @@ func itemOf(n name, logs *agentv1.PodLogs, now time.Time) Item {
 	return i
 }
 
+// with adds the lines of an earlier read that are from before or after those of i.
+func (i Item) with(earlier Item) Item {
+	if len(i.Lines) == 0 {
+		earlier.Previous = i.Previous
+		return earlier
+	}
+	var older, newer []Line
+	for _, l := range earlier.Lines {
+		switch {
+		case l.Time == nil:
+		case l.Time.Before(i.first()):
+			older = append(older, l)
+		case l.Time.After(i.last()):
+			newer = append(newer, l)
+		}
+	}
+	if len(older)+len(newer) > 0 {
+		i.Lines = slices.Concat(older, i.Lines, newer)
+		i.Truncated, i.BeforeStart = i.Truncated || earlier.Truncated, i.BeforeStart && earlier.BeforeStart
+		i.Redacted = max(i.Redacted, earlier.Redacted)
+	}
+	return i
+}
+
 // sameRun reports whether i, which was read as the current log of a container, is of the
 // same run as its previous one: it began before that ended.
 func (i Item) sameRun(previous Item) bool {
@@ -357,12 +407,15 @@ func (n name) String() string {
 
 // outcome says in one status and message what is there and what isn't.
 func (r *result) outcome() outcome {
-	if r.why != "" {
-		return outcome{Status: NotSupported, Message: r.why}
+	if r.why != "" && len(r.items) == 0 {
+		return outcome{Status: reasonUnknown.status, Message: r.why}
 	}
 	var parts []string
+	if r.why != "" {
+		parts = append(parts, r.why)
+	}
 	var worst *reason
-	incomplete := len(r.more) > 0 || len(r.problems) > 0
+	incomplete := r.why != "" || len(r.more) > 0 || len(r.problems) > 0
 	names := map[*reason][]string{}
 	var order []*reason
 	for _, p := range r.problems {
@@ -428,7 +481,17 @@ func list(names []string) string {
 
 // again returns after how long it can make sense to try again, or 0.
 func (r *result) again(sinceStart time.Duration) (next time.Duration) {
-	for _, p := range r.problems {
+	problems := r.problems
+	gone := func(p problem) bool { return p.reason == reasonGone }
+	if r.why != "" || r.recorded && len(r.items) == 0 && slices.ContainsFunc(problems, gone) {
+		// The agent can know a deleted pod, and a moment later the one that came after it.
+		unknown := *reasonUnknown
+		if r.why == "" && sinceStart > often {
+			unknown.again = often // Each try asks the agent, which allows only so many reads.
+		}
+		problems = append(slices.Clone(problems), problem{reason: &unknown})
+	}
+	for _, p := range problems {
 		if p.reason.again > 0 && sinceStart+p.reason.again < p.reason.within && (next == 0 || p.reason.again < next) {
 			next = p.reason.again
 		}

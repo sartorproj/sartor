@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
@@ -76,6 +77,7 @@ func TestAlertEvidence(t *testing.T) {
 	e = AlertEvidence{}
 	c.get(path, &e, admin...)
 	assert.True(t, e.Complete)
+	assert.Equal(t, "2026-01-01T00:31:00Z", e.StartsAt.Format(time.RFC3339), "the evidence is about when it was opened")
 	assert.Equal(t, AlertCauseKind("outOfMemory"), *e.Cause.Kind)
 	require.Len(t, e.Sizing.Containers, 1)
 	assert.Equal(t, "512Mi", e.Sizing.Containers[0].Recommended.Limits.Memory.String())

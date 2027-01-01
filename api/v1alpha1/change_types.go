@@ -105,6 +105,12 @@ type ChangeRecord struct {
 	// +optional
 	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
 
+	// Trigger is what the PR or MR does to the trigger that lets KEDA scale on
+	// the forecast. Unset when it changes none. With an empty Written, the PR or
+	// MR changes nothing else, and there is no Verification.
+	// +optional
+	Trigger *ChangeTrigger `json:"trigger,omitempty"`
+
 	// Baseline holds the signals of the written containers from the last
 	// analysis before the merge; until then, before Sartor's last commit. An
 	// absent value is unknown.
@@ -117,7 +123,8 @@ type ChangeRecord struct {
 	BaselineWindow *metav1.Duration `json:"baselineWindow,omitempty"`
 
 	// Verification tells whether the workload still had enough CPU and memory
-	// after the merge. Unset until the PR or MR is merged.
+	// after the merge. Unset until the PR or MR is merged, and when it changes
+	// only the trigger for the forecast.
 	// +optional
 	Verification *ChangeVerification `json:"verification,omitempty"`
 }
@@ -150,6 +157,67 @@ type ChangeAutoscaling struct {
 	// +optional
 	LiveAt *metav1.Time `json:"liveAt,omitempty"`
 }
+
+// ChangeTriggerAction is what a change does to the trigger.
+// +kubebuilder:validation:Enum=added;updated;removed
+type ChangeTriggerAction string
+
+// The actions.
+const (
+	ChangeTriggerAdded   ChangeTriggerAction = "added"
+	ChangeTriggerUpdated ChangeTriggerAction = "updated"
+	ChangeTriggerRemoved ChangeTriggerAction = "removed"
+)
+
+// ChangeTriggerResult is what was seen of the change after the merge.
+// +kubebuilder:validation:Enum=notApplied;applied;read;notRead
+type ChangeTriggerResult string
+
+// The results. The last analysis has seen them.
+const (
+	// ChangeTriggerNotApplied means that the ScaledObject in the cluster isn't
+	// changed yet.
+	ChangeTriggerNotApplied ChangeTriggerResult = "notApplied"
+	// ChangeTriggerApplied means that the ScaledObject is changed. For a trigger
+	// that was removed it is the last one, otherwise KEDA hasn't read it yet.
+	ChangeTriggerApplied ChangeTriggerResult = "applied"
+	// ChangeTriggerRead means that KEDA has read the trigger after the change.
+	ChangeTriggerRead ChangeTriggerResult = "read"
+	// ChangeTriggerNotRead means that KEDA hasn't read the trigger for 10 minutes
+	// after the ScaledObject was changed.
+	ChangeTriggerNotRead ChangeTriggerResult = "notRead"
+)
+
+// ChangeTrigger is what a change does to the trigger that lets KEDA scale on the
+// forecast, and what came of it.
+type ChangeTrigger struct {
+	// ScaledObject is the one with the trigger.
+	ScaledObject string `json:"scaledObject"`
+
+	// Action is added, updated or removed.
+	Action ChangeTriggerAction `json:"action"`
+
+	// URL is where KEDA reads the forecast. Unset when the trigger is removed.
+	// +optional
+	URL string `json:"url,omitempty"`
+
+	// FallbackReplicas is the number of pods of the fallback that the change
+	// writes, 0 when it takes the fallback out. Unset when it doesn't change it.
+	// +optional
+	FallbackReplicas *int32 `json:"fallbackReplicas,omitempty"`
+
+	// Result is what the last analysis saw. Unset until the PR or MR is merged.
+	// +optional
+	Result ChangeTriggerResult `json:"result,omitempty"`
+
+	// AppliedAt is when an analysis first saw the change in the cluster.
+	// +optional
+	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
+}
+
+// OnlyTrigger reports whether the change is only about the trigger for the
+// forecast, so there are no requests or limits to verify.
+func (c *ChangeRecord) OnlyTrigger() bool { return c.Trigger != nil && len(c.Written) == 0 }
 
 // ContainerResourcesRecord is the requests and limits of one container.
 type ContainerResourcesRecord struct {

@@ -55,6 +55,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	if req.Autoscaler != nil {
 		record.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}
+	record.Trigger = changedTrigger(record, req.Trigger)
 
 	updates := req.Updates
 	addFix(record, req)
@@ -89,6 +90,37 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	if SameTarget(record.Target, s.ObservedTarget) {
 		setBaseline(record, s.LastAnalysis)
 	}
+}
+
+// changedTrigger returns what record does to the trigger for the forecast once edit
+// is part of it.
+func changedTrigger(record *autoscalingv1alpha1.ChangeRecord, edit *writeback.TriggerEdit) *autoscalingv1alpha1.ChangeTrigger {
+	before := record.Trigger
+	if edit == nil {
+		return before
+	}
+	after := &autoscalingv1alpha1.ChangeTrigger{ScaledObject: edit.Name, URL: edit.Change.URL}
+	switch {
+	case edit.Change.URL == "":
+		after.Action = autoscalingv1alpha1.ChangeTriggerRemoved
+		if before != nil && before.Action == autoscalingv1alpha1.ChangeTriggerAdded && len(record.Written) > 0 {
+			return nil // It never was on the base branch, so nothing is left of it.
+		}
+	case edit.New || before != nil && before.Action == autoscalingv1alpha1.ChangeTriggerAdded:
+		after.Action = autoscalingv1alpha1.ChangeTriggerAdded
+	default:
+		after.Action = autoscalingv1alpha1.ChangeTriggerUpdated
+	}
+	switch {
+	case after.Action == autoscalingv1alpha1.ChangeTriggerRemoved:
+	case edit.Change.Fallback != nil:
+		after.FallbackReplicas = new(*edit.Change.Fallback)
+	case edit.Change.RemoveFallback:
+		after.FallbackReplicas = new(int32(0))
+	case before != nil:
+		after.FallbackReplicas = before.FallbackReplicas // An earlier commit wrote it.
+	}
+	return after
 }
 
 // setBaseline records the signals of the last analysis for the written
@@ -142,8 +174,10 @@ func RecordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 				setBaseline(record, s.LastAnalysis)
 			}
 		}
-		record.Verification = &autoscalingv1alpha1.ChangeVerification{
-			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Merged. The next analysis checks whether the values are live.",
+		if !record.OnlyTrigger() {
+			record.Verification = &autoscalingv1alpha1.ChangeVerification{
+				Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Merged. The next analysis checks whether the values are live.",
+			}
 		}
 	}
 	if pr.State == provider.StateOpen && record.Fix != nil {

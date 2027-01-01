@@ -53,7 +53,7 @@ func (h *handler) GetAlertEvidence(ctx context.Context, r GetAlertEvidenceReques
 func (h *handler) evidenceOf(e *troubleshoot.Evidence) AlertEvidence {
 	c := e.Cause
 	out := AlertEvidence{
-		Generation: e.Generation, Complete: e.Complete,
+		Generation: e.Generation, StartsAt: utcOf(e.StartsAt), Complete: e.Complete,
 		Cause: AlertCause{
 			Confidence: AlertCauseConfidence(c.Confidence), Summary: c.Summary, Reasons: append([]string{}, c.Reasons...),
 			Missing: append([]string{}, c.Missing...), Change: optional(c.Change),

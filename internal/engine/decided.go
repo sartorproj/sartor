@@ -56,6 +56,8 @@ type Decided struct {
 	NeedsApproval bool
 	// SupersededBy says which other Tailoring opens the pull requests, or "".
 	SupersededBy string
+	// Forecast is the mode that was decided for the forecast of the load.
+	Forecast autoscalingv1alpha1.ForecastMode
 }
 
 // Sizing is a strategy with its parameters.
@@ -90,6 +92,15 @@ func (e *Engine) ApplyDecided(t *autoscalingv1alpha1.Tailoring, d *Decided) {
 		return
 	}
 	e.setCondition(t, ConditionTypeSuperseded, metav1.ConditionTrue, ReasonSuperseded, d.SupersededBy)
+}
+
+// decidedForecast returns the mode that was decided for the forecast, or ""
+// when no server decided about t.
+func (e *Engine) decidedForecast() autoscalingv1alpha1.ForecastMode {
+	if e.decided == nil {
+		return ""
+	}
+	return e.decided.Forecast
 }
 
 // blocked returns why nothing may be written to Git, or nil.

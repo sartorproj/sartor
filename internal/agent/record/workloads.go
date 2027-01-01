@@ -574,8 +574,6 @@ var wholeConfig = unique.Make("data")
 // the time.
 var ownConfigs = map[string]bool{"kube-root-ca.crt": true, "openshift-service-ca.crt": true, "cluster-autoscaler-status": true}
 
-const leaderAnnotation = "control-plane.alpha.kubernetes.io/leader"
-
 func (w configMaps) known(fn func(agentlink.Key)) {
 	for k := range w.configMaps {
 		fn(k)
@@ -593,7 +591,7 @@ func (w configMaps) deleted(k agentlink.Key) {
 
 func (w configMaps) seen(o *unstructured.Unstructured, live bool) {
 	k := keyOf(o)
-	if _, elects := o.GetAnnotations()[leaderAnnotation]; elects || ownConfigs[k.Name] {
+	if ownConfigs[k.Name] || w.ignored[k] {
 		return
 	}
 	old, known := w.configMaps[k]
