@@ -2,6 +2,7 @@
 IMG ?= controller:latest
 SERVER_IMG ?= server:latest
 AGENT_IMG ?= agent:latest
+UI_IMG ?= sartor-ui:test
 
 # Version information baked into the binaries via -ldflags.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -188,6 +189,45 @@ keda-clusters-down: integration-tools ## Delete the test clusters with KEDA.
 .PHONY: integration-cluster-down
 integration-cluster-down: integration-tools ## Delete the test cluster of the real tools.
 	$(INTEGRATION_ENV) kind delete cluster --name $(INTEGRATION_CLUSTER) --kubeconfig "$(INTEGRATION_KUBECONFIG)"
+
+##@ Web UI
+
+# These need Bun (https://bun.sh), and the browser tests and the image need Docker.
+.PHONY: ui-install
+ui-install: ## Install what the UI needs.
+	cd ui && bun install --frozen-lockfile
+
+.PHONY: ui-dev
+ui-dev: ui-install ## Run the UI from your host, with the API server on port 8080.
+	cd ui && bun run dev
+
+.PHONY: ui-dev-mock
+ui-dev-mock: ui-install ## Run the UI from your host with invented data, without a server.
+	cd ui && bun run dev:mock
+
+.PHONY: ui-build
+ui-build: ui-install ## Build the UI into ui/dist.
+	cd ui && bun run build
+
+.PHONY: ui-lint
+ui-lint: ui-install ## Check the API types, the code and the types of the UI.
+	cd ui && bun run api:check && bun run lint && bun run tsc -b
+
+.PHONY: ui-test
+ui-test: ui-install ## Run the unit tests of the UI.
+	cd ui && bun run test
+
+.PHONY: ui-test-e2e
+ui-test-e2e: ui-install ## Run the browser tests of the UI.
+	cd ui && bun run test:e2e
+
+.PHONY: docker-build-ui
+docker-build-ui: ## Build docker image with the UI.
+	$(CONTAINER_TOOL) build -t ${UI_IMG} ui
+
+.PHONY: ui-test-image
+ui-test-image: docker-build-ui ## Build the image of the UI and test it.
+	cd ui && tests/image-smoke.sh ${UI_IMG}
 
 ##@ Pre-commit
 

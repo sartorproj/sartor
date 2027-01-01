@@ -1,7 +1,7 @@
 # Sartor UI
 
-[![CI](https://github.com/sartorproj/sartor-ui/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sartorproj/sartor-ui/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/sartorproj/sartor-ui)](LICENSE)
+[![CI](https://github.com/sartorproj/sartor/actions/workflows/ui.yml/badge.svg?branch=main)](https://github.com/sartorproj/sartor/actions/workflows/ui.yml)
+[![License](https://img.shields.io/github/license/sartorproj/sartor)](../LICENSE)
 
 The web UI of [Sartor](https://github.com/sartorproj/sartor), which recommends CPU and memory for Kubernetes workloads from their real usage. The UI shows what each workload requests and needs, what right-sizing would save, and every pull request that Sartor opened. It reads everything from the API of the Sartor server, and can change something only if you allow it.
 
@@ -55,6 +55,7 @@ Then open <http://localhost:5173>. `latest` is built from `main`, and needs a se
 With [Bun](https://bun.sh), this starts the UI with invented data at <http://localhost:3001>, without a server:
 
 ```bash
+cd ui
 bun install
 bun run dev:mock
 ```
@@ -63,4 +64,4 @@ bun run dev:mock
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](../LICENSE)

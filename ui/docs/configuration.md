@@ -28,4 +28,4 @@ The pages have a content security policy that only lets scripts of the UI run. T
 
 The image runs as UID 101 and supports `readOnlyRootFilesystem: true` when `/tmp` is writable (for example an `emptyDir`). HTTP/2 and HTTP/3 are disabled.
 
-`tests/image-smoke.sh <image>` checks this behaviour against a built image (CI runs it on every pull request).
+`tests/image-smoke.sh <image>` checks this behaviour against a built image (CI runs it on every pull request that changes the UI).

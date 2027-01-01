@@ -4,6 +4,9 @@ go 1.26.0
 
 toolchain go1.27.4
 
+// An npm package of the UI has Go code.
+ignore ./ui
+
 require (
 	github.com/VictoriaMetrics/metricsql v0.87.6
 	github.com/beevik/etree v1.8.1
