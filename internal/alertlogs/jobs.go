@@ -126,21 +126,11 @@ func finish(ctx context.Context, tx pgx.Tx, id string, generation int) error {
 	return err
 }
 
-// Forget removes the logs of an alert that is about another workload from now on. They are
-// for those who may see the one before. The logs of the new one are read next. It has to
-// come after the change of the alert, which save waits for.
-func Forget(changes *pgx.Batch, id string) {
-	changes.Queue("DELETE FROM alert_logs WHERE alert_id = $1", id)
-	changes.Queue("DELETE FROM jobs WHERE kind = $1 AND key = $2", jobKind, id)
-}
-
-// save stores what was read, unless the alert was deleted, fired again or is about another
-// workload since.
+// save stores what was read, unless the alert was deleted or fired again since.
 func (s *Store) save(ctx context.Context, tx pgx.Tx, a Alert, r *result) error {
-	one := 0
-	err := tx.QueryRow(ctx, `SELECT 1 FROM alerts WHERE id = $1 AND generation = $2
-		AND (coalesce(cluster_id, 0), namespace, api_group, kind, name) = ($3, $4, $5, $6, $7) FOR SHARE`, a.storedArgs()...).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
+	generation := 0
+	err := tx.QueryRow(ctx, "SELECT generation FROM alerts WHERE id = $1 FOR SHARE", a.ID).Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && generation != a.generation {
 		return nil
 	}
 	if err != nil {

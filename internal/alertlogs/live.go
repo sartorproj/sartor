@@ -40,11 +40,10 @@ type lives struct {
 	clusters map[string]chan struct{}
 }
 
-// liveKey is another one when the alert fires again, or is about another workload.
+// liveKey is another one when the alert fires again.
 type liveKey struct {
 	id         string
 	generation int
-	place      place
 }
 
 // live is what was read, once done is closed.
@@ -57,7 +56,7 @@ type live struct {
 // live reads the logs of an alert now, or returns what was read a moment ago. Who may read
 // them was checked before.
 func (s *Store) live(ctx context.Context, a Alert) (Logs, error) {
-	key := liveKey{a.ID, a.generation, a.place()}
+	key := liveKey{a.ID, a.generation}
 	s.lives.mu.Lock()
 	l := s.lives.alerts[key]
 	if l == nil {
