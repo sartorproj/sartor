@@ -3,7 +3,7 @@ import { formatAmount, formatCount, formatSignedAmount } from '@/lib/format';
 import { useServer } from '@/lib/server';
 import { squarify } from '@/lib/treemap';
 import { cn } from '@/lib/utils';
-import type { GroupLevel, SavingsGroupView, SavingsResource } from '@/lib/workloadFacets';
+import { shortNames, type GroupLevel, type SavingsGroupView, type SavingsResource } from '@/lib/workloadFacets';
 import { Eyebrow, Skeleton } from '../ops';
 import { TailoringLink } from '../TailoringLink';
 
@@ -81,13 +81,15 @@ function GroupLink({ group, onDrill, className, style, title, children }: { titl
 function Treemap({ groups, unit, onDrill }: { groups: SavingsGroupView[]; unit: string; onDrill: (g: SavingsGroupView) => void }) {
   const rects = useMemo(() => squarify(groups, (g) => Math.abs(g.net), 3.2), [groups]);
   const max = groups.reduce((m, g) => Math.max(m, Math.abs(g.net)), 0);
+  const short = useMemo(() => shortNames(groups.flatMap((g) => (g.row ? [] : g.label.split(' / ').slice(0, -1)))), [groups]);
   return (
-    <div className="relative h-[168px] overflow-hidden rounded-md bg-muted/40">
+    <div className="relative max-h-[420px] min-h-[168px] flex-1 overflow-hidden rounded-md bg-muted/40">
       {rects.map(({ item: g, left, top, width, height }) => {
         const title = groupTitle(g, unit);
         const showLabel = width > 7 && height > 18;
         // A narrow tile has the cluster and the namespace below each other, so that neither hides the other.
-        const lines = !g.row && width < 26 && height > 30 ? g.label.split(' / ') : [g.label];
+        const parts = g.row || width >= 26 ? [g.label] : g.label.split(' / ').map((part, i, all) => (i < all.length - 1 ? (short.get(part) ?? part) : part));
+        const lines = height > 30 ? parts : [parts.join(' / ')];
         const showValue = width > 5 && height > (lines.length > 1 ? 44 : 34);
         return (
           <GroupLink
@@ -103,7 +105,7 @@ function Treemap({ groups, unit, onDrill }: { groups: SavingsGroupView[]; unit: 
               style={{ background: tileColor(g, max) }}
             >
               {showLabel && (
-                <span className="flex min-w-0 flex-col text-xs font-medium text-foreground">
+                <span aria-hidden className="flex min-w-0 flex-col text-xs font-medium text-foreground">
                   {lines.map((line, i) => (
                     <span key={i} className="truncate">
                       {line}
@@ -111,9 +113,9 @@ function Treemap({ groups, unit, onDrill }: { groups: SavingsGroupView[]; unit: 
                   ))}
                 </span>
               )}
-              {!(showLabel && showValue) && <span className="sr-only">{title}</span>}
+              <span className="sr-only">{title}</span>
               {showValue && (
-                <span className="truncate whitespace-nowrap font-mono text-xs tabular-nums text-foreground">
+                <span aria-hidden className="truncate whitespace-nowrap font-mono text-xs tabular-nums text-foreground">
                   {formatSignedAmount(-g.net)} {unit}
                   {g.conflicts > 0 && <span className="ml-1">▲{formatCount(g.conflicts)}</span>}
                 </span>
@@ -164,7 +166,7 @@ export function SavingsMap({ groups, level, resource, onResource, view, onView, 
   const caption = level === 'workload' ? 'by workload' : showClusters ? 'by cluster / namespace' : 'by namespace';
 
   return (
-    <section aria-label="Savings map" className={cn('min-w-0', className)}>
+    <section aria-label="Savings map" className={cn('flex min-w-0 flex-col', className)}>
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <Eyebrow>Savings map</Eyebrow>
         <span className="text-xs text-muted-foreground">{caption}</span>

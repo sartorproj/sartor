@@ -237,3 +237,19 @@ export function attentionCounts(rows: WorkloadSavingsRow[], f: WorkloadFilters):
   }
   return { under, conflicts };
 }
+
+/**
+ * Names without the words that all of them start with, for places too narrow for the full name. Cut at the
+ * end, `example-cluster-1` and `example-cluster-2` would look the same.
+ */
+export function shortNames(names: string[]): Map<string, string> {
+  const all = [...new Set(names)];
+  const short = new Map(all.map((name) => [name, name]));
+  if (all.length < 2) return short;
+  const [first, ...rest] = all;
+  let shared = 0;
+  for (let i = 0; i < first.length && rest.every((name) => name[i] === first[i]); i++) if ('-._/'.includes(first[i])) shared = i + 1;
+  // One of them can be all of what the others start with.
+  if (shared > 0 && all.every((name) => name.length > shared)) for (const name of all) short.set(name, `…${name.slice(shared)}`);
+  return short;
+}

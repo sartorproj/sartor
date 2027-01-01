@@ -269,6 +269,10 @@ metricsSource:
 
 All metrics need the tag `kube_cluster_name`, also if there is only one cluster, so set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent if it is missing. Set `clusterTag` also for a single cluster: without it, Sartor stops reading while any metrics lack the name, such as the first ones of a new node, or when a second cluster appears. Workloads with short bursts of CPU get higher CPU requests than with Prometheus. Kinds other than Deployments, StatefulSets, DaemonSets and Argo Rollouts, `--workload-source=metrics`, Discovery and GPU metrics don't work with it. [Datadog](datadog.md) has the fields, the rights of the keys, and what is unknown.
 
+### Queries that are too large
+
+A metrics backend with the Prometheus API can refuse a query that needs more memory or samples than it allows, often with HTTP 422. Sartor then reads the same window again in shorter parts and uses the highest part of each percentile. That is never lower than the percentile over the whole window, so the recommendation can only be more careful, and its explanation says that the window was read in parts. When the parts are too large as well, the analysis fails with a short reason; the whole answer of the backend is in the log. To avoid it, raise the limit of the backend or use a shorter `defaultAnalysisWindow`.
+
 ### GPU metrics
 
 Sartor can read which workloads hold NVIDIA GPUs, how busy those are and which nodes they are on. `sartor scan` and Discovery [report it](gpu.md). It works the same with Prometheus, VictoriaMetrics and ClickHouse. Nothing has to be turned on. Without GPUs in the metrics, looking for them is one query.
