@@ -31,8 +31,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {part: metrics, name: "Prometheus, Alertmanager and ClickHouse"}
-        - {part: kargo, name: Kargo with Argo CD}
+        - {test: metrics, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager and ClickHouse"}
+        - {test: messages, install: integration-sartor, name: Messages to Slack and Teams}
+        - {test: kargo, install: integration-kargo integration-sartor, name: Kargo with Argo CD}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,14 +73,22 @@ jobs:
 
       - name: Install the tools
         if: steps.changes.outputs.docs-only != 'true'
-        run: make integration-${{ matrix.part }}
+        run: make ${{ matrix.install }}
 
       - name: Test
         if: steps.changes.outputs.docs-only != 'true'
-        run: make test-integration-${{ matrix.part }}
+        run: make test-integration-${{ matrix.test }}
 
       - name: Show the state of the cluster
         if: failure()
         run: ./test/integration-env/logs.sh
         env:
           SARTOR_INTEGRATION_KUBECONFIG: bin/integration.kubeconfig
+
+      - name: Keep the records of the tests
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: records-${{ matrix.test }}
+          path: bin/integration-records/
+          if-no-files-found: ignore
