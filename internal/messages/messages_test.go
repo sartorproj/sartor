@@ -812,7 +812,7 @@ func TestClaim(t *testing.T) {
 
 	// The second one waits for the first one, and then goes by what that did.
 	for _, result := range []error{nil, errors.New("nothing to send")} {
-		second := make(chan error)
+		second := make(chan error, 1)
 		first := take(db, func() error {
 			go func() { second <- take(other, nothing) }()
 			require.Eventually(t, func() bool {
@@ -824,7 +824,13 @@ func TestClaim(t *testing.T) {
 			return result
 		})
 		require.ErrorIs(t, first, result)
-		if err := <-second; result == nil {
+		var err error
+		select {
+		case err = <-second:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the second one still waits")
+		}
+		if result == nil {
 			var early paused
 			require.ErrorAs(t, err, &early)
 			assert.NotEmpty(t, early.Error())
