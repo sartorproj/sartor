@@ -3406,7 +3406,10 @@ components:
         oomKills:
           type: integer
           format: int32
-          description: Of all containers together. Absent when unknown.
+          description: Of all containers together, or at least that many. Absent when unknown.
+        oomKillsAtLeast:
+          type: boolean
+          description: True when there can be more than `oomKills`, because it is only a minimum for at least one container.
         maxCpuThrottledPercent:
           type: integer
           format: int32
@@ -3850,6 +3853,7 @@ components:
         cpuThrottledPercent: {type: integer, format: int32}
         noCPULimit: {type: boolean}
         oomKills: {type: integer, format: int32}
+        oomKillsAtLeast: {type: boolean, description: True when there can be more than `oomKills`.}
         lastOOMKill: {type: string, format: date-time}
         restarts: {type: integer, format: int32}
 

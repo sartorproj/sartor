@@ -167,6 +167,10 @@ func (g *gitLog) gate(
 			return gate{}, err
 		}
 	}
+	if p.terms == nil && p.approved {
+		// These would be the values of the last analysis, and it can be incomplete.
+		return gate{}, policiesChanged()
+	}
 	if p.terms == nil {
 		if err := p.end(ctx, "No policy requires an approval for this workload any more"); err != nil {
 			return gate{}, err
@@ -305,6 +309,13 @@ func (p *proposal) needless() bool {
 	})
 }
 
+// replaces tells whether the approved change replaces an open pull request that could not be closed.
+// While OOM kills can't be read, a known one doesn't count, which can be all that makes it too low.
+func (p *proposal) replaces() bool {
+	return p.approved && p.last != nil && p.last.Content.PullRequest == nil && engine.KillsUnread(p.t) &&
+		meta.FindStatusCondition(p.t.Status.Conditions, engine.ConditionTypePRNeedsCheck) != nil
+}
+
 // nothingToWrite gives up because nobody has to approve what doesn't change anything.
 func (p *proposal) nothingToWrite(ctx context.Context, content approval.Content) (gate, error) {
 	if content.OnlyRaises {
@@ -335,7 +346,7 @@ func (p *proposal) wanted(fix bool) (content approval.Content, low, kept bool, e
 	if p.approved && p.last != nil || fix {
 		compared.Updates = p.last.Content.Updates // The last analysis can have others.
 	}
-	if low = writeback.OpenTooLow(compared, limit); !low {
+	if low = writeback.OpenTooLow(compared, limit) || p.replaces(); !low {
 		p.closeLow = 0
 	}
 	content, err = approval.ContentOf(p.change.Workload, &compared, p.rules, !low)
@@ -458,7 +469,8 @@ func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 func (g *gitLog) stopped(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, begun engine.Begun, stop *engine.NotAllowedError, unavailable string,
 ) error {
-	if stop.CloseLow == 0 {
+	if stop.CloseLow == 0 || engine.KillsUnread(t) {
+		stop.CloseLow = 0
 		return stop
 	}
 	until, err := g.pause.Until(ctx)
@@ -598,28 +610,33 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this
 // reason. It returns true when both stay, because the reason goes away on its own or somebody
-// asked for the change.
+// asked for the change. An approval whose write failed stays like an open request, so that the
+// write is tried again.
 func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, why metav1.Condition) (kept bool, err error) {
 	r, p, err := g.request(ctx, tx)
-	if err != nil || r == nil || !r.Open() {
+	if err != nil || r == nil || !r.Open() && (r.State != approval.Used || p.Held) {
 		return false, err
 	}
-	if why.Reason == "CooldownActive" && t.Status.PRState == autoscalingv1alpha1.PRStateOpen && r.Content.PullRequest == nil &&
+	if r.Open() && why.Reason == "CooldownActive" && t.Status.PRState == autoscalingv1alpha1.PRStateOpen && r.Content.PullRequest == nil &&
 		meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypePRNeedsCheck) == nil {
 		// It would have replaced the open pull request, which could not be closed.
 		return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: "The values in the open pull request aren't too low any more"})
 	}
-	soon := []string{"CooldownActive", engine.ReasonPodsDisagree}
+	soon := []string{"CooldownActive", engine.ReasonPodsDisagree, engine.ReasonSignalsUnavailable}
 	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}
+	message := why.Message
 	if slices.Contains(soon, why.Reason) {
 		if r.Content.Rules.Equal(g.rules) {
 			return true, nil
 		}
-		why.Message = otherRules
+		message = otherRules
 	}
-	return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: why.Message})
+	if !r.Open() {
+		return false, nil
+	}
+	return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: message})
 }
 
 // applyApproved applies what somebody has approved in the clusters that this server can analyze.

@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
@@ -67,6 +68,11 @@ type approving struct {
 }
 
 func newApproving(t *testing.T, policy string) *approving {
+	return newApprovingOf(t, policy, deployment("api"))
+}
+
+// newApprovingOf is newApproving with d as the workload api.
+func newApprovingOf(t *testing.T, policy string, d *appsv1.Deployment) *approving {
 	t.Helper()
 	f := newFixture(t)
 	a := &approving{fixture: f, git: f.git(), metrics: usage(0.1)}
@@ -83,7 +89,7 @@ func newApproving(t *testing.T, policy string) *approving {
 	if policy != "" {
 		f.policy("ask", policy)
 	}
-	a.east = f.cluster("east", a.metrics, written("api", "east.yaml"), deployment("api"), namespaceObject())
+	a.east = f.cluster("east", a.metrics, written("api", "east.yaml"), d, namespaceObject())
 	a.server = a.another()
 	return a
 }

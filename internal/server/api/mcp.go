@@ -228,7 +228,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"(peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each " +
 			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
-			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
+			"ignored, targetNotFound, podsDisagree, signalsUnavailable, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
 			"targetImmutable, resourcesOverridden, recommendOnly" + h.fleetReasons() + "). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
