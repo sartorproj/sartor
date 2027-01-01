@@ -137,11 +137,11 @@ func newHandler(o Options) *handler {
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {
-		h.rules.UsePeople(func() (ids []string) {
+		h.rules.UsePeople(func() (list []accessrule.Provider) {
 			for _, p := range o.SignIn.Providers() {
-				ids = append(ids, p.ID)
+				list = append(list, accessrule.Provider{ID: p.ID, Issuer: p.Issuer, SCIM: p.SCIM})
 			}
-			return ids
+			return list
 		})
 	}
 	return h
@@ -250,6 +250,7 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 	var wrong *service.InvalidError
 	var late *service.TimeoutError
 	var source *fleet.SourceError
+	var unusable *signin.IDPTokenError
 	switch {
 	case errors.As(err, &missing):
 		return &auth.Problem{Status: http.StatusNotFound, Code: auth.CodeAtelierNotFound, Detail: err.Error()}
@@ -261,6 +262,8 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeSignInRequired, Detail: "The session has ended"}
 	case errors.Is(err, signin.ErrToken):
 		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeTokenInvalid, Detail: "The personal token was revoked or has expired"}
+	case errors.As(err, &unusable):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeIDPTokenInvalid, Detail: "The token of the identity provider can't be used any more"}
 	case errors.Is(err, agents.ErrNotConnected):
 		return &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeAgentUnavailable, Detail: err.Error()}
 	case errors.As(err, &source):
@@ -290,7 +293,7 @@ func (h *handler) GetSpecification(context.Context, GetSpecificationRequestObjec
 
 func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObject) (GetServerInfoResponseObject, error) {
 	info := GetServerInfo200JSONResponse{
-		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{}, Caller: callerOf(ctx),
+		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{}, Caller: h.callerOf(ctx),
 	}
 	if h.SignIn == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "signIn", Reason: "People can't sign in, because the server was started without --sign-in-config"})
@@ -310,10 +313,21 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 			info.Problems = &[]ServerProblem{{Code: "analysesLate", Message: late.String()}}
 		}
 	}
+	// It names the group, which is only for those who can change something about it.
+	if h.SignIn.UsesSCIM() && info.Database == DatabaseReady && auth.CallerOf(ctx).Scope(access.Administer).All() {
+		if list, err := h.SignIn.SCIMProviders(ctx); err == nil {
+			for _, p := range list {
+				if p.AdminGroup != nil {
+					all := append(value(info.Problems, nil), ServerProblem{Code: "adminGroupMissing", Message: p.AdminGroup.Message})
+					info.Problems = &all
+				}
+			}
+		}
+	}
 	return info, nil
 }
 
-func callerOf(ctx context.Context) Caller {
+func (h *handler) callerOf(ctx context.Context) Caller {
 	caller := auth.CallerOf(ctx)
 	out := Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}}
 	var names []string
@@ -335,9 +349,12 @@ func callerOf(ctx context.Context) Caller {
 		return out
 	}
 	out.ExpiresAt = utc(i.ExpiresAt)
+	if i.SyncNeeded {
+		out.SyncNeeded = new(true)
+	}
 	if i.User != nil {
 		out.Subject.Email, out.Subject.Provider = optional(i.User.Email), &i.User.Provider
-		out.Groups = list(append([]string{}, i.User.Groups...))
+		out.Groups, out.GroupDetails = list(append([]string{}, i.User.Groups...)), new(groupDetails(i.User))
 	}
 	if i.NoAccess != "" {
 		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}
@@ -348,6 +365,8 @@ func callerOf(ctx context.Context) Caller {
 var noAccess = map[string]string{
 	signin.NoMatchingRule: "You are signed in, but no access rule is about you or one of your groups. Ask an admin of Sartor for one.",
 	signin.NoGroups:       "You are signed in, but the identity provider sent no groups, and no access rule is about you. An admin has to change that.",
+	signin.SyncNeeded: "You are signed in, but the database of Sartor was restored from a backup, so groups give no rights until the identity provider " +
+		"sends their members again. An admin has to let it send everything.",
 	signin.TooManyGroups: "You are signed in, but you are in so many groups that the identity provider left them out. " +
 		"An admin has to limit the groups that it sends, or add an access rule for you.",
 }

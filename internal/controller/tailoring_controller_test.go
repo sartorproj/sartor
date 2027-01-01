@@ -50,7 +50,7 @@ var _ = Describe("Tailoring Controller", func() {
 			},
 			Spec: autoscalingv1alpha1.AtelierSpec{
 				Prometheus: autoscalingv1alpha1.PrometheusConfig{
-					URL: "http://prometheus:9090",
+					URL: refusingURL,
 				},
 				GitProvider: autoscalingv1alpha1.GitProviderConfig{
 					Type: autoscalingv1alpha1.GitProviderGitHub,

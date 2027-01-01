@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -503,7 +505,30 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.fleet != nil {
 		keys.ByCluster = mcpPath
 	}
-	return api.RequestMiddleware(opts.trustedProxies, api.WrapHandler(mux, keys, opts.corsOrigins))
+	protected := api.WrapHandler(mux, keys, opts.corsOrigins)
+	return api.RequestMiddleware(opts.trustedProxies, besideKeys(opts.signIn, protected))
+}
+
+// besideKeys answers what needs none of the credentials that all other paths take: SCIM, whose tokens
+// only work there, and where clients of MCP can sign in.
+func besideKeys(signIn *signin.Service, next http.Handler) http.Handler {
+	if signIn == nil {
+		return next
+	}
+	scim := signIn.SCIM()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case signIn.UsesSCIM() && strings.HasPrefix(r.URL.Path, signin.PathSCIM):
+			if path.Clean(r.URL.Path) != strings.TrimSuffix(r.URL.Path, "/") {
+				http.NotFound(w, r)
+				return
+			}
+			scim.ServeHTTP(w, r)
+		case signIn.Resource(w, r):
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
 }
 
 // namesOf checks the name of the cluster and the address of the UI, and returns the address.
