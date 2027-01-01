@@ -59,6 +59,8 @@ type world struct {
 	status      *corev1.ConfigMap
 	forbidden   []string
 	opts        Options
+	// identify reads the UIDs too, as for a drain.
+	identify bool
 }
 
 func (w *world) facts(t testing.TB) *agentv1.NodeFacts {
@@ -84,6 +86,7 @@ func (w *world) facts(t testing.TB) *agentv1.NodeFacts {
 	api.Forbid(w.forbidden...)
 	r, err := collect.NewReader(api.Config())
 	require.NoError(t, err)
+	r.Identify = w.identify
 	s, err := r.Read(t.Context(), r.Check(t.Context()))
 	require.NoError(t, err)
 	f, err := nodes.Decode(s.Data)

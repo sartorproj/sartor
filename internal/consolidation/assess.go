@@ -105,21 +105,7 @@ type blocker struct {
 // Assess works out what keeps the nodes of a cluster. When ctx ends before it is
 // done, the report is partial.
 func Assess(ctx context.Context, facts *agentv1.NodeFacts, opts Options) *Result {
-	a := &assessment{
-		cluster: newCluster(facts), opts: opts, now: opts.CollectedAt, ca: newCARules(facts, opts.CollectedAt),
-		pools: map[string]*agentv1.NodePool{}, missing: map[string]bool{}, durations: true,
-		fitting: map[shapeKey]int{}, blockers: map[string]*blocker{},
-	}
-	for _, p := range facts.NodePools {
-		a.pools[p.Name] = p
-	}
-	for _, kind := range facts.Missing {
-		a.missing[kind] = true
-	}
-	if major, minor, ok := version(facts.Karpenter.GetVersion()); ok {
-		a.durations = major > 1 || major == 1 && minor >= 12
-	}
-	a.manage()
+	a := newAssessment(facts, opts)
 	for _, n := range a.nodes {
 		s := &state{node: n}
 		s.price, s.noPrice = a.opts.Prices.of(n)
@@ -136,6 +122,26 @@ func Assess(ctx context.Context, facts *agentv1.NodeFacts, opts Options) *Result
 	}
 	a.simulate(ctx)
 	return a.report()
+}
+
+// newAssessment works out what removes each node, and nothing else yet.
+func newAssessment(facts *agentv1.NodeFacts, opts Options) *assessment {
+	a := &assessment{
+		cluster: newCluster(facts), opts: opts, now: opts.CollectedAt, ca: newCARules(facts, opts.CollectedAt),
+		pools: map[string]*agentv1.NodePool{}, missing: map[string]bool{}, durations: true,
+		fitting: map[shapeKey]int{}, blockers: map[string]*blocker{},
+	}
+	for _, p := range facts.NodePools {
+		a.pools[p.Name] = p
+	}
+	for _, kind := range facts.Missing {
+		a.missing[kind] = true
+	}
+	if major, minor, ok := version(facts.Karpenter.GetVersion()); ok {
+		a.durations = major > 1 || major == 1 && minor >= 12
+	}
+	a.manage()
+	return a
 }
 
 // id includes the cluster, so that clients can use it as a key in lists of several.
