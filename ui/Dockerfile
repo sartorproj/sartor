@@ -1,5 +1,5 @@
 # Build stage, on the platform of the builder: dist is the same for all platforms.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS builder
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS builder
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ RUN bun run build
 
 # Production stage: unprivileged nginx (UID 101), works with readOnlyRootFilesystem
 # as long as /tmp is writable (e.g. an emptyDir).
-FROM ghcr.io/nginx/nginx-unprivileged:1.30.8-alpine@sha256:637c35e46af7bc0dd3d3bcf7162e004e13ab3b370fde7cd416e2ac410b5a985a
+FROM ghcr.io/nginx/nginx-unprivileged:1.31.11-alpine@sha256:91ef99031c8597c197829080207d8c44cf057ec0f9bbd3b1bfe5824281b4900c
 
 # Runtime configuration, read at container start (see README):
 #   SARTOR_API_URL  upstream for /api/ (scheme://fqdn[:port], no path); unset means /api/ returns 502.
