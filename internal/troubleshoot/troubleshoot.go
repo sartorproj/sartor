@@ -257,7 +257,8 @@ type querier interface {
 // evidenceOf returns what was collected about an alert.
 func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
 	e := &Evidence{Generation: a.generation, Logs: Logs{Part: Part{Status: Off, Message: NoLogs}}}
-	if a.startKnown {
+	// The router notes a guess when it only sees an alert after its end.
+	if a.startKnown && (a.ended == nil || !a.started.After(*a.ended)) {
 		e.StartsAt = new(a.started.UTC())
 	}
 	parts := e.parts()

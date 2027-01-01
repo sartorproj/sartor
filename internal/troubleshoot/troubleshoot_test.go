@@ -832,3 +832,19 @@ func TestEvidence_StartsAt(t *testing.T) {
 	w.resolve("unwatched")
 	assert.Nil(t, startsAt("unwatched"), "nobody noted it, and now is not it")
 }
+
+// An alert that fires again and ends before the router looks has no known start.
+func TestEvidence_GuessedStart(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.alert("a", 72*time.Hour)
+	w.look()
+	w.resolve("a")
+	w.look()
+	w.fireAgain("a")
+	w.resolve("a")
+	w.exec("UPDATE alerts SET ended_at = now() - interval '20 minutes' WHERE id = 'a'")
+	require.Nil(t, w.evidence("a").StartsAt)
+	w.look()
+	assert.Nil(t, w.evidence("a").StartsAt, "it would begin after it ended")
+}
