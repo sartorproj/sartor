@@ -448,6 +448,35 @@ func TestFix_LessWhileOpen(t *testing.T) {
 	assert.NotContains(t, a.file(), "cpu: 250m")
 }
 
+// meanwhile saves the result once more while the server reads Git, as following the pull
+// request does at any time.
+type meanwhile struct {
+	provider.Provider
+	save atomic.Pointer[func()]
+}
+
+func (m *meanwhile) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if save := m.save.Swap(nil); save != nil {
+		(*save)()
+	}
+	return m.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+// TestFix_LessWhileFollowed has a pull request that Sartor closes, when something else about it
+// is saved just before: the analysis fails then, and the next one closes it.
+func TestFix_LessWhileFollowed(t *testing.T) {
+	git := &meanwhile{}
+	a := newApproving(t, func(w *world) { git.Provider = w.git; w.provider = git })
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	git.save.Store(new(func() { a.exec("UPDATE tailoring_status SET revision = revision + 1") }))
+	a.lowered()
+	assert.Nil(t, git.save.Load())
+	assert.Len(t, a.git.Comments(1), 1, "it says why once")
+	assert.Contains(t, a.fix().Message, "Sartor closed the pull request with an earlier fix")
+}
+
 // TestFix_ApprovalOfOtherWorkload has other values in the cluster since somebody asked for the fix.
 func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
 	a := newApproving(t)
