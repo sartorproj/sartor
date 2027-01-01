@@ -792,6 +792,55 @@ func TestStore_Meanwhile(t *testing.T) {
 	assert.Equal(t, "new", f.get("a").Items[0].Lines[0].Text)
 }
 
+// An alert can end and fire again after a server took its job. That job isn't done forever.
+func TestStore_FiresAgainAfterLease(t *testing.T) {
+	const again = "UPDATE alerts SET generation = 2"
+	take := func(f *fixture, sql string) {
+		f.Helper()
+		_, err := f.due(f.Context())
+		require.NoError(f, err)
+		require.NoError(f, jobs.Now(f.Context(), f.db, jobKind, "a", jobTime, func(ctx context.Context, lease *jobs.Lease) error {
+			f.exec(sql)
+			return f.job(ctx, lease)
+		}))
+	}
+	start := func(t *testing.T) *fixture {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels(pod, ""))
+		f.cluster.set(pod+"/app", []string{"one"})
+		return f
+	}
+	t.Run("before it is read", func(t *testing.T) {
+		f := start(t)
+		take(f, again)
+		assert.Equal(t, Ready, f.get("a").Status)
+		assert.Zero(t, f.count("jobs"))
+		f.cluster.asked()
+		f.work()
+		assert.Empty(t, f.cluster.asked())
+	})
+	t.Run("and ends", func(t *testing.T) {
+		f := start(t)
+		take(f, again+", state = 'resolved', ended_at = now()")
+		assert.Zero(t, f.count("jobs"))
+		assert.Empty(t, f.cluster.asked())
+	})
+	t.Run("while it is read", func(t *testing.T) {
+		f := start(t)
+		f.cluster.set(pod+"/app", func() {
+			_, _ = f.db.Exec(context.Background(), again)
+			_, _ = f.db.Exec(context.Background(), "UPDATE jobs SET version = '2', run_at = now() WHERE key = 'a'")
+		})
+		take(f, "SELECT 1")
+		assert.Equal(t, 1, f.count("jobs WHERE version = '2'"), "the job of the new time stays")
+		f.cluster.set(pod+"/app", []string{"two"})
+		f.work()
+		assert.Equal(t, "two", f.get("a").Items[0].Lines[0].Text)
+		assert.Zero(t, f.count("jobs"))
+	})
+}
+
 // move says that the alert is about the workload api in another namespace from now on.
 const move = "UPDATE alerts SET namespace = 'bank', name = 'api' WHERE id = 'a'"
 

@@ -84,10 +84,13 @@ func (s *Store) due(ctx context.Context) ([]int64, error) {
 // job reads the logs of an alert. What was read is kept when only some could be, and the
 // others are tried again. A job for a cluster that the alert has left is removed, so that
 // due adds one where its agent is connected.
+//
+// The alert can fire again between the lease and here. This job is then done as well: what
+// it read is of the new time, or due adds another one.
 func (s *Store) job(ctx context.Context, lease *jobs.Lease) error {
 	a, err := s.Find(ctx, visible.Everything(), lease.Key)
 	if errors.Is(err, ErrNotFound) || err == nil && (!a.firing || a.Name == "" || a.clusterID != lease.Cluster || s.now().Sub(a.started) > latest) {
-		return lease.InTx(ctx, func(tx pgx.Tx) error { return finish(ctx, tx, lease.Key, a.generation) })
+		return lease.InTx(ctx, func(tx pgx.Tx) error { return lease.Remove(ctx, tx) })
 	}
 	if err != nil {
 		return err
@@ -112,7 +115,7 @@ func (s *Store) job(ctx context.Context, lease *jobs.Lease) error {
 		if err := s.save(ctx, tx, a, r); err != nil || next > 0 {
 			return err
 		}
-		return finish(ctx, tx, a.ID, a.generation)
+		return lease.Remove(ctx, tx)
 	})
 	if err != nil {
 		return err
@@ -121,12 +124,6 @@ func (s *Store) job(ctx context.Context, lease *jobs.Lease) error {
 	s.Log.Info("Read the logs of an alert", "alert", a.ID, "cluster", a.Cluster, "containers", len(r.items), "missing", len(r.problems),
 		"status", r.outcome().Status, "again", next)
 	return nil
-}
-
-// finish removes a job, unless the alert fired again.
-func finish(ctx context.Context, tx pgx.Tx, id string, generation int) error {
-	_, err := tx.Exec(ctx, "DELETE FROM jobs WHERE kind = $1 AND key = $2 AND ($3 = 0 OR version = $3::text)", jobKind, id, generation)
-	return err
 }
 
 // Forget removes the logs of alerts that are about other workloads from now on, which change
