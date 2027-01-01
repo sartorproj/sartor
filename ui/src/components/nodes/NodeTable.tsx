@@ -16,7 +16,9 @@ function HeldBy({ cluster, blockers }: { cluster: string; blockers: BlockerRef[]
           <Link to={blockerNodesPath({ cluster, id: b.id })} className="hover:underline" title="All nodes that it holds">
             {blockerTitle(b.code)}
           </Link>
-          <div className="font-mono text-xs text-muted-foreground">{objectText(b.object)}</div>
+          <div className="max-w-[20rem] truncate font-mono text-xs text-muted-foreground" title={objectText(b.object)}>
+            {objectText(b.object)}
+          </div>
         </li>
       ))}
       {blockers.length > NAMED && (
@@ -36,9 +38,16 @@ const columns = (showCluster: boolean): TableColumn<BlockedNode>[] => [
     label: 'Node',
     className: 'align-top',
     render: (n) => (
-      <div className="min-w-[12rem] max-w-[20rem] [overflow-wrap:anywhere]">
-        <div className="font-mono text-xs text-foreground">{n.name}</div>
-        <div className="mt-0.5 text-xs text-muted-foreground">{[showCluster && n.cluster, n.pool && `pool ${n.pool}`, n.instanceType, n.zone ?? n.region].filter(Boolean).join(' · ')}</div>
+      <div className="min-w-[12rem] max-w-[20rem]">
+        <div className="truncate font-mono text-xs text-foreground" title={n.name}>
+          {n.name}
+        </div>
+        {showCluster && (
+          <div className="mt-0.5 truncate text-xs text-muted-foreground" title={n.cluster}>
+            {n.cluster}
+          </div>
+        )}
+        <div className="mt-0.5 text-xs text-muted-foreground">{[n.pool && `pool ${n.pool}`, n.instanceType, n.zone ?? n.region].filter(Boolean).join(' · ')}</div>
         {n.spot && <Pill className="mt-1">Spot</Pill>}
       </div>
     ),

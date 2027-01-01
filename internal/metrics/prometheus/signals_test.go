@@ -33,7 +33,7 @@ func TestSignalQueries_AreValidAndScoped(t *testing.T) {
 	sel, err := newPodSelector("example-namespace", Workload{Kind: KindDeployment, Name: "web", Cluster: "example-cluster"}, "cluster")
 	require.NoError(t, err)
 	sel.ownerJoin = true
-	cpu, mem, replicas, err := signalQueries(sel, 7*24*time.Hour)
+	cpu, mem, replicas, err := signalQueries(sel, 7*24*time.Hour, 7*24*time.Hour)
 	require.NoError(t, err)
 	scope := `cluster="example-cluster", namespace="example-namespace"`
 	for name, q := range map[string]string{"cpu": cpu, "memory": mem, "replicas": replicas} {

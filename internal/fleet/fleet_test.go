@@ -381,6 +381,7 @@ func TestFleet_Metrics(t *testing.T) {
 		metrics *fleettest.Prometheus
 		change  func(*Fleet)
 		reason  string
+		message string
 	}{
 		"missing": {metrics: &fleettest.Prometheus{}, reason: "NoMetrics"},
 		"failing": {
@@ -389,6 +390,23 @@ func TestFleet_Metrics(t *testing.T) {
 				return true
 			}},
 			reason: "MetricsQueryError",
+		},
+		"over a limit": {
+			metrics: &fleettest.Prometheus{Before: func(w http.ResponseWriter, query string) bool {
+				http.Error(w, "query exceeded memory: "+strings.Repeat(query, 100), http.StatusUnprocessableEntity)
+				return true
+			}},
+			reason:  "MetricsQueryError",
+			message: "failed to query P95 CPU: the query needs more memory than the metrics backend allows",
+		},
+		"a long answer": {
+			metrics: &fleettest.Prometheus{Before: func(w http.ResponseWriter, query string) bool {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = fmt.Fprintf(w, `{"status":"error","errorType":"execution","error":%q}`, strings.Repeat("the query is wrong\n", 1000))
+				return true
+			}},
+			reason:  "MetricsQueryError",
+			message: "failed to query P95 CPU: execution: " + strings.Repeat("the query is wrong ", 13) + "the query is wro…",
 		},
 		"too slow": {
 			metrics: &fleettest.Prometheus{Before: func(http.ResponseWriter, string) bool { time.Sleep(2 * time.Second); return false }},
@@ -407,6 +425,9 @@ func TestFleet_Metrics(t *testing.T) {
 			f.analyze(server)
 			s := f.waitFor(east, "api")
 			assert.Equal(t, tt.reason, analyzedCondition(t, s).Reason)
+			if tt.message != "" {
+				assert.Equal(t, tt.message, analyzedCondition(t, s).Message)
+			}
 			assert.Equal(t, int32(1), s.ConsecutiveFailures)
 			assert.NotNil(t, s.NextAnalysisTime)
 			require.NoError(t, server.sendResults(t.Context()))

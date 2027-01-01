@@ -1,4 +1,5 @@
 import type { components } from '../lib/v2/schema.d.ts';
+import { TROUBLED } from './trouble.ts';
 
 type Info = components['schemas']['ServerInfo'];
 
@@ -27,6 +28,8 @@ export interface Scenario {
   recommends?: boolean;
   /** The clusters whose agents may apply changes without Git. */
   applies?: string[];
+  /** Each cluster has something else that goes wrong only in a large installation. */
+  trouble?: boolean;
   /** From before it said what it can do: no alerts and no integrations. */
   previous?: boolean;
   /** How many alerts there are beside the usual ones. */
@@ -85,6 +88,7 @@ export const SCENARIOS = {
   'fresh-admin': { ...full, description: 'The same, for an admin', clusters: ['local'], empty: true, atelier: 'working', found: { workloads: 15, analyzed: 4 }, recommends: true },
   'fresh-nometrics': { ...full, description: "Just installed, and the metrics don't answer", clusters: ['local'], empty: true, atelier: 'failing', recommends: true },
   'fresh-noatelier': { ...full, description: 'Just installed without the address of the metrics', clusters: ['local'], empty: true, atelier: 'none', recommends: true },
+  multi: { ...full, description: 'Nine clusters: some never reported or stopped, workloads were deleted, and metrics queries are too large', clusters: TROUBLED, trouble: true },
   nodb: { ...full, description: 'A server without a database', clusters: ['prod-east'], database: 'none' },
   applying: { ...person, description: 'Two agents apply changes without Git, and one waits for an approval', applies: ['prod-east', 'staging'] },
   'applying-viewer': { ...person, description: 'The same, for someone who may only look', applies: ['prod-east', 'staging'], caller: session([{ role: 'viewer' }], [SHOP]) },

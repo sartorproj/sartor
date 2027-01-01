@@ -35,7 +35,7 @@ func TestPeakPodMemoryQuery(t *testing.T) {
 	sel, err := newPodSelector("example-namespace", Workload{Kind: KindDeployment, Name: "example-app"}, "")
 	require.NoError(t, err)
 	for pct, want := range map[int32]string{90: "0.9", 50: "0.5", 100: "1", 97: "0.97"} {
-		q := peakPodMemoryQuery(sel, 24*time.Hour, pct)
+		q := peakPodMemoryQuery(sel, 24*time.Hour, 24*time.Hour, pct)
 		_, err := metricsql.Parse(q)
 		require.NoError(t, err, q)
 		assert.True(t, strings.HasPrefix(q, "quantile_over_time("+want+", (max by (container) ("), q)

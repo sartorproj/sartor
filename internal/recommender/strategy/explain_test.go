@@ -200,7 +200,7 @@ func TestExplain_DSP(t *testing.T) {
 	if len(steps) != 3 || steps[0].Key != "dspPrediction" || steps[1].Key != "requestsBuffer" || steps[2].Key != "minCPU" {
 		t.Fatalf("steps = %s", stepKeys(steps))
 	}
-	if steps[0].Basis != autoscalingv1alpha1.StepBasisBusiestPod || !strings.Contains(steps[0].Label, "P95 of the next 24h0m0s cycle") {
+	if steps[0].Basis != autoscalingv1alpha1.StepBasisBusiestPod || !strings.Contains(steps[0].Label, "P95 of the next cycle of 24 hours") {
 		t.Errorf("first step = %+v", steps[0])
 	}
 	if steps[1].Label != "Added the 20% margin" {

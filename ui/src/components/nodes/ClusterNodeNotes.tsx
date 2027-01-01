@@ -6,6 +6,8 @@ import { Panel } from '../Page';
 import { Button } from '../ui/button';
 
 const SHOWN = 3;
+/** Names of clusters for one note. */
+const NAMED = 6;
 
 /** What is unknown or special about the nodes of a cluster, so that missing blockers aren't taken for good news. */
 export function ClusterNodeNotes({ notes, showCluster }: { notes: ClusterNote[]; showCluster: boolean }) {
@@ -19,8 +21,17 @@ export function ClusterNodeNotes({ notes, showCluster }: { notes: ClusterNote[];
       <ul className="divide-y divide-border">
         {shown.map((n) => (
           <li key={n.clusters[0]} className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:gap-4">
-            <div className="flex shrink-0 flex-col items-start gap-1 sm:w-[15rem]">
-              {showCluster && <span className="font-medium [overflow-wrap:anywhere]">{n.clusters.join(', ')}</span>}
+            <div className="flex shrink-0 flex-col items-start gap-1 sm:w-[22rem]">
+              {showCluster && (
+                <ul className="w-full min-w-0 font-medium">
+                  {n.clusters.slice(0, NAMED).map((cluster) => (
+                    <li key={cluster} className="truncate" title={cluster}>
+                      {cluster}
+                    </li>
+                  ))}
+                  {n.clusters.length > NAMED && <li title={n.clusters.slice(NAMED).join('\n')}>and {formatCount(n.clusters.length - NAMED)} more</li>}
+                </ul>
+              )}
               <Pill tone={n.tone}>{n.label}</Pill>
             </div>
             <div className="min-w-0 flex-1 space-y-1 text-muted-foreground [overflow-wrap:anywhere]">

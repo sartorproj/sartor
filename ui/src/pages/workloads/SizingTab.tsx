@@ -16,7 +16,8 @@ import { countedPods, hasHorizontalScaler, recommendationGroups, savingEstimate,
 import { median, peak, pointsFor, projectPods, supportsAggregation } from '@/lib/usageSeries';
 import { fitProfile as toFitProfile } from '@/lib/v2/adapters';
 import { fitProfileQuery } from '@/lib/v2/queries';
-import type { WorkloadView } from './view';
+import { absentState, isAbsent, STATE_LABELS } from '@/lib/workloadState';
+import { fitProfileRef, type WorkloadView } from './view';
 
 /** The summary warnings read the CPU series of at most this many containers, the largest first. */
 const OBSERVED_CONTAINERS = 6;
@@ -27,9 +28,10 @@ const rangeOf = (points: UsagePoint[]) =>
 /** What the workload requests, what it needs, and how Sartor knows. */
 export function SizingTab({ view }: { view: WorkloadView }) {
   const { target, workload, recommendation, tailoring, containers, ctx, signals } = view;
-  const fitProfileName = workload.fitProfile;
-  const fitProfileRef = fitProfileName && workload.fitProfileNamespace ? { cluster: target.cluster, namespace: workload.fitProfileNamespace, name: fitProfileName } : undefined;
-  const { data: fitProfile } = useQuery({ ...fitProfileQuery(fitProfileRef), select: toFitProfile, retry: false });
+  const absent = isAbsent(workload) ? absentState(workload).id : undefined;
+  const noProfile = workload.fitProfileFound === false;
+  const fitProfileName = noProfile ? undefined : workload.fitProfile;
+  const { data: fitProfile } = useQuery({ ...fitProfileQuery(fitProfileRef(workload)), select: toFitProfile, retry: false });
 
   const observedNames = [...containers]
     .sort((a, b) => (b.current.cpuRequest ?? b.recommended.cpuRequest ?? 0) - (a.current.cpuRequest ?? a.recommended.cpuRequest ?? 0))
@@ -67,7 +69,7 @@ export function SizingTab({ view }: { view: WorkloadView }) {
 
   const explanation = embeddedExplanation(tailoring) ?? { containers: [], reason: EXPLANATION_NOT_RECORDED };
   const profile = profileRecommendation(tailoring, fitProfile);
-  const policyStrategy = workload.tailoring ? undefined : (workload.strategy ?? recommendation.strategy);
+  const policyStrategy = workload.tailoring && !noProfile ? undefined : (workload.strategy ?? recommendation.strategy ?? (noProfile ? 'percentile' : undefined));
   const groups = recommendationGroups({ containers, explanation, ctx, fitProfile, fitProfileName, strategy: policyStrategy });
   const counted = countedPods(ctx);
   const confidence = recommendationConfidence(tailoring);
@@ -82,9 +84,11 @@ export function SizingTab({ view }: { view: WorkloadView }) {
       .map((c) => c.name),
   );
 
+  const found = withProvisioning(verdict(containers, ctx), tailoring);
+
   return (
     <>
-      <SummaryCard verdict={withProvisioning(verdict(containers, ctx), tailoring)} tiles={summaryTiles(containers, ctx, projected)} saving={savingEstimate(containers, ctx)} warnings={warnings} />
+      <SummaryCard verdict={absent ? { badge: { label: STATE_LABELS[absent], tone: absent === 'noPods' ? 'neutral' : 'warn' }, headline: `This is what Sartor recommended while the workload ${absent === 'noPods' ? 'had pods' : 'was there'}`, why: '', scope: found.scope } : found} tiles={summaryTiles(containers, ctx, projected)} saving={absent ? undefined : savingEstimate(containers, ctx)} warnings={warnings} />
       <TailoringGPUs tailoring={tailoring} />
       {confidence && <ConfidenceCard view={confidence} />}
       {signals && <SafetySignalsCard signals={signals} evidence={shortage} />}

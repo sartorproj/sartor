@@ -32,6 +32,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -100,7 +101,7 @@ func recommendationReason(t *autoscalingv1alpha1.Tailoring) string {
 		return ExplanationOf(t).Reason
 	}
 	e := a.Explanation
-	parts := []string{fmt.Sprintf("%s strategy over %s", cmp.Or(e.Strategy, "unknown"), a.AnalysisWindow.Duration)}
+	parts := []string{fmt.Sprintf("%s strategy over %s", cmp.Or(e.Strategy, "unknown"), metrics.WindowText(a.AnalysisWindow.Duration))}
 	for _, c := range e.Containers {
 		for _, r := range []struct {
 			Name string

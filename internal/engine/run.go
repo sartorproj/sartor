@@ -134,7 +134,7 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	target, view, err := e.readWorkload(ctx, t, source, logger)
 	if err != nil {
 		logger.Error(err, "Failed to read target workload")
-		return nil, e.targetFailure(t, err)
+		return nil, e.targetFailure(ctx, t, err)
 	}
 	if e.Overlay != nil {
 		if err := e.Overlay(ctx, t, view); err != nil {
@@ -145,7 +145,9 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	t.Status.TargetFound = true
 	t.Status.PodSource = target.PodSource()
 	e.setCondition(t, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
-	clearNotReady(t, ReasonTargetNotFound)
+	for _, reason := range []string{ReasonTargetNotFound, ReasonTargetHasNoPods, ReasonTargetNotReported} {
+		clearNotReady(t, reason)
+	}
 	clearUnusableTarget(t)
 	if t.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
@@ -202,10 +204,31 @@ func (e *Engine) analyze(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		e.setFitProfileCondition(t, profile)
 		return nil, &failure{ConditionTypeAnalyzed, "CalculationError", err.Error()}
 	case err != nil:
-		logger.Error(err, "Failed to get container metrics")
-		return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, err.Error()}
+		logger.Error(err, "Failed to get container metrics", "answer", tooLargeAnswer(err))
+		return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, brief(err.Error())}
 	}
 	return &analyzed{settings: profile, input: input, windowFallback: windowFallback, Result: result}, nil
+}
+
+// tooLargeAnswer returns what the backend said about a query that needs too much, or "".
+func tooLargeAnswer(err error) string {
+	if e := (*metricsapi.TooLargeError)(nil); errors.As(err, &e) {
+		return e.Cause.Error()
+	}
+	return ""
+}
+
+// maxFailureLength is how much of an error the status has. Metrics backends can answer
+// with the whole query, or with a page of HTML.
+const maxFailureLength = 300
+
+// brief returns the message in one line that is not too long.
+func brief(message string) string {
+	message = strings.Join(strings.Fields(message), " ")
+	if runes := []rune(message); len(runes) > maxFailureLength {
+		message = strings.TrimSpace(string(runes[:maxFailureLength-1])) + "…"
+	}
+	return message
 }
 
 // recordAnalysis describes the analysis in the status, and what became of the

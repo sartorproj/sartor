@@ -140,7 +140,7 @@ export const promotionPhase = (phase: string): { label: string; tone: Tone } => 
 export function freightText(freight: Schemas['Freight'] | undefined): string | undefined {
   if (!freight) return undefined;
   const versions = [...(freight.images ?? []).map((i) => i.tag ?? i.digest?.replace(/^sha256:/, '').slice(0, 12)), ...(freight.charts ?? []).map((c) => c.version)].filter(Boolean);
-  return versions.length > 0 ? versions.join(', ') : (freight.alias ?? freight.name.slice(0, 12));
+  return versions.length > 0 ? [...new Set(versions)].join(', ') : (freight.alias ?? freight.name.slice(0, 12));
 }
 
 export function promotionEvent(p: Promotion): TimelineEvent {
@@ -152,6 +152,16 @@ export function promotionEvent(p: Promotion): TimelineEvent {
     detail: [`Kargo project ${p.project}, ${label}.`, p.message].filter(Boolean).join(' '),
     tone,
   };
+}
+
+/** Several agents can report the same promotion. Those that differ in anything one can see all stay. */
+export function distinctPromotions(promotions: Promotion[]): Promotion[] {
+  const found = new Map<string, Promotion>();
+  for (const p of promotions) {
+    const key = JSON.stringify([p.project, p.stage, p.name, p.phase, p.startedAt ?? p.createdAt, p.freight?.name, freightText(p.freight), p.message]);
+    if (!found.has(key)) found.set(key, p);
+  }
+  return [...found.values()];
 }
 
 export const targetText = ({ repository, branch, path }: { repository: string; branch?: string; path?: string }): string => [repository, path, branch && `on ${branch}`].filter(Boolean).join(' ');

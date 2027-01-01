@@ -3,9 +3,11 @@ import { AlertTriangle, Info } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { ExplanationBasis } from '@/lib/api';
 import { TONE_TEXT, type Tone } from '@/lib/format';
+import { serverText } from '@/lib/serverText';
 import { BASIS_LABELS, type SummaryWarning } from '@/lib/tailoringDetail';
 import { cn } from '@/lib/utils';
 import { Eyebrow } from '../ops';
+import { AllOfIt } from '../ServerMessage';
 
 /** A titled panel of the detail page: plain heading, optional description and header controls. */
 export function Section({
@@ -164,19 +166,27 @@ export function BasisTag({ basis }: { basis: ExplanationBasis }) {
   );
 }
 
+/** Before the detail of a warning with a title. */
+const COLON = /^: /;
+
 export function WarningList({ warnings, className }: { warnings: SummaryWarning[]; className?: string }) {
   if (warnings.length === 0) return null;
   return (
     <ul aria-label="Warnings" className={cn('flex flex-col gap-1 text-xs', className)}>
-      {warnings.map((w) => (
-        <li key={w.key} className={cn('flex items-start gap-2', w.severe ? 'text-bad' : 'text-warn')}>
-          <AlertTriangle aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            {w.title && <b className="font-semibold">{w.title}</b>}
-            <span className="text-muted-foreground">{w.detail}</span>
-          </span>
-        </li>
-      ))}
+      {warnings.map((w) => {
+        const detail = w.detail.replace(COLON, '');
+        const { short, full } = w.raw ? serverText(detail) : { short: detail };
+        return (
+          <li key={w.key} className={cn('flex items-start gap-2', w.severe ? 'text-bad' : 'text-warn')}>
+            <AlertTriangle aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              {w.title && <b className="font-semibold">{w.title}</b>}
+              <span className="text-muted-foreground">{COLON.test(w.detail) && ': '}{short}</span>
+              {full && <AllOfIt text={full} />}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }

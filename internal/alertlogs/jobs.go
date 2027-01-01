@@ -41,9 +41,10 @@ const (
 )
 
 // Run reads the logs of the alerts in the clusters whose agents are connected to this
-// server, until ctx ends. Without a key to store them, it does nothing.
+// server, and in those without an agent that can read logs if there is a service for logs,
+// until ctx ends. Without a key to store them, it does nothing.
 func (s *Store) Run(ctx context.Context) {
-	if s.Sealer == nil || s.Agents == nil {
+	if s.Sealer == nil || s.Agents == nil && len(s.sources()) == 0 {
 		return
 	}
 	jobs.NewRunner(s.DB, s.Log).RunPool(ctx, jobs.Pool{
@@ -54,8 +55,12 @@ func (s *Store) Run(ctx context.Context) {
 
 // due adds the jobs that are missing, and returns the clusters whose logs this server can read.
 func (s *Store) due(ctx context.Context) ([]int64, error) {
-	names := s.Agents.Connected(agentlink.CapabilityPodLogs)
-	if len(names) == 0 {
+	names := []string{}
+	if s.Agents != nil {
+		names = append(names, s.Agents.Connected(agentlink.CapabilityPodLogs)...)
+	}
+	outside := len(s.sources()) > 0
+	if len(names) == 0 && !outside {
 		return nil, nil
 	}
 	var ids []int64
@@ -64,7 +69,9 @@ func (s *Store) due(ctx context.Context) ([]int64, error) {
 		err := rows.Scan(&id)
 		ids = append(ids, id)
 		return err
-	}, "SELECT id FROM clusters JOIN agents ON cluster_id = id WHERE name = ANY($1)", names)
+	}, `SELECT c.id FROM clusters c LEFT JOIN agents g ON g.cluster_id = c.id WHERE g.cluster_id IS NOT NULL AND c.name = ANY($1)
+		OR $2 AND (g.cluster_id IS NULL OR $3 OR g.last_seen_at IS NULL OR NOT coalesce($4 = ANY(g.capabilities), false) OR `+lostSQL+`)`,
+		names, outside, s.Agents == nil, agentlink.CapabilityPodLogs)
 	if err != nil {
 		return nil, err
 	}
@@ -96,14 +103,16 @@ func (s *Store) job(ctx context.Context, lease *jobs.Lease) error {
 		return err
 	}
 	var there []Item
+	var last outside
 	if stored, err := s.stored(ctx, a); err != nil {
 		return err
 	} else if stored != nil {
 		there = slices.DeleteFunc(stored.Items, func(i Item) bool { return len(i.Lines) == 0 })
+		last = stored.outside
 	}
 	reading, cancel := context.WithTimeout(ctx, readTime)
 	defer cancel()
-	r, err := s.read(reading, a, there, true)
+	r, err := s.read(reading, a, there, last, true)
 	if err != nil {
 		return err
 	}

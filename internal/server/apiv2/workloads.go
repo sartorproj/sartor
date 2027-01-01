@@ -241,6 +241,7 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 	if err := h.addForecasts(ctx, list.Items, found, prices); err != nil {
 		return nil, err
 	}
+	h.addFitProfiles(ctx, list.Items, found)
 	return list, nil
 }
 
@@ -392,11 +393,12 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	if err := h.addForecasts(ctx, one, []managed{found}, prices); err != nil {
 		return nil, err
 	}
+	h.addFitProfiles(ctx, one, []managed{found})
 	w := one[0]
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
-		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Strategy: w.Strategy, Paused: w.Paused,
+		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, FitProfileFound: w.FitProfileFound, Strategy: w.Strategy, Paused: w.Paused,
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,

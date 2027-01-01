@@ -6,8 +6,10 @@ import { AddCluster } from '@/components/AddCluster';
 import { ClusterProblemAction } from '@/components/ClusterProblemAction';
 import { CoverageNote } from '@/components/CoverageNote';
 import { DataTable, type TableColumn } from '@/components/DataTable';
+import { NetSavings } from '@/components/NetSavings';
 import { NodesCell } from '@/components/nodes/NodesCell';
 import { Page } from '@/components/Page';
+import { ProblemText } from '@/components/ProblemText';
 import { Pill } from '@/components/ops';
 import { PricingNote } from '@/components/PricingNote';
 import { Loading, State } from '@/components/State';
@@ -18,9 +20,8 @@ import { agentState } from '@/lib/agent';
 import { clusterProblems, type ClusterProblem } from '@/lib/clusterProblems';
 import type { ClusterView } from '@/lib/clusters';
 import type { ClusterNodes } from '@/lib/consolidation';
-import { changeTone, DASH, formatCompactAmount, formatCount, pluralCount, TONE_TEXT } from '@/lib/format';
+import { formatCount, pluralCount } from '@/lib/format';
 import { clusterPath } from '@/lib/paths';
-import { formatMoney } from '@/lib/pricing';
 import { useServer } from '@/lib/server';
 import { cn } from '@/lib/utils';
 import { useClusterViews } from './useClusterViews';
@@ -32,35 +33,25 @@ interface ClusterRow extends ClusterView {
   saving?: number;
   seenAt?: number;
   nodes?: ClusterNodes;
-  removableNodes?: number;
+  blockedNodes?: number;
 }
+
+const SILENT = { never: 'Never reported', stopped: 'Stopped reporting' };
 
 const ago = (time: number, now: number) => formatDistance(time, now, { addSuffix: true });
 
-function Status({ cluster: { agent, lastAnalysis, problems } }: { cluster: ClusterRow }) {
+function Status({ cluster: { agent, lastAnalysis, problems, silent } }: { cluster: ClusterRow }) {
   const state = agent && agentState(agent);
   const [first, ...more] = problems;
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
-      {state ? <Pill tone={state.tone}>{state.label}</Pill> : first ? <Pill tone={first.tone}>Needs a look</Pill> : lastAnalysis ? <Pill tone="good">Analyzed</Pill> : <Pill>Not analyzed yet</Pill>}
+      {state ? <Pill tone={state.tone}>{state.label}</Pill> : first ? <Pill tone={first.tone}>Needs a look</Pill> : silent ? <Pill>{SILENT[silent]}</Pill> : lastAnalysis ? <Pill tone="good">Analyzed</Pill> : <Pill>Not analyzed yet</Pill>}
       {first && first.short !== state?.label && (
         <span className={cn('line-clamp-2 max-w-72 text-13 [overflow-wrap:anywhere]', first.tone === 'bad' ? 'text-bad' : 'text-warn')} title={first.short}>
           {first.short}
         </span>
       )}
       {more.length > 0 && <span className="text-13 text-muted-foreground">and {pluralCount(more.length, 'more problem')}</span>}
-    </div>
-  );
-}
-
-function Savings({ cluster: { totals }, currency }: { cluster: ClusterRow; currency?: string }) {
-  const [cores, gib, money] = [totals?.cpu.netCores, totals?.memory.netGiB, totals?.cost?.netPerMonth];
-  if (cores === undefined && gib === undefined) return <span className="text-muted-foreground">{DASH}</span>;
-  const amount = (value: number | undefined, unit: string) => value !== undefined && `${formatCompactAmount(value)} ${unit}`;
-  return (
-    <div className="whitespace-nowrap text-right font-mono tabular-nums">
-      {money !== undefined && <div className={TONE_TEXT[changeTone(money && -money)]}>{formatMoney(money, currency)}/month</div>}
-      <div className={money === undefined ? TONE_TEXT[changeTone(cores && -cores)] : 'text-xs text-muted-foreground'}>{[amount(cores, 'cores'), amount(gib, 'GiB')].filter(Boolean).join(', ')}</div>
     </div>
   );
 }
@@ -85,13 +76,16 @@ export default function Clusters() {
       saving: c.totals?.cost?.netPerMonth ?? c.totals?.cpu.netCores,
       seenAt: c.agent?.lastSeenAt ? Date.parse(c.agent.lastSeenAt) : c.lastAnalysis?.getTime(),
       nodes: nodes.get(c.name),
-      removableNodes: nodes.get(c.name)?.report?.totals.removable.nodes,
+      blockedNodes: nodes.get(c.name)?.report?.totals.blocked,
     }),
   );
   const troubled = rows.filter((c) => c.problems.length > 0);
   // A server that refuses an agent goes on doing so until somebody acts.
   const worst = troubled.find((c) => c.problems[0].tone === 'bad' && c.problems[0].help !== 'log') ?? troubled[0];
+  const silent = (kind: ClusterView['silent']) => rows.filter((c) => c.problems.length === 0 && c.silent === kind);
+  const [never, stopped] = [silent('never'), silent('stopped')];
   const waiting = rows.filter((c) => c.agent?.state === 'waiting');
+  const working = rows.filter((c) => c.problems.length === 0 && !c.silent && c.agent?.state !== 'waiting').length;
   const right = 'text-right [&>div]:justify-end';
 
   const columns: TableColumn<ClusterRow>[] = [
@@ -110,9 +104,9 @@ export default function Clusters() {
     },
     { key: 'order', label: 'Status', sortable: true, render: (c) => <Status cluster={c} /> },
     { key: 'workloads', label: 'Workloads', sortable: true, className: `${right} max-sm:hidden`, render: (c) => <span className="font-mono tabular-nums">{formatCount(c.workloads)}</span> },
-    { key: 'saving', label: 'Can save', sortable: true, className: `${right} max-md:hidden`, render: (c) => <Savings cluster={c} currency={pricing?.currency} /> },
+    { key: 'saving', label: 'Can save', sortable: true, className: `${right} max-md:hidden`, render: (c) => <NetSavings totals={c.totals} currency={pricing?.currency} /> },
     ...(rows.some((c) => c.nodes?.report)
-      ? [{ key: 'removableNodes', label: 'Node blockers', sortable: true, className: `${right} max-lg:hidden`, render: (c: ClusterRow) => <NodesCell cluster={c.name} nodes={c.nodes} now={now} /> }]
+      ? [{ key: 'blockedNodes', label: 'Node blockers', sortable: true, className: `${right} max-lg:hidden`, render: (c: ClusterRow) => <NodesCell cluster={c.name} nodes={c.nodes} now={now} /> }]
       : []),
     {
       key: 'seenAt',
@@ -132,7 +126,15 @@ export default function Clusters() {
     : rows.length === 0
       ? 'No clusters yet.'
       : [
-          troubled.length > 0 ? `${formatCount(troubled.length)} of ${pluralCount(rows.length, 'cluster')} ${troubled.length === 1 ? 'needs' : 'need'} attention.` : waiting.length === 0 && (rows.length === 1 ? 'The cluster works.' : `All ${pluralCount(rows.length, 'cluster')} work.`),
+          troubled.length > 0
+            ? `${formatCount(troubled.length)} of ${pluralCount(rows.length, 'cluster')} ${troubled.length === 1 ? 'needs' : 'need'} attention.`
+            : working === rows.length
+              ? rows.length === 1
+                ? 'The cluster works.'
+                : `All ${pluralCount(rows.length, 'cluster')} work.`
+              : working > 0 && `${formatCount(working)} of ${pluralCount(rows.length, 'cluster')} ${working === 1 ? 'works' : 'work'}.`,
+          never.length > 0 && `${never.length === 1 ? never[0].name : formatCount(never.length)} ${never.length === 1 ? 'has' : 'have'} never reported.`,
+          stopped.length > 0 && `${stopped.length === 1 ? stopped[0].name : formatCount(stopped.length)} ${stopped.length === 1 ? 'has' : 'have'} not reported for more than a week.`,
           waiting.length > 0 && `Sartor waits for the agent of ${waiting.length === 1 ? waiting[0].name : pluralCount(waiting.length, 'cluster')}.`,
         ]
           .filter(Boolean)
@@ -166,7 +168,7 @@ export default function Clusters() {
         <>
           {worst && (
             <Urgent tone={worst.problems[0].tone} title={worst.problems[0].title} action={<ClusterProblemAction cluster={worst.name} problem={worst.problems[0]} primary />}>
-              {worst.problems[0].text}
+              <ProblemText problem={worst.problems[0]} />
             </Urgent>
           )}
           {!scan.data && scan.error && <ErrorNote error={scan.error} onRetry={scan.refetch} what="the workloads" />}

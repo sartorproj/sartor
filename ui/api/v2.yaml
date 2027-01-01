@@ -3623,6 +3623,13 @@ components:
             fitProfileNamespace:
               type: string
               description: The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
+            fitProfileFound:
+              type: boolean
+              description: |
+                Whether the cluster of the workload has the FitProfile. When it has none with
+                this name, the workload is analyzed with the percentile strategy and its
+                default parameters, also when another cluster has one. Absent without a
+                Tailoring, and while it isn't known.
             paused:
               type: boolean
               description: Whether the Tailoring is paused, or without one the override.
@@ -7643,7 +7650,7 @@ components:
       properties:
         pod: {type: string}
         container: {type: string}
-        previous: {type: boolean, description: Whether it is the container before the last restart.}
+        previous: {type: boolean, description: "Whether it is the container before the last restart. Integrations don't tell, so it is false for them, and their lines can be from before a restart."}
         source: {type: string, description: "`agent`, or the `id` of an integration."}
         lines:
           type: array

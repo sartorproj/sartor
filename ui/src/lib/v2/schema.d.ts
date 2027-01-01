@@ -2812,6 +2812,13 @@ export interface components {
             strategy?: string;
             /** @description The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one. */
             fitProfileNamespace?: string;
+            /**
+             * @description Whether the cluster of the workload has the FitProfile. When it has none with
+             *     this name, the workload is analyzed with the percentile strategy and its
+             *     default parameters, also when another cluster has one. Absent without a
+             *     Tailoring, and while it isn't known.
+             */
+            fitProfileFound?: boolean;
             /** @description Whether the Tailoring is paused, or without one the override. */
             paused: boolean;
             /** @description Whether the last analysis found the workload. Absent before that. */
@@ -6281,7 +6288,7 @@ export interface components {
         ContainerLogs: {
             pod: string;
             container: string;
-            /** @description Whether it is the container before the last restart. */
+            /** @description Whether it is the container before the last restart. Integrations don't tell, so it is false for them, and their lines can be from before a restart. */
             previous: boolean;
             /** @description `agent`, or the `id` of an integration. */
             source: string;

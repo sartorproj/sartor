@@ -71,6 +71,9 @@ const (
 	ReasonTargetForbidden            = engine.ReasonTargetForbidden
 	ReasonTargetImmutable            = engine.ReasonTargetImmutable
 	ReasonTargetNotFound             = engine.ReasonTargetNotFound
+	ReasonTargetHasNoPods            = engine.ReasonTargetHasNoPods
+	ReasonTargetNotReported          = engine.ReasonTargetNotReported
+	ReasonTargetUnreadable           = engine.ReasonTargetUnreadable
 	ReasonWriteBackFailed            = engine.ReasonWriteBackFailed
 	ReasonWriteBackSkipped           = engine.ReasonWriteBackSkipped
 	SartorIgnoreLabel                = engine.SartorIgnoreLabel

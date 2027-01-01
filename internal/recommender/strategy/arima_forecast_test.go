@@ -193,7 +193,7 @@ func TestARIMAStrategy_ForecastErrors(t *testing.T) {
 	}{
 		{name: "no history", history: nil, err: "no usage history"},
 		{name: "very short series", history: dailySeries[:10], err: "history too short: 10 valid samples"},
-		{name: "history shorter than the horizon", history: dailySeries[:100], err: "less than the 24h0m0s horizon"},
+		{name: "history shorter than the horizon", history: dailySeries[:100], err: "less than the horizon of 24 hours"},
 		{name: "constant series", history: usage(week5m, 0, func(int, *rand.Rand) float64 { return 0.25 }), err: "constant"},
 		{name: "all-zero series", history: usage(week5m, 0, func(int, *rand.Rand) float64 { return 0 }), err: "constant"},
 		{name: "too many gaps", history: gappy, err: "too many gaps"},

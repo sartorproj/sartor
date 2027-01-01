@@ -9,6 +9,12 @@ const FAILURES: Record<string, string> = {
   Ready: 'Not ready',
 };
 
+/** What the cluster or the metrics say instead of that the workload is gone. */
+const ABSENT: Record<string, string> = {
+  TargetHasNoPods: 'The workload has no pods',
+  TargetNotReported: "The metrics don't have the workload",
+};
+
 /** The Ready message when there is nothing to add. */
 const CALCULATED = 'Recommendations calculated';
 
@@ -35,10 +41,11 @@ export function statusWarnings(tailoring: Pick<Tailoring, 'status'>): SummaryWar
       title: reason && reason !== 'Ready' ? `${title} (${reason})` : title,
       detail: c.message ? `: ${c.message}` : '',
       severe,
+      raw: severe || type === 'Analyzed',
     });
     if (c.status === 'False') {
       const repeated = type === 'Ready' && conditions.some((x) => x.type !== type && x.type in FAILURES && x.status === 'False' && x.reason === c.reason && x.message === c.message);
-      return repeated ? [] : [warning(FAILURES[type], true)];
+      return repeated ? [] : [warning(type === 'TargetFound' && Object.hasOwn(ABSENT, reason) ? ABSENT[reason] : FAILURES[type], true)];
     }
     if (c.status !== 'True') return [];
     if (type === 'Analyzed' && WARNING_REASONS.has(reason)) return [warning('Analysis warning', false)];

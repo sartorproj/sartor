@@ -5,12 +5,15 @@ import { ErrorNote } from '@/components/AnalyticsNotes';
 import { CodeBlock } from '@/components/CopyButton';
 import { Facts, Page, Panel, type Fact } from '@/components/Page';
 import { Pill } from '@/components/ops';
+import { ServerMessage } from '@/components/ServerMessage';
 import { SettingRow } from '@/components/SettingRow';
 import { Loading, State } from '@/components/State';
 import { Button } from '@/components/ui/button';
 import { Urgent } from '@/components/Urgent';
 import { limitText } from '@/lib/access';
 import { checkedText, gitConnection, metricsConnection, toolConnection, type Connection, type ConnectionState } from '@/lib/connections';
+import { durationText } from '@/lib/duration';
+import { featureLabel } from '@/lib/featureLabels';
 import { displayText, formatCount, pluralCount } from '@/lib/format';
 import { metricsSource } from '@/lib/metricsSource';
 import { useServer } from '@/lib/server';
@@ -57,7 +60,7 @@ function Connections({ rows, now }: { rows: Row[]; now: number }) {
       <ul>
         {rows.map(({ name, label, state, text, warning, detail, checked, clusters }) => (
           <SettingRow key={name} name={name === label ? name : `${name}: ${label}`} value={<Pill tone={warning ? 'warn' : STATES[state].tone}>{warning ? 'Look at it' : STATES[state].word}</Pill>}>
-            <p className="max-h-40 overflow-y-auto whitespace-pre-wrap">{warning ?? text}</p>
+            <ServerMessage text={warning ?? text} />
             {clusters && state === 'works' && (
               <p>
                 It works in {formatCount(clusters.working)} of {pluralCount(clusters.all, 'cluster')}.{' '}
@@ -94,7 +97,7 @@ function Sizing({ settings: { analysisWindow, safetyRails: rails = {} } }: { set
     <FactPanel
       title="How Sartor sizes"
       facts={[
-        !!analysisWindow && { label: 'Usage it looks at', value: `The last ${analysisWindow.replace(/^168h(0m0s)?$/, '7 days')}` },
+        !!analysisWindow && { label: 'Usage it looks at', value: `The last ${durationText(analysisWindow)}` },
         !!(rails.minCPU || rails.maxCPU) && { label: 'CPU requests', value: range(rails.minCPU, rails.maxCPU) },
         !!(rails.minMemory || rails.maxMemory) && { label: 'Memory requests', value: range(rails.minMemory, rails.maxMemory) },
       ]}
@@ -119,7 +122,7 @@ function PullRequests({ rules }: { rules: Schemas['Settings']['pullRequests'] })
       facts={[
         rules.minChangePercent !== undefined && { label: 'Smallest change', value: `${rules.minChangePercent}%` },
         rules.maxChangePercent !== undefined && { label: 'Largest change', value: settingValue('maxChangePercent', rules.maxChangePercent), note: 'unless a strategy or policy says otherwise' },
-        !!rules.cooldownPeriod && { label: 'Time between two', value: rules.cooldownPeriod },
+        !!rules.cooldownPeriod && { label: 'Time between two', value: durationText(rules.cooldownPeriod) },
         !!rules.baseBranch && { label: 'Base branch', value: mono(rules.baseBranch) },
         !!rules.branchPrefix && { label: 'Branches start with', value: mono(rules.branchPrefix) },
         !!rules.labels?.length && { label: 'Labels', value: rules.labels.join(', ') },
@@ -129,7 +132,6 @@ function PullRequests({ rules }: { rules: Schemas['Settings']['pullRequests'] })
 }
 
 const DATABASES: Record<string, string> = { ready: 'Works', none: 'None', unavailable: 'Not available' };
-const FEATURES: Record<string, string> = { gitWriteback: 'Pull requests', discovery: 'Search for workloads', policies: 'Policies', accessRules: 'Access rules', agents: 'Agents of other clusters', apiKeys: 'API keys', longHistory: 'Usage of the past', webhooks: 'Webhooks of Git', auditEvents: 'History of who did what' };
 
 function Server({ info }: { info: Schemas['ServerInfo'] }) {
   const { caller } = info;
@@ -148,7 +150,7 @@ function Server({ info }: { info: Schemas['ServerInfo'] }) {
       {info.missing.length > 0 && (
         <ul aria-label="Not turned on">
           {info.missing.map((m) => (
-            <SettingRow key={m.feature} name={FEATURES[m.feature] ?? m.feature} value={<Pill>Off</Pill>}>
+            <SettingRow key={m.feature} name={featureLabel(m.feature)} value={<Pill>Off</Pill>}>
               {m.reason}
             </SettingRow>
           ))}

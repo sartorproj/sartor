@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sartorproj/sartor/internal/httptransport"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -137,7 +138,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	return &Client{
-		api:    promv1.NewAPI(client),
+		api:    queryAPI{promv1.NewAPI(client)},
 		config: cfg,
 		now:    time.Now,
 	}, nil
@@ -236,16 +237,22 @@ func (c *Client) GetContainerMetrics(ctx context.Context, namespace string, work
 		return nil, err
 	}
 
-	at := time.Now()
+	at := offStep(c.now())
 	metrics := make(map[string]*ContainerMetrics)
-	for _, q := range containerMetricQueries(sel, window) {
-		if err := c.queryAndExtract(ctx, q.query, at, metrics, q.set); err != nil {
+	var length time.Duration
+	for i, q := range containerMetricQueries(sel, window, window) {
+		err := metricsapi.ReadInParts(ctx, window, &length, func(before, length time.Duration) error {
+			part := containerMetricQueries(sel, window, length)[i]
+			return c.queryAndExtract(ctx, part.query, at.Add(-before), metrics, part.set)
+		})
+		if err != nil {
 			return nil, fmt.Errorf("failed to query %s: %w", q.name, err)
 		}
 	}
 
 	result := make([]ContainerMetrics, 0, len(metrics))
 	for _, m := range metrics {
+		m.InParts = length < window
 		result = append(result, *m)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ContainerName < result[j].ContainerName })
@@ -268,8 +275,12 @@ func (c *Client) GetPeakPodMemory(
 		return nil, err
 	}
 	metrics := make(map[string]*ContainerMetrics)
-	err = c.queryAndExtract(ctx, peakPodMemoryQuery(sel, window, percentile), time.Now(), metrics, func(m *ContainerMetrics, v float64) {
-		m.PeakPodMemory = maxQuantity(m.PeakPodMemory, resource.NewQuantity(int64(v), resource.BinarySI))
+	at := offStep(c.now())
+	var length time.Duration
+	err = metricsapi.ReadInParts(ctx, window, &length, func(before, length time.Duration) error {
+		return c.queryAndExtract(ctx, peakPodMemoryQuery(sel, window, length, percentile), at.Add(-before), metrics, func(m *ContainerMetrics, v float64) {
+			m.PeakPodMemory = maxQuantity(m.PeakPodMemory, resource.NewQuantity(int64(v), resource.BinarySI))
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to query P%d memory: %w", percentile, err)
@@ -281,10 +292,20 @@ func (c *Client) GetPeakPodMemory(
 	return out, nil
 }
 
-func peakPodMemoryQuery(sel podSelector, window time.Duration, percentile int32) string {
+// peakPodMemoryQuery reads a part of the window with the given length.
+func peakPodMemoryQuery(sel podSelector, window, length time.Duration, percentile int32) string {
 	_, mem := containerUsageExprs(sel)
-	return fmt.Sprintf(`quantile_over_time(%s, (%s)[%s:5m])`,
-		strconv.FormatFloat(float64(percentile)/100, 'f', -1, 64), mem, formatDuration(window))
+	return quantileQuery(float64(percentile)/100, mem, window, length)
+}
+
+func quantileQuery(q float64, expr string, window, length time.Duration) string {
+	q, samples := metricsapi.PartQuantile(q, window, length)
+	part := fmt.Sprintf(`(%s)[%s:5m]`, expr, formatDuration(length))
+	query := fmt.Sprintf(`quantile_over_time(%s, %s)`, strconv.FormatFloat(q, 'f', -1, 64), part)
+	if samples == 0 || q >= 1 {
+		return query
+	}
+	return fmt.Sprintf(`(%s and count_over_time(%s) >= %d) or max_over_time(%s)`, query, part, samples, part)
 }
 
 type containerMetricQuery struct {
@@ -310,13 +331,11 @@ func podUsageExprs(sel podSelector) (cpu, mem string) {
 	return cpu, mem
 }
 
-// containerMetricQueries returns the P95/P99 CPU and memory queries for sel.
-func containerMetricQueries(sel podSelector, window time.Duration) []containerMetricQuery {
-	w := formatDuration(window)
+// containerMetricQueries returns the P95/P99 CPU and memory queries for sel in a part of
+// the window with the given length.
+func containerMetricQueries(sel podSelector, window, length time.Duration) []containerMetricQuery {
 	cpu, mem := containerUsageExprs(sel)
-	quantile := func(q, expr string) string {
-		return fmt.Sprintf(`quantile_over_time(%s, (%s)[%s:5m])`, q, expr, w)
-	}
+	quantile := func(q float64, expr string) string { return quantileQuery(q, expr, window, length) }
 	setCPU := func(set func(*ContainerMetrics, *resource.Quantity)) func(*ContainerMetrics, float64) {
 		return func(m *ContainerMetrics, v float64) {
 			set(m, resource.NewMilliQuantity(int64(v*1000), resource.DecimalSI))
@@ -326,10 +345,10 @@ func containerMetricQueries(sel podSelector, window time.Duration) []containerMe
 		return func(m *ContainerMetrics, v float64) { set(m, resource.NewQuantity(int64(v), resource.BinarySI)) }
 	}
 	return []containerMetricQuery{
-		{"P95 CPU", quantile("0.95", cpu), setCPU(func(m *ContainerMetrics, q *resource.Quantity) { m.P95CPU = maxQuantity(m.P95CPU, q) })},
-		{"P99 CPU", quantile("0.99", cpu), setCPU(func(m *ContainerMetrics, q *resource.Quantity) { m.P99CPU = maxQuantity(m.P99CPU, q) })},
-		{"P95 memory", quantile("0.95", mem), setMem(func(m *ContainerMetrics, q *resource.Quantity) { m.P95Memory = maxQuantity(m.P95Memory, q) })},
-		{"P99 memory", quantile("0.99", mem), setMem(func(m *ContainerMetrics, q *resource.Quantity) { m.P99Memory = maxQuantity(m.P99Memory, q) })},
+		{"P95 CPU", quantile(0.95, cpu), setCPU(func(m *ContainerMetrics, q *resource.Quantity) { m.P95CPU = maxQuantity(m.P95CPU, q) })},
+		{"P99 CPU", quantile(0.99, cpu), setCPU(func(m *ContainerMetrics, q *resource.Quantity) { m.P99CPU = maxQuantity(m.P99CPU, q) })},
+		{"P95 memory", quantile(0.95, mem), setMem(func(m *ContainerMetrics, q *resource.Quantity) { m.P95Memory = maxQuantity(m.P95Memory, q) })},
+		{"P99 memory", quantile(0.99, mem), setMem(func(m *ContainerMetrics, q *resource.Quantity) { m.P99Memory = maxQuantity(m.P99Memory, q) })},
 	}
 }
 
@@ -496,7 +515,7 @@ func (c *Client) GetUsageSeries(
 	}
 	if len(usage) == 0 {
 		out.Reason = fmt.Sprintf("No %s samples of container %s of %s %s/%s in the last %s.",
-			resourceType, containerName, workload.Kind, namespace, workload.Name, window)
+			resourceType, containerName, workload.Kind, namespace, workload.Name, metricsapi.WindowText(window))
 		return out, nil
 	}
 	for t := r.Start; !t.After(r.End); t = t.Add(r.Step) {

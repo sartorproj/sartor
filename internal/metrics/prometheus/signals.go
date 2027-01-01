@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/prometheus/common/model"
+
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 // Aggregations of the scaling signal queries, in the sartor_agg label.
@@ -34,18 +36,18 @@ const (
 	aggTotalMedian = "total_median"
 )
 
-// signalQueries returns the usage queries (CPU, memory) and the replica
-// history query of sel over window.
-func signalQueries(sel podSelector, window time.Duration) (cpu, mem, replicas string, err error) {
+// signalQueries returns the usage queries (CPU, memory) of sel for a part of the window, and
+// the replica history query over all of it.
+func signalQueries(sel podSelector, window, part time.Duration) (cpu, mem, replicas string, err error) {
 	w := formatDuration(window)
 	usage := func(pod string) string {
 		busiest := "max by (container) (" + pod + ")"
 		// Duplicate cAdvisor series of one pod must count once in the sum.
 		total := "sum by (container) (max by (namespace, pod, container) (" + pod + "))"
 		return strings.Join([]string{
-			tag(fmt.Sprintf(`quantile_over_time(0.5, (%s)[%s:5m])`, busiest, w), aggLabel, aggP50),
-			tag(fmt.Sprintf(`max_over_time((%s)[%s:5m])`, busiest, w), aggLabel, aggMax),
-			tag(fmt.Sprintf(`quantile_over_time(0.5, (%s)[%s:5m])`, total, w), aggLabel, aggTotalMedian),
+			tag(quantileQuery(0.5, busiest, window, part), aggLabel, aggP50),
+			tag(fmt.Sprintf(`max_over_time((%s)[%s:5m])`, busiest, formatDuration(part)), aggLabel, aggMax),
+			tag(quantileQuery(0.5, total, window, part), aggLabel, aggTotalMedian),
 		}, " or ")
 	}
 	podCPU, podMem := podUsageExprs(sel)
@@ -71,40 +73,59 @@ func (c *Client) GetScalingSignals(ctx context.Context, namespace string, worklo
 	if err != nil {
 		return nil, err
 	}
-	cpuQ, memQ, replicasQ, err := signalQueries(sel, window)
+	_, _, replicasQ, err := signalQueries(sel, window, window)
 	if err != nil {
 		return nil, err
 	}
-	at := time.Now()
+	at := offStep(c.now())
+	var length time.Duration
 	out := &ScalingSignals{Containers: map[string]UsageSignals{}}
 	for _, q := range []struct {
-		name, query string
-		stats       func(*UsageSignals) *UsageStats
+		name  string
+		query func(part time.Duration) (string, error)
+		stats func(*UsageSignals) *UsageStats
 	}{
-		{"CPU signals", cpuQ, func(u *UsageSignals) *UsageStats { return &u.CPU }},
-		{"memory signals", memQ, func(u *UsageSignals) *UsageStats { return &u.Memory }},
+		{"CPU signals", func(part time.Duration) (string, error) {
+			cpu, _, _, err := signalQueries(sel, window, part)
+			return cpu, err
+		}, func(u *UsageSignals) *UsageStats { return &u.CPU }},
+		{"memory signals", func(part time.Duration) (string, error) {
+			_, mem, _, err := signalQueries(sel, window, part)
+			return mem, err
+		}, func(u *UsageSignals) *UsageStats { return &u.Memory }},
 	} {
-		vector, err := c.instantVector(ctx, q.query, at)
+		// The highest of each part: a lower value would lower the requests.
+		err := metrics.ReadInParts(ctx, window, &length, func(before, part time.Duration) error {
+			query, err := q.query(part)
+			if err != nil {
+				return err
+			}
+			vector, err := c.instantVector(ctx, query, at.Add(-before))
+			if err != nil {
+				return err
+			}
+			for _, s := range vector {
+				name := string(s.Metric["container"])
+				v, ok := signalValue(float64(s.Value))
+				if name == "" || !ok {
+					continue
+				}
+				u := out.Containers[name]
+				st := q.stats(&u)
+				switch string(s.Metric[aggLabel]) {
+				case aggP50:
+					st.P50 = maxPtr(st.P50, v)
+				case aggMax:
+					st.Max = maxPtr(st.Max, v)
+				case aggTotalMedian:
+					st.TotalMedian = maxPtr(st.TotalMedian, v)
+				}
+				out.Containers[name] = u
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to query %s: %w", q.name, err)
-		}
-		for _, s := range vector {
-			name := string(s.Metric["container"])
-			v, ok := signalValue(float64(s.Value))
-			if name == "" || !ok {
-				continue
-			}
-			u := out.Containers[name]
-			st := q.stats(&u)
-			switch string(s.Metric[aggLabel]) {
-			case aggP50:
-				st.P50 = maxPtr(st.P50, v)
-			case aggMax:
-				st.Max = maxPtr(st.Max, v)
-			case aggTotalMedian:
-				st.TotalMedian = maxPtr(st.TotalMedian, v)
-			}
-			out.Containers[name] = u
 		}
 	}
 

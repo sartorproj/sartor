@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { formatDistance } from 'date-fns';
 import { ExternalLink, GitPullRequest, Pause } from 'lucide-react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { AREAS } from '@/areas';
@@ -23,6 +24,7 @@ import { profileRecommendation } from '@/lib/profileRecommendation';
 import { formatMemoryBytes } from '@/lib/resourceUnits';
 import { useSelectedClusters, useServer } from '@/lib/server';
 import { analysisLine, autoscalerChips, savingEstimate, summaryTiles } from '@/lib/tailoringDetail';
+import { absentState, isAbsent } from '@/lib/workloadState';
 import { useWorkloadBlockers } from '@/lib/useWorkloadBlockers';
 import { fitProfile as toFitProfile } from '@/lib/v2/adapters';
 import { isFinal, isMissing, isProblem, type Schemas } from '@/lib/v2/client';
@@ -32,7 +34,7 @@ import { ScalingForecast, ScalingTab } from './ScalingTab';
 import { SettingsTab } from './SettingsTab';
 import { SizingTab } from './SizingTab';
 import { TimelineTab } from './TimelineTab';
-import { workloadView, type WorkloadView } from './view';
+import { fitProfileRef, NO_FIT_PROFILE, workloadView, type WorkloadView } from './view';
 
 const CHIP_TONE: Record<string, PillTone> = { HPA: 'hpa', KEDA: 'keda', VPA: 'vpa' };
 const PR_TONE: Record<string, PillTone> = { merged: 'good', open: 'info', closed: 'bad' };
@@ -84,11 +86,11 @@ function PullRequest({ status }: { status: WorkloadView['tailoring']['status'] }
 function WorkloadFacts({ view }: { view: WorkloadView }) {
   const { workload, recommendation, tailoring, containers, ctx, analyzed } = view;
   const { status } = tailoring;
-  const profileRef = workload.fitProfile && workload.fitProfileNamespace ? { cluster: workload.cluster, namespace: workload.fitProfileNamespace, name: workload.fitProfile } : undefined;
-  const { data: fitProfile } = useQuery({ ...fitProfileQuery(profileRef), select: toFitProfile, retry: false });
+  const absent = isAbsent(workload);
+  const { data: fitProfile } = useQuery({ ...fitProfileQuery(fitProfileRef(workload)), select: toFitProfile, retry: false });
   const blockers = useWorkloadBlockers(view.target).data?.items.filter((b) => b.effect !== 'none') ?? [];
   const chips = autoscalerChips(ctx);
-  const saving = savingEstimate(containers, ctx);
+  const saving = absent ? undefined : savingEstimate(containers, ctx);
   const limits = containers.map((c) => c.current.memoryLimit).filter((v) => v !== undefined);
   const applied = profileRecommendation(tailoring, fitProfile);
   const strategy = workload.tailoring
@@ -101,7 +103,7 @@ function WorkloadFacts({ view }: { view: WorkloadView }) {
   const requested = ({ label, current, recommended }: typeof cpu): Fact => ({
     label: label.replace(' · per pod', ' per pod'),
     value: current,
-    note: recommended && recommended !== current ? `recommended ${recommended}` : undefined,
+    note: !absent && recommended && recommended !== current ? `recommended ${recommended}` : undefined,
   });
   const facts: Fact[] = [
     ...(analyzed
@@ -155,7 +157,7 @@ function WorkloadFacts({ view }: { view: WorkloadView }) {
           },
         ]
       : []),
-    { label: workload.fitProfile ? 'Fit profile' : 'Sized by', value: workload.fitProfile || (workload.tailoring ? 'its Tailoring' : 'its policies'), note: strategy },
+    { label: workload.fitProfile ? 'Fit profile' : 'Sized by', value: workload.fitProfile || (workload.tailoring ? 'its Tailoring' : 'its policies'), note: workload.fitProfileFound === false ? NO_FIT_PROFILE : strategy },
   ];
   return (
     <Panel>
@@ -237,6 +239,23 @@ function NotFollowed({ workload, settings }: { workload: WorkloadRef; settings: 
   );
 }
 
+/** The numbers of a deleted workload stay, but nobody should take them for today's. */
+function Absent({ workload, now }: { workload: Schemas['WorkloadDetail']; now: number }) {
+  const { lastAnalysis, cluster } = workload;
+  const { id, why } = absentState(workload);
+  return (
+    <Panel flush>
+      <State kind="partial" title={id === 'gone' ? `This workload is no longer in ${cluster || 'the cluster'}` : id === 'noPods' ? 'This workload has no pods' : "This workload can't be analyzed"}>
+        {id === 'gone' ? '' : `${why} `}
+        {lastAnalysis
+          ? `Sartor last analyzed it ${formatDistance(new Date(lastAnalysis), now, { addSuffix: true })}. The recommendation is from then and not counted in the savings.`
+          : 'Sartor never analyzed it.'}{' '}
+        When the workload {id === 'noPods' ? 'has pods again' : 'is back'}, Sartor goes on by itself.
+      </State>
+    </Panel>
+  );
+}
+
 function NoAnalysis({ view }: { view: WorkloadView }) {
   return (
     <Panel flush>
@@ -295,6 +314,7 @@ export default function Workload({ areas = AREAS }: { areas?: Area[] }) {
     analysed && `${analysed.charAt(0).toUpperCase()}${analysed.slice(1).replace(' · ', ', ')}.`,
   ].filter(Boolean).join(' ');
 
+  const absent = !!view && isAbsent(view.workload);
   const frame = (children: ReactNode, withTabs = true) => (
     <Page
       title={`${identity.name}${identity.component ? `/${identity.component}` : ''}`}
@@ -314,6 +334,7 @@ export default function Workload({ areas = AREAS }: { areas?: Area[] }) {
         </>
       }
     >
+      {absent && tab !== 'settings' && <Absent workload={view.workload} now={workloadQ.dataUpdatedAt} />}
       {children}
     </Page>
   );
@@ -334,7 +355,7 @@ export default function Workload({ areas = AREAS }: { areas?: Area[] }) {
     return frame(
       <>
         {view ? <WorkloadFacts view={view} /> : plain && <NotFollowed workload={asked} settings={plain} />}
-        {view && !view.analyzed && <NoAnalysis view={view} />}
+        {view && !view.analyzed && !absent && <NoAnalysis view={view} />}
         <TimelineTab workload={identity} address={asked} view={view} sources={areas.flatMap((area) => area.timeline ?? [])} />
         <NodeBlockersCard workload={identity} />
       </>,
@@ -358,7 +379,7 @@ export default function Workload({ areas = AREAS }: { areas?: Area[] }) {
     if (!view.analyzed) {
       return frame(
         <>
-          <NoAnalysis view={view} />
+          {!absent && <NoAnalysis view={view} />}
           {tab === 'sizing' && <TailoringGPUs tailoring={view.tailoring} />}
           {tab === 'scaling' && <ScalingForecast view={view} />}
         </>,

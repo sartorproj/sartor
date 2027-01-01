@@ -1,5 +1,6 @@
 import { ACTOR } from '../fleet.ts';
 import type { Settings } from '../../lib/v2/settings.ts';
+import { hasProfiles } from '../trouble.ts';
 import { problem, type MockContext, type MockRoute, type Schemas } from '../types.ts';
 
 function policies({ scenario, fleet, ago }: MockContext): Schemas['Policy'][] {
@@ -37,7 +38,7 @@ const PROFILES = [
 ];
 
 const fitProfiles = ({ scenario, fleet, ago }: MockContext): Schemas['FitProfile'][] =>
-  scenario.clusters.flatMap((cluster) =>
+  scenario.clusters.filter(hasProfiles).flatMap((cluster) =>
     PROFILES.map(({ name, strategy, description }, i) => ({
       cluster,
       namespace: 'sartor-system',

@@ -43,6 +43,22 @@ import (
 // ErrNotFound marks a missing workload.
 var ErrNotFound = errors.New("target workload not found")
 
+// These match ErrNotFound too, because there is nothing to analyze, but they don't mean
+// that the workload was deleted.
+var (
+	// ErrNoPods marks a workload without pods, such as one that is scaled to zero.
+	ErrNoPods error = nothingToSize("the workload has no pods")
+	// ErrNotReported marks one that is missing from the metrics, where a deleted one looks
+	// the same as one that isn't scraped.
+	ErrNotReported error = nothingToSize("the metrics don't have the workload")
+)
+
+type nothingToSize string
+
+func (e nothingToSize) Error() string { return string(e) }
+
+func (nothingToSize) Is(target error) bool { return target == ErrNotFound }
+
 // Reader reads workloads from the Kubernetes API.
 type Reader struct {
 	client.Reader
@@ -63,7 +79,7 @@ func (r Reader) autoscalerReader() client.Reader {
 
 // Read reads the workload's current resources, quota and autoscalers from the
 // Kubernetes API, and its replica count from promClient when not nil. Errors
-// wrapping ErrNotFound mean the workload is gone; others are read failures.
+// wrapping ErrNotFound mean the workload is gone or has no pods; others are read failures.
 func (r Reader) Read(
 	ctx context.Context,
 	promClient metricsapi.Source,
@@ -202,17 +218,17 @@ func (r Reader) readLimitRanges(ctx context.Context, ns string) ([]policy.LimitR
 
 // ReadFromMetrics reads the workload from the kube-state-metrics series of
 // promClient, without the Kubernetes API of its cluster. Errors wrapping
-// ErrNotFound mean the workload is gone; others are read failures.
+// ErrNotReported or ErrNoPods mean that there is nothing to size; others are read failures.
 func ReadFromMetrics(ctx context.Context, promClient metricsapi.Source, ns string, wl metricsapi.Workload) (*analysis.WorkloadView, error) {
 	st, err := promClient.GetWorkloadState(ctx, ns, wl)
 	if err != nil {
 		return nil, err
 	}
 	if !st.Exists {
-		return nil, fmt.Errorf("%w: no kube-state-metrics series for %s %s/%s", ErrNotFound, wl.Kind, ns, wl.Name)
+		return nil, fmt.Errorf("%w: no kube-state-metrics series for %s %s/%s", ErrNotReported, wl.Kind, ns, wl.Name)
 	}
 	if st.Pods == 0 || len(st.Containers) == 0 {
-		return nil, fmt.Errorf("%w: %s %s/%s has no Pending or Running pods", ErrNotFound, wl.Kind, ns, wl.Name)
+		return nil, fmt.Errorf("%w: %s %s/%s has no Pending or Running pods", ErrNoPods, wl.Kind, ns, wl.Name)
 	}
 
 	view := &analysis.WorkloadView{

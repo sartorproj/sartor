@@ -656,7 +656,7 @@ export const USAGE_SERIES_NO_SAMPLES_RESPONSE = {
   stepSeconds: 18,
   points: [],
   podCount: [],
-  reason: 'No cpu samples of container app of Deployment apps/example-api in the last 1h0m0s.',
+  reason: 'No cpu samples of container app of Deployment apps/example-api in the last 1 hour.',
 };
 
 /** The "Fleet Overview" example. */

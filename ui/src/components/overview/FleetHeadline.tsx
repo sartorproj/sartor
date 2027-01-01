@@ -9,7 +9,6 @@ import {
   fleetUnit,
   formatDay,
   lastValue,
-  markerTone,
   mergedTotals,
   type FleetResourceName,
 } from '@/lib/fleet';
@@ -18,6 +17,7 @@ import { formatMoney } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import { Tiles } from '../analytics/Tiles';
 import { StatTile } from '../ops';
+import { Changes } from './Changes';
 
 function Amount({ resource, value }: { resource: FleetResourceName; value: number | undefined }) {
   const unit = fleetUnit(resource, value);
@@ -79,9 +79,9 @@ function MergedTile({ report }: { report: FleetReport }) {
   const { eventsFrom, timestamps, stepSeconds } = report;
   const incomplete = eventsFrom !== undefined && timestamps.length > 0 && eventsFrom > timestamps[0] + stepSeconds;
   const sizes = [
-    totals.cpuCores !== undefined && `${formatSignedCompactAmount(totals.cpuCores)} cores`,
-    totals.memoryGiB !== undefined && `${formatSignedCompactAmount(totals.memoryGiB)} GiB`,
-  ].filter(Boolean);
+    { change: totals.cpuCores, unit: 'cores' },
+    { change: totals.memoryGiB, unit: 'GiB' },
+  ].filter(({ change }) => change !== undefined);
   return (
     <StatTile
       label="Merged changes"
@@ -89,7 +89,7 @@ function MergedTile({ report }: { report: FleetReport }) {
       value={formatCount(totals.merged)}
       detail={
         <>
-          {totals.merged === 0 ? 'in this window' : <span className={TONE_TEXT[markerTone(totals)]}>{sizes.join(' · ') || 'size not recorded'}</span>}
+          {totals.merged === 0 ? 'in this window' : sizes.length === 0 ? 'size not recorded' : <Changes sizes={sizes} format={formatSignedCompactAmount} />}
           {incomplete && ` · since ${formatDay(eventsFrom)}`}
         </>
       }

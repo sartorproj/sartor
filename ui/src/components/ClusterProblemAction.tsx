@@ -11,8 +11,8 @@ export function ClusterProblemAction({ cluster, problem, here = false, primary =
   const [to, label] =
     problem.help === 'token' && mayRenewTokens(info, cluster)
       ? [`${clusterPath(cluster)}/bootstrap-token`, 'Get a new token']
-      : problem.help === 'workloads'
-        ? [withClusters('/workloads', [cluster]), 'See the workloads']
+      : problem.help === 'failing' || problem.help === 'gone'
+        ? [withClusters(`/workloads?state=${problem.help}`, [cluster]), 'See the workloads']
         : [here ? undefined : clusterPath(cluster), 'See what helps'];
   if (!to) return null;
   return (

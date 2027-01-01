@@ -4,6 +4,7 @@ import { FilterBar } from '@/components/FilterBar';
 import { FilterSelect } from '@/components/FilterSelect';
 import { Panel } from '@/components/Page';
 import { Pill } from '@/components/ops';
+import { ServerMessage } from '@/components/ServerMessage';
 import { SearchField } from '@/components/SearchField';
 import { State } from '@/components/State';
 import { Button } from '@/components/ui/button';
@@ -34,7 +35,7 @@ function List({ workloads, showCluster }: { workloads: DiscoverySkipped[]; showC
               </div>
               <div className="min-w-0">
                 <Pill tone={reason.missing ? 'warn' : 'neutral'}>{reason.label}</Pill>
-                {w.message && <p className="mt-1 text-muted-foreground [overflow-wrap:anywhere]">{w.message}</p>}
+                {w.message && <ServerMessage text={w.message} className="mt-1 text-muted-foreground" />}
               </div>
             </li>
           );

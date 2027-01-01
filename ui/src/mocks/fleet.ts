@@ -1,5 +1,6 @@
 import { withoutGit } from './applying.ts';
 import { PERSON, type Scenario } from './scenarios.ts';
+import { troubled } from './trouble.ts';
 import type { Schemas } from './types.ts';
 
 /*
@@ -108,6 +109,7 @@ function makeWorkloads(clusters: string[], ago: (hours: number) => string): Sche
         ...(i % 4 !== 3 && { tailoring: { namespace, name } }),
         fitProfile: ['balanced', 'conservative', 'spiky-web'][i % 3],
         fitProfileNamespace: 'sartor-system',
+        ...(i % 4 !== 3 && { fitProfileFound: true }),
         strategy: 'percentile',
         paused: name === 'notifications',
         targetFound: true,
@@ -293,6 +295,11 @@ const newCluster = (name: string, ago: (hours: number) => string): Schemas['Clus
 const applies = (cluster: Schemas['Cluster'], { applies: some }: Scenario): Schemas['Cluster'] => (some?.includes(cluster.name) ? { ...cluster, changesWithoutGit: true, agent: { ...cluster.agent!, capabilities: ['apply/v1'], inPlaceResize: cluster.name === 'staging' ? 'runningPods' : 'allPods' } } : some && cluster.agent ? { ...cluster, agent: { ...cluster.agent, kubernetesVersion: '1.32.11', inPlaceResize: 'none' } } : cluster);
 
 export function makeFleet(scenario: Scenario, now: number, ago: (hours: number) => string): MockFleet {
+  const fleet = calmFleet(scenario, now, ago);
+  return scenario.trouble ? troubled(fleet, ago) : fleet;
+}
+
+function calmFleet(scenario: Scenario, now: number, ago: (hours: number) => string): MockFleet {
   const workloads = scenario.empty ? [] : makeWorkloads(scenario.clusters, ago).filter((w) => !scenario.namespaces || scenario.namespaces.includes(w.namespace));
   const made = makeChanges(scenario, workloads, ago);
   const changes = scenario.applies ? withoutGit(made, scenario.applies, ago) : made;

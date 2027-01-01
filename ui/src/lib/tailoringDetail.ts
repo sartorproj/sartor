@@ -12,6 +12,7 @@ import type {
   ValueDerivation,
 } from './api';
 import { asRecord } from './api';
+import { minutesOf } from './duration';
 import { isFiniteNumber, type Tone } from './format';
 import {
   formatCpu,
@@ -166,7 +167,7 @@ function jobContext(raw: unknown): JobContext | undefined {
   const runs = asRecord(analysis.runs);
   const [end, from] = [analysis.timestamp, runs.from].map((t) => Date.parse(String(t ?? '')));
   const measured = end - from;
-  const recent = measured >= 0 && isFiniteNumber(runs.considered) && runs.considered < ALL_RUNS_KNOWN && measured < (windowMinutes(window) * 60_000) / 2;
+  const recent = measured >= 0 && isFiniteNumber(runs.considered) && runs.considered < ALL_RUNS_KNOWN && measured < ((minutesOf(window) ?? 0) * 60_000) / 2;
   return { podSecondsPerDay, window: windowText(window), recentStart: recent ? formatDistance(from, end, { addSuffix: true }) : undefined };
 }
 
@@ -839,6 +840,8 @@ export interface SummaryWarning {
   detail: string;
   /** The workload already runs short, rather than might. */
   severe?: boolean;
+  /** The detail can have a raw error in it, so a long one is shortened. What Sartor wrote itself stays whole. */
+  raw?: boolean;
 }
 
 export const BUSIEST_TO_AVERAGE_WARNING = 3;
@@ -1108,16 +1111,11 @@ export function analysisLine(timestamp: string | undefined, window: string | und
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
-function windowMinutes(window: string): number {
-  const m = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(window);
-  return m ? Number(m[1] ?? 0) * 1440 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) + Number(m[4] ?? 0) / 60 : 0;
-}
-
 /** "168h" or the server's "168h0m0s" -> "last 7 days", "24h" -> "last 24 hours"; other text as sent. */
 export function windowText(window: string | undefined): string | undefined {
   const text = window?.trim();
   if (!text) return undefined;
-  const minutes = windowMinutes(text);
+  const minutes = minutesOf(text) ?? 0;
   if (!(minutes >= 1) || !Number.isInteger(minutes)) return `window ${text}`;
   const hours = minutes / 60;
   if (hours >= 48 && hours % 24 === 0) return `last ${hours / 24} days`;

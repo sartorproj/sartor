@@ -2,7 +2,7 @@
 
 Sartor can read the last lines of a container's logs from Grafana Loki. It only reads.
 
-> **Alerts don't read these logs yet.** They still have only the [pod logs](alerts.md) that the agent of a cluster reads. What you can do today is connect Loki and test the connection.
+[Alerts](agent.md#logs-from-other-services) read them when the agent of a cluster can't read a pod's logs itself: there is no agent, its access to logs is off, or the pod is gone. **The server then stores the lines for 7 days,** encrypted, if it has an encryption key.
 
 It works with Loki 2.9 and later. The tests run with Loki 3.7, and were also done once with 2.9 and 3.0.
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { alertEvents, CHANGE_TYPES, changeDetail, changeEvent, changeLabel, changesWithGaps, EVENT_TYPES, fieldName, fieldText, freightText, gapsBetween, gapText, imageVersion, promotionEvent, promotionPhase, unreadGap, type ClusterChange, type Promotion, type RecorderGap } from './recorded';
+import { alertEvents, CHANGE_TYPES, changeDetail, changeEvent, changeLabel, changesWithGaps, distinctPromotions, EVENT_TYPES, fieldName, fieldText, freightText, gapsBetween, gapText, imageVersion, promotionEvent, promotionPhase, unreadGap, type ClusterChange, type Promotion, type RecorderGap } from './recorded';
 
 const at = (hour: number) => `2026-12-30T${String(hour).padStart(2, '0')}:00:00Z`;
 const ms = (hour: number) => Date.parse(at(hour));
@@ -89,11 +89,18 @@ describe('gaps', () => {
 test('promotions are called after what they bring', () => {
   const freight = { name: 'f3a9c1d27be4aa', alias: 'brisk-otter' };
   expect(freightText({ ...freight, images: [{ repository: 'cart', tag: '2.1' }], charts: [{ repository: 'charts', version: '7.0' }] } as Promotion['freight'])).toBe('2.1, 7.0');
+  expect(freightText({ ...freight, images: ['a', 'b', 'c'].map((repository) => ({ repository, tag: '2.1' })), charts: [{ repository: 'charts', version: '7.0' }] } as Promotion['freight'])).toBe('2.1, 7.0');
   expect(freightText(freight as Promotion['freight'])).toBe('brisk-otter');
   expect(freightText(undefined)).toBeUndefined();
   const event = promotionEvent({ id: 'p', cluster: 'east', project: 'cart', stage: 'production', name: 'x', phase: 'Failed', message: 'Closed', createdAt: at(9), startedAt: at(10) } as Promotion);
   expect(event).toMatchObject({ time: ms(10), label: 'Promotion to production', detail: 'Kargo project cart, failed. Closed', tone: 'bad' });
   expect(promotionPhase('New')).toEqual({ label: 'New', tone: 'neutral' });
+});
+
+test('a promotion that two agents report is one, and others stay', () => {
+  const one = { id: 'p1', cluster: 'east', project: 'cart', stage: 'production', name: 'x', phase: 'Succeeded', freight: { name: 'f', images: [{ repository: 'cart', tag: '2.1' }] }, createdAt: at(9), startedAt: at(10), workloads: [] } as Promotion;
+  const others: Promotion[] = [{ ...one, id: 'p3', name: 'y' }, { ...one, id: 'p4', stage: 'staging' }, { ...one, id: 'p5', phase: 'Failed' }, { ...one, id: 'p6', startedAt: at(11) }, { ...one, id: 'p7', freight: { name: 'g', images: [{ repository: 'cart', tag: '2.1' }] } as Promotion['freight'] }];
+  expect(distinctPromotions([one, { ...one, id: 'p2', cluster: 'west' }, ...others]).map((p) => p.id)).toEqual(['p1', 'p3', 'p4', 'p5', 'p6', 'p7']);
 });
 
 test('the end of an alert is only called resolved when somebody said so', () => {

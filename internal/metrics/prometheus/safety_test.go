@@ -38,7 +38,7 @@ import (
 func TestSafetyQueries(t *testing.T) {
 	sel, err := newPodSelector("example-namespace", Workload{Kind: KindDeployment, Name: strings.Repeat("a", 63), Cluster: "example-cluster"}, "cluster")
 	require.NoError(t, err)
-	usage, state, oom := safetyQueries(sel, 7*24*time.Hour)
+	usage, state, oom := safetyQueries(sel, 7*24*time.Hour, false)
 	for _, q := range append([]string{usage, state}, oom...) {
 		_, err := metricsql.Parse(q)
 		require.NoError(t, err, q)
@@ -60,7 +60,7 @@ func safetyServer(t *testing.T, usage, state, oom []sample) (*Client, *[]string)
 			writeVector(w, usage...)
 		case strings.Contains(q, sigOOMKills):
 			writeVector(w, oom...)
-		case strings.Contains(q, sigRestarts):
+		case strings.Contains(q, `"`+sigRestarts+`"`):
 			writeVector(w, state...)
 		default:
 			writeVector(w)
@@ -387,6 +387,11 @@ func TestSafetySignals_OOMKills(t *testing.T) {
 					want.LastOOMKill, want.OOMKillMemory = ptr.To(time.Unix(0, 0).UTC().Add(mark+tt.last)), &tt.memory
 				}
 				assert.Equal(t, want, app)
+
+				s.longest = 2 * h
+				got, err = s.client(Config{}).GetSafetySignals(t.Context(), "apps", Workload{Kind: "StatefulSet", Name: "db"}, 4*h)
+				require.NoError(t, err)
+				assert.Equal(t, want, got["app"], "in parts")
 			}
 		})
 	}

@@ -173,10 +173,20 @@ export function savingsGroups(rows: WorkloadSavingsRow[], f: WorkloadFilters, re
     g.conflicts += row.autoscalerConflicts > 0 ? 1 : 0;
     g.workloads += 1;
   }
+  if (level === 'workload') distinguish([...groups.values()]);
   return {
     level,
     groups: [...groups.values()].filter((g) => g.net !== 0 && Number.isFinite(g.net)).sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || a.label.localeCompare(b.label)),
   };
+}
+
+/** Workloads of different kinds can have the same name, and two Tailorings can be for the same workload. */
+function distinguish(groups: SavingsGroupView[]) {
+  for (const more of [(g: SavingsGroupView) => g.row?.workloadKind, (g: SavingsGroupView) => g.row?.tailoring]) {
+    const counts = new Map<string, number>();
+    for (const { label } of groups) counts.set(label, (counts.get(label) ?? 0) + 1);
+    for (const g of groups) if (counts.get(g.label)! > 1 && more(g)) g.label = `${g.label} (${more(g)})`;
+  }
 }
 
 export interface ClusterBreakdown {
@@ -226,4 +236,20 @@ export function attentionCounts(rows: WorkloadSavingsRow[], f: WorkloadFilters):
     if (row.autoscalerConflicts > 0) conflicts += 1;
   }
   return { under, conflicts };
+}
+
+/**
+ * Names without the words that all of them start with, for places too narrow for the full name. Cut at the
+ * end, `example-cluster-1` and `example-cluster-2` would look the same.
+ */
+export function shortNames(names: string[]): Map<string, string> {
+  const all = [...new Set(names)];
+  const short = new Map(all.map((name) => [name, name]));
+  if (all.length < 2) return short;
+  const [first, ...rest] = all;
+  let shared = 0;
+  for (let i = 0; i < first.length && rest.every((name) => name[i] === first[i]); i++) if ('-._/'.includes(first[i])) shared = i + 1;
+  // One of them can be all of what the others start with.
+  if (shared > 0 && all.every((name) => name.length > shared)) for (const name of all) short.set(name, `…${name.slice(shared)}`);
+  return short;
 }

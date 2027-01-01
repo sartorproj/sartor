@@ -54,8 +54,17 @@ const (
 	ReasonMetricsQueryError = "MetricsQueryError"
 
 	// ReasonTargetNotFound is set on the TargetFound and Ready conditions when
-	// the target workload could not be read.
+	// the cluster doesn't have the target workload.
 	ReasonTargetNotFound = "TargetNotFound"
+	// ReasonTargetHasNoPods is set on them when the target has no pods to size,
+	// for example because it is scaled to zero.
+	ReasonTargetHasNoPods = "TargetHasNoPods"
+	// ReasonTargetNotReported is set on them when the metrics don't have the
+	// target, which can be deleted or only not scraped.
+	ReasonTargetNotReported = "TargetNotReported"
+	// ReasonTargetUnreadable is set on the Analyzed condition when it isn't known
+	// whether the target is there, because the cluster didn't answer.
+	ReasonTargetUnreadable = "TargetUnreadable"
 
 	// ReasonSecretNamespaceNotAllowed is the condition reason used when a
 	// secretRef points outside the controller namespace.

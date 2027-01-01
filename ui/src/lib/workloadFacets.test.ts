@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { EMPTY_FILTERS, type WorkloadFilters } from './workloadQuery';
-import { attentionCounts, clusterBreakdown, matchesWorkloadFilters, savingsGroups, workloadFacets } from './workloadFacets';
+import { attentionCounts, clusterBreakdown, matchesWorkloadFilters, savingsGroups, shortNames, workloadFacets } from './workloadFacets';
 import { exampleRow, excludedRow, increaseRow } from './testFixtures';
 
 const filters = (f: Partial<WorkloadFilters>): WorkloadFilters => ({ ...EMPTY_FILTERS, ...f });
@@ -112,6 +112,11 @@ describe('savingsGroups', () => {
     expect(savingsGroups(one, EMPTY_FILTERS, 'cpu').groups.map((g) => g.label).sort()).toEqual(['example-namespace', 'example-other']);
   });
 
+  test('workloads with the same name are told apart', () => {
+    const same = [exampleRow({ tailoring: 'a', workloadName: 'x' }), exampleRow({ tailoring: 'b', workloadName: 'x', workloadKind: 'StatefulSet' }), exampleRow({ tailoring: 'c', workloadName: 'x', workloadKind: 'StatefulSet' }), exampleRow({ tailoring: 'd', workloadName: 'y' })];
+    expect(savingsGroups(same, EMPTY_FILTERS, 'cpu').groups.map((g) => g.label).sort()).toEqual(['x (Deployment)', 'x (StatefulSet) (b)', 'x (StatefulSet) (c)', 'y']);
+  });
+
   test('ignores garbage amounts and rows without a change', () => {
     const garbage = exampleRow({ cpu: { ...exampleRow().cpu!, netCores: null, totalRequestedCores: null } });
     expect(savingsGroups([garbage], EMPTY_FILTERS, 'cpu').groups).toEqual([]);
@@ -140,5 +145,23 @@ describe('attentionCounts', () => {
   test('counts growing requests and conflicts in the filtered view', () => {
     expect(attentionCounts(rows, EMPTY_FILTERS)).toEqual({ under: 1, conflicts: 2 });
     expect(attentionCounts(rows, filters({ included: true }))).toEqual({ under: 1, conflicts: 1 });
+  });
+});
+
+describe('shortNames', () => {
+  const short = (...names: string[]) => [...shortNames(names).values()];
+
+  test('leaves out the words that all names start with', () => {
+    expect(short('example-cluster-1', 'example-cluster-2', 'example-cluster-long-name')).toEqual(['…1', '…2', '…long-name']);
+  });
+  test('cuts only after a separator', () => {
+    expect(short('production', 'prototype')).toEqual(['production', 'prototype']);
+    expect(short('eu-west1', 'eu-west2')).toEqual(['…west1', '…west2']);
+  });
+  test('keeps names that have nothing in common, a single name, and a name that the others start with', () => {
+    expect(short('alpha', 'beta')).toEqual(['alpha', 'beta']);
+    expect(short('example-cluster-1', 'example-cluster-1')).toEqual(['example-cluster-1']);
+    expect(short('example-', 'example-1')).toEqual(['example-', 'example-1']);
+    expect(short()).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { durationText } from './duration';
 import { DASH } from './format';
 import { parseResource } from './resourceUnits';
 
@@ -157,6 +158,7 @@ export function settingValue(name: string, value: unknown): string {
   if (field?.path === 'maxChangePercent' && Number(value) >= 100) return 'No limit';
   const option = field?.options?.find((o) => o.value === String(value));
   if (option) return option.label;
+  if (field?.kind === 'duration') return durationText(String(value));
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (Array.isArray(value)) return value.length === 0 ? 'None' : value.map((v) => (typeof v === 'object' ? JSON.stringify(v) : String(v))).join(', ');
   if (typeof value === 'object') return JSON.stringify(value);

@@ -500,7 +500,7 @@ func TestUsageSeries(t *testing.T) {
 		series, err := c.GetUsageSeries(t.Context(), "apps", exampleAPI, "absent", metrics.ResourceTypeCPU, metrics.AggregationMax, window, true)
 		require.NoError(t, err)
 		assert.Empty(t, series.Points)
-		assert.Equal(t, "No cpu samples of container absent of Deployment apps/example-api in the last 1h0m0s.", series.Reason)
+		assert.Equal(t, "No cpu samples of container absent of Deployment apps/example-api in the last 1 hour.", series.Reason)
 	})
 }
 

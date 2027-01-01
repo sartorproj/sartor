@@ -240,7 +240,7 @@ The server keeps changes for 30 days, and at most 200,000 for each cluster. Then
 
 ### Logs for alerts
 
-With `--allow-pod-logs`, the server can read the last lines that the containers of a workload wrote around the start of an alert, also those from before the last restart. It is off by default. The [API v2](api-v2.md) has them under `/alerts/{alert}/logs`.
+With `--allow-pod-logs`, the server can read the last lines that the containers of a workload wrote around the start of an alert, also those from before the last restart. It is off by default. The [API v2](api-v2.md) has them under `/alerts/{alert}/logs`. What the agent can't read can come from [another service](#logs-from-other-services), if one is connected.
 
 **Logs can have secrets and personal data in them, and removing those is only best effort.** So decide first who may read logs, and in which namespaces: leave out those whose programs log secrets, or data of your customers. The agent then removes what it recognizes before anything leaves the cluster, and replaces it with `REDACTED`: values with a name such as `password`, `api_key` or `session_id`, authorization headers, cookies, passwords in addresses, private keys, JWTs, keys of cloud providers and other services, email addresses, IBANs and card numbers. When in doubt it removes more, so a harmless value can be missing too.
 
@@ -317,7 +317,7 @@ When something is missing, `status` and `message` in the answer say why:
 | `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started again after a restart |
 | `partial` | `message` says what is missing. A container can have no log yet because it hasn't started, or write so much that all its lines are from before the alert. Logs that were read earlier than the rest are also deleted earlier |
 | `pending` | The server hasn't asked yet |
-| `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
+| `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list. No [other service](#logs-from-other-services) had the logs either, if one is connected. That is also so for the next three |
 | `notAllowed` | The agent lacks the permission |
 | `gone` | The pod was deleted before its log could be read, or the logs are older than 7 days. If the alert doesn't name the pod, the server looks for one that came after it: every minute at first, and every 10 minutes from 10 minutes to an hour after the alert began |
 | `unavailable` | The agent isn't connected, or Kubernetes didn't answer. The server tries again for an hour |
@@ -326,6 +326,25 @@ When something is missing, `status` and `message` in the answer say why:
 | `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about. For a pod, the server looks again every minute until an hour after the alert began, because that of a new workload isn't known at once. What was read before stays |
 
 After `off` or `notAllowed` is fixed, the server tries again within 10 minutes for alerts that began less than 6 hours ago.
+
+#### Logs from other services
+
+If [Datadog](datadog.md#logs), [Loki](loki.md) or [ClickHouse](clickhouse-logs.md) is connected for logs, the server asks it for what the agent can't read:
+
+- The cluster has no agent, or its agent is too old, hasn't connected yet, or has been away for more than 5 minutes. Without an agent, Sartor only knows the workloads with a [Tailoring](configuration.md), and only alerts about those have logs.
+- Reading logs is off in the agent, or it lacks the permission.
+- The pod or the container is gone.
+
+**`--allow-pod-logs` and `--pod-log-namespaces` only limit the agent.** A connected service is also asked for namespaces that aren't in the list. If the logs of a namespace must not be in Sartor, don't let the login for the service read them, or don't connect it.
+
+A service isn't asked while the agent can read the logs, and not for short problems such as an answer of Kubernetes that is late. If there are several services, the order is ClickHouse, Datadog, Loki, and the first one with lines of a container counts.
+
+The rest is as for logs from the agent: the same time, 3 pods, 200 lines and 64 KiB for an alert, the same replacement of secrets, encryption, 7 days, and roles. The secrets are removed in the server, and not in the cluster. `source` in the API and **Read from** in the UI say where each log comes from. These are different:
+
+- Services don't tell which lines are from before a restart, so `previous` is always false.
+- If neither the alert nor the agent names the containers, those with lines are shown, up to 5 in a pod. Lines that don't say their container have `(unknown)` there.
+- Lines arrive there with a delay. Logs that were read in the first 2 minutes after the start of an alert are read once more after that.
+- If a service is down, `message` says it, and the server asks again every minute for an hour. If no service has lines of a pod, the server asks again every 10 minutes in the first hour.
 
 ## Prepare the server
 

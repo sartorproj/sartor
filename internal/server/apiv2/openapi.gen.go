@@ -3257,7 +3257,7 @@ type ContainerLogs struct {
 	Lines []ContainerLogLine `json:"lines"`
 	Pod   string             `json:"pod"`
 
-	// Previous Whether it is the container before the last restart.
+	// Previous Whether it is the container before the last restart. Integrations don't tell, so it is false for them, and their lines can be from before a restart.
 	Previous bool      `json:"previous"`
 	ReadAt   time.Time `json:"readAt"`
 
@@ -5119,6 +5119,12 @@ type Workload struct {
 	// FitProfile The name of the FitProfile it is analyzed with. Absent without a Tailoring.
 	FitProfile *string `json:"fitProfile,omitempty"`
 
+	// FitProfileFound Whether the cluster of the workload has the FitProfile. When it has none with
+	// this name, the workload is analyzed with the percentile strategy and its
+	// default parameters, also when another cluster has one. Absent without a
+	// Tailoring, and while it isn't known.
+	FitProfileFound *bool `json:"fitProfileFound,omitempty"`
+
 	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
 	FitProfileNamespace *string `json:"fitProfileNamespace,omitempty"`
 
@@ -5223,6 +5229,12 @@ type WorkloadDetail struct {
 
 	// FitProfile The name of the FitProfile it is analyzed with. Absent without a Tailoring.
 	FitProfile *string `json:"fitProfile,omitempty"`
+
+	// FitProfileFound Whether the cluster of the workload has the FitProfile. When it has none with
+	// this name, the workload is analyzed with the percentile strategy and its
+	// default parameters, also when another cluster has one. Absent without a
+	// Tailoring, and while it isn't known.
+	FitProfileFound *bool `json:"fitProfileFound,omitempty"`
 
 	// FitProfileMinConfidence The confidence that `auto` needs.
 	FitProfileMinConfidence *int32 `json:"fitProfileMinConfidence,omitempty"`

@@ -50,7 +50,7 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[Policies](docs/policies.md)** size many workloads at once, without a resource for each.
 - **[Sign-in](docs/sign-in.md)** with OpenID Connect or SAML, people and groups over SCIM, and [roles](docs/database.md#access-rules) for clusters and namespaces.
 - **[Audit events and webhooks](docs/webhooks.md)**: who changed what, kept in the database and sent to other systems.
-- **[Alerts](docs/alerts.md)** from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md): what changed before one, what probably caused it and, if you allow it, the pod logs. Routes send a message to [Slack or Microsoft Teams](docs/messages.md). Incidents come from incident.io and [PagerDuty](docs/pagerduty.md).
+- **[Alerts](docs/alerts.md)** from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md): what changed before one, what probably caused it and, if you allow it, the pod logs, also from Datadog, Loki or ClickHouse. Routes send a message to [Slack or Microsoft Teams](docs/messages.md). Incidents come from incident.io and [PagerDuty](docs/pagerduty.md).
 - **[Fixes for alerts](docs/alerts.md#fixes)** about memory and CPU: Sartor works out how much more a container needs, and opens a pull request when someone asks for it. This, and finding changes in the cluster, needs [recorded changes](docs/agent.md#recorded-changes).
 - **[MCP server](docs/mcp.md)** for AI agents, read-only by default.
 
@@ -236,7 +236,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 - [incident.io](docs/incident-io.md) - Receive alerts and incidents
 - [PagerDuty](docs/pagerduty.md) - Receive incidents
 - [Datadog](docs/datadog.md) - Read usage from Datadog. Not tested with a real account yet
-- [Loki](docs/loki.md) and [ClickHouse](docs/clickhouse-logs.md) - Read logs. Alerts don't use them yet
+- [Loki](docs/loki.md) and [ClickHouse](docs/clickhouse-logs.md) - Read the logs of alerts that the agent of a cluster can't read
 
 ## Contributing
 
