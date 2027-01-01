@@ -145,7 +145,25 @@ type fixture struct {
 	db      *database.DB
 	id      int64
 	cluster *cluster
-	output  *bytes.Buffer
+	output  *output
+}
+
+// output is what is logged, by any goroutine.
+type output struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (o *output) add(line string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.text.WriteString(line + "\n")
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
 }
 
 // run is a log that began at another time than the others.
@@ -163,14 +181,30 @@ func sealer(t *testing.T, key byte) *seal.Sealer {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &bytes.Buffer{}}
-	log := funcr.New(func(prefix, args string) { f.output.WriteString(prefix + args + "\n") }, funcr.Options{Verbosity: 9})
+	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &output{}}
+	log := funcr.New(func(prefix, args string) { f.output.add(prefix + args) }, funcr.Options{Verbosity: 9})
 	f.Store = New(Options{DB: f.db, Sealer: sealer(t, 1), Agents: f.cluster, Log: log})
 	f.exec("INSERT INTO clusters (name) VALUES ('shop')")
 	f.scan("SELECT id FROM clusters", &f.id)
 	f.exec("INSERT INTO agents (cluster_id, capabilities, registered_at, last_seen_at, created_by) VALUES ($1, $2, now(), now(), '{}')",
 		f.id, []string{agentlink.CapabilityPodLogs})
 	return f
+}
+
+// Servers and runners log at the same time, which the race detector sees here.
+func TestFixture_LogsAtOnce(t *testing.T) {
+	f := newFixture(t)
+	var logging sync.WaitGroup
+	for range 8 {
+		logging.Go(func() {
+			for range 100 {
+				f.Store.Log.Info("one")
+				_ = f.output.String()
+			}
+		})
+	}
+	logging.Wait()
+	assert.Equal(t, 800, strings.Count(f.output.String(), "\n"))
 }
 
 func (f *fixture) exec(sql string, args ...any) {
