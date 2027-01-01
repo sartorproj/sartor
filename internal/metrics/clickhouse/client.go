@@ -33,10 +33,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -297,7 +299,17 @@ func (c *Client) local(ctx context.Context, name string, p params, tables []Tabl
 	return rows, nil
 }
 
-func failed(status int, message string) error { return fmt.Errorf("HTTP %d: %s", status, message) }
+// limitCode matches TOO_MANY_ROWS, MEMORY_LIMIT_EXCEEDED, TOO_MANY_BYTES and
+// TOO_MANY_ROWS_OR_BYTES.
+var limitCode = regexp.MustCompile(`\bCode: (158|241|307|396)\b`)
+
+func failed(status int, message string) error {
+	err := fmt.Errorf("HTTP %d: %s", status, message)
+	if limitCode.MatchString(message) {
+		return &metrics.TooLargeError{Cause: err}
+	}
+	return err
+}
 
 // errorText returns the beginning of the message of a response that isn't OK.
 func errorText(resp *http.Response) string {

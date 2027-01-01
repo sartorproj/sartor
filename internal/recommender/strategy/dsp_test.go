@@ -202,7 +202,7 @@ func TestDSPStrategy_Fallback(t *testing.T) {
 	}{
 		{name: "no history", reason: "no usage history"},
 		{name: "too few samples", history: dailySeries[:10], reason: "history too short: 10 valid samples, need 48"},
-		{name: "window of two days", history: dailySeries[:2*samplesPerDay], reason: "no pattern repeats at least 3 times in 48h0m0s of usage"},
+		{name: "window of two days", history: dailySeries[:2*samplesPerDay], reason: "no pattern repeats at least 3 times in 2 days of usage"},
 		{name: "flat", history: constant(0.25), reason: "no pattern repeats"},
 		{name: "all zero", history: constant(0), reason: "no pattern repeats"},
 		{name: "all zero with a configured period", history: constant(0), params: map[string]interface{}{"period": 86400.0}, reason: "the predicted cycle has no usage"},
@@ -212,7 +212,7 @@ func TestDSPStrategy_Fallback(t *testing.T) {
 		{name: "only invalid samples", history: constant(math.NaN()), reason: "history too short: 0 valid samples"},
 		{name: "out of range", history: scaled(dailySeries, 1e20), reason: "out of range"},
 		{name: "configured period longer than half the history", history: dailySeries, params: map[string]interface{}{"period": 4 * 86400.0},
-			reason: "history too short: 168h0m0s covers less than 2 cycles of the configured 96h0m0s period"},
+			reason: "history too short: 7 days covers less than 2 cycles of the configured period of 4 days"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

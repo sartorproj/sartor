@@ -197,6 +197,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		safety = readRunSafety(ctx, src, &in, metrics, logger)
 	} else {
 		peakNotes = setPeakPodMemory(ctx, src, &in, metrics, logger)
+		addPartNotes(metrics, peakNotes)
 		safety = readSafety(ctx, src, &in, metrics, logger)
 		scalingSignals = src
 	}

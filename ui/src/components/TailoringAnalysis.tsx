@@ -2,6 +2,7 @@ import { formatDistance } from 'date-fns';
 import { AlertTriangle, CheckCircle, Clock } from 'lucide-react';
 import type { TailoringSummary } from '@/lib/api';
 import { analysisHealth, describeAnalysis, type AnalysisDescription } from '@/lib/analytics';
+import { serverText } from '@/lib/serverText';
 import { Pill, type PillTone } from './ops';
 
 const REASON_TONES: Record<AnalysisDescription['kind'], PillTone> = {
@@ -32,10 +33,10 @@ export function AnalysisCell({ tailoring, now = new Date() }: { tailoring: Tailo
     <div className="min-w-[12rem] space-y-1">
       <div className="whitespace-nowrap text-muted-foreground">{d.lastAnalysis ? relative(d.lastAnalysis, now) : 'Never'}</div>
       {showReason && (
-        <Pill tone={REASON_TONES[d.kind]} title={d.message} tabIndex={d.message ? 0 : undefined} className="max-w-[16rem] cursor-help">
+        <Pill tone={REASON_TONES[d.kind]} title={d.message && serverText(d.message).short} tabIndex={d.message ? 0 : undefined} className="max-w-[16rem] cursor-help">
           {(d.kind === 'failing' || d.kind === 'warning') && <AlertTriangle />}
           <span className="truncate">{d.reason}</span>
-          {d.message && <span className="sr-only">: {d.message}</span>}
+          {d.message && <span className="sr-only">: {serverText(d.message).short}</span>}
         </Pill>
       )}
       {(next || failures) && (

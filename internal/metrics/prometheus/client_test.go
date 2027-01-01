@@ -255,7 +255,7 @@ func TestClient_GetContainerHistory(t *testing.T) {
 	require.NoError(t, err)
 	cpu, mem := containerUsageExprs(sel)
 	assert.Equal(t, []string{cpu, mem}, queries, "history uses the expressions of the percentile queries")
-	for _, q := range containerMetricQueries(sel, 7*24*time.Hour) {
+	for _, q := range containerMetricQueries(sel, 7*24*time.Hour, 7*24*time.Hour) {
 		assert.True(t, strings.Contains(q.query, cpu) || strings.Contains(q.query, mem), q.query)
 	}
 

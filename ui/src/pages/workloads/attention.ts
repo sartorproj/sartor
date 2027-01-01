@@ -3,7 +3,7 @@ import { changeRequestLabel } from '@/lib/fleet';
 import { formatCount } from '@/lib/format';
 import { workloadPath } from '@/lib/paths';
 import { inClusters } from '@/lib/server';
-import { workloadState, type WorkloadStateId } from '@/lib/workloadState';
+import { ATTENTION_STATES, ATTENTION_TEXT, workloadState } from '@/lib/workloadState';
 import { pullRequestWarning } from '@/lib/v2/adapters';
 import { apiV2 } from '@/lib/v2/api';
 import type { Schemas } from '@/lib/v2/client';
@@ -11,12 +11,6 @@ import { listed } from '@/lib/words';
 
 /** More workloads than this with the same problem are one line, or they would hide the rest. */
 const SINGLE = 2;
-
-const KINDS: Array<{ id: WorkloadStateId; tone: AttentionItem['tone']; one: (name: string) => string; many: (count: string) => string }> = [
-  { id: 'memory', tone: 'bad', one: (name) => `${name} runs out of memory`, many: (count) => `${count} workloads run out of memory` },
-  { id: 'failing', tone: 'warn', one: (name) => `${name} can't be analyzed`, many: (count) => `${count} workloads can't be analyzed` },
-  { id: 'notReady', tone: 'warn', one: (name) => `${name} isn't ready`, many: (count) => `${count} workloads aren't ready` },
-];
 
 /** The same workload in several clusters is one thing to look at. */
 function sameWorkload(workloads: Schemas['Workload'][]): Schemas['Workload'][][] {
@@ -32,10 +26,12 @@ function sameWorkload(workloads: Schemas['Workload'][]): Schemas['Workload'][][]
 
 export function workloadItems(workloads: Schemas['Workload'][]): AttentionItem[] {
   const states = workloads.map((w) => ({ w, state: workloadState(w) }));
-  return KINDS.flatMap(({ id, tone, one, many }): AttentionItem[] => {
+  return ATTENTION_STATES.flatMap((id): AttentionItem[] => {
+    const { one, many } = ATTENTION_TEXT[id]!;
+    const tone = id === 'memory' ? 'bad' : 'warn';
     const found = sameWorkload(states.filter(({ state }) => state.id === id).map(({ w }) => w));
     if (found.length > SINGLE) {
-      return [{ id, tone, title: many(formatCount(found.length)), text: `${listed(found.map(([w]) => w.name))}.`, action: { label: 'See them', to: `/workloads?state=${id}` } }];
+      return [{ id, tone, title: `${formatCount(found.flat().length)} workloads ${many}`, text: `${listed(found.map(([w]) => w.name))}.`, action: { label: 'See them', to: `/workloads?state=${id}` } }];
     }
     return found.map((places) => {
       const [w] = places;
@@ -43,7 +39,7 @@ export function workloadItems(workloads: Schemas['Workload'][]): AttentionItem[]
       return {
         id: `${id}/${w.namespace}/${w.kind}/${w.name}/${w.component ?? ''}`,
         tone,
-        title: one(w.name),
+        title: `${w.name} ${one}`,
         text: `${listed(places.map((p) => p.cluster))}, ${w.namespace}. ${single ? (workloadState(w).why ?? '') : `In ${formatCount(places.length)} clusters.`}`.trim(),
         action: single ? { label: 'Open the workload', to: workloadPath(w) } : { label: 'See them', to: `/workloads?${new URLSearchParams({ state: id, search: w.name })}` },
       };

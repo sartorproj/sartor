@@ -55,26 +55,40 @@ describe('clusterViews', () => {
       cluster('revoked', { agent: agent('certificateRevoked') }),
       cluster('no-agent'),
     ];
-    expect(views(list).map((c) => c.name)).toEqual(['revoked', 'gone', 'waiting', 'a-fine', 'b-fine', 'no-agent']);
+    expect(views(list).map((c) => c.name)).toEqual(['revoked', 'gone', 'waiting', 'no-agent', 'a-fine', 'b-fine']);
     expect(views(list).filter((c) => c.problem).map((c) => c.name)).toEqual(['revoked', 'gone']);
   });
 
   test('counts only the workloads of the cluster', () => {
     const [east, west] = views(
       [cluster('example-east', { openPullRequests: 1 }), cluster('example-west')],
-      [workload(), workload({ name: 'b' }), workload({ cluster: 'example-west', consecutiveFailures: 2 })],
+      [workload(), workload({ name: 'b' }), workload({ cluster: 'example-west', analyzed: { status: 'False', reason: 'NoData' } }), workload({ cluster: 'example-west', name: 'c', targetFound: false, savings: { included: false, excludedReason: 'targetNotFound' } })],
     ).sort((a, b) => a.name.localeCompare(b.name));
-    expect(east).toMatchObject({ openPRs: 1, failing: 0, problem: false });
+    expect(east).toMatchObject({ openPRs: 1, failing: 0, gone: 0, problem: false });
     expect(east.totals?.cpu.netCores).toBe(2);
-    expect(west).toMatchObject({ openPRs: 0, failing: 1, problem: true });
+    expect(west).toMatchObject({ openPRs: 0, failing: 1, gone: 1, problem: true });
     expect(west.totals?.cpu.netCores).toBe(1);
   });
 
   test('takes the savings of the server, and knows none for a cluster it leaves out', () => {
     const amounts = { cpu: { reclaimableCores: 9, increaseCores: 0, netCores: 9 }, memory: { reclaimableGiB: 0, increaseGiB: 0, netGiB: 0 } };
     const savings = { totals: amounts, byCluster: [{ cluster: 'example-east', ...amounts }], byNamespace: [], tailorings: [] } as unknown as Schemas['Savings'];
-    const [east, west] = clusterViews([cluster('example-east'), cluster('example-west')], scanOf([workload(), workload({ cluster: 'example-west' })]), NOW, savings);
+    const [east, west] = clusterViews([cluster('example-east'), cluster('example-west')], scanOf([workload(), workload({ cluster: 'example-west' })]), NOW, savings).sort((a, b) => a.name.localeCompare(b.name));
     expect([east.totals?.cpu.netCores, west.totals]).toEqual([9, undefined]);
+  });
+
+  test('a cluster is silent when nothing ever came from it, or nothing for more than a week', () => {
+    const silent = (over: Parameters<typeof cluster>[1], ...items: ReturnType<typeof workload>[]) => views([cluster('north', over)], items.map((w) => ({ ...w, cluster: 'north' })))[0].silent;
+    expect(silent({})).toBe('never');
+    expect(silent({ lastAnalysis: '2025-12-20T12:00:00Z' })).toBe('stopped');
+    expect(silent({ lastAnalysis: '2025-12-29T12:00:00Z' })).toBeUndefined();
+    // It comes back, or an analysis is planned although the last one is old.
+    expect(silent({ lastAnalysis: '2026-01-05T11:00:00Z' })).toBeUndefined();
+    expect(silent({ lastAnalysis: '2025-12-20T12:00:00Z' }, workload({ nextAnalysis: '2026-01-06T12:00:00Z' }))).toBeUndefined();
+    // An agent says itself how it is, a paused workload isn't analyzed on purpose, and the own cluster has the server.
+    expect(silent({ agent: agent('connected') })).toBeUndefined();
+    expect(silent({ lastAnalysis: '2025-12-20T12:00:00Z' }, workload({ paused: true }))).toBeUndefined();
+    expect(silent({ own: true })).toBeUndefined();
   });
 
   test('flags a metrics error on an agent as a problem', () => {

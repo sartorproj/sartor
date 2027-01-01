@@ -19,6 +19,8 @@ import { useSelectedClusters, useServer } from '@/lib/server';
 import { cn } from '@/lib/utils';
 import { excludedReasonText } from '@/lib/workloadDisplay';
 import type { SortOrder } from '@/lib/workloadQuery';
+import { isGone } from '@/lib/workloadState';
+import { NO_FIT_PROFILE } from './view';
 import { rowsOf, type Amount, type FollowedRow, type Place, type Sort } from './followedRows';
 
 const PAGE = 100;
@@ -88,7 +90,7 @@ function PlaceDetails({ place, currency, alone }: { place: Place; currency?: str
           ...(row.perMonth === undefined ? [] : [{ label: 'Possible a month', value: <Saving perMonth={row.perMonth} currency={currency} /> }]),
           { label: 'Last change', value: <Change of={place} /> },
           { label: 'Last analysis', value: <AnalysisCell tailoring={t} /> },
-          { label: 'Requests', value: <SizingCell tailoring={t} /> },
+          ...(isGone(w) ? [] : [{ label: 'Requests', value: <SizingCell tailoring={t} /> }]),
           ...(listConfidence(t) ? [{ label: 'Confidence', value: <ConfidenceCell tailoring={t} /> }] : []),
           { label: 'Autoscalers', value: <TailoringAutoscalers summary={t} /> },
           { label: 'Deployed by', value: <GitOpsCell view={gitOpsView(t.gitOps)} /> },
@@ -96,7 +98,7 @@ function PlaceDetails({ place, currency, alone }: { place: Place; currency?: str
           {
             label: 'Fit profile',
             value: t.fitProfile || (t.strategy ? `${t.strategy} strategy` : DASH),
-            note: t.profileMatchesActive === false && t.recommendedStrategy ? `${t.recommendedStrategy} would fit better` : undefined,
+            note: w.fitProfileFound === false ? NO_FIT_PROFILE : t.profileMatchesActive === false && t.recommendedStrategy ? `${t.recommendedStrategy} would fit better` : undefined,
           },
           { label: 'Containers', value: formatCount(t.containerCount) },
         ]}

@@ -85,7 +85,7 @@ func (e *Engine) targetFailure(t *autoscalingv1alpha1.Tailoring, err error) *fai
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
 		return &failure{ConditionTypeTargetFound, ReasonTargetNotFound, err.Error()}
 	}
-	return &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, err.Error()}
+	return &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, brief(err.Error())}
 }
 
 func clearUnusableTarget(t *autoscalingv1alpha1.Tailoring) {

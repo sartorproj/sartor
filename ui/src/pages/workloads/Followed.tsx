@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { useSearchParams } from 'react-router';
+import { Fragment, useMemo, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ApiProblem } from '@/components/ApiProblem';
 import { ComingWorkloads } from '@/components/ComingWorkloads';
@@ -14,7 +14,8 @@ import { withParams } from '@/lib/params';
 import { listed as listOf } from '@/lib/words';
 import { inClusters, useSelectedClusters } from '@/lib/server';
 import { EMPTY_FILTERS, hasActiveFilters } from '@/lib/workloadQuery';
-import { ATTENTION_STATES } from '@/lib/workloadState';
+import { withClusters } from '@/lib/paths';
+import { ATTENTION_STATES, ATTENTION_TEXT } from '@/lib/workloadState';
 import { workloadsQuery } from '@/lib/v2/queries';
 import { defaultOrder, filterOptions, FILTERS, localFilters, matchingPlaces, parseFollowedView, placesOf, rowsOf, serverFilters, sortFollowed, type Place, type Sort } from './followedRows';
 import { FollowedTable } from './FollowedTable';
@@ -23,17 +24,28 @@ import { WorkloadTabs } from './Tabs';
 
 const VISIBLE = 2;
 
-function sentenceOf(places: Place[]): string {
+/** With how many need attention why, which adds up to all that do. */
+function sentenceOf(places: Place[], selected: string[]): ReactNode {
   const clusters = new Set(places.map((p) => p.workload.cluster)).size;
   const attention = places.filter((p) => ATTENTION_STATES.includes(p.state.id)).length;
   const waiting = places.filter((p) => p.state.id === 'waiting').length;
-  return [
-    `Sartor follows ${pluralCount(places.length, 'workload')}${clusters > 1 ? ` in ${pluralCount(clusters, 'cluster')}` : ''}.`,
-    attention > 0 ? `${formatCount(attention)} ${attention === 1 ? 'needs' : 'need'} attention.` : 'None needs attention.',
-    waiting > 0 && `${formatCount(waiting)} ${waiting === 1 ? "isn't" : "aren't"} analyzed yet.`,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const reasons = ATTENTION_STATES.map((id) => ({ id, count: places.filter((p) => p.state.id === id).length })).filter(({ count }) => count > 0);
+  return (
+    <>
+      {`Sartor follows ${pluralCount(places.length, 'workload')}${clusters > 1 ? ` in ${pluralCount(clusters, 'cluster')}` : ''}. `}
+      {attention === 0 ? 'None needs attention.' : `${formatCount(attention)} ${attention === 1 ? 'needs' : 'need'} attention: `}
+      {reasons.map(({ id, count }, i) => (
+        <Fragment key={id}>
+          {i > 0 && ', '}
+          <Link to={withClusters(`/workloads?state=${id}`, selected)} className="text-primary underline underline-offset-2">
+            {formatCount(count)} {ATTENTION_TEXT[id]![count === 1 ? 'one' : 'many']}
+          </Link>
+        </Fragment>
+      ))}
+      {attention > 0 && '.'}
+      {waiting > 0 && ` ${formatCount(waiting)} ${waiting === 1 ? "isn't" : "aren't"} analyzed yet.`}
+    </>
+  );
 }
 
 /** The workloads that a Tailoring or a policy applies to, each once with the clusters it runs in. */
@@ -117,7 +129,7 @@ export default function Followed() {
 
   // Of a part, only how many there are is certain.
   const whole = partial && selected.length === 0 && all.data ? `Sartor follows ${pluralCount(all.data.total, 'workload')}.` : undefined;
-  const sentence = partial ? whole : places && places.length > 0 ? sentenceOf(places) : undefined;
+  const sentence = partial ? whole : places && places.length > 0 ? sentenceOf(places, selected) : undefined;
   return (
     <Page title="Workloads" sentence={sentence} clusters="switch" tabs={<WorkloadTabs />}>
       <ComingWorkloads />

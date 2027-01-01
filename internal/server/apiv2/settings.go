@@ -142,6 +142,31 @@ func fitProfileOf(t *autoscalingv1alpha1.Tailoring) types.NamespacedName {
 	return types.NamespacedName{Namespace: cmp.Or(ref.Namespace, t.Namespace), Name: ref.Name}
 }
 
+// addFitProfiles tells which workloads use a Fit Profile that their cluster has. found are
+// the same workloads. One that another cluster has doesn't count: the analysis only looks
+// in the cluster of the Tailoring. When they can't be listed, it isn't known.
+func (h *handler) addFitProfiles(ctx context.Context, workloads []Workload, found []managed) {
+	if !slices.ContainsFunc(workloads, func(w Workload) bool { return w.FitProfile != nil }) {
+		return
+	}
+	// A workload can use one of a namespace that the caller can't see.
+	profiles, err := h.fitProfiles(ctx, access.Everything())
+	if err != nil {
+		return
+	}
+	exists := make(map[profileKey]bool, len(profiles))
+	for i := range profiles {
+		p := &profiles[i]
+		exists[profileKey{p.Cluster, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}}] = true
+	}
+	for i := range workloads {
+		if workloads[i].FitProfile != nil {
+			t := found[i].tailoring
+			workloads[i].FitProfileFound = new(exists[profileKey{store.ClusterOf(t), fitProfileOf(t)}])
+		}
+	}
+}
+
 func (h *handler) fitProfile(p *fleet.FitProfile, used map[profileKey]int) FitProfile {
 	out := FitProfile{
 		Cluster: p.Cluster, Namespace: p.Namespace, Name: p.Name,

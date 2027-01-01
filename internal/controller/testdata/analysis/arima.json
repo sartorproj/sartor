@@ -87,7 +87,7 @@
                 "steps": [
                   {
                     "key": "forecastUpperBound",
-                    "label": "Highest upper bound of the 95% prediction interval of the SARIMA(0,0,0)(0,1,0)[96] forecast over the next 24h0m0s, from the busiest pod's usage history",
+                    "label": "Highest upper bound of the 95% prediction interval of the SARIMA(0,0,0)(0,1,0)[96] forecast over the next 24 hours, from the busiest pod's usage history",
                     "basis": "busiestPod",
                     "output": {
                       "value": "802",
@@ -127,7 +127,7 @@
                 "steps": [
                   {
                     "key": "forecastUpperBound",
-                    "label": "Highest upper bound of the 95% prediction interval of the SARIMA(0,0,0)(0,1,0)[96] forecast over the next 24h0m0s, from the busiest pod's usage history",
+                    "label": "Highest upper bound of the 95% prediction interval of the SARIMA(0,0,0)(0,1,0)[96] forecast over the next 24 hours, from the busiest pod's usage history",
                     "basis": "busiestPod",
                     "output": {
                       "value": "734368554",

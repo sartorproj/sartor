@@ -50,6 +50,15 @@ describe('workloadState', () => {
     expect(workloadState(workload({ analyzed: undefined, lastAnalysis: undefined })).id).toBe('waiting');
   });
 
+  test('a workload that is gone is only that, whatever its last analysis found', () => {
+    const before = workloadState(workload({ targetFound: false, ...KILLED, ...FAILING }));
+    expect(before).toMatchObject({ id: 'gone', tone: 'warn' });
+    expect(before.why).toContain('not counted in the savings');
+    expect(workloadState(workload({ targetFound: false, lastAnalysis: undefined })).why).toContain('never analyzed');
+    // Not looked at yet, or there again.
+    for (const targetFound of [undefined, true]) expect(workloadState(workload({ targetFound })).id).toBe('fine');
+  });
+
   test('a reason that this UI does not know stays as it is', () => {
     for (const reason of ['SomethingNew', 'constructor']) expect(workloadState(workload({ ready: { status: 'False', reason } })).why).toContain(reason);
   });
@@ -126,7 +135,7 @@ describe('the followed workloads', () => {
 
 describe('the page', () => {
   test('says how many need attention', () => {
-    expect(text(page([{}, { name: 'b', ...KILLED }]))).toContain('Sartor follows 2 workloads. 1 needs attention.');
+    expect(text(page([{}, { name: 'b', ...KILLED }]))).toContain('Sartor follows 2 workloads. 1 needs attention: 1 runs out of memory');
     expect(text(page([{}]))).toContain('Sartor follows 1 workload. None needs attention.');
   });
 
@@ -188,7 +197,20 @@ describe('what needs a person', () => {
     expect(items[0].text).toBe('example-0, example-1, example-2, and 37 more.');
   });
 
-  test('requests that are too low, and what is fine or paused, wait for nobody', () => {
-    expect(workloadItems([workload(), workload({ name: 'b', ...SHORT }), workload({ name: 'c', paused: true })])).toEqual([]);
+  test('Home, Workloads and the clusters count the same', () => {
+    const rows = [
+      ...['east', 'west'].flatMap((cluster) => ['a', 'b', 'c'].map((name) => ({ cluster, name, ...FAILING }))),
+      { name: 'd', targetFound: false },
+      { name: 'e', ...SHORT },
+      { name: 'f', autoscalerConflicts: 1 },
+      { name: 'g' },
+    ].map((over) => workload(over));
+    expect(workloadItems(rows).map((i) => i.title)).toEqual(['d is no longer in the cluster', "6 workloads can't be analyzed", 'e requests too little', 'f has an autoscaler conflict']);
+    expect(text(page(rows))).toContain("9 need attention: 1 is no longer in the cluster , 6 can't be analyzed , 1 requests too little , 1 has an autoscaler conflict");
+    expect(filterOptions(placesOf(rows), view('')).state.map((o) => o.label).slice(0, 2)).toEqual(['Needs attention (9)', 'Not in the cluster (1)']);
+  });
+
+  test('what is fine or paused waits for nobody', () => {
+    expect(workloadItems([workload(), workload({ name: 'c', paused: true })])).toEqual([]);
   });
 });
