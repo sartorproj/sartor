@@ -21,9 +21,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +36,11 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/alertmanager"
+	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/visible"
 )
 
@@ -266,4 +275,83 @@ func TestMoved_InStorm(t *testing.T) {
 		return err
 	}, "SELECT destination, content::text FROM messages"))
 	assert.NotEmpty(t, all)
+}
+
+// Alerts of Alertmanager move all the time, while two servers write messages and collect and
+// save evidence. All of them have to take their locks in the same order: else the database ends
+// one, and Alertmanager is told that its delivery failed.
+func TestMoved_AllAtOnce(t *testing.T) {
+	const token = "invented-token-of-an-alertmanager"
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.exec(`UPDATE agents SET snapshot_at = now(), collectors = '[{"capability": "snapshot/v1", "group": "apps", "version": "v1", "kind": "Deployment", "state": "active"}]'`)
+	for i, namespace := range []string{"shop", "bank"} {
+		w.route(namespace, int32(i+1), Content{Match: Match{Namespaces: []string{namespace}}, Destinations: []Destination{{Integration: "threads", Channel: namespace}}})
+		for n := range 8 {
+			name := fmt.Sprint("web", n)
+			w.exec(`INSERT INTO cluster_objects (cluster_id, api_group, kind, namespace, name, version, hash, content, memory)
+				SELECT id, 'apps', 'Deployment', $1, $2, 'v1', 'x', jsonb_build_object('apiVersion', 'apps/v1', 'kind', 'Deployment',
+					'metadata', jsonb_build_object('name', $2::text, 'namespace', $1::text, 'uid', $1 || $2)), '[]' FROM clusters`, namespace, name)
+			w.change(clusterchanges.Spec, 12*time.Minute, "", "", image)
+			w.exec("UPDATE cluster_changes SET object_namespace = $1, object_name = $2, workload_name = $2 WHERE workload_name = 'web'", namespace, name)
+		}
+	}
+	set := integration.Load([]integration.Provider{alertmanager.Provider}, func(name string) (string, bool) {
+		if name != "SARTOR_ALERTMANAGER_TOKEN" {
+			return "", false
+		}
+		return token, true
+	}, integration.Deps{})
+	kinds, err := targetkind.New(targetkind.Config{})
+	require.NoError(t, err)
+	received := alerts.New(alerts.Options{DB: w.db, Integrations: set, TargetKinds: kinds, Log: logr.Discard()})
+	deliver := func(n int, namespace string) error {
+		var list []string
+		for i := range 8 {
+			list = append(list, fmt.Sprintf(`{"status": "firing", "fingerprint": "f%d", "startsAt": %q, "annotations": {"summary": "Delivery %d"},
+				"labels": {"alertname": "x", "cluster": "east", "namespace": %q, "deployment": "web%d"}}`,
+				i, time.Now().Add(-10*time.Minute).UTC().Format(time.RFC3339), n, namespace, i))
+		}
+		h := http.Header{"Authorization": {"Bearer " + token}}
+		visit, err := received.Begin("alertmanager", "192.0.2.1:1234", h)
+		if err != nil {
+			return err
+		}
+		defer visit.End()
+		return visit.Deliver(t.Context(), h, []byte(`{"version": "4", "groupKey": "g", "alerts": [`+strings.Join(list, ",")+"]}"))
+	}
+	require.NoError(t, deliver(0, "shop"))
+	require.Equal(t, 8, w.number("SELECT count(*) FROM alerts WHERE namespace = 'shop' AND name <> ''"))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var others sync.WaitGroup
+	var logged sync.Map
+	for range 2 {
+		server := w.server()
+		server.Log = funcr.New(func(_, args string) { logged.Store(args, true) }, funcr.Options{})
+		pool := server.Pool()
+		pool.Poll = time.Millisecond
+		others.Go(func() { jobs.NewRunner(w.db, server.Log).RunPool(ctx, pool) })
+		others.Go(func() {
+			for ctx.Err() == nil {
+				if _, err := server.route(ctx); err != nil && ctx.Err() == nil {
+					logged.Store(err.Error(), true)
+				}
+			}
+		})
+	}
+	for n := range 60 {
+		assert.NoError(t, deliver(n+1, []string{"bank", "shop"}[n%2]))
+	}
+	cancel()
+	others.Wait()
+	logged.Range(func(what, _ any) bool { assert.NotContains(t, what, "deadlock"); return true })
+
+	w.look()
+	w.collect()
+	w.look()
+	assert.Equal(t, 8, w.number("SELECT count(*) FROM alerts"), "they stay the same")
+	assert.Equal(t, 8, w.number("SELECT count(*) FROM alert_evidence WHERE kind = 'changes' AND data::text LIKE '%web:v2%' AND data::text LIKE '%\"shop\"%' AND data::text NOT LIKE '%bank%'"))
+	assert.Zero(t, w.number("SELECT count(*) FROM messages WHERE destination = 'bank' AND content::text LIKE '%shop/%' OR destination = 'shop' AND content::text LIKE '%bank/%'"))
 }
