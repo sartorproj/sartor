@@ -624,7 +624,7 @@ func TestARIMAStrategy_ValidateFitProfileParameters(t *testing.T) {
 		{name: "horizon not a string", params: map[string]interface{}{"horizon": 24.0}, wantErr: "horizon must be a duration string"},
 		{name: "horizon unparsable", params: map[string]interface{}{"horizon": "a day"}, wantErr: "horizon:"},
 		{name: "horizon negative", params: map[string]interface{}{"horizon": "-1h"}, wantErr: "horizon must be positive"},
-		{name: "horizon too long", params: map[string]interface{}{"horizon": "200h"}, wantErr: "at most 168h0m0s"},
+		{name: "horizon too long", params: map[string]interface{}{"horizon": "200h"}, wantErr: "at most 7 days"},
 		{name: "max samples too small", params: map[string]interface{}{"maxSamples": 50.0}, wantErr: "maxSamples must be between 100 and 5000"},
 		{name: "max samples too large", params: map[string]interface{}{"maxSamples": 50000.0}, wantErr: "maxSamples must be between"},
 		{name: "max samples fractional", params: map[string]interface{}{"maxSamples": 500.5}, wantErr: "whole number"},

@@ -55,7 +55,7 @@ func TestNewForecastConfig(t *testing.T) {
 		{name: "auto without seasonality", horizon: time.Hour, confidence: 0.95, model: map[string]interface{}{"seasonal": false}},
 		{name: "zero horizon", horizon: 0, confidence: 0.95, err: "horizon must be positive"},
 		{name: "negative horizon", horizon: -time.Hour, confidence: 0.95, err: "horizon must be positive"},
-		{name: "horizon too long", horizon: 169 * time.Hour, confidence: 0.95, err: "at most 168h0m0s"},
+		{name: "horizon too long", horizon: 169 * time.Hour, confidence: 0.95, err: "at most 7 days"},
 		{name: "zero confidence", horizon: time.Hour, confidence: 0, err: "confidence must be"},
 		{name: "confidence of one", horizon: time.Hour, confidence: 1, err: "confidence must be"},
 		{name: "negative confidence", horizon: time.Hour, confidence: -0.5, err: "confidence must be"},
