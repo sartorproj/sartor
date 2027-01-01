@@ -4620,8 +4620,16 @@ components:
         requestedBy: {$ref: "#/components/schemas/AuditActor"}
         onlyMore: {type: boolean, description: True when Sartor itself did it. Running pods only get back what they had more of.}
         message: {type: string}
-        sentAt: {type: string, format: date-time, description: When the agent was told. Absent before that.}
-        error: {type: string, description: Why the agent didn't do it.}
+        sentAt:
+          type: string
+          format: date-time
+          description: When the agent was told, or with an `error`, when Sartor stopped asking it. Absent before that.
+        error:
+          type: string
+          description: |
+            Why the agent didn't do it, as it said last. Without `sentAt`, Sartor asks it again about
+            every 30 seconds, for 25 hours. Until then, asking for the undo again changes nothing,
+            unless `onlyMore` is true.
     ChangeUndoInput:
       type: object
       additionalProperties: false

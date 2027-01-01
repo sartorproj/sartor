@@ -2442,7 +2442,9 @@ type ChangeState string
 
 // ChangeUndo That somebody wants to have the change undone, or Sartor itself.
 type ChangeUndo struct {
-	// Error Why the agent didn't do it.
+	// Error Why the agent didn't do it, as it said last. Without `sentAt`, Sartor asks it again about
+	// every 30 seconds, for 25 hours. Until then, asking for the undo again changes nothing,
+	// unless `onlyMore` is true.
 	Error   *string `json:"error,omitempty"`
 	Message string  `json:"message"`
 
@@ -2453,7 +2455,7 @@ type ChangeUndo struct {
 	// RequestedBy Who did it, as they were called at that time.
 	RequestedBy AuditActor `json:"requestedBy"`
 
-	// SentAt When the agent was told. Absent before that.
+	// SentAt When the agent was told, or with an `error`, when Sartor stopped asking it. Absent before that.
 	SentAt *time.Time `json:"sentAt,omitempty"`
 }
 
