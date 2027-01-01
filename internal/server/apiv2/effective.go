@@ -255,7 +255,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	}
 	blocks := append(append([]policies.Block{}, resolved.Blocks...), others...)
 	out.Writes = EffectiveWrites{
-		Enabled: len(blocks) == 0, ApplyWith: ApplyWith(resolved.ApplyWith()), BlockedBy: blocks, WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
+		Enabled: len(blocks) == 0, ApplyWith: ApplyWith(resolved.ApplyWith()), BlockedBy: blocks, Automatic: optional(resolved.Agent && resolved.Automatic && terms != nil && terms.Automatic), WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
 	}
 	return out, nil
 }

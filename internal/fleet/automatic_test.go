@@ -245,6 +245,22 @@ func TestAutomatic_Failed(t *testing.T) {
 	assert.Len(t, a.sent(), 1)
 }
 
+// TestAutomatic_FailedWithoutGit has nowhere else to go, and doesn't try the same again right away.
+func TestAutomatic_FailedWithoutGit(t *testing.T) {
+	a := newApplying(t, `{"priority": 5, "settings": {"applyWith": "agent", "applyAutomatically": true, "cooldownPeriod": "1h"}}`)
+	a.east.Send(t, tailoring("api"), deployment("api"), namespaceObject())
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedFailed)
+	a.later.Add(int64(10 * time.Hour)) // And each analysis is 7 hours later.
+	ready := readyCondition(t, a.analyzeNow())
+	assert.Contains(t, ready.Message, "was undone or failed, so none is applied automatically until")
+	assert.Len(t, a.sent(), 1)
+	a.later.Add(int64(time.Hour))
+	ready = readyCondition(t, a.analyzeNow())
+	assert.Len(t, a.sent(), 2, ready.Message)
+	assert.Empty(t, a.git.PullRequests())
+}
+
 // TestAutomatic_Refused has an agent that doesn't take the change.
 func TestAutomatic_Refused(t *testing.T) {
 	a := newApplying(t, automatically)

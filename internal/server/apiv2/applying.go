@@ -139,7 +139,13 @@ func inUTC(t *time.Time) *time.Time {
 }
 
 func appliedOf(a *autoscalingv1alpha1.ChangeApplied) *ChangeApplied {
-	return &ChangeApplied{Phase: optional(string(a.Phase)), Reason: optional(a.Reason), Message: optional(a.Message), Since: timeOf(a.Since), Over: a.Over}
+	out := &ChangeApplied{
+		Phase: optional(string(a.Phase)), Reason: optional(a.Reason), Message: optional(a.Message), Since: timeOf(a.Since), Over: a.Over, Automatic: optional(a.Automatic),
+	}
+	if g := a.InGit; g != nil {
+		out.InGit = &AppliedInGit{State: string(g.State), Message: optional(g.Message), Change: optional(g.Change), TryAt: timeOf(g.TryAt)}
+	}
+	return out
 }
 
 func noticesOf(list []autoscalingv1alpha1.AppliedNotice) []AppliedNotice {

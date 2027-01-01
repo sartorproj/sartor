@@ -222,7 +222,7 @@ func (e *Engine) PrepareLive(
 		t.Status.LastAnalysis.Containers = append(t.Status.LastAnalysis.Containers, c)
 	}
 	req, plan, err := e.prepareWriteBack(ctx, t, atelier, template, func(g *writeback.Guard) { g.MaxChangePercent = 0 }, logger)
-	req.Body = "New pods in the cluster have these values already. After the merge, they come from Git.\n\n" + req.Body
+	req.Body = "Pods in the cluster have these values already. After the merge, they come from Git.\n\n" + req.Body
 	return req, plan, err
 }
 

@@ -1045,7 +1045,7 @@ func TestInCluster_ToGit(t *testing.T) {
 	assert.NotEqual(t, change, id)
 	require.Len(t, a.git.PullRequests(), 1)
 	pr := a.git.PullRequests()[0]
-	assert.Contains(t, pr.Body, "New pods in the cluster have these values already")
+	assert.Contains(t, pr.Body, "Pods in the cluster have these values already")
 	assert.Contains(t, pr.Body, "120m")
 	assert.Equal(t, 1, a.count("approvals"), "no policy requires an approval for a pull request")
 	s := a.status(a.east, "api")

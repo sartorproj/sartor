@@ -61,6 +61,7 @@ const (
 	SkipKillsUnread      = "signalsUnavailable"
 	SkipInvalidWriteBack = "invalidWriteBack"
 	SkipNoChange         = "noChange"
+	SkipNotInPlace       = "notInPlace"
 	SkipRanShort         = "ranShort"
 	SkipTargetChanged    = "targetChanged"
 	SkipTargetUnknown    = "targetUnknown"
@@ -520,6 +521,13 @@ func (s *Service) Apply(
 		if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
 			skip(item, SkipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
 			continue
+		}
+		if len(plan.NotInPlace) > 0 {
+			item.Message = "the agent can't give running pods everything: " + strings.Join(plan.NotInPlace, "; ")
+			if len(item.Changes) == 0 {
+				skip(item, SkipNotInPlace, item.Message)
+				continue
+			}
 		}
 		if len(item.Changes) == 0 && edit != nil && len(edit.Edits) > 0 {
 			item.Message = "the scaling targets in the open pull request change, and no request or limit does"

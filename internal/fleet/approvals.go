@@ -363,8 +363,8 @@ func (p *proposal) holdUp(ctx context.Context, content approval.Content) (*engin
 		return nil, "", nil
 	}
 	if until := undoneUntil(&p.t.Status, p.cooldown); p.automatic && p.fleet.Now().Before(until) {
-		return refuse(reasonUndone, fmt.Sprintf("%s: a change was undone, so none is applied automatically until %s. Somebody can still ask for it",
-			nothing(true), until.UTC().Format("2006-01-02 15:04 UTC")), 0), "A change was undone before", nil
+		return refuse(reasonUndone, fmt.Sprintf("%s: a change was undone or failed, so none is applied automatically until %s. Somebody can still ask for it",
+			nothing(true), until.UTC().Format("2006-01-02 15:04 UTC")), 0), "A change was undone or failed before", nil
 	}
 	// The values that count are only known when the agent is done.
 	applied, err := appliedIn(ctx, p.run.objects(), p.req.Target.Namespace)
@@ -378,17 +378,29 @@ func (p *proposal) holdUp(ctx context.Context, content approval.Content) (*engin
 // undoneHold is how long nothing is applied automatically at least after a change was undone.
 const undoneHold = 7 * 24 * time.Hour
 
+// failedHold is that after the agent couldn't make an automatic one, and no pull request can have it.
+const failedHold = 24 * time.Hour
+
 const reasonUndone = "ChangeUndone"
 
-// undoneUntil returns until when nothing is applied automatically because a change was undone. The
-// same would happen again and again otherwise.
+// undoneUntil returns until when nothing is applied automatically because a change was undone or
+// failed. The same would happen again and again otherwise.
 func undoneUntil(s *autoscalingv1alpha1.TailoringStatus, cooldown time.Duration) (until time.Time) {
 	for i := range s.Changes {
 		a := s.Changes[i].Applied
-		if a == nil || a.Since == nil || a.Phase != autoscalingv1alpha1.AppliedUndone && a.Phase != autoscalingv1alpha1.AppliedUndoing {
+		if a == nil || a.Since == nil {
 			continue
 		}
-		if t := a.Since.Add(max(cooldown, undoneHold)); t.After(until) {
+		hold := time.Duration(0)
+		switch {
+		case a.Phase == autoscalingv1alpha1.AppliedUndone, a.Phase == autoscalingv1alpha1.AppliedUndoing:
+			hold = undoneHold
+		case a.Phase == autoscalingv1alpha1.AppliedFailed && a.Automatic:
+			hold = failedHold
+		default:
+			continue
+		}
+		if t := a.Since.Add(max(cooldown, hold)); t.After(until) {
 			until = t
 		}
 	}
