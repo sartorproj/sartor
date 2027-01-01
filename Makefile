@@ -148,9 +148,20 @@ integration-metrics: integration-tools ## Install Prometheus, Alertmanager and C
 integration-kargo: integration-tools ## Install Kargo, cert-manager and Argo CD in the test cluster.
 	$(INTEGRATION_ENV) ./test/integration-env/up.sh kargo
 
+.PHONY: integration-sartor
+integration-sartor: integration-tools ## Build Sartor's server and agent and install them in the test cluster.
+	$(CONTAINER_TOOL) build -f Dockerfile.server -t sartor-server:integration .
+	$(CONTAINER_TOOL) build -f Dockerfile.agent -t sartor-agent:integration .
+	$(INTEGRATION_ENV) kind load docker-image sartor-server:integration sartor-agent:integration --name $(INTEGRATION_CLUSTER)
+	$(INTEGRATION_ENV) ./test/integration-env/up.sh sartor
+
 .PHONY: test-integration-metrics
-test-integration-metrics: ## Test with the real Prometheus, Alertmanager and ClickHouse.
+test-integration-metrics: ## Test Sartor with the real Prometheus, Alertmanager and ClickHouse.
 	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^(TestMetricsSources|TestAlertStory)$$' -count=1 -v -timeout 25m
+
+.PHONY: test-integration-messages
+test-integration-messages: ## Test what Sartor sends to fakes of Slack and Microsoft Teams.
+	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^TestMessages$$' -count=1 -v -timeout 20m
 
 .PHONY: test-integration-kargo
 test-integration-kargo: ## Test with the real Kargo and Argo CD.

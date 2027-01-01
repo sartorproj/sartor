@@ -161,7 +161,7 @@ func (c *Cluster) resend(t testing.TB) {
 	}
 	registry, err := targetkind.New(targetkind.Config{})
 	require.NoError(t, err)
-	collectors := append(collect.All(registry), collect.Applied())
+	collectors := append(append(collect.All(registry), collect.Kargo()...), collect.Applied())
 	c.collect(t, collectors)
 
 	states := make([]clusters.Collector, 0, len(collectors))

@@ -104,6 +104,11 @@ func TestFlags(t *testing.T) {
 	assert.True(t, slices.ContainsFunc(o.Collectors, measuresStarts))
 	assert.False(t, parse(t, server).collectNodes)
 	assert.True(t, parse(t, server, "--collect-nodes").collectNodes)
+	without, err := parse(t, server).options()
+	require.NoError(t, err)
+	with, err := parse(t, server, "--collect-kargo").options()
+	require.NoError(t, err)
+	assert.Len(t, with.Collectors, len(without.Collectors)+2)
 
 	o, err = parse(t, server, "--server-ca-hash="+pin, "--server-ca-file="+ca, "--enable-oom-patching",
 		"--prometheus-url=http://prometheus:9090").options()
@@ -252,6 +257,17 @@ func TestPermissions(t *testing.T) {
 		if slices.Contains(r.Resources, "secrets") && len(r.ResourceNames) == 0 {
 			assert.Equal(t, []string{"create"}, r.Verbs, "it can't read other Secrets")
 		}
+	}
+}
+
+// With --collect-kargo, the agent can only read, and nothing about it is needed without.
+func TestPermissions_Kargo(t *testing.T) {
+	assert.Equal(t, []rbacv1.PolicyRule{{
+		APIGroups: []string{"kargo.akuity.io"}, Resources: []string{"stages", "promotions"},
+		Verbs: []string{"list", "watch"},
+	}}, rulesOf(t, "kargo_role.yaml", "ClusterRole"))
+	for _, r := range rulesOf(t, "rbac.yaml", "ClusterRole") {
+		assert.NotContains(t, r.APIGroups, "kargo.akuity.io")
 	}
 }
 

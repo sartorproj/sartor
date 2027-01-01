@@ -127,23 +127,31 @@ A weekly workflow runs them with the newest releases. When it fails, an operator
 
 ### Real Tools in a Test Cluster
 
-`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs both parts on every pull request and on `main`:
+`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs all parts on every pull request and on `main`:
 
 | Part | Tools | What it tests |
 |------|-------|---------------|
-| `metrics` | Prometheus, Alertmanager, ClickHouse | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alert with its retry, the kill, memory and rollout time in both backends, and the resolved alert |
-| `kargo` | Kargo, Argo CD, cert-manager | The fields that tell which version runs in which stage, after a promotion through Git and after a failed one |
+| `metrics` | Prometheus, Alertmanager, ClickHouse, and Sartor's server and agent | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alerts arrive in Sartor with their workload, also one without a cluster label. Each leads to one message, which names the rollout as the likely cause, and the evidence shows what it changed. An operator can read the log of the killed container, a viewer can't, and a password in it is removed. The alerts stay the same ones when Alertmanager repeats them and when Sartor is replaced, and are resolved although Sartor is away at that time, with one answer in the chat. The kill, memory and rollout time are in both backends |
+| `messages` | Sartor's server and agent, with fakes of Slack and Microsoft Teams | What Sartor sends, answers and changes, what it does when a service refuses, limits or is away, that a replaced or killed server goes on, and that only an admin for all clusters sees the messages |
+| `kargo` | Kargo, Argo CD, cert-manager, and Sartor's server and agent | The fields of Kargo that Sartor reads. Sartor shows a promotion through Git and a failed one, with their workloads. It warns when a stage replaces a file that Sartor changes, and doesn't when a stage only changes the image. A key for some namespaces shows a stage only if it also has the namespace of the Kargo project |
 
 With Docker on Linux:
 
 ```bash
 make integration-cluster
-make integration-metrics test-integration-metrics
-make integration-kargo test-integration-kargo
+make integration-metrics integration-sartor test-integration-metrics
+make integration-sartor test-integration-messages
+make integration-kargo integration-sartor test-integration-kargo
 make integration-cluster-down
 ```
 
-The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use another cluster if you set `SARTOR_INTEGRATION_KUBECONFIG` and run `up.sh` and `go test` directly; without the variable they are skipped. Only use a cluster without anything of value. Its pods have to reach the ports 18080 and 18443 of the machine that runs the tests.
+The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use another cluster if you set `SARTOR_INTEGRATION_KUBECONFIG` and run `up.sh` and `go test` directly; without the variable they are skipped. Only use a cluster without anything of value. Its pods have to reach the ports 18080, 18443 and 18444 of the machine that runs the tests, and its nodes need the images `sartor-server:integration` and `sartor-agent:integration`.
+
+`up.sh sartor` changes the DNS of the test cluster: `slack.com` leads to the fake there. Sartor only trusts the CA of the tests, so it can never reach the real Slack. The part `messages` puts its messages into the database as the server does it, to test what no alert leads to.
+
+The part `metrics` keeps how its alerts went in `bin/integration-records`: every delivery of Alertmanager with its times, the samples of the rules and of the scrapes in Prometheus, and the alerts, signals and events in Sartor. When it fails in CI, they are the artifact `records-metrics` of the run. `TestAlertStory` needs a new installation: Sartor remembers the alerts and changes of a run just before, so the same alert would fire again instead of being new.
+
+What the API describes but Sartor doesn't have yet is skipped: the cause, the logs and the messages of an alert, and the promotions of Kargo. These tests run as soon as the server has it.
 
 `test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
 

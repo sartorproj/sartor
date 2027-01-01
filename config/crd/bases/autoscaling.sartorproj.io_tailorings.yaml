@@ -1141,8 +1141,8 @@ spec:
                 properties:
                   note:
                     description: |-
-                      Note says what could not be found out although spec.flux.enabled is set in
-                      the Atelier.
+                      Note says what could not be found out: about Flux although spec.flux.enabled
+                      is set in the Atelier, or about the steps of Kargo.
                     type: string
                   owners:
                     description: |-

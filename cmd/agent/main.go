@@ -81,6 +81,7 @@ type flags struct {
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
 	collectNodes, measurePodStarts       bool
+	collectKargo                         bool
 	applyNamespaces                      string
 	applyFloor, applyCeiling             string
 	applyMaxDecrease                     int
@@ -139,6 +140,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 		"The least CPU and memory a change can give a container.")
 	fs.StringVar(&f.applyCeiling, "apply-ceiling", "",
 		"The most CPU and memory a change can give a container, such as cpu=8,memory=32Gi.")
+	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
+		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
+			"Requires the permissions in kargo_role.yaml.")
 	fs.BoolVar(&f.recordChanges, "record-changes", false,
 		"If set, record rollouts, changed settings of workloads and autoscalers, warnings of Kubernetes and what happens to "+
 			"nodes, and send it. Requires the permissions in recorder_role.yaml.")
@@ -193,6 +197,9 @@ func (f *flags) options() (agent.Options, error) {
 	o.Collectors = collect.All(kinds)
 	if f.measurePodStarts {
 		o.Collectors = append(o.Collectors, collect.StartsOf(o.Collectors))
+	}
+	if f.collectKargo {
+		o.Collectors = append(o.Collectors, collect.Kargo()...)
 	}
 	if f.prometheusURL != "" && f.clickhouseConfig != "" {
 		return o, errors.New("--prometheus-url and --clickhouse-config can't both be set")
