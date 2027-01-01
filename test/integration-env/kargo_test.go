@@ -189,7 +189,6 @@ type promotionStage struct {
 // testPromotions checks what Sartor says about the promotions of TestKargo.
 func testPromotions(t *testing.T, c client.Client) {
 	s := newSartor(t, c, "--role", "viewer")
-	s.skipWithout(t, "/api/v2/promotion-stages")
 	stages := map[string]promotionStage{}
 	eventually(t, "Sartor knows the promotions", 2*time.Minute, func(ctx context.Context) error {
 		var list struct {

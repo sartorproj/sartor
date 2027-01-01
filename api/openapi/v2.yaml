@@ -551,8 +551,10 @@ paths:
 
         Changes without a pull request are only in the list when `phase` asks for
         them. A change keeps its id when its pull request is opened. One that
-        only updates an open pull request is gone once that is done. For one that the
-        agent applies, the same is true until the agent has it.
+        only updates an open pull request becomes a part of the change of that
+        once it is written, and isn't in the list any more. Its id still leads
+        there, see `/changes/{change}`. One that the agent applies is also only in
+        the list when `phase` asks for it, until the agent has it.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - name: namespace
@@ -584,6 +586,14 @@ paths:
               type: string
               enum: [pending, approved]
               x-enum-varnames: [OnlyPendingApproval, OnlyApproved]
+        - name: mayApprove
+          in: query
+          description: |
+            With `true`, only changes that wait for an approval and that the caller may approve now:
+            those with `approval.mayDecide.approve`. `total` counts them on all pages. It needs neither
+            `approval` nor `phase`. There are none for callers who never can approve, such as API
+            keys. `false` is the same as leaving it out.
+          schema: {type: boolean}
         - name: phase
           in: query
           description: How far the change is. Can be repeated. `all` is for every phase.
@@ -616,6 +626,11 @@ paths:
       operationId: getChange
       tags: [changes]
       summary: One change, with everything that happened to it
+      description: |
+        When the change went into a pull request that was open already, the answer is the
+        change of that pull request, with another `id`. Events in the audit log and for
+        webhooks keep the id from before. It is unknown (404) when that happened before the
+        servers had this, and can be when servers of an older version ran since.
       parameters:
         - $ref: "#/components/parameters/ChangePath"
       responses:
@@ -2125,9 +2140,13 @@ paths:
       tags: [alerts]
       summary: What happened around the start of an alert
       description: |
-        It is collected once when the alert fires, and again when it fires again.
+        It is collected when the alert fires, and some more times in the hour after,
+        because changes and samples come late. When it fires again or gets another
+        workload, it is collected anew.
+
         Each part has its own `status`, and only `ready` means that everything is
-        there. What is next to an alert in time doesn't have to be its cause.
+        there. `cause` comes from fixed rules and is never certain. What is next to an
+        alert in time doesn't have to be its cause.
       responses:
         "200":
           description: What is known so far
@@ -2163,8 +2182,8 @@ paths:
       tags: [alerts]
       summary: Open a pull request with the fix of an alert
       description: |
-        Needs the role `operator` for the workload. It does what `proposedFix` of
-        the alert says, in a pull or merge request that somebody has to merge.
+        Needs the role `operator` for the workload, and always an API key, also while
+        the server has none. It does what `proposedFix` of the alert says, in a pull or merge request that somebody has to merge.
         Policies count as for every other change, also one that requires an approval first.
 
         Send the `version` that you have read. If the fix is another one by now, the
@@ -2243,8 +2262,8 @@ paths:
       summary: Where messages about alerts are sent
       description: |
         The first route that matches an alert counts, and the ones after it only if
-        it has `continue`. An alert without a route goes to the integration that has
-        a default destination in its settings, if there is one.
+        it has `continue`. An alert without a route goes to every integration that has
+        a default destination in its settings.
 
         Only callers who can see everything see the routes.
       responses:
@@ -7209,7 +7228,12 @@ components:
           description: Absent when it isn't about exactly one workload that Sartor knows.
         unmatched: {type: string, description: Why there is no workload or no cluster.}
         generation: {type: integer, format: int32, description: "Starts with 1, and grows when it fires again."}
-        openedAt: {type: string, format: date-time}
+        openedAt:
+          type: string
+          format: date-time
+          description: |
+            When it began to fire the first time. It stays the same when it fires again,
+            and `startsAt` of its evidence says when that was.
         endedAt: {type: string, format: date-time, description: Absent while it is firing.}
         lastSeenAt: {type: string, format: date-time}
         signalCount: {type: integer, description: How many alerts of the service are in it.}
@@ -7277,10 +7301,14 @@ components:
       description: |
         - `pending`: it isn't worked out yet.
         - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
-        - `alreadyOpen`: there is a pull request with these values. `change` names it.
+        - `alreadyOpen`: somebody asked for it, or there is a pull request with these
+          values. `change` names the change, which can still wait for its pull request.
+          `message` says so then. A pull request that lowers something in Git which isn't
+          live yet doesn't count: the fix is `ready`, and sets that back.
         - `blocked`: Sartor knows what to change, but can't, for example because a
           policy forbids it or nobody said where the values are in Git.
-        - `notPossible`: Sartor knows no change of requests or limits that helps.
+        - `notPossible`: Sartor knows no change of requests or limits that helps, or
+          the fix was merged already. `outcome` is set then.
       enum: [pending, ready, alreadyOpen, blocked, notPossible]
       x-enum-varnames: [FixPending, FixReady, FixAlreadyOpen, FixBlocked, FixNotPossible]
     AlertFix:
@@ -7291,7 +7319,9 @@ components:
         state: {$ref: "#/components/schemas/AlertFixState"}
         version:
           type: string
-          description: Changes with everything else in here except `change`. Absent when there is nothing to send.
+          description: |
+            Another one for every other fix. It stays the same when only the state, the
+            change or the time are others. Absent when there is nothing to send.
         reason:
           type: string
           description: |
@@ -7300,10 +7330,17 @@ components:
         message: {type: string, description: The same for people.}
         before:
           type: array
-          description: The resources of the containers that would change.
+          description: |
+            What the containers that would change run with now. When `change` has an open
+            pull request, it is what ran when that was opened, like in its description.
           items: {$ref: "#/components/schemas/NamedResources"}
         after:
           type: array
+          description: |
+            What they would get. When `change` has an open pull request, it is everything
+            that this changes by now. That can be more than the fix asked for, and values
+            that it isn't about. Values that are still to be set back, because the pull
+            request has them below Git, are also here while the fix is `ready`.
           items: {$ref: "#/components/schemas/NamedResources"}
         costPerMonth:
           type: object
@@ -7323,6 +7360,20 @@ components:
             branch: {type: string}
             path: {type: string}
         change: {type: string, description: The `id` of the change with its pull request.}
+        outcome:
+          type: string
+          description: |
+            Whether the fix helped, once it was merged. `waiting` until that can be
+            told, and `unclear` when it can't.
+          enum: [waiting, helped, didNotHelp, unclear]
+          x-go-type-name: AlertFixOutcome
+          x-enum-varnames: [FixWaiting, FixHelped, FixDidNotHelp, FixUnclear]
+        recommendation:
+          type: string
+          description: |
+            Where this API has the usual recommendation for the workload, which doesn't
+            depend on the alert. It is there when there is no fix to send.
+          example: /api/v2/clusters/prod/namespaces/shop/workloads/Deployment/api/recommendation
         computedAt: {type: string, format: date-time}
     AlertFixRequest:
       type: object
@@ -7356,16 +7407,47 @@ components:
         collectedAt: {type: string, format: date-time}
     AlertEvidence:
       type: object
-      required: [generation, complete, changes, usage, sizing, sartorChanges, promotions, logs]
+      required: [generation, complete, cause, changes, usage, sizing, sartorChanges, promotions, logs]
       properties:
         generation: {type: integer, format: int32, description: Which `generation` of the alert it is about.}
+        startsAt:
+          type: string
+          format: date-time
+          description: |
+            The start that the evidence and its times are about, such as the 2 hours before
+            it: when this `generation` of the alert began to fire. It is later than
+            `openedAt` of the alert when it fired again. Absent when it isn't known, for
+            example when it fired again and ended while the server was away. The evidence is
+            then about the time around the end of the alert.
         complete: {type: boolean, description: Whether nothing is `pending` any more.}
+        cause: {$ref: "#/components/schemas/AlertCause"}
         changes: {$ref: "#/components/schemas/ChangeEvidence"}
         usage: {$ref: "#/components/schemas/UsageEvidence"}
         sizing: {$ref: "#/components/schemas/SizingEvidence"}
         sartorChanges: {$ref: "#/components/schemas/SartorChangeEvidence"}
         promotions: {$ref: "#/components/schemas/PromotionEvidence"}
         logs: {$ref: "#/components/schemas/LogEvidence"}
+    AlertCause:
+      type: object
+      required: [confidence, summary, reasons, missing]
+      properties:
+        confidence:
+          type: string
+          description: |
+            - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+            - `possible`: it is only near in time, or a hint.
+            - `unknown`: nothing was found, which doesn't mean that all is well.
+          enum: [likely, possible, unknown]
+          x-enum-varnames: [CauseLikely, CausePossible, CauseUnknown]
+        kind:
+          type: string
+          description: What it is about. Absent when it is `unknown`. There can be more of them later.
+          enum: [outOfMemory, rollout, settings, podsFail, cpuThrottling, sartorChange]
+          x-enum-varnames: [CauseOutOfMemory, CauseRollout, CauseSettings, CausePodsFail, CauseCPUThrottling, CauseSartorChange]
+        summary: {type: string, description: One sentence.}
+        reasons: {type: array, items: {type: string}, description: What speaks for it.}
+        missing: {type: array, items: {type: string}, description: "What couldn't be looked at, so that another cause can be hidden there."}
+        change: {type: string, description: The `id` of the one of `changes` that it is about.}
     ChangeEvidence:
       allOf:
         - $ref: "#/components/schemas/EvidencePart"
@@ -7374,7 +7456,9 @@ components:
           properties:
             items:
               type: array
-              description: What changed in the 2 hours before the alert, the nearest first. At most 50.
+              description: |
+                What changed from 2 hours before the alert to 15 minutes after its start,
+                the nearest first. At most 50.
               items: {$ref: "#/components/schemas/ClusterChange"}
             gaps:
               type: array
@@ -7406,7 +7490,9 @@ components:
           properties:
             items:
               type: array
-              description: The changes of Sartor that went live before the alert, the last first. At most 5.
+              description: |
+                The pull requests of Sartor that went live in the 24 hours before the alert,
+                the last first, and those that are open or wait. At most 5.
               items: {$ref: "#/components/schemas/Change"}
     PromotionEvidence:
       allOf:
@@ -7440,17 +7526,20 @@ components:
           items: {$ref: "#/components/schemas/EvidencePoint"}
         throttledPercent:
           type: array
+          description: In the time since the point before.
           items: {$ref: "#/components/schemas/EvidencePoint"}
         restarts:
           type: array
-          description: How many there were since the point before, in all pods.
+          description: |
+            How many there were since the point before, in all pods. Often there are
+            only two points, the first one without a value.
           items: {$ref: "#/components/schemas/EvidencePoint"}
     EvidencePoint:
       type: object
       required: [at]
       properties:
         at: {type: string, format: date-time}
-        value: {type: number, description: Absent when there is no sample.}
+        value: {type: number, format: double, description: Absent when there is no sample.}
     EvidenceSizing:
       type: object
       required: [container]
@@ -7487,6 +7576,11 @@ components:
               time: {type: string, format: date-time}
               text: {type: string}
         truncated: {type: boolean, description: Whether there were more in this time.}
+        beforeStart:
+          type: boolean
+          description: |
+            `true` when there was too much in the log to read up to the start of the alert,
+            so all lines are from before it. Else absent.
         redacted: {type: integer, description: How many values were removed.}
         readAt: {type: string, format: date-time}
         expiresAt: {type: string, format: date-time, description: When they are deleted. Absent when they aren't stored.}

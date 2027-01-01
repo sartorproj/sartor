@@ -19,6 +19,7 @@ package alerts
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -262,6 +263,49 @@ func TestPlace_JobsInOrder(t *testing.T) {
 	require.NoError(t, <-sent)
 	assert.Equal(t, second, f.detail(list[0].ID).Name)
 	assert.Equal(t, "late", f.detail(list[1].ID).Name)
+}
+
+// The evidence is for those who may see the workload it is of. The router
+// looks at the alert next, whatever it is about by then.
+func TestPlace_EvidenceStaysBehind(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+		kept    bool
+	}{
+		"the same":           {"east", aboutWeb(), true},
+		"other workload":     {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"no workload there":  {"east", labels("namespace", "bank"), false},
+		"other cluster":      {"west", aboutWeb(), false},
+		"unknown cluster":    {"north", aboutWeb(), false},
+		"less known than it": {"east", labels("namespace", "shop"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := placesFixture(t)
+			f.exec("INSERT INTO clusters (name) VALUES ('west')")
+			f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+			s, other := aboutWebSignal("x"), aboutWebSignal("y")
+			other.GroupKey = "other"
+			f.signed("1", s, other)
+			for _, a := range f.list() {
+				f.exec("INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) VALUES ($1, 'x', 'x', 1, now(), now())", a.ID)
+				f.exec("INSERT INTO alert_evidence (alert_id, kind, generation, status, message) VALUES ($1, 'changes', 1, 'ready', ''), ($1, 'usage', 1, 'ready', '')", a.ID)
+				f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $2, id, cluster_id, '1' FROM alerts WHERE id = $1", a.ID, EvidenceJob)
+			}
+			s.Cluster, s.Labels = c.cluster, c.labels
+			f.signed("2", s)
+			require.Len(t, f.list(), 2)
+			var evidence, collects, looks int
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&evidence, &collects, &looks) },
+				`SELECT (SELECT count(*) FROM alert_evidence), (SELECT count(*) FROM jobs WHERE kind = $1),
+					(SELECT count(*) FROM alert_watches WHERE place = '' AND due_at <= now())`, EvidenceJob))
+			if c.kept {
+				assert.Equal(t, []int{4, 2, 0}, []int{evidence, collects, looks})
+			} else {
+				assert.Equal(t, []int{2, 1, 1}, []int{evidence, collects, looks}, "only that of the other alert stays")
+			}
+		})
+	}
 }
 
 func aboutWebSignal(id string) integration.Signal {
@@ -569,4 +613,93 @@ func TestPlace_EndsWithTheDelivery(t *testing.T) {
 	f.alertmanager(amBody("g", amAlert{"a", aboutWeb(), time.Hour, firing}, amAlert{"b", aboutWeb(), time.Hour, 0}))
 	f.alertmanager(amBody("g", amAlert{"a", aboutWeb(), time.Hour, 0}))
 	assert.Equal(t, []string{"alert.fired east firing Something is wrong with a", "alert.resolved east resolved Something is wrong with a"}, f.sent("east"))
+}
+
+// A fix is for those who may see its workload, and is never sent for another one.
+func TestPlace_FixStaysBehind(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+		kept    bool
+	}{
+		"the same":        {"east", aboutWeb(), true},
+		"other workload":  {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"other cluster":   {"west", aboutWeb(), false},
+		"unknown cluster": {"north", aboutWeb(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.agent("east", true)
+			f.exec("INSERT INTO clusters (name) VALUES ('west')")
+			f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+			f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+			s := integration.Signal{
+				Type: integration.AlertSignal, Fingerprint: "x", GroupKey: "g", State: integration.Firing, Title: "x", Cluster: "east", Labels: aboutWeb(),
+			}
+			f.signed("1", s)
+			id := f.one().ID
+			f.exec("INSERT INTO alert_fixes (alert_id, version, state) VALUES ($1, '1', 'ready')", id)
+			f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $1, id, cluster_id, '1' FROM alerts", FixJob)
+			s.Cluster, s.Labels = c.cluster, c.labels
+			f.signed("2", s)
+			require.Equal(t, id, f.one().ID)
+			var fix, job bool
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&fix, &job) },
+				"SELECT EXISTS (SELECT FROM alert_fixes), EXISTS (SELECT FROM jobs WHERE kind = $1)", FixJob))
+			assert.Equal(t, []bool{c.kept, c.kept}, []bool{fix, job})
+		})
+	}
+}
+
+// TestPlace_MovesWhileSaved has alerts that move while their fixes are saved. A save has the job
+// first, and still gets the alert and the fix.
+func TestPlace_MovesWhileSaved(t *testing.T) {
+	f := newFixture(t)
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+	about := func(labels map[string]string) (list []integration.Signal) {
+		for _, group := range []string{"g", "h"} {
+			list = append(list, integration.Signal{
+				Type: integration.AlertSignal, Fingerprint: group, GroupKey: group, State: integration.Firing, Title: "x", Cluster: "east", Labels: labels,
+			})
+		}
+		return list
+	}
+	f.signed("1", about(aboutWeb())...)
+	require.Len(t, f.list(), 2)
+	f.exec("INSERT INTO alert_fixes (alert_id, version, state) SELECT id, '1', 'ready' FROM alerts")
+	f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $1, id, cluster_id, '1' FROM alerts", FixJob)
+
+	moved := make(chan error, 1)
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		lock := func(sql string, args ...any) {
+			_, err := tx.Exec(t.Context(), sql, args...)
+			require.NoError(t, err, sql)
+		}
+		lock("SELECT FROM jobs WHERE kind = $1 AND key = (SELECT min(id) FROM alerts) FOR UPDATE", FixJob)
+		body, err := json.Marshal(integration.Delivery{ID: "2", Signals: about(labels("namespace", "bank", "deployment", "vault"))})
+		require.NoError(t, err)
+		go func() {
+			moved <- f.send(signed, http.Header{"Signature": {fmt.Sprint("signed ", len(body))}}, string(body))
+		}()
+		require.Eventually(t, func() bool {
+			waits := false
+			err := f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&waits) },
+				"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')")
+			return err == nil && waits
+		}, 10*time.Second, 5*time.Millisecond, "the delivery doesn't wait")
+		lock("SELECT FROM jobs WHERE kind = $1 ORDER BY key FOR UPDATE", FixJob)
+		lock("SELECT FROM alerts FOR SHARE")
+		lock("SELECT FROM alert_fixes FOR UPDATE")
+		return nil
+	}))
+	require.NoError(t, <-moved)
+	for _, a := range f.list() {
+		assert.Equal(t, "vault", a.Name)
+	}
+	fixes := 0
+	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&fixes) },
+		"SELECT (SELECT count(*) FROM alert_fixes) + (SELECT count(*) FROM jobs WHERE kind = $1)", FixJob))
+	assert.Zero(t, fixes)
 }

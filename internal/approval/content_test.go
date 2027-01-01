@@ -17,13 +17,19 @@ limitations under the License.
 package approval
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/policies"
 )
 
 func setting(container, cpu string) Content {
@@ -77,4 +83,54 @@ func TestContent_SamePlace(t *testing.T) {
 	other.PullRequest = &PullRequest{Number: 1}
 	assert.False(t, first.SamePlace(other))
 	assert.False(t, other.SamePlace(first))
+}
+
+// TestContent_WithFix is for an open pull request with a fix, which gets no bounds and only some values.
+func TestContent_WithFix(t *testing.T) {
+	change := &autoscalingv1alpha1.ChangeRecord{PRNumber: 1, State: provider.StateOpen}
+	req := &writeback.Request{
+		Updates: setting("app", "100m").Updates, AlignedResources: []string{"cpu"}, Change: change,
+		VPABounds: map[string]map[string]writer.VPABounds{"web": {"app": {MaxAllowed: &writer.ResourceValues{CPU: new(resource.MustParse("200m"))}}}},
+	}
+	of := func(intoOpen bool) Content {
+		c, err := ContentOf(history.Workload{}, req, policies.Rules{}, intoOpen)
+		require.NoError(t, err)
+		return c
+	}
+	assert.Len(t, of(true).Bounds(), 1)
+	change.Fix = &autoscalingv1alpha1.ChangeFix{}
+	c := of(true)
+	assert.Empty(t, c.Bounds())
+	assert.Empty(t, c.AlignedResources)
+	assert.Len(t, of(false).Bounds(), 1, "the pull request is closed before")
+
+	assert.Len(t, c.Writes(), 1, "not known yet")
+	c.Preview(writeback.Previewed{Body: "nothing"})
+	assert.Empty(t, c.Writes(), "Git has it already")
+	assert.Equal(t, "nothing", c.Texts.Body)
+	encoded, err := json.Marshal(c)
+	require.NoError(t, err)
+	var stored Content
+	require.NoError(t, json.Unmarshal(encoded, &stored))
+	assert.Empty(t, stored.Writes())
+}
+
+func TestContent_Moved(t *testing.T) {
+	in := func(change func(*Place)) Content {
+		p := Place{ApplyWith: WithAgent, Object: &Object{UID: "1", Template: map[string]autoscalingv1alpha1.ResourceRequirements{"app": {}}}}
+		if change != nil {
+			change(&p)
+		}
+		return Content{Place: p}
+	}
+	for want, change := range map[string]func(*Place){
+		"": nil,
+		"The values get to the workload in another way now": func(p *Place) { p.ApplyWith, p.Object = WithPullRequest, nil },
+		"The workload has other values now": func(p *Place) {
+			p.Object.Template = map[string]autoscalingv1alpha1.ResourceRequirements{"app": {Limits: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse("1"))}}}
+		},
+		"The workload was deleted and created again": func(p *Place) { p.Object.UID = "2" },
+	} {
+		assert.Equal(t, want, in(nil).Moved(in(change)))
+	}
 }

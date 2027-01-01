@@ -56,6 +56,9 @@ type Content struct {
 	Values
 	// FileChanges is every value that changes in Git, also those that follow from Values.
 	FileChanges []writeback.FileEdit `json:"fileChanges"`
+	// Written are those of Updates that are written. The others are as high in Git already. It is
+	// nil when that isn't known.
+	Written []writer.ResourceUpdate `json:"written,omitzero"`
 	// Rules are what was in force when the values were calculated.
 	Rules policies.Rules `json:"rules"`
 	// Edits are those of policies and of the override that can be the cause.
@@ -107,6 +110,8 @@ type Values struct {
 	VPABounds        map[string]map[string]writer.VPABounds `json:"vpaBounds,omitempty"`
 	Autoscaler       *writeback.AutoscalerEdit              `json:"autoscaler,omitempty"`
 	AlignedResources []string                               `json:"alignedResources,omitempty"`
+	// OnlyRaises is true for a fix of an alert: a value that is as high in Git already stays.
+	OnlyRaises bool `json:"onlyRaises,omitempty"`
 }
 
 // Texts describe the values in Git. They aren't a part of the digest.
@@ -114,6 +119,9 @@ type Texts struct {
 	Title         string `json:"title"`
 	Body          string `json:"body"`
 	CommitMessage string `json:"commitMessage"`
+	// Why and Notes are those of a writeback.Raise.
+	Why   string              `json:"why,omitempty"`
+	Notes map[string][]string `json:"notes,omitempty"`
 }
 
 // ContentOf returns what req writes to w. Without intoOpen, its open pull request is closed first.
@@ -135,6 +143,12 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 			c.Object.Template[u.ContainerName] = a.Template[u.ContainerName]
 		}
 	}
+	if req.HasFix() && intoOpen {
+		c.VPABounds, c.AlignedResources = nil, nil // They aren't written there.
+	}
+	if r := req.Raise; r != nil {
+		c.OnlyRaises, c.Texts.Why, c.Texts.Notes = true, r.Why, r.Notes
+	}
 	for _, u := range req.Updates {
 		c.Live[u.ContainerName] = req.Live[u.ContainerName]
 	}
@@ -148,6 +162,19 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 	}
 	var out Content
 	return out, json.Unmarshal(encoded, &out)
+}
+
+// Writes returns the values that are written for containers.
+func (c Content) Writes() []writer.ResourceUpdate {
+	if c.Written != nil {
+		return c.Written
+	}
+	return c.Updates
+}
+
+// Preview adds what is known about the write of c.
+func (c *Content) Preview(p writeback.Previewed) {
+	c.FileChanges, c.Written, c.Texts.Body = p.Edits, append([]writer.ResourceUpdate{}, p.Updates...), p.Body
 }
 
 // Bounds are those of a container in the policy of a VerticalPodAutoscaler.
@@ -237,6 +264,10 @@ func (c Content) Fill(req writeback.Request) writeback.Request {
 	req.Approved = append([]writeback.FileEdit{}, c.FileChanges...)
 	req.Updates, req.VPABounds, req.Autoscaler, req.AlignedResources = c.Updates, c.VPABounds, c.Autoscaler, c.AlignedResources
 	req.Title, req.Body, req.CommitMessage = c.Texts.Title, c.Texts.Body, c.Texts.CommitMessage
+	req.Raise = nil
+	if c.OnlyRaises {
+		req.Raise = &writeback.Raise{Why: c.Texts.Why, Notes: c.Texts.Notes}
+	}
 	// Values that nobody has approved aren't corrected on the way.
 	req.NoShrink = nil
 	req.Current, req.Live = map[string]*writer.ResourceValues{}, maps.Clone(req.Live)
@@ -257,6 +288,23 @@ func (c Content) Fill(req writeback.Request) writeback.Request {
 // SamePlace tells whether both write to the same place in the same way, for a workload that has
 // the same values now.
 func (c Content) SamePlace(o Content) bool { return equal(c.Place, o.Place, 0) }
+
+// Moved says why c and o aren't for the same place, or "" when they are.
+func (c Content) Moved(o Content) string {
+	switch {
+	case c.SamePlace(o):
+		return ""
+	case !equal(c.PullRequest, o.PullRequest, 0):
+		return "The pull request of the workload changed"
+	case c.ApplyWith != o.ApplyWith:
+		return "The values get to the workload in another way now"
+	case !equal(c.Live, o.Live, 0) || c.Object != nil && o.Object != nil && !equal(c.Object.Template, o.Object.Template, 0):
+		return "The workload has other values now"
+	case c.Object != nil:
+		return "The workload was deleted and created again"
+	}
+	return "The place of the values in Git changed"
+}
 
 // Close tells whether the values differ by less than this percentage, or not at all.
 func (c Content) Close(o Content, percent int32) bool {

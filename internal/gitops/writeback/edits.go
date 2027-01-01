@@ -89,6 +89,15 @@ func NotCovered(approved, edits []FileEdit) *FileEdit {
 	return nil
 }
 
+// OtherFields tells whether edits change a field of the workload that isn't among shown, with any value.
+func OtherFields(shown, edits []FileEdit) bool {
+	return slices.ContainsFunc(edits, func(e FileEdit) bool {
+		return e.OtherObject == nil && !slices.ContainsFunc(shown, func(o FileEdit) bool {
+			return o.OtherObject == nil && e.Path == o.Path && e.Field == o.Field && ptr.Equal(e.Object, o.Object)
+		})
+	})
+}
+
 // editsOf returns every value that changes replace in files.
 func (r Request) editsOf(files map[string][]byte, changes []provider.FileChange) ([]FileEdit, error) {
 	out := []FileEdit{}
@@ -123,9 +132,39 @@ func commit(
 	return p.Commit(ctx, to)
 }
 
-// Preview returns every value that Apply would change in Git now, and writes nothing. With
-// closing, the open pull request is about to be closed, which can fail.
-func Preview(ctx context.Context, p provider.Provider, req Request, closing bool) ([]FileEdit, error) {
+// Raising returns the values of a request that only raises them which are higher than those in the
+// base branch: what its pull request changes in the end, also when one is open already.
+func Raising(ctx context.Context, p provider.Provider, req Request) ([]writer.ResourceUpdate, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	files, err := readFiles(ctx, p, req, base, req.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	raising, _, err := req.onlyRaising(files[req.Path])
+	return raising.Updates, err
+}
+
+// Previewed is what Apply would write now.
+type Previewed struct {
+	// Edits are all values that change in Git.
+	Edits []FileEdit
+	// Updates are the values of the request that are written, and Body describes them. A request
+	// that only raises values has fewer than it asks for. What is set back is among them with SetsBack.
+	Updates []writer.ResourceUpdate
+	Body    string
+	// SetsBack is true when it sets back what the open pull request lowers in Git, like in Check.
+	SetsBack bool
+}
+
+// Preview returns what Apply would change in Git now, and writes nothing. With closing, the open
+// pull request is about to be closed, which can fail.
+func Preview(ctx context.Context, p provider.Provider, req Request, closing bool) (*Previewed, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -136,7 +175,7 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 	if err != nil {
 		return nil, err
 	}
-	out := []FileEdit{}
+	out := &Previewed{Edits: []FileEdit{}}
 	if open == nil || closing {
 		base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
 		if err != nil {
@@ -146,39 +185,63 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 		if err != nil {
 			return nil, err
 		}
-		r, err := render(files, req, req.Updates)
+		raising, r, err := renderNew(files, req)
 		if err != nil {
 			return nil, err
 		}
-		if out, err = req.editsOf(files, r.changes); err != nil {
+		if out.Edits, err = req.editsOf(files, r.changes); err != nil {
 			return nil, err
 		}
+		out.Updates, out.Body = raising.Updates, raising.describe().Body
 	}
 	if open == nil {
 		return out, nil
 	}
-	edits, err := previewOpen(ctx, p, req, open)
+	inOpen, err := previewOpen(ctx, p, req, open)
 	if limited := (*provider.RateLimitError)(nil); err != nil && (!closing || provider.Unavailable(err) || errors.As(err, &limited)) {
 		return nil, err
 	}
-	// Otherwise nothing can be written to the pull request, which is about to be closed anyway.
-	for _, e := range edits {
-		if NotCovered(out, []FileEdit{e}) != nil {
-			e.OpenPullRequest = closing
-			out = append(out, e)
+	if !closing {
+		return inOpen, nil
+	}
+	if err != nil {
+		// Nothing can be written to the pull request, which is about to be closed anyway.
+		return out, nil
+	}
+	for _, e := range inOpen.Edits {
+		if NotCovered(out.Edits, []FileEdit{e}) != nil {
+			e.OpenPullRequest = true
+			out.Edits = append(out.Edits, e)
 		}
 	}
 	return out, nil
 }
 
-func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) ([]FileEdit, error) {
+// renderNew returns what a new pull request would have.
+func renderNew(files map[string][]byte, req Request) (Request, *rendered, error) {
+	raising, _, err := req.onlyRaising(files[req.Path])
+	if err != nil || raising.nothingToRaise() {
+		return raising, &rendered{}, err
+	}
+	r, err := render(files, raising, raising.Updates)
+	if err != nil {
+		return raising, nil, err
+	}
+	return raising, r, raising.fitsAfter(files[req.Path], r)
+}
+
+func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Previewed, error) {
 	files, err := readOpen(ctx, p, req, open)
 	if err != nil {
 		return nil, err
 	}
-	r, _, err := renderOpen(files, req, open)
+	req, r, short, _, err := renderOpen(ctx, p, files, req, open)
 	if err != nil {
 		return nil, err
 	}
-	return req.editsOf(files, r.changes)
+	edits, err := req.editsOf(files, r.changes)
+	low := req.belowGit(short.Restored)
+	return &Previewed{
+		Edits: edits, Updates: together(req.Updates, BackTo(low)), Body: req.describeWhole(short.Corrections).Body, SetsBack: len(low) > 0,
+	}, err
 }

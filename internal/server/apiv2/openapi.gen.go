@@ -81,6 +81,81 @@ func (e AgentState) Valid() bool {
 	}
 }
 
+// Defines values for AlertCauseConfidence.
+const (
+	CauseLikely   AlertCauseConfidence = "likely"
+	CausePossible AlertCauseConfidence = "possible"
+	CauseUnknown  AlertCauseConfidence = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the AlertCauseConfidence enum.
+func (e AlertCauseConfidence) Valid() bool {
+	switch e {
+	case CauseLikely:
+		return true
+	case CausePossible:
+		return true
+	case CauseUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertCauseKind.
+const (
+	CauseCPUThrottling AlertCauseKind = "cpuThrottling"
+	CauseOutOfMemory   AlertCauseKind = "outOfMemory"
+	CausePodsFail      AlertCauseKind = "podsFail"
+	CauseRollout       AlertCauseKind = "rollout"
+	CauseSartorChange  AlertCauseKind = "sartorChange"
+	CauseSettings      AlertCauseKind = "settings"
+)
+
+// Valid indicates whether the value is a known member of the AlertCauseKind enum.
+func (e AlertCauseKind) Valid() bool {
+	switch e {
+	case CauseCPUThrottling:
+		return true
+	case CauseOutOfMemory:
+		return true
+	case CausePodsFail:
+		return true
+	case CauseRollout:
+		return true
+	case CauseSartorChange:
+		return true
+	case CauseSettings:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertFixOutcome.
+const (
+	FixDidNotHelp AlertFixOutcome = "didNotHelp"
+	FixHelped     AlertFixOutcome = "helped"
+	FixUnclear    AlertFixOutcome = "unclear"
+	FixWaiting    AlertFixOutcome = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the AlertFixOutcome enum.
+func (e AlertFixOutcome) Valid() bool {
+	switch e {
+	case FixDidNotHelp:
+		return true
+	case FixHelped:
+		return true
+	case FixUnclear:
+		return true
+	case FixWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AlertFixState.
 const (
 	FixAlreadyOpen AlertFixState = "alreadyOpen"
@@ -1345,7 +1420,10 @@ type Alert struct {
 	// within 30 minutes.
 	ID         string    `json:"id"`
 	LastSeenAt time.Time `json:"lastSeenAt"`
-	OpenedAt   time.Time `json:"openedAt"`
+
+	// OpenedAt When it began to fire the first time. It stays the same when it fires again,
+	// and `startsAt` of its evidence says when that was.
+	OpenedAt time.Time `json:"openedAt"`
 
 	// Receiver The `id` of the integration that it came from.
 	Receiver string `json:"receiver"`
@@ -1370,6 +1448,37 @@ type Alert struct {
 	Workload *WorkloadIdentity `json:"workload,omitempty"`
 }
 
+// AlertCause defines model for AlertCause.
+type AlertCause struct {
+	// Change The `id` of the one of `changes` that it is about.
+	Change *string `json:"change,omitempty"`
+
+	// Confidence - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+	// - `possible`: it is only near in time, or a hint.
+	// - `unknown`: nothing was found, which doesn't mean that all is well.
+	Confidence AlertCauseConfidence `json:"confidence"`
+
+	// Kind What it is about. Absent when it is `unknown`. There can be more of them later.
+	Kind *AlertCauseKind `json:"kind,omitempty"`
+
+	// Missing What couldn't be looked at, so that another cause can be hidden there.
+	Missing []string `json:"missing"`
+
+	// Reasons What speaks for it.
+	Reasons []string `json:"reasons"`
+
+	// Summary One sentence.
+	Summary string `json:"summary"`
+}
+
+// AlertCauseConfidence - `likely`: something went wrong in the workload itself, and the reasons say what came before it.
+// - `possible`: it is only near in time, or a hint.
+// - `unknown`: nothing was found, which doesn't mean that all is well.
+type AlertCauseConfidence string
+
+// AlertCauseKind What it is about. Absent when it is `unknown`. There can be more of them later.
+type AlertCauseKind string
+
 // AlertDetail defines model for AlertDetail.
 type AlertDetail struct {
 	// Cluster Absent when it isn't known.
@@ -1390,7 +1499,10 @@ type AlertDetail struct {
 
 	// Messages One for each destination, with its last message.
 	Messages []AlertMessage `json:"messages"`
-	OpenedAt time.Time      `json:"openedAt"`
+
+	// OpenedAt When it began to fire the first time. It stays the same when it fires again,
+	// and `startsAt` of its evidence says when that was.
+	OpenedAt time.Time `json:"openedAt"`
 
 	// ProposedFix What Sartor would change in Git, to read before it is sent.
 	ProposedFix AlertFix `json:"proposedFix"`
@@ -1423,6 +1535,7 @@ type AlertDetail struct {
 
 // AlertEvidence defines model for AlertEvidence.
 type AlertEvidence struct {
+	Cause   AlertCause     `json:"cause"`
 	Changes ChangeEvidence `json:"changes"`
 
 	// Complete Whether nothing is `pending` any more.
@@ -1434,14 +1547,26 @@ type AlertEvidence struct {
 	Promotions    PromotionEvidence    `json:"promotions"`
 	SartorChanges SartorChangeEvidence `json:"sartorChanges"`
 	Sizing        SizingEvidence       `json:"sizing"`
-	Usage         UsageEvidence        `json:"usage"`
+
+	// StartsAt The start that the evidence and its times are about, such as the 2 hours before
+	// it: when this `generation` of the alert began to fire. It is later than
+	// `openedAt` of the alert when it fired again. Absent when it isn't known, for
+	// example when it fired again and ended while the server was away. The evidence is
+	// then about the time around the end of the alert.
+	StartsAt *time.Time    `json:"startsAt,omitempty"`
+	Usage    UsageEvidence `json:"usage"`
 }
 
 // AlertFix What Sartor would change in Git, to read before it is sent.
 type AlertFix struct {
+	// After What they would get. When `change` has an open pull request, it is everything
+	// that this changes by now. That can be more than the fix asked for, and values
+	// that it isn't about. Values that are still to be set back, because the pull
+	// request has them below Git, are also here while the fix is `ready`.
 	After *[]NamedResources `json:"after,omitempty"`
 
-	// Before The resources of the containers that would change.
+	// Before What the containers that would change run with now. When `change` has an open
+	// pull request, it is what ran when that was opened, like in its description.
 	Before *[]NamedResources `json:"before,omitempty"`
 
 	// Change The `id` of the change with its pull request.
@@ -1454,22 +1579,38 @@ type AlertFix struct {
 	// Message The same for people.
 	Message *string `json:"message,omitempty"`
 
+	// Outcome Whether the fix helped, once it was merged. `waiting` until that can be
+	// told, and `unclear` when it can't.
+	Outcome *AlertFixOutcome `json:"outcome,omitempty"`
+
 	// Reason A word for programs, such as `OOMKilled` or `CPUThrottled`, or why it is
 	// `blocked` or `notPossible`. There can be new ones.
 	Reason *string `json:"reason,omitempty"`
 
+	// Recommendation Where this API has the usual recommendation for the workload, which doesn't
+	// depend on the alert. It is there when there is no fix to send.
+	//
+	//
+	// Example: /api/v2/clusters/prod/namespaces/shop/workloads/Deployment/api/recommendation
+	Recommendation *string `json:"recommendation,omitempty"`
+
 	// State - `pending`: it isn't worked out yet.
 	// - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
-	// - `alreadyOpen`: there is a pull request with these values. `change` names it.
+	// - `alreadyOpen`: somebody asked for it, or there is a pull request with these
+	//   values. `change` names the change, which can still wait for its pull request.
+	//   `message` says so then. A pull request that lowers something in Git which isn't
+	//   live yet doesn't count: the fix is `ready`, and sets that back.
 	// - `blocked`: Sartor knows what to change, but can't, for example because a
 	//   policy forbids it or nobody said where the values are in Git.
-	// - `notPossible`: Sartor knows no change of requests or limits that helps.
+	// - `notPossible`: Sartor knows no change of requests or limits that helps, or
+	//   the fix was merged already. `outcome` is set then.
 	State AlertFixState `json:"state"`
 
 	// Target The file in Git. The repository is without credentials.
 	Target *AlertFixTarget `json:"target,omitempty"`
 
-	// Version Changes with everything else in here except `change`. Absent when there is nothing to send.
+	// Version Another one for every other fix. It stays the same when only the state, the
+	// change or the time are others. Absent when there is nothing to send.
 	Version *string `json:"version,omitempty"`
 }
 
@@ -1480,6 +1621,10 @@ type AlertFixCost struct {
 	// Difference Positive when it costs more.
 	Difference float32 `json:"difference"`
 }
+
+// AlertFixOutcome Whether the fix helped, once it was merged. `waiting` until that can be
+// told, and `unclear` when it can't.
+type AlertFixOutcome string
 
 // AlertFixTarget The file in Git. The repository is without credentials.
 type AlertFixTarget struct {
@@ -1496,10 +1641,14 @@ type AlertFixRequest struct {
 
 // AlertFixState - `pending`: it isn't worked out yet.
 //   - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
-//   - `alreadyOpen`: there is a pull request with these values. `change` names it.
+//   - `alreadyOpen`: somebody asked for it, or there is a pull request with these
+//     values. `change` names the change, which can still wait for its pull request.
+//     `message` says so then. A pull request that lowers something in Git which isn't
+//     live yet doesn't count: the fix is `ready`, and sets that back.
 //   - `blocked`: Sartor knows what to change, but can't, for example because a
 //     policy forbids it or nobody said where the values are in Git.
-//   - `notPossible`: Sartor knows no change of requests or limits that helps.
+//   - `notPossible`: Sartor knows no change of requests or limits that helps, or
+//     the fix was merged already. `outcome` is set then.
 type AlertFixState string
 
 // AlertList defines model for AlertList.
@@ -2506,7 +2655,8 @@ type ChangeEvidence struct {
 	CollectedAt *time.Time     `json:"collectedAt,omitempty"`
 	Gaps        *[]RecorderGap `json:"gaps,omitempty"`
 
-	// Items What changed in the 2 hours before the alert, the nearest first. At most 50.
+	// Items What changed from 2 hours before the alert to 15 minutes after its start,
+	// the nearest first. At most 50.
 	Items   []ClusterChange `json:"items"`
 	Message *string         `json:"message,omitempty"`
 
@@ -3018,7 +3168,10 @@ type ContainerGain = service.ContainerGain
 
 // ContainerLogs defines model for ContainerLogs.
 type ContainerLogs struct {
-	Container string `json:"container"`
+	// BeforeStart `true` when there was too much in the log to read up to the start of the alert,
+	// so all lines are from before it. Else absent.
+	BeforeStart *bool  `json:"beforeStart,omitempty"`
+	Container   string `json:"container"`
 
 	// ExpiresAt When they are deleted. Absent when they aren't stored.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
@@ -3314,7 +3467,7 @@ type EvidencePoint struct {
 	At time.Time `json:"at"`
 
 	// Value Absent when there is no sample.
-	Value *float32 `json:"value,omitempty"`
+	Value *float64 `json:"value,omitempty"`
 }
 
 // EvidenceSizing defines model for EvidenceSizing.
@@ -3348,8 +3501,11 @@ type EvidenceUsage struct {
 	// Memory In GiB, of the pod that uses most.
 	Memory *[]EvidencePoint `json:"memory,omitempty"`
 
-	// Restarts How many there were since the point before, in all pods.
-	Restarts         *[]EvidencePoint `json:"restarts,omitempty"`
+	// Restarts How many there were since the point before, in all pods. Often there are
+	// only two points, the first one without a value.
+	Restarts *[]EvidencePoint `json:"restarts,omitempty"`
+
+	// ThrottledPercent In the time since the point before.
 	ThrottledPercent *[]EvidencePoint `json:"throttledPercent,omitempty"`
 }
 
@@ -4388,7 +4544,8 @@ type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
 type SartorChangeEvidence struct {
 	CollectedAt *time.Time `json:"collectedAt,omitempty"`
 
-	// Items The changes of Sartor that went live before the alert, the last first. At most 5.
+	// Items The pull requests of Sartor that went live in the 24 hours before the alert,
+	// the last first, and those that are open or wait. At most 5.
 	Items   []Change `json:"items"`
 	Message *string  `json:"message,omitempty"`
 
@@ -5452,6 +5609,12 @@ type ListChangesParams struct {
 	// wait for a decision, or those that were approved and aren't written yet. It needs no
 	// `phase`. Can be repeated.
 	Approval *[]ListChangesParamsApproval `form:"approval,omitempty" json:"approval,omitempty"`
+
+	// MayApprove With `true`, only changes that wait for an approval and that the caller may approve now:
+	// those with `approval.mayDecide.approve`. `total` counts them on all pages. It needs neither
+	// `approval` nor `phase`. There are none for callers who never can approve, such as API
+	// keys. `false` is the same as leaving it out.
+	MayApprove *bool `form:"mayApprove,omitempty" json:"mayApprove,omitempty"`
 
 	// Phase How far the change is. Can be repeated. `all` is for every phase.
 	Phase *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
@@ -7801,6 +7964,19 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "approval"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "approval", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "mayApprove" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mayApprove", r.URL.Query(), &params.MayApprove, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mayApprove"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mayApprove", Err: err})
 		}
 		return
 	}

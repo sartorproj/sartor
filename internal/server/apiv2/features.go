@@ -27,6 +27,7 @@ import (
 const (
 	FeatureIntegrations   = "integrations"
 	FeatureAlerts         = "alerts"
+	FeatureIncidents      = "incidents"
 	FeatureMessages       = "messages"
 	FeatureAlertEvidence  = "alertEvidence"
 	FeatureAlertLogs      = "alertLogs"
@@ -107,6 +108,18 @@ var features = []feature{
 		}
 		return "No integration for messages is set up, such as Slack or Microsoft Teams"
 	}},
+	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
+	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
+	{FeatureAlertFixes, func(h *handler) string {
+		switch {
+		case h.Database == nil:
+			return "Fixes for alerts need a PostgreSQL database"
+		case h.fixer == nil:
+			return noFixes
+		}
+		return ""
+	}},
+	{FeatureIncidents, needsDatabaseFor("Incidents need a PostgreSQL database")},
 	{"approvals", func(h *handler) string {
 		if !h.canApprove() {
 			return "Nobody can approve changes, because people can't sign in"

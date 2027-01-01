@@ -151,9 +151,9 @@ The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use 
 
 The part `metrics` keeps how its alerts went in `bin/integration-records`: every delivery of Alertmanager with its times, the samples of the rules and of the scrapes in Prometheus, and the alerts, signals and events in Sartor. When it fails in CI, they are the artifact `records-metrics` of the run. `TestAlertStory` needs a new installation: Sartor remembers the alerts and changes of a run just before, so the same alert would fire again instead of being new.
 
-What the API describes but Sartor doesn't have yet is skipped: the cause, the logs and the messages of an alert, and the promotions of Kargo. These tests run as soon as the server has it.
-
 `test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
+
+On a local machine, containerd may not report `OOMKilled` while `fs.inotify.max_user_instances` is low, as it is by default (128), and the alert story then ends without an alert. Raise it, for example with `sudo sysctl -w fs.inotify.max_user_instances=1024`.
 
 ### Scaling on the Forecast with KEDA
 

@@ -40,9 +40,11 @@ import (
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/store"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -211,10 +213,13 @@ func TestUseDatabase(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
+	fixer := newFixer(db, &fleet.Fleet{}, &troubleshoot.Troubleshooter{}, auditLog, api.NewHandler(c), logr.Discard())
 	go func() {
 		recorder := history.NewRecorder(tailoringsOf(store.Kubernetes{Client: c}, nil), "home", logr.Discard())
 		sender := webhook.NewSender(webhooks, "test", logr.Discard())
-		done <- useDatabase(ctx, db, auditLog, nil, nil, nil, logr.Discard(), nothingAtStart, recorder.Job(), sender.Job())
+		watcher := troubleshoot.New(troubleshoot.Options{DB: db, Cluster: "home", Log: logr.Discard()})
+		done <- useDatabase(ctx, db, auditLog, nil, nil, nil, watcher, fixer, logr.Discard(), nothingAtStart,
+			recorder.Job(), sender.Job())
 	}()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }
@@ -230,6 +235,13 @@ func TestUseDatabase(t *testing.T) {
 	assert.True(t, ready(), "a later outage doesn't take the server out of service")
 	cancel()
 	require.NoError(t, <-done)
+}
+
+func TestNewFixer(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	assert.Nil(t, newFixer(nil, nil, nil, nil, api.NewHandler(c), logr.Discard()), "it analyzes nothing")
+	fixer := newFixer(nil, &fleet.Fleet{}, &troubleshoot.Troubleshooter{}, nil, api.NewHandler(c), logr.Discard())
+	assert.Nil(t, fixer.Prices(t.Context()).CPUPricePerCoreHour, "there is no Atelier")
 }
 
 // The API v2 behind the same middleware as everything else.

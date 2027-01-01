@@ -156,6 +156,9 @@ type ChangeQuery struct {
 	// Approval selects only changes without a pull request whose approval is in one of these
 	// states. Nil is for all changes.
 	Approval []string
+	// IDs selects only the changes without a pull request that have one of these ids. Nil is for
+	// all changes.
+	IDs []string
 	// Since and Before limit when the change was created. Before isn't included.
 	Since, Before *time.Time
 	// After is the last change of the page before.
@@ -168,7 +171,7 @@ type ChangeQuery struct {
 // Selects tells whether q selects c, whatever Except has.
 func (q *ChangeQuery) Selects(c *Change) bool {
 	created := c.Record.CreatedAt.Time
-	return q.Approval == nil && (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
+	return q.Approval == nil && q.IDs == nil && (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
 		q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
 		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
 }
@@ -234,6 +237,9 @@ func (q *ChangeQuery) where() *conditions {
 	if q.Approval != nil {
 		where.add("EXISTS (SELECT FROM approvals a WHERE a.change_id = h.id AND a.state = ANY(%s) AND a.expires_at > now())", q.Approval)
 	}
+	if q.IDs != nil {
+		where.add("h.id = ANY(%s)", q.IDs)
+	}
 	if q.ID != "" {
 		where.add("h.id = %s", q.ID)
 	}
@@ -265,6 +271,19 @@ func (q *ChangeQuery) pullRequests() *conditions {
 }
 
 const joinWorkloads = " h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id WHERE "
+
+// currentChange needs both conditions, because the index only has changes with former ids.
+const currentChange = "SELECT id FROM changes WHERE record ? '" + formerIDs + "' AND record->'" + formerIDs + "' ? $1"
+
+// Current returns the id of the change whose open pull request got the values of the change id, which
+// isn't one of its own any more, or "". The caller has to check who may see it.
+func (r *Reader) Current(ctx context.Context, id string) (current string, err error) {
+	if !strings.HasPrefix(id, idPrefix) {
+		return "", nil // Only those had another id before.
+	}
+	err = r.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&current) }, currentChange, id)
+	return current, err
+}
 
 // Turn is when Sartor noticed that a pull request was closed without merging it, or
 // that somebody opened it again.

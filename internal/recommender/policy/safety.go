@@ -19,6 +19,7 @@ package policy
 import (
 	"cmp"
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -62,6 +63,41 @@ type Safety struct {
 	DefaultCPULimit *resource.Quantity
 }
 
+const (
+	neverLowered = "the memory request and limit are never lowered below the current values"
+	raisedTo     = "were raised to"
+
+	limitRaised    = "; the limit was raised from "
+	requestLowered = " does not fit on any node; it was lowered to "
+)
+
+// WrittenOnly returns the message of a guard for a pull request that can have less than what was
+// recommended, without the values that aren't written. It is "" when nothing is left to say.
+func WrittenOnly(g autoscalingv1alpha1.AppliedGuard, request, limit *resource.Quantity) string {
+	about := "The " + g.Resource + " "
+	if request == nil && limit == nil || request == nil && strings.HasPrefix(g.Message, about+"request was ") ||
+		limit == nil && strings.HasPrefix(g.Message, about+"limit was ") {
+		return ""
+	}
+	before, _, found := strings.Cut(g.Message, neverLowered+" and "+raisedTo+" ")
+	if g.Guard != autoscalingv1alpha1.GuardOOMHistory || !found {
+		return g.Message
+	}
+	var sets []string
+	if request != nil {
+		sets = append(sets, "the request to "+quantityText(request))
+	}
+	if limit != nil {
+		sets = append(sets, "the limit to "+quantityText(limit))
+	}
+	return before + neverLowered + ". This change sets " + strings.Join(sets, " and ") + "."
+}
+
+// WarnsAboutWritten is false for a warning about a change of the memory request or limit that isn't written.
+func WarnsAboutWritten(warning string, request, limit *resource.Quantity) bool {
+	return (limit != nil || !strings.Contains(warning, limitRaised)) && (request != nil || !strings.Contains(warning, requestLowered))
+}
+
 // oomHistory keeps the memory of an OOM-killed container at least at its
 // current values and raises the limit it was killed at. The raise starts from
 // the memory at the OOM kill, not from the current one, so the same OOM kill
@@ -103,10 +139,10 @@ func (c *container) oomHistory() {
 		differs(before.Requests.Memory, c.rec.Requests.Memory) || differs(before.Limits.Memory, c.rec.Limits.Memory)
 	verb := "stay at"
 	if raised {
-		verb = "were raised to"
+		verb = raisedTo
 	}
 	c.guard(autoscalingv1alpha1.GuardOOMHistory, ResourceMemory, raised,
-		"The container %s: the memory request and limit are never lowered below the current values and %s %s and %s.",
+		"The container %s: "+neverLowered+" and %s %s and %s.",
 		killed, verb, quantityText(c.rec.Requests.Memory), quantityText(c.rec.Limits.Memory))
 }
 

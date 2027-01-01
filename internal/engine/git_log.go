@@ -90,9 +90,13 @@ func (e *Engine) ApplyToGit(
 		}
 		if !unfinished.IsZero() {
 			if lost, err := lostPullRequest(ctx, p, t, *req, unfinished); lost != nil || err != nil {
+				if lost != nil && req.Raise != nil {
+					lost.Raised = req.Updates
+				}
 				return lost, err
 			}
 		}
+		describeRaise(t, req)
 		result, err := writeback.Apply(ctx, p, *req)
 		if more := (*writeback.NotApprovedError)(nil); errors.As(err, &more) {
 			return nil, &NotAllowedError{Outdated: true, Blocked: Blocked{
@@ -242,6 +246,9 @@ func (e *Engine) closeLow(
 		refused.Message += ". " + problem
 		e.setNeedsCheck(t, problem)
 	case closed != nil:
+		if fix := openFix(t); fix != nil {
+			fix.ClosedBecause = "values in it were too low by then"
+		}
 		RecordPullRequestState(&t.Status, closed, req.Provider)
 		t.Status.PRState = autoscalingv1alpha1.PRStateClosed
 		// Its values were never enough, so nothing waits for their cooldown.
@@ -252,6 +259,12 @@ func (e *Engine) closeLow(
 			refused.Message += ", but " + closed.Warning
 		}
 	}
+}
+
+// NotClosed tells whether the open pull request was too low and could not be closed.
+func NotClosed(status *autoscalingv1alpha1.TailoringStatus) bool {
+	check := meta.FindStatusCondition(status.Conditions, ConditionTypePRNeedsCheck)
+	return check != nil && strings.HasPrefix(check.Message, notToMerge)
 }
 
 // withdrawWarning removes what CloseLow has written into the description of the open pull request
@@ -324,6 +337,7 @@ func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now
 		r.Applied = &autoscalingv1alpha1.ChangeApplied{}
 	}
 	r.Before, r.Written = RecordsOf(req.Updates, req.Live)
+	addFix(&r, req)
 	if req.Autoscaler != nil {
 		r.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}

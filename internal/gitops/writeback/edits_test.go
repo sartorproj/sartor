@@ -115,7 +115,7 @@ func TestApply_Approved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			p := fake.New("main", tt.files)
-			edits, err := Preview(ctx, p, tt.req, false)
+			edits, err := previewEdits(ctx, p, tt.req, false)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tt.want, editLines(edits))
 			assert.Zero(t, p.Commits())
@@ -150,11 +150,11 @@ func TestApply_Approved(t *testing.T) {
 			res, err := Apply(ctx, p, req)
 			require.NoError(t, err)
 			assert.Equal(t, OutcomeCreated, res.Outcome)
-			edits, err = Preview(ctx, p, tt.req, false)
+			edits, err = previewEdits(ctx, p, tt.req, false)
 			require.NoError(t, err)
 			assert.Empty(t, edits, "the open pull request has everything")
 
-			base, err := Preview(ctx, p, tt.req, true)
+			base, err := previewEdits(ctx, p, tt.req, true)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tt.want, editLines(base), "without the pull request")
 		})
@@ -169,7 +169,7 @@ func TestApply_ApprovedFileMoved(t *testing.T) {
 		req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
 		req.Updates = cpuUpdate("300m")
 		var err error
-		req.Approved, err = Preview(ctx, p, req, false)
+		req.Approved, err = previewEdits(ctx, p, req, false)
 		require.NoError(t, err)
 		require.Len(t, req.Approved, 1)
 		return p, req
@@ -207,7 +207,7 @@ func TestApply_ApprovedFileMoved(t *testing.T) {
 		_, err := Apply(ctx, p, req)
 		require.NoError(t, err)
 		req.Updates, req.Approved = cpuUpdate("400m"), nil
-		req.Approved, err = Preview(ctx, p, req, false)
+		req.Approved, err = previewEdits(ctx, p, req, false)
 		require.NoError(t, err)
 		p.BeforeCommit = func() {
 			content, _ := p.File(req.Branch, "a.yaml")
@@ -229,7 +229,7 @@ func TestPreview_Closing(t *testing.T) {
 	require.NoError(t, err)
 
 	req.Updates = cpuUpdate("400m")
-	req.Approved, err = Preview(ctx, p, req, true)
+	req.Approved, err = previewEdits(ctx, p, req, true)
 	require.NoError(t, err)
 	require.Len(t, req.Approved, 2)
 	assert.Equal(t, "100m", *req.Approved[0].From)

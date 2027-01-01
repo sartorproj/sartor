@@ -17,6 +17,7 @@ limitations under the License.
 package fleet
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/approval"
@@ -319,4 +321,41 @@ func (a *applying) killsOf(times map[string]int, failing string) {
 		_, _ = fmt.Fprintf(w, `{"status": "success", "data": {"resultType": "vector", "result": [%s]}}`, strings.Join(results, ","))
 		return true
 	}
+}
+
+// The fix of an alert is a pull request, so there is none for a workload that the agent changes.
+func TestInCluster_FixOfAnAlert(t *testing.T) {
+	a := newApplying(t, withAgent)
+	a.metrics.Before = func(w http.ResponseWriter, query string) bool {
+		for _, signals := range []map[string]string{
+			{"oom_possible": "2", "restarts": "2", "termination_reasons": "9"}, {"oom_kills": "2"}, {"oom_memory": "1073741824"},
+		} {
+			results, asked := make([]string, 0, len(signals)), false
+			for name, value := range signals {
+				asked = asked || name != "restarts" && name != "termination_reasons" && strings.Contains(query, `"`+name+`"`)
+				results = append(results, `{"metric": {"container": "app", "sartor_signal": "`+name+`"}, "value": [0, "`+value+`"]}`)
+			}
+			if asked {
+				_, _ = fmt.Fprintf(w, `{"status": "success", "data": {"resultType": "vector", "result": [%s]}}`, strings.Join(results, ","))
+				return true
+			}
+		}
+		return false
+	}
+	x := FixFor{Home: "east", Key: types.NamespacedName{Namespace: appNamespace, Name: "api"}, Short: []engine.Short{{Container: "app", Memory: true}}}
+	fix, _, err := a.server.AnalyzeFix(t.Context(), x)
+	require.NoError(t, err)
+	require.NotNil(t, fix.Blocked)
+	assert.Equal(t, engine.ReasonAppliedWithoutGit, fix.Blocked.Reason)
+	assert.Len(t, fix.After, 1, "what it needs is known")
+
+	a.analyzeNow()
+	asked := a.count("approvals")
+	_, err = a.server.WriteFix(t.Context(), x, fix.Basis, fix.Live, "", func(context.Context, *Fix, *autoscalingv1alpha1.AnalysisResult) error { return nil })
+	var refused *engine.NotAllowedError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, engine.ReasonAppliedWithoutGit, refused.Reason)
+	assert.Zero(t, a.git.Commits())
+	assert.Equal(t, asked, a.count("approvals"))
+	assert.Empty(t, a.agent.Messages())
 }

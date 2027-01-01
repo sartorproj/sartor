@@ -83,7 +83,7 @@ func (e *placeEditor) at(p targetkind.Place) (*yaml.Node, error) {
 			next = itemAt(cur, s)
 		} else {
 			next = findKey(cur, s.Field)
-			if next == nil && inMergeKey(cur, s.Field, 0) {
+			if next == nil && inMergeKey(cur, s.Field, map[*yaml.Node]bool{}) {
 				return nil, fmt.Errorf("%s comes from a YAML merge key (<<), so a change would affect other places too. Write it out in the file", p[:i+1])
 			}
 		}

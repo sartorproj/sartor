@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -276,6 +278,80 @@ func TestAttack_ApproveElsewhere(t *testing.T) {
 	assert.Equal(t, http.StatusOK, decide(a.approver, shop, "approve", ofShop).Code)
 }
 
+// into ends an approved change as a write does that updated the open pull request of this number,
+// and returns the id of the change of that.
+func (a *asking) into(namespace, id string, number int) (opened string) {
+	a.Helper()
+	at := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	url := fmt.Sprintf("https://github.com/acme/apps/pull/%d", number)
+	pr := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "web"}}
+	pr.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}
+	pr.Status.Changes = []autoscalingv1alpha1.ChangeRecord{{
+		PRNumber: number, PRUrl: url, State: "open", CreatedAt: at,
+		Written: []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app"}},
+	}}
+	opened = history.ChangesOf(pr, "east")[0].ID
+	require.NoError(a, a.db.InTx(a.Context(), func(tx pgx.Tx) error {
+		if err := history.RecordTailoring(a.Context(), tx, pr, "east", nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(a.Context(), "UPDATE approvals SET state = 'used', ended_at = now() WHERE change_id = $1", id); err != nil {
+			return err
+		}
+		if err := approval.Moved(a.Context(), tx, id, opened); err != nil {
+			return err
+		}
+		return history.Finish(a.Context(), tx, history.JobRef{Kind: "analyze", Key: "1/" + namespace + "/web"}, opened)
+	}))
+	return opened
+}
+
+// TestChange_FormerID asks for changes that went into an open pull request with the ids they had
+// when somebody approved them.
+func TestChange_FormerID(t *testing.T) {
+	a := newAsking(t)
+	shop, bank := a.change("shop", nobodyAsked), a.change("bank", nobodyAsked)
+	digest := a.read(a.approver, shop).Approval.Digest
+	for _, id := range []string{shop, bank} {
+		require.Equal(t, http.StatusOK, decide(a.alice, id, "approve", a.read(a.alice, id).Approval.Digest).Code)
+	}
+	opened, ofBank := a.into("shop", shop, 1), a.into("bank", bank, 2)
+
+	c := a.read(a.approver, shop)
+	assert.Equal(t, opened, c.ID)
+	assert.Equal(t, 1, *c.Number)
+	assert.Equal(t, apiv2.ApprovalUsed, c.Approval.State)
+	assert.Equal(t, a.read(a.approver, opened), c)
+	assert.Equal(t, ofBank, a.read(a.alice, bank).ID)
+	for _, how := range []string{"approve", "reject"} {
+		rec := decide(a.approver, shop, how, digest)
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Equal(t, codeOf(decide(a.approver, opened, how, digest)), codeOf(rec))
+	}
+
+	// It's the same answer as for an id that never was one.
+	missing := a.approver.Send(http.MethodGet, "/api/v2/changes/chg_none", "")
+	for _, id := range []string{bank, ofBank} {
+		hidden := a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, "")
+		assert.Equal(t, http.StatusNotFound, hidden.Code)
+		assert.Equal(t, strings.ReplaceAll(missing.Body.String(), "chg_none", id), hidden.Body.String())
+		assert.Equal(t, http.StatusNotFound, decide(a.approver, id, "approve", digest).Code)
+	}
+
+	var list apiv2.ChangeList
+	require.NoError(t, json.Unmarshal(a.alice.Send(http.MethodGet, "/api/v2/changes", "").Body.Bytes(), &list))
+	ids := make([]string, 0, len(list.Items))
+	for _, c := range list.Items {
+		ids = append(ids, c.ID)
+	}
+	assert.ElementsMatch(t, []string{opened, ofBank}, ids)
+	events := a.events(audit.Query{Action: "approval.approve"})
+	require.Len(t, events, 2)
+	for _, e := range events {
+		assert.Contains(t, []string{opened, ofBank}, a.read(a.alice, e.OperationID).ID, "links in the audit log")
+	}
+}
+
 // TestAttack_ApproveOwnRequest shows to people whether they asked for a change.
 func TestAttack_ApproveOwnRequest(t *testing.T) {
 	a := newAsking(t)
@@ -410,7 +486,7 @@ func TestAttack_ApprovalShown(t *testing.T) {
 			`UPDATE change_proposals SET record = jsonb_set(record, '{written}', '[{"name":"app","requests":{"cpu":"900m"}}]')`,
 			"UPDATE approvals SET state = 'ended', ended_at = now()",
 			`INSERT INTO approvals (change_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
-				SELECT change_id, workload_id, 'sha256:new', jsonb_set(content, '{updates,0,Requests,CPU}', '"900m"'), requesters, false, false, valid_for, expires_at FROM approvals`,
+				SELECT change_id, workload_id, 'sha256:new', jsonb_set(content, '{written}', '[{"ContainerName":"app","Requests":{"CPU":"900m"}}]'), requesters, false, false, valid_for, expires_at FROM approvals`,
 		} {
 			if _, err := tx.Exec(t.Context(), sql); err != nil {
 				return err
@@ -528,4 +604,92 @@ func TestAttack_ApproveBesideHidden(t *testing.T) {
 	a.allow("more", "approver", "billing", "shop")
 	hidden("with the role there", a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, ""), false)
 	require.Equal(t, http.StatusOK, decide(a.approver, id, "approve", c.Digest).Code)
+}
+
+// TestApprovals_MayApprove lists only what somebody can approve, however much else waits.
+func TestApprovals_MayApprove(t *testing.T) {
+	a := newAsking(t)
+	who := func(b *signintest.Browser) actor.Actor {
+		return actor.Actor{Kind: actor.Person, ID: *a.session(b).Caller.Subject.ID, Name: "somebody"}
+	}
+	a.allow("more", "approver", "shop-*", "shop")
+	a.allow("reader", "viewer", "bank", "shop")
+	var others []string // the newest first
+	for _, namespace := range []string{"shop", "shop-1", "shop-2"} {
+		others = append([]string{a.change(namespace, nobodyAsked)}, others...)
+	}
+	bank := a.change("bank", nobodyAsked)
+	beside := a.change("shop-3", nobodyAsked)
+	_, err := a.db.Exec(t.Context(), `UPDATE approvals SET content = content || '{"fileChanges": [
+		{"path": "web.yaml", "field": "own", "to": "120m"},
+		{"path": "web.yaml", "field": "x", "to": "120m", "otherObject": {"kind": "Deployment", "name": "a", "namespace": "shop"}},
+		{"path": "web.yaml", "field": "y", "to": "120m", "otherObject": {"kind": "Deployment", "name": "b", "namespace": "bank"}}]}' WHERE change_id = $1`, beside)
+	require.NoError(t, err)
+	over := a.change("shop-4", nobodyAsked)
+	_, err = a.db.Exec(t.Context(), "UPDATE approvals SET expires_at = now() WHERE change_id = $1", over)
+	require.NoError(t, err)
+	own := []string{a.change("shop-5", who(a.approver)), a.change("shop-6", who(a.approver)), a.change("shop-7", who(a.approver))}
+
+	list := func(b *signintest.Browser, query string) (ids []string, total int) {
+		t.Helper()
+		for next := ""; ; {
+			var page apiv2.ChangeList
+			rec := b.Send(http.MethodGet, "/api/v2/changes?"+query+next, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
+			for _, c := range page.Items {
+				ids = append(ids, c.ID)
+				if strings.Contains(query, "mayApprove=true") {
+					assert.True(t, c.Approval.MayDecide.Approve)
+				}
+			}
+			if next != "" {
+				assert.Equal(t, total, page.Total)
+			}
+			if total = page.Total; page.NextPageToken == nil {
+				return ids, total
+			}
+			next = "&pageToken=" + *page.NextPageToken
+		}
+	}
+	for _, query := range []string{"mayApprove=true", "approval=pending&mayApprove=true", "approval=pending&mayApprove=true&pageSize=1", "mayApprove=true&pageSize=2"} {
+		ids, total := list(a.approver, query)
+		assert.Equal(t, others, ids, query)
+		assert.Equal(t, 3, total, query)
+		ids, total = list(a.alice, query)
+		assert.Equal(t, 8, total, query)
+		assert.Subset(t, ids, append([]string{bank, beside}, own...), query)
+	}
+	_, total := list(a.approver, "approval=pending&mayApprove=false")
+	assert.Equal(t, 8, total)
+	for query, want := range map[string]int{
+		"&namespace=shop-1": 1, "&namespace=bank": 0, "&cluster=west": 0, "&cluster=east": 3, "&phase=proposed": 3, "&phase=opened": 0,
+		"&state=open": 0, "&approval=approved": 0,
+	} {
+		ids, total := list(a.approver, "mayApprove=true"+query)
+		assert.Len(t, ids, want, query)
+		assert.Equal(t, want, total, query)
+	}
+
+	// The list and the decision agree.
+	for _, id := range append([]string{bank, beside, over}, append(own, others...)...) {
+		rec := decide(a.approver, id, "approve", a.read(a.alice, id).Approval.Digest)
+		assert.Equal(t, slices.Contains(others, id), rec.Code == http.StatusOK, "%s: %s", id, rec.Body)
+	}
+	_, total = list(a.approver, "mayApprove=true")
+	assert.Zero(t, total)
+
+	_, err = a.db.Exec(t.Context(), "UPDATE approvals SET allow_self = true WHERE change_id = $1", own[0])
+	require.NoError(t, err)
+	ids, _ := list(a.approver, "mayApprove=true")
+	assert.Equal(t, own[:1], ids, "their own request, which the policy allows")
+
+	key := bearer(a.key(apikey.Key{Role: access.Admin}))
+	assert.Contains(t, do(a, http.MethodGet, "/api/v2/changes?mayApprove=true", key, "").Body.String(), `"total":0`)
+	const all = "/api/v2/changes?mayApprove=true"
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, "/api/v2/users/"+who(a.approver).ID+"/sessions", "").Code)
+	assert.Equal(t, http.StatusUnauthorized, a.approver.Send(http.MethodGet, all, "").Code)
+	_, err = a.db.Exec(t.Context(), "UPDATE sessions SET expires_at = now()")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, a.alice.Send(http.MethodGet, all, "").Code)
 }

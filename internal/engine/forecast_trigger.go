@@ -30,6 +30,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/gitops/owner"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
@@ -186,7 +187,7 @@ func (e *Engine) leavesTriggerAlone(t *autoscalingv1alpha1.Tailoring) (reason, m
 	case !e.EnableGitWriteBack:
 		return "WriteBackOff", "Write-back to Git is turned off, so the trigger isn't changed"
 	case t.Spec.Paused:
-		return "Paused", "The Tailoring is paused, so the trigger stays as it is"
+		return reasonPaused, "The Tailoring is paused, so the trigger stays as it is"
 	case e.blocked() != nil:
 		return e.blocked().Reason, e.blocked().Message
 	case t.Status.Ignored:
@@ -745,7 +746,7 @@ func (e *Engine) writeTrigger(
 		setReason(reason, message)
 		return false
 	}
-	edit := triggerEdit(req, wish, change, state)
+	edit := triggerEdit(req, wish, change, state, owner.WriteBackWarnings(t.Status.GitOps))
 	req.Trigger = edit
 	result, err := e.applyTriggerToGit(ctx, t, c.atelier, req, onOpen)
 	if err != nil {
@@ -987,7 +988,7 @@ func (s *sameFile) takenOut() bool {
 
 // triggerEdit builds the texts of the write.
 func triggerEdit(
-	req writeback.Request, wish *TriggerWish, change writer.TriggerChange, state writer.TriggerState,
+	req writeback.Request, wish *TriggerWish, change writer.TriggerChange, state writer.TriggerState, warnings []string,
 ) *writeback.TriggerEdit {
 	wording := provider.WordingFor(req.Provider)
 	target := req.TargetName()
@@ -1037,7 +1038,7 @@ func triggerEdit(
 	if change.URL == "" {
 		intro = "Sartor takes its trigger out of the ScaledObject. The trigger is named `" + agentlink.ForecastTrigger + "`.\n"
 	}
-	body := "## Sartor forecast trigger\n\n" + writer.TargetLine(target) + "\n\n" + intro
+	body := "## Sartor forecast trigger\n\n" + writer.TargetLine(target) + "\n\n" + writer.GitOpsWarnings(warnings) + intro
 	return &writeback.TriggerEdit{
 		Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: wish.ScaledObject,
 		Trigger: agentlink.ForecastTrigger, Change: change, New: !state.Found, Title: title, Body: body,

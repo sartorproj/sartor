@@ -487,6 +487,48 @@ func TestStore_Again(t *testing.T) {
 	assert.Equal(t, NotRecorded, f.get("old").Status)
 }
 
+// Logs were deleted only if they can have been stored for the start that the alert has now.
+func TestStore_Deleted(t *testing.T) {
+	const (
+		day     = 24 * time.Hour
+		deleted = "Logs are deleted after 7 days"
+		never   = "Logs are only read while an alert is firing, and none were stored before it ended"
+		late    = "Nobody read the logs in the 6 hours after the alert began"
+		ended   = "UPDATE alerts SET state = 'resolved', ended_at = now() - interval '1 hour'"
+		over    = "UPDATE alert_signals SET state = 'resolved'"
+		again   = "UPDATE alerts SET generation = 2"
+		since   = "UPDATE alert_signals SET starts_at = now() - interval '7 hours'"
+		watched = "INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) SELECT id, '', '', generation, now() - interval '%s', now() FROM alerts"
+	)
+	for name, test := range map[string]struct {
+		age     time.Duration
+		changes []string
+		status  Status
+		message string
+	}{
+		"it ended long ago":                     {20 * day, []string{over, "UPDATE alerts SET state = 'resolved', ended_at = now() - interval '8 days'"}, Gone, deleted},
+		"it fired for long and just ended":      {8 * day, []string{over, ended}, Gone, deleted},
+		"it fires for long":                     {8 * day, nil, Gone, deleted},
+		"it is new and ended":                   {2 * day, []string{over, ended}, NotRecorded, never},
+		"it fired again and ended":              {8 * day, []string{over, again, ended, fmt.Sprintf(watched, "2 hours")}, NotRecorded, never},
+		"it fired again, ended, and is unknown": {8 * day, []string{over, again, ended}, NotRecorded, never},
+		"it fired again long ago and ended":     {20 * day, []string{over, again, ended, fmt.Sprintf(watched, "8 days")}, Gone, deleted},
+		"it fires again":                        {8 * day, []string{again, since}, NotRecorded, late},
+		"what is known is of the time before":   {8 * day, []string{fmt.Sprintf(watched, "8 days"), again, since}, NotRecorded, late},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.alert("a", test.age, labels(pod, ""))
+			for _, sql := range test.changes {
+				f.exec(sql)
+			}
+			logs := f.get("a")
+			assert.Equal(t, test.status, logs.Status)
+			assert.Equal(t, test.message, logs.Message)
+		})
+	}
+}
+
 // recorded is a pod of web that the agent sent something about.
 func (f *fixture) recorded(pod string) {
 	f.Helper()

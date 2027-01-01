@@ -255,6 +255,33 @@ func TestCloseLow_Values(t *testing.T) {
 		assert.Contains(t, p.Comments(1)[0], "- the cpu request of container api is 300m and should be 450m")
 		assert.Contains(t, p.Comments(1)[0], "- the cpu limit of container api is 500m and should be 2")
 	})
+	t.Run("beside a fix", func(t *testing.T) {
+		p, req := setup(t)
+		req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: &writer.ResourceValues{CPU: q("400m")}, Limits: &writer.ResourceValues{CPU: q("1")}}}
+		req.Change.Fix = &autoscalingv1alpha1.ChangeFix{Values: []autoscalingv1alpha1.ContainerResourcesRecord{record("300m", "500m")}}
+		assert.False(t, OpenTooLow(req, 10), "both are of the fix")
+		req.Change.Fix.Values[0].Name = "other"
+		assert.False(t, OpenTooLow(req, 10), "the containers share their values")
+		req.Change.Fix.Values[0] = record("", "500m")
+		require.True(t, OpenTooLow(req, 10))
+		pr, err := CloseLow(context.Background(), p, req, 10)
+		require.NoError(t, err)
+		require.NotNil(t, pr)
+		assert.Contains(t, p.Comments(1)[0], "- the cpu request of container api is 300m and should be 400m")
+		assert.NotContains(t, p.Comments(1)[0], "cpu limit")
+	})
+	t.Run("a fix below the live values", func(t *testing.T) {
+		_, req := setup(t)
+		req.Updates = nil
+		req.Change.Fix = &autoscalingv1alpha1.ChangeFix{Values: []autoscalingv1alpha1.ContainerResourcesRecord{record("300m", "500m")}}
+		req.NoShrink = map[string]NoShrink{"api": {CPU: "it was throttled"}}
+		live := record("300m", "500m")
+		req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": live.ResourceRequirements}
+		assert.False(t, OpenTooLow(req, 10))
+		live = record("300m", "600m")
+		req.Live["api"] = live.ResourceRequirements
+		assert.True(t, OpenTooLow(req, 10))
+	})
 	t.Run("the values are gone", func(t *testing.T) {
 		p, req := setup(t)
 		req.Updates = cpuUpdate("400m")
@@ -347,7 +374,7 @@ func TestPreview_GitFails(t *testing.T) {
 			for n := 1; ; n++ {
 				p, req := opened(t)
 				p.left, p.err = n, err
-				edits, got := Preview(ctx, p, req, closing)
+				edits, got := previewEdits(ctx, p, req, closing)
 				if got == nil && p.left > 0 {
 					break
 				}
@@ -380,7 +407,7 @@ func TestPreview_Refuses(t *testing.T) {
 			req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
 			req.Updates, req.Approved = cpuUpdate("300m"), []FileEdit{}
 			change(p, &req)
-			_, err := Preview(ctx, p, req, false)
+			_, err := previewEdits(ctx, p, req, false)
 			require.Error(t, err)
 			_, err = Apply(ctx, p, req)
 			require.Error(t, err)
@@ -390,7 +417,7 @@ func TestPreview_Refuses(t *testing.T) {
 	t.Run("in the open pull request", func(t *testing.T) {
 		p, req := opened(t)
 		p.SetFile(req.Branch, "a.yaml", "kind: Other\n")
-		_, err := Preview(ctx, p, req, false)
+		_, err := previewEdits(ctx, p, req, false)
 		require.Error(t, err)
 	})
 }

@@ -340,7 +340,7 @@ func (c *container) runtimeCap() {
 	c.followLimit()
 	c.guard(autoscalingv1alpha1.GuardRuntimeMemoryCap, ResourceMemory, true,
 		"The memory limit was raised from %s to %s to fit %s (%s).", quantityText(before), quantityText(&floor), needCap.Setting, needCap.Source)
-	c.warn("%s (%s) caps the %s at %s, which needs a memory limit of at least %s; the limit was raised from %s to %s. "+
+	c.warn("%s (%s) caps the %s at %s, which needs a memory limit of at least %s"+limitRaised+"%s to %s. "+
 		"To lower the memory limit, lower %s together with it.",
 		needCap.Setting, needCap.Source, capTarget(needCap.Runtime), quantityText(&capQ), quantityText(&floor), quantityText(before), quantityText(&floor), needCap.Setting)
 	if rail := c.in.Rails.MaxMemory; rail != nil && floor.Cmp(*rail) > 0 {
@@ -536,7 +536,7 @@ func (c *container) nodeMemory() {
 	c.rec.Requests.Memory = capped
 	c.guard(autoscalingv1alpha1.GuardNodeAllocatable, ResourceMemory, true,
 		"The memory request was lowered from %s to %s, the allocatable memory of the largest node.", quantityText(req), quantityText(capped))
-	c.warn("The memory request %s does not fit on any node; it was lowered to %s (the largest node's allocatable memory), so the memory limit stays above the request.",
+	c.warn("The memory request %s"+requestLowered+"%s (the largest node's allocatable memory), so the memory limit stays above the request.",
 		quantityText(req), quantityText(capped))
 }
 

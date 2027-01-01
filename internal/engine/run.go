@@ -273,7 +273,7 @@ type decision struct {
 func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, logger logr.Logger) decision {
 	if t.Spec.Paused {
 		return decision{
-			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no pull request opened",
+			status: metav1.ConditionTrue, reason: reasonPaused, message: "Tailoring is paused, recommendations calculated but no pull request opened",
 			log: "Tailoring is paused, skipping the pull request",
 		}
 	}

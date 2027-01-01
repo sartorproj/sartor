@@ -112,7 +112,8 @@ type Alert struct {
 	unmatched  string
 	firing     bool
 	generation int
-	opened     time.Time
+	// began is when it fired the first time in this generation.
+	began time.Time
 	// started is when the newest of its signals began.
 	started time.Time
 	labels  []map[string]string
@@ -174,12 +175,12 @@ func (s *Store) Find(ctx context.Context, scope visible.Scope, id string) (Alert
 	err := s.DB.Query(ctx, func(rows pgx.Rows) error {
 		found = true
 		var labels []byte
-		if err := rows.Scan(&a.ID, &a.Cluster, &a.Namespace, &a.Group, &a.Kind, &a.Name, &a.unmatched, &a.firing, &a.generation, &a.opened,
+		if err := rows.Scan(&a.ID, &a.Cluster, &a.Namespace, &a.Group, &a.Kind, &a.Name, &a.unmatched, &a.firing, &a.generation, &a.began,
 			&a.started, &labels, &a.clusterID, &a.agent, &a.seen, &a.capable, &a.connected); err != nil {
 			return err
 		}
 		return json.Unmarshal(labels, &a.labels)
-	}, `SELECT a.id, coalesce(c.name, ''), a.namespace, a.api_group, a.kind, a.name, a.unmatched, a.ended_at IS NULL, a.generation, a.opened_at,
+	}, `SELECT a.id, coalesce(c.name, ''), a.namespace, a.api_group, a.kind, a.name, a.unmatched, a.ended_at IS NULL, a.generation, `+beganSQL+`,
 			`+startedSQL+`,
 			(SELECT coalesce(jsonb_agg(labels ORDER BY starts_at DESC NULLS LAST, fingerprint), '[]') FROM alert_signals WHERE alert_id = a.id AND state = 'firing'),
 			coalesce(a.cluster_id, 0), g.cluster_id IS NOT NULL, g.last_seen_at IS NOT NULL, coalesce($2 = ANY(g.capabilities), false),
@@ -205,6 +206,12 @@ const storedSQL = `FROM alert_logs l JOIN alerts a ON a.id = l.alert_id
 func (a Alert) storedArgs() []any {
 	return []any{a.ID, a.generation, a.clusterID, a.Namespace, a.Group, a.Kind, a.Name}
 }
+
+// beganSQL is when the generation of the alert a began, which is later than when it was
+// opened if it fired again.
+const beganSQL = `least(now(), coalesce((SELECT started_at FROM alert_watches WHERE alert_id = a.id AND generation = a.generation),
+	CASE WHEN a.generation <= 1 THEN a.opened_at END,
+	(SELECT min(starts_at) FROM alert_signals WHERE alert_id = a.id AND state = 'firing'), a.ended_at, now()))`
 
 // startedSQL is when the newest signal of the alert a began. A clock can be ahead.
 const startedSQL = `least(now(), coalesce((SELECT max(starts_at) FROM alert_signals WHERE alert_id = a.id AND state = 'firing'), a.opened_at))`
@@ -279,7 +286,7 @@ func (s *Store) missing(a Alert) Logs {
 	switch {
 	case a.Name == "":
 		return Logs{Status: NoWorkload, Message: a.unmatched}
-	case now.Sub(a.opened) > Kept && now.Sub(a.started) > latest:
+	case now.Sub(a.began) > Kept && now.Sub(a.started) > latest:
 		return Logs{Status: Gone, Message: tooOld}
 	case !a.firing:
 		return Logs{Status: NotRecorded, Message: "Logs are only read while an alert is firing, and none were stored before it ended"}

@@ -53,11 +53,15 @@ func (h *handler) ListMessages(ctx context.Context, r ListMessagesRequestObject)
 		}
 	}
 	for _, m := range found {
-		list.Items = append(list.Items, Message{
-			ID: strconv.FormatInt(m.ID, 10), Integration: m.To.Integration, Destination: optional(m.To.Channel), Alert: optional(m.Alert),
-			Title: m.Title, State: MessageState(m.State), Attempts: m.Attempts, Error: optional(m.Error),
-			CreatedAt: m.CreatedAt.UTC(), NextAttemptAt: utcOf(m.NextAttemptAt), FinishedAt: utcOf(m.FinishedAt),
-		})
+		list.Items = append(list.Items, messageOf(&m))
 	}
 	return list, nil
+}
+
+func messageOf(m *messages.Status) Message {
+	return Message{
+		ID: strconv.FormatInt(m.ID, 10), Integration: m.To.Integration, Destination: optional(m.To.Channel), Alert: optional(m.Alert),
+		Title: m.Title, State: MessageState(m.State), Attempts: m.Attempts, Error: optional(m.Error),
+		CreatedAt: m.CreatedAt.UTC(), NextAttemptAt: utcOf(m.NextAttemptAt), FinishedAt: utcOf(m.FinishedAt),
+	}
 }

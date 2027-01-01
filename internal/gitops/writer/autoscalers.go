@@ -70,6 +70,9 @@ type RawOptions struct {
 	// VPABounds holds recommended minAllowed/maxAllowed by VPA name and
 	// container. They are applied to VPAs whose updateMode is not Off.
 	VPABounds map[string]map[string]VPABounds
+	// OnlyRaise leaves everything alone that would be lowered: minAllowed of a VPA, and the
+	// percentages of a ScaledObject.
+	OnlyRaise bool
 }
 
 // VPABounds are recommended VPA container policy bounds.
@@ -144,13 +147,13 @@ func adjustAutoscalers(f *yamlFile, target ManifestTarget, before, after podRequ
 		spec := findKey(doc, "spec")
 		switch {
 		case kind == KindVerticalPodAutoscaler && refMatches(findKey(spec, "targetRef"), target, ""):
-			note, err := adjustVPA(f, spec, name, before.all, after.all, opts.VPABounds[name])
+			note, err := adjustVPA(f, spec, name, before.all, after.all, opts.VPABounds[name], opts.OnlyRaise)
 			if err != nil {
 				return nil, fmt.Errorf("VerticalPodAutoscaler %s: %w", name, err)
 			}
 			notes = append(notes, note)
 		case kind == KindScaledObject && refMatches(findKey(spec, "scaleTargetRef"), target, "Deployment"):
-			notes = append(notes, adjustScaledObject(f, spec, name, before.containers, after.containers, opts.KeepUtilizationTargets))
+			notes = append(notes, adjustScaledObject(f, spec, name, before.containers, after.containers, opts.KeepUtilizationTargets, opts.OnlyRaise))
 		}
 	}
 
@@ -246,7 +249,7 @@ func requestChanged(before, after map[string]*ResourceValues, container, res str
 
 // adjustVPA applies the recommended bounds, then widens minAllowed/maxAllowed
 // so every changed request stays in bounds.
-func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, bounds map[string]VPABounds) (AutoscalerNote, error) {
+func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, bounds map[string]VPABounds, onlyRaise bool) (AutoscalerNote, error) {
 	note := AutoscalerNote{Kind: KindVerticalPodAutoscaler, Name: name}
 	mode := scalarValue(findKey(findKey(spec, "updatePolicy"), "updateMode"))
 	if mode == "" {
@@ -269,6 +272,14 @@ func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[stri
 		return note, nil
 	}
 
+	type bound struct {
+		name string
+		sign int
+	}
+	widened, already := []bound{{"minAllowed", -1}, {"maxAllowed", 1}}, "bounds already contain the new requests"
+	if onlyRaise {
+		widened, already = widened[1:], "no maxAllowed is below the new requests"
+	}
 	named := map[string]bool{}
 	for _, p := range policies.Content {
 		if n := scalarValue(findKey(p, "containerName")); n != "" && n != "*" {
@@ -299,11 +310,8 @@ func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[stri
 				if req == nil || !requestChanged(before, after, container, res) {
 					continue
 				}
-				for _, w := range []struct {
-					bound string
-					sign  int
-				}{{"minAllowed", -1}, {"maxAllowed", 1}} {
-					if d := widen(f, p, w.bound, res, req, w.sign); d != "" {
+				for _, w := range widened {
+					if d := widen(f, p, w.name, res, req, w.sign); d != "" {
 						note.Adjusted = true
 						note.Details = append(note.Details, fmt.Sprintf("%s (container %s)", d, container))
 					}
@@ -312,7 +320,7 @@ func adjustVPA(f *yamlFile, spec *yaml.Node, name string, before, after map[stri
 		}
 	}
 	if !note.Adjusted {
-		note.Details = append(note.Details, fmt.Sprintf("updateMode %s: bounds already contain the new requests", mode))
+		note.Details = append(note.Details, fmt.Sprintf("updateMode %s: %s", mode, already))
 	}
 	return note, nil
 }
@@ -450,7 +458,7 @@ func widen(f *yamlFile, policy *yaml.Node, bound, res string, req *resource.Quan
 
 // adjustScaledObject rescales cpu/memory Utilization triggers so the absolute
 // scaling point stays where it was.
-func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, keep []string) AutoscalerNote {
+func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after map[string]*ResourceValues, keep []string, onlyRaise bool) AutoscalerNote {
 	note := AutoscalerNote{Kind: KindScaledObject, Name: name}
 	triggers := findKey(spec, "triggers")
 	if triggers == nil || triggers.Kind != yaml.SequenceNode {
@@ -506,6 +514,13 @@ func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after
 		if newValue == oldValue {
 			continue
 		}
+		if onlyRaise && next < int64(math.Ceil(value)) {
+			tracked--
+			untracked++
+			note.Details = append(note.Details, fmt.Sprintf("%s: Utilization stays at %s%%, because values are only raised here. "+
+				"It stands for more usage with the higher request, so pods are added later than now", label, oldValue))
+			continue
+		}
 		f.setScalar(meta, valueKey, newValue)
 		note.Adjusted = true
 		note.Details = append(note.Details, fmt.Sprintf("%s: Utilization %s%% -> %s%%", label, oldValue, newValue))
@@ -547,4 +562,140 @@ func sortedNames(m map[string]*ResourceValues) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// RestoreAutoscalers sets what an earlier Update made less careful, because of lower requests, back
+// to what base has: a minAllowed of a VPA that is lower, and a Utilization percentage of a
+// ScaledObject that is higher. restored tells for which requests, where an empty container
+// means any. uncapped tells for which resources a VPA also loses the maxAllowed that base doesn't
+// have, or the whole policy of the container when that is new.
+func RestoreAutoscalers(content, base []byte, target ManifestTarget, restored, uncapped func(container, res string) bool) ([]byte, error) {
+	f, err := parseYAMLFile(content)
+	if err != nil {
+		return nil, err
+	}
+	old, err := parseYAMLFile(base)
+	if err != nil {
+		return nil, err
+	}
+	before := map[string]*yaml.Node{}
+	autoscalersOf(old, target, func(kind, name string, spec *yaml.Node) { before[kind+" "+name] = spec })
+	autoscalersOf(f, target, func(kind, name string, spec *yaml.Node) {
+		was := before[kind+" "+name]
+		if was == nil {
+			return
+		}
+		if kind == KindScaledObject {
+			restorePercentages(f, findKey(spec, "triggers"), findKey(was, "triggers"), restored)
+			return
+		}
+		policies, had := findKey(findKey(spec, "resourcePolicy"), "containerPolicies"), findKey(findKey(was, "resourcePolicy"), "containerPolicies")
+		if policies == nil {
+			return
+		}
+		removeCaps(f, spec, had, uncapped)
+		if had == nil {
+			return
+		}
+		for _, p := range had.Content {
+			container := scalarValue(findKey(p, "containerName"))
+			policy := findPolicy(policies, container)
+			if container == "*" {
+				container = ""
+			}
+			for _, res := range []string{resourceCPU, resourceMemory} {
+				least := findKey(policy, "minAllowed")
+				is, want := parseQuantity(findKey(least, res)), findKey(findKey(p, "minAllowed"), res)
+				if q := parseQuantity(want); is != nil && q != nil && is.Cmp(*q) < 0 && restored(container, res) {
+					f.setScalar(least, res, want.Value)
+				}
+			}
+		}
+	})
+	return f.render()
+}
+
+// removeCaps removes what caps the containers in the policies of a VPA and isn't in had, its
+// policies before.
+func removeCaps(f *yamlFile, spec, had *yaml.Node, uncapped func(container, res string) bool) {
+	resourcePolicy := findKey(spec, "resourcePolicy")
+	policies := findKey(resourcePolicy, "containerPolicies")
+	capped := func(p *yaml.Node) (all []string) {
+		container := scalarValue(findKey(p, "containerName"))
+		for _, res := range []string{resourceCPU, resourceMemory} {
+			if container != "" && container != "*" && uncapped(container, res) {
+				all = append(all, res)
+			}
+		}
+		return all
+	}
+	added := func(p *yaml.Node) bool {
+		return len(capped(p)) > 0 && (had == nil || findPolicy(had, scalarValue(findKey(p, "containerName"))) == nil)
+	}
+	if len(policies.Content) > 0 && !slices.ContainsFunc(policies.Content, func(p *yaml.Node) bool { return !added(p) }) {
+		if len(resourcePolicy.Content) == 2 {
+			f.removeKey(spec, "resourcePolicy")
+		} else {
+			f.removeKey(resourcePolicy, "containerPolicies")
+		}
+		return
+	}
+	for i := len(policies.Content) - 1; i >= 0; i-- {
+		p := policies.Content[i]
+		if added(p) {
+			f.removeItem(policies, i)
+			continue
+		}
+		for _, res := range capped(p) {
+			most := findKey(p, "maxAllowed")
+			before := findPolicy(had, scalarValue(findKey(p, "containerName")))
+			switch {
+			case findKey(most, res) == nil || readKey(readKey(before, "maxAllowed"), res) != nil:
+			case len(most.Content) == 2:
+				f.removeKey(p, "maxAllowed")
+			default:
+				f.removeKey(most, res)
+			}
+		}
+	}
+}
+
+// autoscalersOf calls do for the VPAs and ScaledObjects of target in f.
+func autoscalersOf(f *yamlFile, target ManifestTarget, do func(kind, name string, spec *yaml.Node)) {
+	for i := range f.docs {
+		doc, err := f.rootMapping(i)
+		if err != nil {
+			continue
+		}
+		kind, spec := scalarValue(findKey(doc, "kind")), findKey(doc, "spec")
+		if kind == KindVerticalPodAutoscaler && refMatches(findKey(spec, "targetRef"), target, "") ||
+			kind == KindScaledObject && refMatches(findKey(spec, "scaleTargetRef"), target, "Deployment") {
+			do(kind, scalarValue(findKey(findKey(doc, "metadata"), "name")), spec)
+		}
+	}
+}
+
+func restorePercentages(f *yamlFile, triggers, had *yaml.Node, restored func(container, res string) bool) {
+	if triggers == nil || had == nil {
+		return
+	}
+	percentage := func(t *yaml.Node) (meta *yaml.Node, res, container string, value float64) {
+		meta, res = findKey(t, "metadata"), scalarValue(findKey(t, "type"))
+		metric := scalarValue(findKey(t, "metricType"))
+		if metric == "" {
+			metric = scalarValue(findKey(meta, "type"))
+		}
+		if metric == "Utilization" && (res == resourceCPU || res == resourceMemory) {
+			value, _ = strconv.ParseFloat(strings.TrimSpace(scalarValue(findKey(meta, valueKey))), 64)
+		}
+		return meta, res, scalarValue(findKey(meta, "containerName")), value
+	}
+	// A trigger can have been added at the end since, for example for the forecast.
+	for i := range min(len(triggers.Content), len(had.Content)) {
+		meta, res, container, is := percentage(triggers.Content[i])
+		was, resBefore, containerBefore, want := percentage(had.Content[i])
+		if res == resBefore && container == containerBefore && want > 0 && is > want && restored(container, res) {
+			f.setScalar(meta, valueKey, scalarValue(findKey(was, valueKey)))
+		}
+	}
 }

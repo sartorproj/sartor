@@ -92,6 +92,10 @@ func TestAttack_NoEvent(t *testing.T) {
 		{http.MethodPut, "/clusters/east/brake?namespace=shop", `{"level": "stop"}`},
 		{http.MethodDelete, "/clusters/east/brake?namespace=shop&id={brake}", ""},
 		{http.MethodPost, "/changes/chg_shop/undo", `{}`},
+		{http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
+		{http.MethodPut, "/alert-routes/new", `{"position": 8, "destinations": []}`},
+		{http.MethodPost, "/alert-routes/new/test", ""},
+		{http.MethodDelete, "/alert-routes/new", ""},
 		{http.MethodGet, "/audit-events:export", ""},
 	} {
 		step.path = withBrake(t, db, step.path)
@@ -130,17 +134,8 @@ func TestAttack_NoEvent(t *testing.T) {
 	tried["testIntegration"] = true
 	// This one needs the token of a receiver. TestAttack_NoEventOfAlerts has it.
 	tried["receiveAlerts"] = true
-	// Whoever makes one of these work moves it to the steps above.
-	for _, step := range []struct{ operation, method, path, body string }{
-		{"proposeAlertFix", http.MethodPost, "/alerts/shop-alert/fix", `{"version": "x"}`},
-		{"putAlertRoute", http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
-		{"deleteAlertRoute", http.MethodDelete, "/alert-routes/new", ""},
-		{"testAlertRoute", http.MethodPost, "/alert-routes/new/test", ""},
-	} {
-		tried[step.operation] = true
-		rec := c.sendBody(step.method, step.path, step.body, admin...)
-		assert.Equal(t, http.StatusNotImplemented, rec.Code, "%s works now, so it needs a step above", step.operation)
-	}
+	// It needs a Git server. TestFix_NoEvent has it.
+	tried["proposeAlertFix"] = true
 	// TestAttack_SignIn_NoEvent in cmd/server has the first one and those for signing in, and
 	// TestApprovals_NoEvent there those for approvals. Those of a pull request are tested in internal/fleet.
 	elsewhere := map[string]bool{"endUserSessions": true, "approveChange": true, "rejectChange": true, "openPullRequest": true}

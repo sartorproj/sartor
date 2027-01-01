@@ -281,8 +281,39 @@ func TestTriggerEdit_Title(t *testing.T) {
 		"removed with fallback": {writer.TriggerChange{RemoveFallback: true}, true, "take the forecast trigger out of" + object},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, "chore(sartor): "+tt.want, triggerEdit(req, addWish(), tt.change, writer.TriggerState{Found: tt.found}).Title)
+			assert.Equal(t, "chore(sartor): "+tt.want, triggerEdit(req, addWish(), tt.change, writer.TriggerState{Found: tt.found}, nil).Title)
 		})
+	}
+}
+
+// Without sizes, the pull request still says why a merge may not reach the workload.
+func TestForecastTriggerStep_GitOpsWarnings(t *testing.T) {
+	const message = "A stage of Kargo also replaces this file or its resources."
+	for _, want := range []TriggerWant{TriggerAdd, TriggerRemove} {
+		for _, warned := range []bool{true, false} {
+			p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+			wish := addWish()
+			e, tl, c := triggerEngine(t, p, nil, wish)
+			if want == TriggerRemove {
+				p, e, tl, c = inBase(t, wish)
+				*wish = TriggerWish{Want: want, ScaledObject: "api"}
+			}
+			tl.Status.GitOps = &autoscalingv1alpha1.GitOpsStatus{Warnings: []autoscalingv1alpha1.GitOpsWarning{
+				{Reason: autoscalingv1alpha1.GitOpsLivePatches, Message: "Live patches are on."},
+			}}
+			if warned {
+				tl.Status.GitOps.Warnings = append(tl.Status.GitOps.Warnings,
+					autoscalingv1alpha1.GitOpsWarning{Reason: autoscalingv1alpha1.GitOpsOtherWriter, Message: message})
+			}
+			before := len(p.PullRequests())
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			require.Len(t, p.PullRequests(), before+1)
+			body := p.PullRequests()[before].Body
+			assert.Contains(t, body, "## Sartor forecast trigger")
+			assert.Equal(t, warned, strings.Contains(body, "> [!WARNING]"), body)
+			assert.Equal(t, warned, strings.Contains(body, "> - "+message+"\n\n"), body)
+			assert.NotContains(t, body, "Live patches")
+		}
 	}
 }
 
@@ -1452,7 +1483,7 @@ func TestForecastSection(t *testing.T) {
 	wish.BadMinutesBefore, wish.BadMinutesAfter = 120, 10
 	wish.PodHoursBefore, wish.PodHoursAfter, wish.ExtraPodHoursPercent = 100, 104.5, new(4.5)
 	wish.ErrorPercent = new(12.4)
-	text := triggerEdit(writeback.Request{Provider: "gitlab"}, wish, writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, writer.TriggerState{}).Section
+	text := triggerEdit(writeback.Request{Provider: "gitlab"}, wish, writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, writer.TriggerState{}, nil).Section
 	for _, want := range []string{
 		"This merge request lets KEDA scale", "10 of 120 minutes", "104.5 pod hours instead of 100 pod hours, 4% more",
 		"start 15 minutes before", "at most 12% of the load", "as 2 pods after 3 failed reads",
