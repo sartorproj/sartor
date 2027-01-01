@@ -139,7 +139,7 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	// First all that change, and then what goes to others: that depends on their keys. The
 	// ids are random, so nothing may depend on their order.
 	changes := &pgx.Batch{}
-	var others []string // those about another workload now, with logs of the one before
+	var others []string // those about another workload now, with logs and evidence of the one before
 	var split []string  // the ids in the order in which they get other alerts
 	room := maxOpen - u.opened
 	lookFor := func(id string) {
@@ -204,12 +204,33 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 			split = append(split, id)
 		}
 	}
+	forgetEvidence(changes, others)
 	if err := u.divide(ctx, split, order, groups, result, changes); err != nil {
 		return nil, err
 	}
 	all := &pgx.Batch{}
 	alertlogs.Forget(all, others, func() { all.QueuedQueries = append(all.QueuedQueries, changes.QueuedQueries...) })
 	return result, u.tx.SendBatch(ctx, all).Close()
+}
+
+// EvidenceJob is the kind of the jobs that collect evidence for alerts, by the id of the alert.
+const EvidenceJob = "collect-evidence"
+
+// forgetEvidence removes what was found out about alerts that are about something else from
+// now on. It is for those who may see what they were about before. It has to come after the
+// change of the alerts, which those who save evidence or write messages wait for. The router
+// looks at them next, also if they are about the same as before by then.
+//
+// The router and those who save also lock the alert, its watch and its job in this order.
+// Another one would be a deadlock.
+func forgetEvidence(changes *pgx.Batch, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	changes.Queue(`WITH w AS (SELECT alert_id FROM alert_watches WHERE alert_id = ANY($1) ORDER BY alert_id FOR UPDATE)
+		UPDATE alert_watches SET place = '', due_at = now() FROM w WHERE alert_watches.alert_id = w.alert_id`, ids)
+	changes.Queue("DELETE FROM alert_evidence WHERE alert_id = ANY($1)", ids)
+	changes.Queue("DELETE FROM jobs WHERE kind = $1 AND key = ANY($2)", EvidenceJob, ids)
 }
 
 // staying returns the alerts with signals that fire and that nothing better is known of.

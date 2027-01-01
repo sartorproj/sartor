@@ -264,7 +264,9 @@ func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
 			*p.part() = Part{Status: NotRecorded, Message: "The alert was over long before Sartor could look into it"}
 		}
 	}
-	rows, err := q.Query(ctx, "SELECT kind, status, message, data, collected_at FROM alert_evidence WHERE alert_id = $1 AND generation = $2", a.id, a.generation)
+	// The alert can be about something else since a was read.
+	rows, err := q.Query(ctx, `SELECT e.kind, e.status, e.message, e.data, e.collected_at FROM alert_evidence e JOIN alerts a ON a.id = e.alert_id
+		WHERE e.alert_id = $1 AND e.generation = $2 AND `+placeSQL+" = $3", a.id, a.generation, a.place)
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +301,7 @@ func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
 // Evidence returns what is known about an alert, and whether there is one in scope.
 // Promotions are only those in scope, because Kargo can run in another cluster.
 func (t *Troubleshooter) Evidence(ctx context.Context, scope visible.Scope, alert string) (e *Evidence, found bool, err error) {
+	var version string
 	err = t.DB.InTx(ctx, func(tx pgx.Tx) error {
 		a, err := subjectOf(ctx, tx, alert)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -310,12 +313,12 @@ func (t *Troubleshooter) Evidence(ctx context.Context, scope visible.Scope, aler
 		if !scope.Includes(a.cluster, a.namespace) {
 			return nil
 		}
-		found = true
+		found, version = true, a.version()
 		e, err = evidenceOf(ctx, tx, a)
 		return err
 	})
 	if e != nil {
-		t.addLogs(ctx, alert, e)
+		t.addLogs(ctx, alert, version, e)
 		e.Promotions.limit(scope)
 		for i := range e.Changes.Gaps {
 			// How many are missing in the whole cluster is only for who sees all of it.
@@ -327,12 +330,20 @@ func (t *Troubleshooter) Evidence(ctx context.Context, scope visible.Scope, aler
 	return e, found, err
 }
 
-// addLogs says whether there are logs. The rest of the evidence is there without that too.
-func (t *Troubleshooter) addLogs(ctx context.Context, alert string, e *Evidence) {
+// addLogs says whether there are logs, if the alert is still about the same. The rest of the
+// evidence is there without that too.
+func (t *Troubleshooter) addLogs(ctx context.Context, alert, version string, e *Evidence) {
 	if t.Logs == nil {
 		return
 	}
 	logs, err := t.Logs(ctx, alert)
+	is := ""
+	if err == nil {
+		err = t.DB.InTx(ctx, func(tx pgx.Tx) (err error) { is, err = placeOf(ctx, tx, alert, ""); return err })
+	}
+	if err == nil && is != version {
+		logs = Logs{Part: Part{Status: Pending}}
+	}
 	if err != nil {
 		t.Log.Error(err, "Unable to find out whether there are logs of an alert", "alert", alert)
 		logs = Logs{Part: Part{Status: Unavailable, Message: "Sartor couldn't find out whether there are logs"}}
@@ -428,6 +439,17 @@ func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 			&a.group, &a.kind, &a.name, &a.unmatched, &a.generation, &a.opened, &a.ended, &a.seen,
 			&a.place, &a.started, &a.now, &a.missed, &a.rules, &a.containers)
 	return a, err
+}
+
+// placeOf returns the version of an alert as it is now, or nothing if it was deleted. A lock
+// lets those who change it wait.
+func placeOf(ctx context.Context, q querier, id, lock string) (string, error) {
+	a := &subject{}
+	err := q.QueryRow(ctx, "SELECT a.generation, "+placeSQL+" FROM alerts a WHERE a.id = $1 "+lock, id).Scan(&a.generation, &a.place)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return a.version(), err
 }
 
 // workload is empty when it isn't known.

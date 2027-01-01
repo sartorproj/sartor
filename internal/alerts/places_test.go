@@ -264,6 +264,49 @@ func TestPlace_JobsInOrder(t *testing.T) {
 	assert.Equal(t, "late", f.detail(list[1].ID).Name)
 }
 
+// The evidence is for those who may see the workload it is of. The router
+// looks at the alert next, whatever it is about by then.
+func TestPlace_EvidenceStaysBehind(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+		kept    bool
+	}{
+		"the same":           {"east", aboutWeb(), true},
+		"other workload":     {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"no workload there":  {"east", labels("namespace", "bank"), false},
+		"other cluster":      {"west", aboutWeb(), false},
+		"unknown cluster":    {"north", aboutWeb(), false},
+		"less known than it": {"east", labels("namespace", "shop"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := placesFixture(t)
+			f.exec("INSERT INTO clusters (name) VALUES ('west')")
+			f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+			s, other := aboutWebSignal("x"), aboutWebSignal("y")
+			other.GroupKey = "other"
+			f.signed("1", s, other)
+			for _, a := range f.list() {
+				f.exec("INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) VALUES ($1, 'x', 'x', 1, now(), now())", a.ID)
+				f.exec("INSERT INTO alert_evidence (alert_id, kind, generation, status, message) VALUES ($1, 'changes', 1, 'ready', ''), ($1, 'usage', 1, 'ready', '')", a.ID)
+				f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $2, id, cluster_id, '1' FROM alerts WHERE id = $1", a.ID, EvidenceJob)
+			}
+			s.Cluster, s.Labels = c.cluster, c.labels
+			f.signed("2", s)
+			require.Len(t, f.list(), 2)
+			var evidence, collects, looks int
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&evidence, &collects, &looks) },
+				`SELECT (SELECT count(*) FROM alert_evidence), (SELECT count(*) FROM jobs WHERE kind = $1),
+					(SELECT count(*) FROM alert_watches WHERE place = '' AND due_at <= now())`, EvidenceJob))
+			if c.kept {
+				assert.Equal(t, []int{4, 2, 0}, []int{evidence, collects, looks})
+			} else {
+				assert.Equal(t, []int{2, 1, 1}, []int{evidence, collects, looks}, "only that of the other alert stays")
+			}
+		})
+	}
+}
+
 func aboutWebSignal(id string) integration.Signal {
 	return integration.Signal{
 		Type: integration.AlertSignal, Fingerprint: id, GroupKey: "g", State: integration.Firing, Severity: integration.Warning,
