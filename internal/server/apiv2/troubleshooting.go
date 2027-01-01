@@ -56,7 +56,7 @@ func (h *handler) evidenceOf(e *troubleshoot.Evidence) AlertEvidence {
 		Generation: e.Generation, StartsAt: utcOf(e.StartsAt), Complete: e.Complete,
 		Cause: AlertCause{
 			Confidence: AlertCauseConfidence(c.Confidence), Summary: c.Summary, Reasons: append([]string{}, c.Reasons...),
-			Missing: append([]string{}, c.Missing...), Change: optional(c.Change),
+			Missing: append([]string{}, c.Missing...), Change: optional(c.Change), SartorChange: optional(c.SartorChange),
 		},
 		Changes:       ChangeEvidence{Status: EvidenceStatus(e.Changes.Status), Message: optional(e.Changes.Message), CollectedAt: utcOf(e.Changes.CollectedAt), Items: []ClusterChange{}},
 		Usage:         UsageEvidence{Status: EvidenceStatus(e.Usage.Status), Message: optional(e.Usage.Message), CollectedAt: utcOf(e.Usage.CollectedAt), Containers: []EvidenceUsage{}},

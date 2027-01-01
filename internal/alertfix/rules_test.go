@@ -173,6 +173,12 @@ func TestJudge(t *testing.T) {
 			e.Sartor.Items = []history.Change{{}, {Record: autoscalingv1alpha1.ChangeRecord{MergedAt: new(metav1.NewTime(live.Add(-2 * time.Hour))), RolledOutAt: &live}}}
 			return e
 		}},
+		"a lower limit while Sartor changed the pods": {changes: []change{spec(app+"resources.limits.memory", "1Gi", "512Mi")}, evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			live := metav1.NewTime(time.Now().Add(-6 * time.Minute))
+			e.Sartor.Items = []history.Change{{Record: autoscalingv1alpha1.ChangeRecord{MergedAt: &live, RolledOutAt: &live, Applied: &autoscalingv1alpha1.ChangeApplied{}}}}
+			return e
+		}, reason: "OtherChange", says: "were lowered"},
 		"an old kill": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			return outOfMemory(killed.Add(-20 * time.Minute))
 		}, reason: "CauseUnclear"},

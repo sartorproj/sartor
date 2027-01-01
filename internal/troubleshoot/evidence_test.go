@@ -453,7 +453,7 @@ func TestLeftOut(t *testing.T) {
 		assert.Contains(t, e.Changes.Message, says)
 	}
 	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "More changes", Value: "45, which aren't in this message"})
-	assert.Equal(t, Part{Status: Partial, Message: "Left out: 2 more pull requests"}, Part{Status: e.Sartor.Status, Message: e.Sartor.Message})
+	assert.Equal(t, Part{Status: Partial, Message: "Left out: 2 more changes of Sartor"}, Part{Status: e.Sartor.Status, Message: e.Sartor.Message})
 
 	// So many that not all are read. A text can look like an escaped character.
 	many(readChanges, `\u0000 \\u0000`)

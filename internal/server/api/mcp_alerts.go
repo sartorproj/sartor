@@ -128,6 +128,9 @@ type MCPCause struct {
 	Reasons    []string `json:"reasons,omitempty"`
 	// Missing is what couldn't be looked at.
 	Missing []string `json:"missing,omitempty"`
+	// SartorChange is the id of the one of sartorChanges that it is about, if that was made
+	// without Git.
+	SartorChange string `json:"sartorChange,omitempty"`
 }
 
 // MCPEvidence is what is known about the time around the start of an alert.
@@ -174,15 +177,21 @@ type MCPContainerUsage struct {
 	LastOOMKill      *time.Time `json:"lastOOMKill,omitempty"`
 }
 
-// MCPSartorEvidence has the pull requests of Sartor for the workload.
+// MCPSartorEvidence has the changes of Sartor for the workload.
 type MCPSartorEvidence struct {
 	MCPPart
-	Items []MCPPullRequest `json:"items,omitempty"`
+	Items []MCPSartorChange `json:"items,omitempty"`
 }
 
-// MCPPullRequest is one of Sartor. Its state is "proposed" and it has no number as long as it
-// waits to be opened.
-type MCPPullRequest struct {
+// MCPSartorChange is a pull request of Sartor, or a change without Git. Its state is "proposed"
+// and it has no number as long as it waits to be opened.
+type MCPSartorChange struct {
+	// ID is that of the change.
+	ID string `json:"id"`
+	// WithoutGit is true when the agent applies it. It has no number or URL then.
+	WithoutGit bool `json:"withoutGit,omitempty"`
+	// Message says how far the agent is with it.
+	Message     string     `json:"message,omitempty"`
 	Number      int        `json:"number,omitempty"`
 	URL         string     `json:"url,omitempty"`
 	State       string     `json:"state"`
@@ -274,7 +283,7 @@ func (h *Handler) addAlertTools(server *mcp.Server) {
 	addTool(server, &mcp.Tool{
 		Name:  toolGetAlert,
 		Title: get,
-		Description: "Get one alert with what happened around its start: recorded changes, usage, restarts, Sartor's pull requests and " +
+		Description: "Get one alert with what happened around its start: recorded changes, usage, restarts, Sartor's changes and " +
 			"Kargo promotions, and the cause that fixed rules find in that. A cause is likely or possible, never certain. A status other " +
 			"than ready, a gap or an entry in missing means that something isn't known, not that it is fine. Logs aren't included. " +
 			"openedAt is when it fired the first time. When it fired again, startsAt of the evidence is later, and the evidence is about that start. " + untrustedHelp,
@@ -391,7 +400,7 @@ func (h *Handler) mcpGetAlert(ctx context.Context, _ *mcp.CallToolRequest, in ge
 	}
 	out := MCPAlertDetail{
 		MCPAlert: mcpAlertOf(&d.Alert), SignalCount: d.SignalCount, Signals: []MCPSignal{}, Evidence: mcpEvidenceOf(e),
-		Cause: MCPCause{Confidence: string(e.Cause.Confidence), Summary: e.Cause.Summary, Reasons: e.Cause.Reasons, Missing: e.Cause.Missing},
+		Cause: MCPCause{Confidence: string(e.Cause.Confidence), Summary: e.Cause.Summary, Reasons: e.Cause.Reasons, Missing: e.Cause.Missing, SartorChange: e.Cause.SartorChange},
 	}
 	for _, s := range d.Signals {
 		out.Signals = append(out.Signals, MCPSignal{
@@ -416,7 +425,10 @@ func mcpEvidenceOf(e *troubleshoot.Evidence) MCPEvidence {
 	}
 	for i := range e.Sartor.Items {
 		r := e.Sartor.Items[i].Record
-		pr := MCPPullRequest{Number: r.PRNumber, URL: r.PRUrl, State: r.State}
+		pr := MCPSartorChange{ID: e.Sartor.Items[i].ID, Number: r.PRNumber, URL: r.PRUrl, State: r.State}
+		if r.Applied != nil {
+			pr.WithoutGit, pr.Message = true, r.Applied.Message
+		}
 		if e.Sartor.Items[i].Proposed {
 			pr.State = string(history.Proposed)
 		}

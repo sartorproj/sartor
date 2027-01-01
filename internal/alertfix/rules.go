@@ -349,8 +349,8 @@ func lowers(what string, f clusterchanges.Field) bool {
 func bySartor(c *clusterchanges.Change, own []history.Change) bool {
 	return slices.ContainsFunc(own, func(p history.Change) bool {
 		r := &p.Record
-		if r.MergedAt == nil || c.At.Before(r.MergedAt.Time) {
-			return false
+		if r.Applied != nil || r.MergedAt == nil || c.At.Before(r.MergedAt.Time) {
+			return false // One without Git doesn't change the workload itself.
 		}
 		live := r.MergedAt.Time
 		if r.RolledOutAt != nil {

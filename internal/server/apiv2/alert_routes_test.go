@@ -69,7 +69,10 @@ func TestAlertEvidence(t *testing.T) {
 			"memory": [{"at": "2026-01-01T00:00:00Z", "value": 1073741824}, {"at": "2026-01-01T00:01:00Z"}]}]}'),
 		('a', 'sizing', 1, 'ready', '', '{"containers": [{"container": "app", "Current": {"limits": {"memory": "256Mi"}}, "Recommended": {"limits": {"memory": "512Mi"}}}]}'),
 		('a', 'sartorChanges', 1, 'ready', '', '{"items": [{"ID": "7", "Workload": {"Cluster": "east", "Namespace": "shop", "Name": "web"},
-			"Record": {"prNumber": 7, "state": "open", "createdAt": "2026-01-01T00:00:00Z"}}]}'),
+			"Record": {"prNumber": 7, "state": "open", "createdAt": "2026-01-01T00:00:00Z"}},
+			{"ID": "chg_8", "Workload": {"Cluster": "east", "Namespace": "shop", "Name": "web"}, "Record": {"state": "merged", "createdAt": "2026-01-01T00:00:00Z", "applied": {"phase": "Watching"}}}],
+			"applied": [{"at": "2026-01-01T00:20:00Z", "ChangeID": "chg_8", "Kind": "applied", "Reason": "Active", "Object": {"kind": "Deployment", "name": "web"},
+				"Fields": [{"path": "spec.template.spec.containers[name=app].resources.limits.memory", "before": "512Mi", "after": "256Mi"}]}]}'),
 		('a', 'promotions', 1, 'ready', '', '{"items": [{"Cluster": "hub", "Project": "shop", "Name": "web.1", "Stage": "web", "Phase": "Running", "CreatedAt": "2026-01-01T00:00:00Z",
 			"workloads": [{"Cluster": "east", "Namespace": "shop", "Group": "apps", "Kind": "Deployment", "Name": "web"}, {"Cluster": "west", "Namespace": "shop", "Group": "apps", "Kind": "Deployment", "Name": "secret"}]}]}'),
 		('a', 'newer', 1, 'ready', '', '{}')`)
@@ -81,7 +84,11 @@ func TestAlertEvidence(t *testing.T) {
 	assert.Equal(t, AlertCauseKind("outOfMemory"), *e.Cause.Kind)
 	require.Len(t, e.Sizing.Containers, 1)
 	assert.Equal(t, "512Mi", e.Sizing.Containers[0].Recommended.Limits.Memory.String())
-	require.Len(t, e.SartorChanges.Items, 1)
+	require.Len(t, e.SartorChanges.Items, 2)
+	assert.Equal(t, ApplyWithAgent, e.SartorChanges.Items[1].ApplyWith)
+	assert.Nil(t, e.SartorChanges.Items[1].Number)
+	assert.Equal(t, "chg_8", *e.Cause.SartorChange)
+	assert.Nil(t, e.Cause.Change)
 	assert.Equal(t, 7, *e.SartorChanges.Items[0].Number)
 	require.Len(t, e.Changes.Items, 1)
 	require.Len(t, *e.Changes.Gaps, 1)

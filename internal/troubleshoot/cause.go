@@ -26,8 +26,6 @@ import (
 	"time"
 	"unicode"
 
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/history"
@@ -66,8 +64,9 @@ type Cause struct {
 	Summary string
 	// Reasons say what speaks for it, and Missing what couldn't be looked at.
 	Reasons, Missing []string
-	// Change is the id of the recorded change that it is about, or empty.
-	Change string
+	// Change is the id of the recorded change that it is about, and SartorChange that of the
+	// change that Sartor made without Git. They can be empty.
+	Change, SartorChange string
 }
 
 const (
@@ -97,12 +96,18 @@ const completed = "Completed"
 // firstRevision is that of a workload that was just created.
 const firstRevision = "1"
 
+const (
+	backOff          = "BackOff"
+	crashLoop        = "CrashLoopBackOff"
+	failedScheduling = "FailedScheduling"
+)
+
 // failures are the reasons of warnings that say that pods don't run as they should.
 var failures = map[string]string{
-	"BackOff": "containers fail again and again", "CrashLoopBackOff": "containers fail again and again",
+	backOff: "containers fail again and again", crashLoop: "containers fail again and again",
 	"Failed": "containers can't start", "ErrImagePull": "an image can't be pulled", "ImagePullBackOff": "an image can't be pulled",
 	"InspectFailed": "an image can't be used", "ErrImageNeverPull": "an image isn't there",
-	"Unhealthy": "probes fail", "ProbeError": "probes fail", "FailedScheduling": "pods have no node to run on",
+	"Unhealthy": "probes fail", "ProbeError": "probes fail", failedScheduling: "pods have no node to run on",
 	"FailedMount": "a volume can't be mounted", "FailedAttachVolume": "a volume can't be attached",
 	"FailedCreate": "pods can't be created", "FailedCreatePodSandBox": "pods can't be started", "Evicted": "pods were evicted",
 	"FailedPostStartHook": "containers can't start", "ProgressDeadlineExceeded": "a rollout doesn't come to an end",
@@ -110,12 +115,14 @@ var failures = map[string]string{
 
 // failsAgain tells whether a warning says that a container didn't stay up.
 func failsAgain(c *clusterchanges.Change) bool {
-	return c.Reason == "BackOff" || c.Reason == "CrashLoopBackOff"
+	return c.Reason == backOff || c.Reason == crashLoop
 }
 
 type rules struct {
 	a *subject
 	e *Evidence
+	// all are the changes that can be the cause, and what failed.
+	all []*clusterchanges.Change
 	// trigger is the change that can be the cause, and failing what went wrong after it.
 	trigger *clusterchanges.Change
 	failing []clusterchanges.Change
@@ -123,6 +130,8 @@ type rules struct {
 	during *clusterchanges.Change
 	// twice is true when pods also failed after a later change than trigger.
 	twice bool
+	// throttled is the container that was slowed down most, once throttling was asked.
+	throttled string
 }
 
 // causes tells whether something at that time can have caused the alert, and isn't too old.
@@ -141,12 +150,11 @@ func (a *subject) causesRounded(at time.Time) bool {
 
 // assess returns the likely cause of an alert. It never says that all is well.
 func assess(a *subject, e *Evidence) Cause {
-	r := &rules{a: a, e: e}
+	r := &rules{a: a, e: e, all: everything(a, e)}
 	r.failing = r.failures()
 	// before returns the change nearest before a time.
 	before := func(at time.Time) (t *clusterchanges.Change) {
-		for i := range e.Changes.Items {
-			c := &e.Changes.Items[i]
+		for _, c := range r.all {
 			if since := c.At.Sub(a.started); since >= -near && since <= late && !c.At.After(at) && r.triggers(c) && (t == nil || better(c, t)) {
 				t = c
 			}
@@ -160,7 +168,7 @@ func assess(a *subject, e *Evidence) Cause {
 		// What failed before a change doesn't come from it.
 		switch first := before(r.failing[0].At); {
 		case first != nil:
-			r.trigger, r.twice = first, wentOn && last.At.Sub(first.At) > time.Minute
+			r.trigger, r.twice = first, wentOn && last.At.Sub(first.At) > time.Minute && last.ChangeID != first.ChangeID
 		case wentOn:
 			r.trigger, r.during = nil, last
 		case last != nil:
@@ -223,6 +231,8 @@ func (r *rules) triggers(c *clusterchanges.Change) bool {
 		return c.Reason != completed && failures[c.Reason] == ""
 	case clusterchanges.Spec, clusterchanges.Config, clusterchanges.OOMPatch:
 		return true
+	case appliedStep:
+		return r.appliedCan(c) && r.byItself(c)
 	}
 	return false
 }
@@ -238,6 +248,11 @@ func better(c, than *clusterchanges.Change) bool {
 
 func onlyReplicas(c *clusterchanges.Change) bool {
 	return !slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool { return f.Path != "spec.replicas" })
+}
+
+// onlyScales tells whether a change is only about the number of pods.
+func onlyScales(c *clusterchanges.Change) bool {
+	return c.Object.Kind == "HorizontalPodAutoscaler" || c.Object.Kind == "ScaledObject" || onlyReplicas(c) && len(c.Fields) > 0 && c.Kind == clusterchanges.Spec
 }
 
 // killed finds the container that was killed because of its memory nearest to the start.
@@ -403,7 +418,7 @@ func (r *rules) toldMemory() *Cause {
 		c.Reasons = append(c.Reasons, "It isn't known when that was")
 	}
 	if t := r.trigger; t != nil {
-		c.Change = t.ChangeID
+		c.refer(t)
 		c.Reasons = append(c.Reasons, describe(t)+" "+r.a.apart(t.At)+r.bySartor(t))
 	}
 	r.addLimits(c, name, r.a.started)
@@ -453,15 +468,24 @@ func (r *rules) addLimits(c *Cause, name string, at time.Time) {
 		return
 	}
 	c.Reasons = append(c.Reasons, r.limits(name)...)
-	for i := range r.e.Changes.Items {
-		x := &r.e.Changes.Items[i]
-		if x.At.After(at) || !lowersMemory(x, name) {
+	var last *clusterchanges.Change
+	for _, x := range r.all {
+		if x.At.After(at) || !changes(x, name, memoryLimit) || x.Kind == appliedStep && r.endedBefore(x, at) {
 			continue
 		}
-		c.Change = x.ChangeID
-		c.Reasons = append(c.Reasons, "Its memory limit was lowered "+r.a.apart(x.At)+r.bySartor(x))
-		break
+		if last == nil || x.At.After(last.At) {
+			last = x
+		}
 	}
+	if last == nil || !givesLessOf(last, name, memoryLimit) {
+		return
+	}
+	by := r.bySartor(last)
+	if last.Kind == appliedStep {
+		by = ", by Sartor without Git"
+	}
+	c.refer(last)
+	c.Reasons = append(c.Reasons, "Its memory limit was lowered "+r.a.apart(last.At)+by)
 }
 
 // limits says what the memory limit of a container is, and what it should be.
@@ -481,15 +505,19 @@ func (r *rules) limits(name string) (reasons []string) {
 	return reasons
 }
 
-func lowersMemory(c *clusterchanges.Change, container string) bool {
+// changes tells whether a container had something else of something before.
+func changes(c *clusterchanges.Change, container, what string) bool {
 	return slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool {
 		of, field := fieldOf(f.Path)
-		if of != container || field != "resources.limits.memory" || f.Before == nil || f.After == nil {
-			return false
-		}
-		before, err := resource.ParseQuantity(*f.Before)
-		after, err2 := resource.ParseQuantity(*f.After)
-		return err == nil && err2 == nil && after.Cmp(before) < 0
+		return of == container && field == what && f.Before != nil && (f.After == nil || *f.After != *f.Before)
+	})
+}
+
+// givesLessOf tells whether a container got less of something that it had before.
+func givesLessOf(c *clusterchanges.Change, container, what string) bool {
+	return slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool {
+		of, field := fieldOf(f.Path)
+		return of == container && field == what && f.Before != nil && f.After != nil && lessOf(&f)
 	})
 }
 
@@ -558,9 +586,13 @@ func (r *rules) failed() *Cause {
 		c.Reasons = append(c.Reasons, "Something else was changed later, and pods also failed after that")
 	case r.gapAfter(t):
 		c.Reasons = append(c.Reasons, "Between the change and the failure something else can have changed, which wasn't recorded")
+	case t.Kind == appliedStep && r.endedBefore(t, r.failing[0].At):
+		c.Reasons = append(c.Reasons, "That was before anything failed")
+	case r.besides(t) != nil:
+		// That is a reason already, and nothing tells which of them it was.
 	case t.Kind == clusterchanges.Config && !r.restarted(t):
 		c.Reasons = append(c.Reasons, "Most containers read a ConfigMap only when they start, and nothing shows that one was started in between")
-	case t.Object.Kind == "HorizontalPodAutoscaler" || t.Object.Kind == "ScaledObject" || onlyReplicas(t) && len(t.Fields) > 0 && t.Kind == clusterchanges.Spec:
+	case onlyScales(t):
 		// More pods hardly fail.
 	default:
 		c.Confidence = Likely
@@ -572,7 +604,7 @@ func (r *rules) failed() *Cause {
 func (r *rules) restarted(t *clusterchanges.Change) bool {
 	first := &r.failing[0]
 	return failsAgain(first) || slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
-		return first.Reason != "FailedScheduling" && c.Kind == clusterchanges.Rollout && c.At.After(t.At) && c.At.Before(first.At)
+		return first.Reason != failedScheduling && c.Kind == clusterchanges.Rollout && c.At.After(t.At) && c.At.Before(first.At)
 	})
 }
 
@@ -603,6 +635,9 @@ func (r *rules) brokeItself(t *clusterchanges.Change) bool {
 		w := r.a.workload()
 		return c.Object == agentlink.Key{Group: w.Group, Kind: w.Kind, Namespace: w.Namespace, Name: w.Name}
 	}
+	if since := first.Sub(t.At); t.Kind == appliedStep {
+		return since <= rightAfter // Running pods get it without a rollout.
+	}
 	return own(t) && slices.ContainsFunc(t.Fields, func(f clusterchanges.Field) bool {
 		if !strings.HasPrefix(f.Path, "spec.template.spec.") {
 			return false
@@ -625,38 +660,62 @@ func (r *rules) near() *Cause {
 		return nil
 	}
 	c := r.about(r.trigger)
+	if t := r.throttling(); t != nil && givesLessOf(r.trigger, r.throttled, cpuLimit) {
+		c.Reasons = append(c.Reasons, t.Summary)
+		c.Reasons = append(c.Reasons, t.Reasons...)
+		return c
+	}
 	c.Reasons = append(c.Reasons, "Nothing else shows that the alert comes from it")
 	return c
 }
 
 // about returns a possible cause for a change.
 func (r *rules) about(t *clusterchanges.Change) *Cause {
-	c := &Cause{Confidence: Possible, Kind: Settings, Change: t.ChangeID, Summary: describe(t) + " " + r.a.apart(t.At) + r.bySartor(t)}
-	if t.Kind == clusterchanges.Rollout || slices.ContainsFunc(t.Fields, func(f clusterchanges.Field) bool { _, field := fieldOf(f.Path); return field == "image" }) {
+	c := &Cause{Confidence: Possible, Kind: Settings, Summary: describe(t) + " " + r.a.apart(t.At) + r.bySartor(t)}
+	c.refer(t)
+	if t.Kind == appliedStep {
+		c.Kind = SartorChange
+		if u := r.undone(t); u != nil && u != t {
+			c.Reasons = append(c.Reasons, "It was undone "+r.a.apart(u.At))
+		} else if end, ok := r.e.Sartor.Ended[t.ChangeID]; ok {
+			c.Reasons = append(c.Reasons, "The workload itself got other values "+r.a.apart(end))
+		}
+	} else if t.Kind == clusterchanges.Rollout || slices.ContainsFunc(t.Fields, func(f clusterchanges.Field) bool { _, field := fieldOf(f.Path); return field == "image" }) {
 		c.Kind = Rollout
 	}
 	if n := len(r.others(t)); n > 0 {
 		c.Reasons = append(c.Reasons, plural(n, "other change")+" in the "+strconv.Itoa(int(near.Minutes()))+" minutes before "+r.a.point())
+	}
+	if x := r.besides(t); x != nil {
+		c.refer(x)
+		c.Reasons = append(c.Reasons, "It can come from this as well: "+describe(x)+" "+r.a.apart(x.At))
 	}
 	return c
 }
 
 // others are more changes that could be the cause as well.
 func (r *rules) others(t *clusterchanges.Change) (out []*clusterchanges.Change) {
-	for i := range r.e.Changes.Items {
-		c := &r.e.Changes.Items[i]
+	for _, c := range r.all {
 		since := c.At.Sub(r.a.started)
-		// The settings and the rollout that they start are one change.
-		if c.ChangeID != t.ChangeID && r.triggers(c) && since >= -near && since <= late && c.At.Sub(t.At).Abs() > time.Minute {
-			out = append(out, c)
+		if c.ChangeID == t.ChangeID || !r.triggers(c) || since < -near || since > late {
+			continue
 		}
+		// The settings and the rollout that they start are one change, and so are the steps of one
+		// without Git.
+		if (c.Kind == appliedStep) == (t.Kind == appliedStep) && c.At.Sub(t.At).Abs() <= time.Minute ||
+			slices.ContainsFunc(out, func(o *clusterchanges.Change) bool {
+				return o.ChangeID == c.ChangeID || c.Kind != appliedStep && o.Object == c.Object && o.Kind != c.Kind && c.At.Sub(o.At).Abs() <= time.Minute
+			}) {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }
 
 // bySartor names the pull request that a change comes from, if it is that.
 func (r *rules) bySartor(c *clusterchanges.Change) string {
-	resources := slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool {
+	resources := c.Kind != appliedStep && slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool {
 		_, field := fieldOf(f.Path)
 		return strings.HasPrefix(field, "resources.")
 	})
@@ -666,7 +725,7 @@ func (r *rules) bySartor(c *clusterchanges.Change) string {
 	for i := range r.e.Sartor.Items {
 		p := &r.e.Sartor.Items[i]
 		at := liveAt(p)
-		if !at.IsZero() && p.Record.MergedAt != nil && !c.At.Before(p.Record.MergedAt.Time) && c.At.Sub(at).Abs() < near {
+		if p.Record.Applied == nil && !at.IsZero() && p.Record.MergedAt != nil && !c.At.Before(p.Record.MergedAt.Time) && c.At.Sub(at).Abs() < near {
 			return ", from Sartor's pull request #" + strconv.Itoa(p.Record.PRNumber)
 		}
 	}
@@ -683,6 +742,7 @@ func (r *rules) throttling() *Cause {
 	if name == "" {
 		return nil
 	}
+	r.throttled = name
 	return &Cause{
 		Confidence: Possible, Kind: CPUThrottling, Summary: "The container " + name + " needs more CPU than its limit",
 		Reasons: []string{fmt.Sprintf("It was slowed down in %.0f%% of the time around %s", most, r.a.point())},
@@ -690,14 +750,27 @@ func (r *rules) throttling() *Cause {
 }
 
 func (r *rules) ownChange() *Cause {
+	is := func(at time.Time) bool { s := at.Sub(r.a.started); return s >= -before && s <= late }
+	var step *clusterchanges.Change
+	for _, c := range r.all {
+		if c.Kind == appliedStep && is(c.At) && (c.Reason == stepUndone || !r.endedBefore(c, r.a.started)) {
+			step = c
+			break
+		}
+	}
 	for i := range r.e.Sartor.Items {
 		p := &r.e.Sartor.Items[i]
-		if at := liveAt(p); !at.IsZero() && at.Sub(r.a.started) >= -before && at.Sub(r.a.started) <= late {
+		if at := liveAt(p); p.Record.Applied == nil && is(at) && (step == nil || at.After(step.At)) {
 			return &Cause{
 				Confidence: Possible, Kind: SartorChange, Summary: "Sartor's pull request #" + strconv.Itoa(p.Record.PRNumber) + " went live " + r.a.apart(at),
 				Reasons: []string{"Nothing else shows that the alert comes from it"},
 			}
 		}
+	}
+	if step != nil {
+		c := r.about(step)
+		c.Reasons = append(c.Reasons, "Nothing else shows that the alert comes from it")
+		return c
 	}
 	return nil
 }
@@ -710,7 +783,7 @@ func (r *rules) missing() (out []string) {
 	for _, p := range []struct {
 		part *Part
 		name string
-	}{{&r.e.Changes.Part, "Changes in the cluster"}, {&r.e.Usage.Part, "Usage and restarts"}, {&r.e.Sartor.Part, "Pull requests of Sartor"}} {
+	}{{&r.e.Changes.Part, "Changes in the cluster"}, {&r.e.Usage.Part, "Usage and restarts"}, {&r.e.Sartor.Part, "Changes of Sartor"}} {
 		switch {
 		case p.part.complete() || p.part.Status == NoWorkload:
 		case p.part.Status == Pending:
@@ -792,6 +865,8 @@ func fieldOf(path string) (container, field string) {
 func describe(c *clusterchanges.Change) string {
 	name := c.Object.Kind + " " + c.Object.Name
 	switch {
+	case c.Kind == appliedStep:
+		return describeStep(c)
 	case c.Kind == clusterchanges.Rollout && c.Reason == completed:
 		return "The rollout of " + name + " was completed"
 	case c.Kind == clusterchanges.Rollout && c.Reason != "Started":
@@ -895,7 +970,7 @@ func short(s string, limit int) string {
 // openPullRequest returns the one that is open, if any.
 func openPullRequest(items []history.Change) *history.Change {
 	for i := range items {
-		if c := &items[i]; !c.Proposed && c.Withdrawn == nil && c.Record.State == "open" {
+		if c := &items[i]; c.Record.Applied == nil && !c.Proposed && c.Withdrawn == nil && c.Record.State == "open" {
 			return c
 		}
 	}

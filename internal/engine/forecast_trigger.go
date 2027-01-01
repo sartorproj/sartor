@@ -104,7 +104,8 @@ type TriggerSeen struct {
 // ReasonKedaTooOld is for a trigger that can't be next to the fallback of a ScaledObject.
 const ReasonKedaTooOld = "KedaTooOld"
 
-// ReasonNeedsApproval is for a trigger that isn't written because a policy requires approvals.
+// ReasonNeedsApproval is for a trigger that isn't written because a policy requires approvals,
+// or because the agent applies the changes of the workload, which somebody always has to approve.
 const ReasonNeedsApproval = "NeedsApproval"
 
 // Reasons for a trigger that has to go.
@@ -206,6 +207,9 @@ func (e *Engine) holdsTrigger(t *autoscalingv1alpha1.Tailoring, urgent bool) (re
 			"and it scales to the fallback as soon as the agent doesn't answer once, however much load there is. "
 	}
 	switch {
+	case e.agent() != nil:
+		return ReasonNeedsApproval, danger + "The agent applies the changes of this workload without Git, so Sartor doesn't add, change or take out " +
+			"the trigger or its fallback. Do it in Git by hand"
 	case e.decided != nil && e.decided.NeedsApproval:
 		// A request for approval shows only requests, limits and scaling targets.
 		return ReasonNeedsApproval, danger + "A policy requires an approval for changes of this workload, and Sartor can't ask for one " +
