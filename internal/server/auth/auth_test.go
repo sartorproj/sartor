@@ -186,7 +186,7 @@ func TestMiddleware_Roles(t *testing.T) {
 		status, _ := ask(t, byCluster, http.MethodPost, path, "X-API-Key", limited)
 		assert.Equal(t, want, status, path)
 	}
-	shop, _, err := keys.Create(t.Context(), apikey.Key{Name: "shop", Role: access.Admin, Namespaces: []string{"shop"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	shop, _, err := keys.Create(t.Context(), apikey.Key{Name: "shop", Role: access.Operator, Namespaces: []string{"shop"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 	require.NoError(t, err)
 	for key, some := range map[string]string{limited: "some clusters", shop: "some namespaces"} {
 		_, body := ask(t, h, http.MethodPost, otherPath, "X-API-Key", key)
