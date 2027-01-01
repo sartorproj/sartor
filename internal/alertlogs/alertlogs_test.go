@@ -681,6 +681,24 @@ func TestStore_JobOfOldCluster(t *testing.T) {
 	assert.Equal(t, 1, f.count(fmt.Sprintf("jobs WHERE cluster_id = %d", f.id)))
 }
 
+// The server of the old cluster takes the job before the one of the new cluster corrects it.
+func TestStore_OldClusterTakesJob(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"of web"})
+	f.exec("INSERT INTO clusters (name) VALUES ('west')")
+	f.exec("INSERT INTO agents (cluster_id, created_by) SELECT id, '{}' FROM clusters WHERE name = 'west'")
+	f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $1, 'a', id, '1' FROM clusters WHERE name = 'west'", jobKind)
+	old := New(f.Options)
+	old.Agents = &cluster{away: true}
+	require.NoError(t, jobs.Now(t.Context(), f.db, jobKind, "a", jobTime, old.job))
+	assert.Zero(t, f.count("jobs"))
+	assert.Zero(t, f.count("alert_logs"))
+	f.work()
+	assert.Equal(t, "of web", f.get("a").Items[0].Lines[0].Text)
+}
+
 func TestForget(t *testing.T) {
 	f := newFixture(t)
 	f.template("app")
@@ -1119,7 +1137,7 @@ func TestStore_DatabaseFails(t *testing.T) {
 	require.Error(t, err)
 	_, err = f.Summarize(t.Context(), "a")
 	require.Error(t, err)
-	require.Error(t, f.job(t.Context(), &jobs.Lease{Key: "a"}))
+	require.Error(t, f.job(t.Context(), &jobs.Lease{Key: "a", Cluster: f.id}))
 	assert.Empty(t, f.cluster.asked(), "nothing is read that can't be stored")
 	f.exec("ALTER TABLE away RENAME TO alert_logs")
 
