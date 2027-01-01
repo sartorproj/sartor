@@ -34,6 +34,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -64,6 +65,8 @@ type emptying struct {
 	workers []string
 	// groups are the node groups in the status of the autoscaler, with their minimum.
 	groups map[string]int
+	// controlPlane is the node with the pods that stand in for the agents.
+	controlPlane string
 }
 
 func newEmptying(t *testing.T) (e *emptying, startServer, startAgent func()) {
@@ -75,6 +78,7 @@ func newEmptying(t *testing.T) (e *emptying, startServer, startAgent func()) {
 	require.NoError(t, client.IgnoreNotFound(w.kube.Delete(t.Context(), lease)))
 	for _, n := range e.nodes() {
 		if _, master := n.Labels["node-role.kubernetes.io/control-plane"]; master {
+			e.controlPlane = n.Name
 			// Where the agent is. It runs outside of the cluster, so a pod stands in for it.
 			e.create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: agentIn, Name: "agent"}, Spec: corev1.PodSpec{NodeName: n.Name, TerminationGracePeriodSeconds: new(int64(1)), Containers: []corev1.Container{busybox(0)}}})
 			continue
@@ -410,7 +414,7 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		outer := e.T
 		t.Run(name, func(t *testing.T) {
 			if slow && testing.Short() {
-				t.Skip("it needs several minutes")
+				t.Skip("only on main, because it needs minutes. The tests of the agent have it too")
 			}
 			e.T = t
 			defer func() { e.T = outer }()
@@ -570,7 +574,7 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		assert.False(t, slices.ContainsFunc(left, func(p corev1.Pod) bool { return p.Labels["app"] == "a-slow" }), "an evicted pod isn't put back")
 	})
 
-	step("somebody cordons the node while the agent is away", false, func(t *testing.T) {
+	step("somebody cordons the node while the agent is away", true, func(t *testing.T) {
 		slow()
 		d := e.begin(a)
 		e.agent.kill()
@@ -603,7 +607,7 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		e.assertBack(a)
 	})
 
-	step("a pod comes to the node meanwhile", false, func(t *testing.T) {
+	step("a pod comes to the node meanwhile", true, func(t *testing.T) {
 		slow()
 		d := e.begin(a)
 		e.evicted("a-slow", a)
@@ -615,7 +619,7 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		assert.True(t, slices.ContainsFunc(e.on(a), func(p corev1.Pod) bool { return p.Labels["app"] == "later" }))
 	})
 
-	step("a budget allows nothing any more", false, func(t *testing.T) {
+	step("a budget allows nothing any more", true, func(t *testing.T) {
 		slow()
 		d := e.begin(a)
 		e.evicted("a-slow", a)
@@ -627,7 +631,7 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		assert.True(t, slices.ContainsFunc(e.on(a), func(p corev1.Pod) bool { return p.Labels["app"] == "later" }), "nothing was forced")
 	})
 
-	step("pods don't get ready, so all stops until somebody has looked", false, func(t *testing.T) {
+	step("pods don't get ready, so all stops until somebody has looked", true, func(t *testing.T) {
 		slow()
 		d := e.begin(a)
 		// Nothing can start in place of an evicted pod.
@@ -642,7 +646,7 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		assert.Nil(t, e.draining().Hold)
 	})
 
-	step("somebody stops it", false, func(t *testing.T) {
+	step("somebody stops it", true, func(t *testing.T) {
 		slow()
 		d := e.begin(a)
 		e.evicted("a-slow", a)
@@ -697,27 +701,37 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 	})
 
 	step("another server with another agent", false, func(t *testing.T) {
-		other := &emptying{whole: &whole{asking: &asking{signedIn: &signedIn{guarded: &guarded{T: t}}}, kube: e.kube, binaries: e.binaries, started: e.started, agentEnv: e.agentEnv, agentArgs: e.agentArgs}, workers: e.workers, groups: e.groups}
+		second := &emptying{whole: &whole{asking: &asking{signedIn: &signedIn{guarded: &guarded{T: t}}}, kube: e.kube, binaries: e.binaries, started: e.started, agentEnv: append(slices.Clone(e.agentEnv), "POD_NAMESPACE="+other), agentArgs: e.agentArgs}, workers: e.workers, groups: e.groups}
 		path := os.Getenv(kubeconfigEnv)
 		cfg, err := clientcmd.BuildConfigFromFlags("", path)
 		require.NoError(t, err)
-		startServer, startAgent := other.programs(cfg, path, "sartor-agent-token-2")
+		// It is another installation, in a namespace of its own.
+		e.create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: "agent"}, Spec: corev1.PodSpec{NodeName: e.controlPlane, TerminationGracePeriodSeconds: new(int64(1)), Containers: []corev1.Container{busybox(0)}}})
+		e.create(&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: agentIn}, Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: []string{"get", "create", "update", "patch"}},
+			{APIGroups: []string{""}, Resources: []string{"secrets", "events"}, Verbs: []string{"get", "create", "update", "patch"}},
+		}})
+		e.create(&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: agentIn},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: agentIn},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: agentIn, Name: agentIn}},
+		})
+		startServer, startAgent := second.programs(cfg, path, "sartor-agent-token-2")
 		startServer()
 		startAgent()
-		other.signIn()
-		other.waits("the other agent can't empty nodes", func() bool {
-			rec := other.alice.Send(http.MethodGet, draining, "")
-			return rec.Code == http.StatusOK && other.draining().CanDrain
+		second.signIn()
+		second.waits("the other agent can't empty nodes", func() bool {
+			rec := second.alice.Send(http.MethodGet, draining, "")
+			return rec.Code == http.StatusOK && second.draining().CanDrain
 		})
-		other.set("on")
+		second.set("on")
 		e.place(a, deployed("a-slow", slowStart, nil), deployed("later", 0, nil))
 		b := e.workers[1]
 		e.place(b, deployed("z-slow", slowStart, nil))
 
-		theirs := other.ask(b)
+		theirs := second.ask(b)
 		require.Empty(t, theirs.Plan.Blockers)
 		mine := e.begin(a)
-		rec := other.approver.Send(http.MethodPost, drainsPath+"/"+theirs.ID+"/approve", fmt.Sprintf(`{"digest": %q}`, theirs.Approval.Digest))
+		rec := second.approver.Send(http.MethodPost, drainsPath+"/"+theirs.ID+"/approve", fmt.Sprintf(`{"digest": %q}`, theirs.Approval.Digest))
 		e.say("the other server: %d", rec.Code)
 		both := false
 		e.waits("the first drain doesn't end", func() bool {
@@ -732,8 +746,8 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		})
 		assert.Equal(t, "removed", deref(e.ended(mine.ID).Result))
 		assert.False(t, both, "never two nodes at once")
-		other.agent.kill()
-		other.server.kill()
+		second.agent.kill()
+		second.server.kill()
 		if n := e.node(b); n != nil && n.Spec.Unschedulable {
 			e.reset(b)
 		}
