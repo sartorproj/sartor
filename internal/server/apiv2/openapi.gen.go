@@ -1080,21 +1080,36 @@ type AccessRuleList struct {
 // AccessSubject defines model for AccessSubject.
 type AccessSubject struct {
 	// ID The id of the API key, from `GET /api-keys` or the command `server keys list`, or of the
-	// person, from `GET /users`. For a group it is exactly what the identity provider
+	// person, from `GET /users`, or of the `scimGroup`, from `GET /groups`. For a `group` it is exactly what the identity provider
 	// sends, as in `caller.groups`. Prefer providers that send ids: whoever can rename groups
 	// there could otherwise get the role.
 	ID string `json:"id"`
 
-	// Name What it is called now. Absent for a group, and when it isn't there any more.
+	// Name What it is called now. Absent for a `group`, and when it isn't there any more.
 	Name *string `json:"name,omitempty"`
 
 	// Provider The `id` of the identity provider of a group, which it needs. Not for an API key. For a
 	// person it can be left out.
 	Provider *string `json:"provider,omitempty"`
 
-	// Type `apiKey`, `person` or `group`. The last two are refused with `400` and
-	// `invalid_parameter` when this server has no sign-in. There can be others later.
+	// Type `apiKey`, `person`, `group` for a group from the sign-in, or `scimGroup` for one from
+	// SCIM. All but the first are refused with `400` and `invalid_parameter` when this
+	// server has no sign-in. So is a new `group` of an identity provider that uses SCIM, and a
+	// `scimGroup` that isn't in `GET /groups`. There can be others later.
 	Type string `json:"type"`
+}
+
+// AdminGroupProblem Why nobody has the role `admin` from the group in the settings of the server. Absent when
+// somebody has, and when that group is of another identity provider. Use the recovery key
+// or an API key with the role `admin` then.
+type AdminGroupProblem struct {
+	// Code `not_sent` when the identity provider hasn't sent the group yet, `deleted` when it has
+	// deleted it, `recreated` when it has deleted it and created another one with the same
+	// `externalId`, which doesn't count, or `empty` when nobody active is in it. There can be others.
+	Code string `json:"code"`
+
+	// Message What to do about it.
+	Message string `json:"message"`
 }
 
 // Agent The agent of a cluster that is registered with this server.
@@ -1763,8 +1778,8 @@ type Caller struct {
 	// them. In names, `*` stands for any characters.
 	Clusters *[]string `json:"clusters,omitempty"`
 
-	// Credential How the caller showed who they are: `apiKey`, `session`, `personalToken` or
-	// `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
+	// Credential How the caller showed who they are: `apiKey`, `session`, `personalToken`, `idpToken` for
+	// a token that an MCP client got from the identity provider, or `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
 	// `person` and the `credential` `session` can decide about changes that wait for an approval.
 	Credential *string `json:"credential,omitempty"`
 
@@ -1775,8 +1790,12 @@ type Caller struct {
 	// held anywhere.
 	Grants []Grant `json:"grants"`
 
+	// GroupDetails The same groups as in `groups`, in the same order, with their names.
+	GroupDetails *GroupDetails `json:"groupDetails,omitempty"`
+
 	// Groups The ids of the groups of a person that count at the moment. A rule is also about
-	// the caller when its `subject` has the type `group`, the same `provider`, and one of these as `id`.
+	// the caller when its `subject` has the same `provider`, one of these as `id`, and the
+	// type `scimGroup` if that provider has `scim`, or else `group`.
 	Groups *[]string `json:"groups,omitempty"`
 
 	// NoAccess Why somebody who signed in has no rights.
@@ -1791,6 +1810,13 @@ type Caller struct {
 	// Subject Who the caller is. Absent for a request without credentials. A rule is about the
 	// caller when its `subject` has the same `type` and `id`.
 	Subject *CallerSubject `json:"subject,omitempty"`
+
+	// SyncNeeded True for everybody of an identity provider that has `syncNeededSince` in
+	// `GET /scim-providers`: the database was restored, so groups give no rights until the
+	// provider sends their members again. `grants` can have less than usual then. It doesn't
+	// say whether the caller has lost anything. Absent otherwise, and as soon as the first member of
+	// any group has arrived, so the caller's own groups can still be missing.
+	SyncNeeded *bool `json:"syncNeeded,omitempty"`
 }
 
 // CallerSubject Who the caller is. Absent for a request without credentials. A rule is about the
@@ -3080,6 +3106,47 @@ type Grant struct {
 	Role AccessRole `json:"role"`
 }
 
+// Group defines model for Group.
+type Group struct {
+	// AdminGroup Whether it is the group in the settings of the server that always has the role `admin`.
+	AdminGroup bool      `json:"adminGroup"`
+	CreatedAt  time.Time `json:"createdAt"`
+
+	// ExternalID Its id at the identity provider. Absent when that sent none.
+	ExternalID *string `json:"externalId,omitempty"`
+
+	// ID The `id` in the subject of an access rule for a `scimGroup`. Sartor makes it, and
+	// no other group ever gets it, also not one with the same name or `externalId`.
+	ID string `json:"id"`
+
+	// Members How many people in it are active.
+	Members int `json:"members"`
+
+	// Name What it is called now. Two groups can have the same name. A new group is only
+	// refused when another one has its name and both have an `externalId`.
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+}
+
+// GroupDetail defines model for GroupDetail.
+type GroupDetail struct {
+	ID string `json:"id"`
+
+	// Name What it is called now. Absent for a group from the sign-in, of which only the id is known.
+	Name *string `json:"name,omitempty"`
+}
+
+// GroupDetails The same groups as in `groups`, in the same order, with their names.
+type GroupDetails = []GroupDetail
+
+// GroupList defines model for GroupList.
+type GroupList struct {
+	Items []Group `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
 // Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
 // apply, whatever their priority, and a Tailoring can't loosen them.
 type Guardrails = policies.Guardrails
@@ -3099,6 +3166,10 @@ type IdentityProvider struct {
 
 	// Name For the button.
 	Name string `json:"name"`
+
+	// Scim Whether it sends people and groups over SCIM. Then only those groups count, as
+	// `scimGroup`, and rules for a `group` of it have no effect.
+	Scim bool `json:"scim"`
 }
 
 // Incident defines model for Incident.
@@ -3376,7 +3447,8 @@ type NewPersonalToken struct {
 type NoAccess struct {
 	// Code `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
 	// and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
-	// many. There can be others.
+	// many. `sync_needed`: no rule is about them, and groups give no rights, as `syncNeeded` of the
+	// caller says. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -3842,6 +3914,42 @@ type ScalingForecastSeries = forecast.Series
 // ScalingTargetEdit defines model for ScalingTargetEdit.
 type ScalingTargetEdit = approval.Target
 
+// ScimProvider defines model for ScimProvider.
+type ScimProvider struct {
+	// AdminGroupProblem Why nobody has the role `admin` from the group in the settings of the server. Absent when
+	// somebody has, and when that group is of another identity provider. Use the recovery key
+	// or an API key with the role `admin` then.
+	AdminGroupProblem *AdminGroupProblem `json:"adminGroupProblem,omitempty"`
+
+	// BaseURL The address to enter at the identity provider.
+	BaseURL string `json:"baseUrl"`
+
+	// GroupRulesWithoutEffect How many access rules are for a `group` of it. They have no effect, because only a `scimGroup` counts.
+	GroupRulesWithoutEffect int `json:"groupRulesWithoutEffect"`
+
+	// Groups How many groups it has sent and not deleted.
+	Groups int    `json:"groups"`
+	ID     string `json:"id"`
+
+	// LastRequestAt When it last sent or asked for something, to about a minute. Absent when it never did.
+	LastRequestAt *time.Time `json:"lastRequestAt,omitempty"`
+	Name          string     `json:"name"`
+
+	// SyncNeededSince When the database was restored from a backup, if nobody is in any of its groups since. They
+	// lose their members then, because somebody can have left since the backup. Let the identity
+	// provider send everything again, not only changes. Absent as soon as one member has
+	// arrived, so the others can still be missing.
+	SyncNeededSince *time.Time `json:"syncNeededSince,omitempty"`
+
+	// Users How many people it has sent and not deleted.
+	Users int `json:"users"`
+}
+
+// ScimProviderList defines model for ScimProviderList.
+type ScimProviderList struct {
+	Items []ScimProvider `json:"items"`
+}
+
 // Series defines model for Series.
 type Series = []*float32
 
@@ -3881,7 +3989,7 @@ type ServerInfo struct {
 
 // ServerProblem defines model for ServerProblem.
 type ServerProblem struct {
-	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. There can be others.
+	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. `adminGroupMissing` when nobody has the role `admin` from the group in the settings of the sign-in, which only callers with that role everywhere see. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -4095,20 +4203,31 @@ type UsageSeries = service.UsageSeriesResponse
 
 // User defines model for User.
 type User struct {
+	// Active False when the identity provider has disabled them. Then they can do nothing here.
+	Active    bool      `json:"active"`
 	CreatedAt time.Time `json:"createdAt"`
 	Email     *string   `json:"email,omitempty"`
 
-	// Groups The ids of their groups at the last sign-in.
+	// GroupDetails The same groups as in `groups`, in the same order, with their names.
+	GroupDetails GroupDetails `json:"groupDetails"`
+
+	// Groups The ids of their groups: the `id` of those in `GET /groups` if the identity provider uses
+	// SCIM, or else what it sent at the last sign-in.
 	Groups []string `json:"groups"`
 
 	// ID The `id` in the subject of an access rule for a person.
-	ID           string    `json:"id"`
-	LastSignInAt time.Time `json:"lastSignInAt"`
-	Name         string    `json:"name"`
+	ID string `json:"id"`
+
+	// LastSignInAt Absent for somebody who has never signed in.
+	LastSignInAt *time.Time `json:"lastSignInAt,omitempty"`
+	Name         string     `json:"name"`
 
 	// PersonalTokens How many haven't expired.
 	PersonalTokens int    `json:"personalTokens"`
 	Provider       string `json:"provider"`
+
+	// Scim Whether the identity provider has sent them over SCIM. If it uses SCIM, nobody else can sign in.
+	Scim bool `json:"scim"`
 
 	// Sessions How many haven't ended.
 	Sessions int     `json:"sessions"`
@@ -5137,6 +5256,20 @@ type ListFitProfilesParams struct {
 	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
+// ListGroupsParams defines parameters for ListGroups.
+type ListGroupsParams struct {
+	// Search Only those with this in the name or in `externalId`. Upper and lower case are the same.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Provider Only those of the identity provider with this `id`.
+	Provider *string   `form:"provider,omitempty" json:"provider,omitempty"`
+	PageSize *PageSize `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
 // ListIncidentsParams defines parameters for ListIncidents.
 type ListIncidentsParams struct {
 	// State Can be repeated.
@@ -5541,6 +5674,9 @@ type ServerInterface interface {
 	// ListFitProfiles The Fit Profiles
 	// (GET /fit-profiles)
 	ListFitProfiles(w http.ResponseWriter, r *http.Request, params ListFitProfilesParams)
+	// ListGroups The groups that identity providers have sent over SCIM
+	// (GET /groups)
+	ListGroups(w http.ResponseWriter, r *http.Request, params ListGroupsParams)
 	// ListIncidents The incidents of the services that send them
 	// (GET /incidents)
 	ListIncidents(w http.ResponseWriter, r *http.Request, params ListIncidentsParams)
@@ -5589,6 +5725,9 @@ type ServerInterface interface {
 	// ListPromotions The promotions of Kargo
 	// (GET /promotions)
 	ListPromotions(w http.ResponseWriter, r *http.Request, params ListPromotionsParams)
+	// ListScimProviders The identity providers that send people and groups over SCIM
+	// (GET /scim-providers)
+	ListScimProviders(w http.ResponseWriter, r *http.Request)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
@@ -5601,7 +5740,7 @@ type ServerInterface interface {
 	// GetStrategy One strategy
 	// (GET /strategies/{name})
 	GetStrategy(w http.ResponseWriter, r *http.Request, name string)
-	// ListUsers The people who have signed in
+	// ListUsers The people who have signed in, or whom an identity provider has sent
 	// (GET /users)
 	ListUsers(w http.ResponseWriter, r *http.Request, params ListUsersParams)
 	// EndUserSessions End all sessions and personal tokens of somebody
@@ -9220,6 +9359,78 @@ func (siw *ServerInterfaceWrapper) ListFitProfiles(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListGroups operation middleware
+func (siw *ServerInterfaceWrapper) ListGroups(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListGroupsParams
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "provider" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "provider", r.URL.Query(), &params.Provider, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "provider"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListGroups(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListIncidents operation middleware
 func (siw *ServerInterfaceWrapper) ListIncidents(w http.ResponseWriter, r *http.Request) {
 
@@ -9977,6 +10188,20 @@ func (siw *ServerInterfaceWrapper) ListPromotions(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListScimProviders operation middleware
+func (siw *ServerInterfaceWrapper) ListScimProviders(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListScimProviders(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetServerInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetServerInfo(w http.ResponseWriter, r *http.Request) {
 
@@ -10718,6 +10943,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/auth/tokens/{token}", wrapper.RevokePersonalToken)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users", wrapper.ListUsers)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/sessions", wrapper.EndUserSessions)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/groups", wrapper.ListGroups)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/scim-providers", wrapper.ListScimProviders)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api-keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access-rules", wrapper.ListAccessRules)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/access-rules/{rule}", wrapper.DeleteAccessRule)
@@ -13354,6 +13581,45 @@ func (response ListFitProfilesdefaultApplicationProblemPlusJSONResponse) VisitLi
 	return err
 }
 
+type ListGroupsRequestObject struct {
+	Params ListGroupsParams
+}
+
+type ListGroupsResponseObject interface {
+	VisitListGroupsResponse(w http.ResponseWriter) error
+}
+
+type ListGroups200JSONResponse GroupList
+
+func (response ListGroups200JSONResponse) VisitListGroupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGroupsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListGroupsdefaultApplicationProblemPlusJSONResponse) VisitListGroupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListIncidentsRequestObject struct {
 	Params ListIncidentsParams
 }
@@ -14028,6 +14294,44 @@ type ListPromotionsdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListPromotionsdefaultApplicationProblemPlusJSONResponse) VisitListPromotionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListScimProvidersRequestObject struct {
+}
+
+type ListScimProvidersResponseObject interface {
+	VisitListScimProvidersResponse(w http.ResponseWriter) error
+}
+
+type ListScimProviders200JSONResponse ScimProviderList
+
+func (response ListScimProviders200JSONResponse) VisitListScimProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListScimProvidersdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListScimProvidersdefaultApplicationProblemPlusJSONResponse) VisitListScimProvidersResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -14774,6 +15078,9 @@ type StrictServerInterface interface {
 	// ListFitProfiles The Fit Profiles
 	// (GET /fit-profiles)
 	ListFitProfiles(ctx context.Context, request ListFitProfilesRequestObject) (ListFitProfilesResponseObject, error)
+	// ListGroups The groups that identity providers have sent over SCIM
+	// (GET /groups)
+	ListGroups(ctx context.Context, request ListGroupsRequestObject) (ListGroupsResponseObject, error)
 	// ListIncidents The incidents of the services that send them
 	// (GET /incidents)
 	ListIncidents(ctx context.Context, request ListIncidentsRequestObject) (ListIncidentsResponseObject, error)
@@ -14822,6 +15129,9 @@ type StrictServerInterface interface {
 	// ListPromotions The promotions of Kargo
 	// (GET /promotions)
 	ListPromotions(ctx context.Context, request ListPromotionsRequestObject) (ListPromotionsResponseObject, error)
+	// ListScimProviders The identity providers that send people and groups over SCIM
+	// (GET /scim-providers)
+	ListScimProviders(ctx context.Context, request ListScimProvidersRequestObject) (ListScimProvidersResponseObject, error)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(ctx context.Context, request GetServerInfoRequestObject) (GetServerInfoResponseObject, error)
@@ -14834,7 +15144,7 @@ type StrictServerInterface interface {
 	// GetStrategy One strategy
 	// (GET /strategies/{name})
 	GetStrategy(ctx context.Context, request GetStrategyRequestObject) (GetStrategyResponseObject, error)
-	// ListUsers The people who have signed in
+	// ListUsers The people who have signed in, or whom an identity provider has sent
 	// (GET /users)
 	ListUsers(ctx context.Context, request ListUsersRequestObject) (ListUsersResponseObject, error)
 	// EndUserSessions End all sessions and personal tokens of somebody
@@ -16547,6 +16857,32 @@ func (sh *strictHandler) ListFitProfiles(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// ListGroups operation middleware
+func (sh *strictHandler) ListGroups(w http.ResponseWriter, r *http.Request, params ListGroupsParams) {
+	var request ListGroupsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListGroups(ctx, request.(ListGroupsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListGroups")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListGroupsResponseObject); ok {
+		if err := validResponse.VisitListGroupsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListIncidents operation middleware
 func (sh *strictHandler) ListIncidents(w http.ResponseWriter, r *http.Request, params ListIncidentsParams) {
 	var request ListIncidentsRequestObject
@@ -16962,6 +17298,30 @@ func (sh *strictHandler) ListPromotions(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListPromotionsResponseObject); ok {
 		if err := validResponse.VisitListPromotionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListScimProviders operation middleware
+func (sh *strictHandler) ListScimProviders(w http.ResponseWriter, r *http.Request) {
+	var request ListScimProvidersRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListScimProviders(ctx, request.(ListScimProvidersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListScimProviders")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListScimProvidersResponseObject); ok {
+		if err := validResponse.VisitListScimProvidersResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -19,10 +19,9 @@ package signin
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"slices"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -62,6 +61,8 @@ const (
 	CredentialSession  = "session"
 	CredentialToken    = "personalToken"
 	CredentialRecovery = "recovery"
+	// CredentialIDPToken is a token that a client got from the identity provider.
+	CredentialIDPToken = "idpToken"
 )
 
 // detailProvider is the identity provider in the details of an event.
@@ -69,6 +70,10 @@ const detailProvider = "provider"
 
 // NoMatchingRule is why somebody with groups has no rights.
 const NoMatchingRule = "no_matching_rule"
+
+// SyncNeeded is why somebody has no rights after a restore, until their identity provider sends the members
+// of its groups again.
+const SyncNeeded = "sync_needed"
 
 // Errors of a sign-in, a session or a token that can't be used.
 var (
@@ -87,16 +92,7 @@ type InvalidError struct{ message string }
 
 func (e *InvalidError) Error() string { return e.message }
 
-// User is a person who has signed in.
-type User struct {
-	ID, Provider, Name, UserName, Email string
-	Groups                              []string
-	CreatedAt, LastSignInAt             time.Time
-	// Sessions and Tokens are how many can be used. Only Users sets them.
-	Sessions, Tokens int
-}
-
-// Identity is somebody with a session or a personal token.
+// Identity is somebody with a session or a token. A token of the identity provider has no CredentialID.
 type Identity struct {
 	// User is nil for the recovery key.
 	User         *User
@@ -106,6 +102,15 @@ type Identity struct {
 	Grants       []access.Grant
 	// NoAccess is why Grants is empty.
 	NoAccess string
+	// SyncNeeded tells that nobody of their identity provider has rights from groups since a restore.
+	SyncNeeded bool
+	// issued is when the identity provider made its token.
+	issued time.Time
+}
+
+// FromBrowser tells whether it is a session, which a browser sends on its own.
+func (i *Identity) FromBrowser() bool {
+	return i.Credential == CredentialSession || i.Credential == CredentialRecovery
 }
 
 // Actor returns who it is for the audit log.
@@ -116,52 +121,20 @@ func (i *Identity) Actor() actor.Actor {
 	return actor.Actor{Kind: actor.Person, ID: i.User.ID, Name: i.User.Name, CredentialID: i.CredentialID}
 }
 
-// personColumns are those of a person u, with their rules.
-var personColumns = `u.id, u.provider, u.issuer, u.name, u.user_name, u.email, u.groups, u.groups_problem, u.created_at, u.last_sign_in_at,
-		(SELECT jsonb_agg(jsonb_build_object('role', r.role, 'clusters', r.clusters, 'namespaces', r.namespaces) ORDER BY r.name)
-			FROM access_rules r WHERE ` + rulesOf("u.id", "u.provider", "u.groups") + `)`
-
-// rulesOf is the condition for a rule r that is for a person with this id, provider and groups.
-func rulesOf(id, provider, groups string) string {
-	return "(r.subject_type = 'person' AND r.subject_id = " + id +
-		" OR r.subject_type = 'group' AND r.subject_provider = " + provider + " AND r.subject_id = ANY(" + groups + "))"
-}
-
-type person struct {
-	User
-	issuer, groupsProblem string
-	rules                 []access.Grant
-}
-
-func (p *person) fields() []any {
-	return []any{
-		&p.ID, &p.Provider, &p.issuer, &p.Name, &p.UserName, &p.Email, &p.Groups, &p.groupsProblem, &p.CreatedAt, &p.LastSignInAt, &p.rules,
-	}
-}
-
-// grants returns what p may do, or false when the settings don't have the identity provider any
-// more.
-func (s *settings) grants(p *person) ([]access.Grant, bool) {
-	if !slices.ContainsFunc(s.Providers, func(c ProviderConfig) bool { return c.ID == p.Provider && c.Issuer == p.issuer }) {
-		return nil, false
-	}
-	if p.Provider == s.AdminGroup.Provider && slices.Contains(p.Groups, s.AdminGroup.ID) {
-		return append([]access.Grant{{Role: access.Admin}}, p.rules...), true
-	}
-	return p.rules, true
-}
-
 // identity returns who p is with this credential, or false like grants.
 func (s *settings) identity(p *person, credential, id string, expires time.Time) (*Identity, bool) {
 	grants, ok := s.grants(p)
 	if !ok {
 		return nil, false
 	}
-	i := &Identity{User: &p.User, Credential: credential, CredentialID: id, ExpiresAt: expires, Grants: grants}
+	i := &Identity{User: &p.User, Credential: credential, CredentialID: id, ExpiresAt: expires, Grants: grants, SyncNeeded: p.syncNeeded}
 	if len(i.Grants) == 0 {
 		i.NoAccess = NoMatchingRule
 		if p.groupsProblem != "" {
 			i.NoAccess = p.groupsProblem
+		}
+		if p.syncNeeded {
+			i.NoAccess = SyncNeeded
 		}
 	}
 	return i, true
@@ -220,14 +193,17 @@ func (s *Service) recovered(ctx context.Context, id, secret string) (*Identity, 
 // Check returns what checks in a transaction that i still has its session or token, and keeps that so
 // until the transaction ends.
 func (s *Service) Check(i *Identity) func(context.Context, pgx.Tx) error {
-	table, ended := "sessions", ErrSession
-	columns := "coalesce(recovery_key_hash, '')"
-	if i.Credential == CredentialToken {
-		table, ended, columns = "personal_tokens", ErrToken, "''::bytea"
+	query, args, ended := "SELECT coalesce(recovery_key_hash, '') FROM sessions WHERE id = $1 AND expires_at > now() FOR KEY SHARE", []any{i.CredentialID}, ErrSession
+	switch i.Credential {
+	case CredentialToken:
+		query, ended = "SELECT ''::bytea FROM personal_tokens WHERE id = $1 AND expires_at > now() FOR KEY SHARE", ErrToken
+	case CredentialIDPToken:
+		query = "SELECT ''::bytea FROM users u WHERE id = $1 AND deleted_at IS NULL AND active AND NOT " + endedSince("$2") + " FOR SHARE"
+		args, ended = []any{i.User.ID, i.issued}, unusable("everything of its owner was ended after it was issued")
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
 		var from []byte
-		err := tx.QueryRow(ctx, "SELECT "+columns+" FROM "+table+" WHERE id = $1 AND expires_at > now() FOR KEY SHARE", i.CredentialID).Scan(&from)
+		err := tx.QueryRow(ctx, query, args...).Scan(&from)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ended
 		}
@@ -260,7 +236,7 @@ func (s *Service) PersonalToken(ctx context.Context, secret string) (*Identity, 
 	)
 	err := s.db.Query(ctx, func(rows pgx.Rows) error {
 		return rows.Scan(append(p.fields(), &hash, &allowed, &expires, &ended, &absent, &recordUse)...)
-	}, "SELECT "+personColumns+`, c.secret_hash, c.access, c.expires_at, c.expires_at <= now(), u.last_sign_in_at < now() - $2::interval,
+	}, "SELECT "+personColumns+`, c.secret_hash, c.access, c.expires_at, c.expires_at <= now(), coalesce(u.last_sign_in_at < now() - $2::interval, true),
 			c.last_used_at IS NULL OR c.last_used_at < now() - $3::interval
 		FROM personal_tokens c JOIN users u ON u.id = c.user_id WHERE c.id = $1`, id, time.Duration(current.PersonalTokens.MaxAbsence), usedPeriod)
 	if err != nil {
@@ -294,14 +270,7 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 	}
 	// The old session ends here, so nothing depends on it.
 	err = s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {
-		user := "usr_" + strings.ToLower(rand.Text())
-		var first bool
-		err := tx.QueryRow(ctx, `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, groups, groups_problem)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, '{}'::text[]), $9)
-			ON CONFLICT (provider, issuer, subject) DO UPDATE SET name = excluded.name, user_name = excluded.user_name, email = excluded.email,
-				groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
-			RETURNING id, id = $1`,
-			user, p.ID, p.Issuer, who.subject, who.name, who.userName, who.email, who.groups, who.groupsProblem).Scan(&user, &first)
+		user, first, err := arrived(ctx, tx, p, &who)
 		if err != nil {
 			return err
 		}
@@ -447,7 +416,7 @@ func (s *Service) CreateToken(ctx context.Context, user, name, allowed string, d
 	secret, id := token.New(tokenPrefix)
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		// The lock is for the number of tokens.
-		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE id = $1 FOR UPDATE", user)
+		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE", user)
 		if err != nil {
 			return err
 		}
@@ -520,16 +489,18 @@ func (s *Service) Users(ctx context.Context, scope access.Scope, search string, 
 	if after != nil {
 		last = *after
 	}
+	current := s.current.Load()
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
-		var u User
-		err := rows.Scan(&u.ID, &u.Provider, &u.Name, &u.UserName, &u.Email, &u.Groups, &u.CreatedAt, &u.LastSignInAt, &u.Sessions, &u.Tokens)
-		list = append(list, u)
+		var p person
+		err := rows.Scan(append(p.userFields(), &p.members, &p.Sessions, &p.Tokens)...)
+		current.settle(&p)
+		list = append(list, p.User)
 		return err
-	}, `SELECT u.id, u.provider, u.name, u.user_name, u.email, u.groups, u.created_at, u.last_sign_in_at,
+	}, "SELECT "+userColumns+", "+memberColumn+`,
 			(SELECT count(*) FROM sessions c WHERE c.user_id = u.id AND c.expires_at > now()),
 			(SELECT count(*) FROM personal_tokens c WHERE c.user_id = u.id AND c.expires_at > now())
 		FROM users u
-		WHERE ($1 OR (u.name COLLATE "C", u.id) > ($2, $3))
+		WHERE u.deleted_at IS NULL AND ($1 OR (u.name COLLATE "C", u.id) > ($2, $3))
 			AND ($4 = '' OR strpos(lower(u.name), lower($4)) > 0 OR strpos(lower(u.user_name), lower($4)) > 0 OR strpos(lower(u.email), lower($4)) > 0)
 		ORDER BY u.name COLLATE "C", u.id LIMIT $5`, after == nil, last.Name, last.ID, search, limit)
 	return list, err
@@ -543,7 +514,8 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 	return s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {
 		// The lock is for a token that somebody creates at the same time. Two people who end each
 		// other's sessions are both locked in the same order, so only the first of them can.
-		rows, err := tx.Query(ctx, "SELECT id, name FROM users WHERE id = ANY($1) ORDER BY id FOR UPDATE", []string{user, actor.From(ctx).ID})
+		rows, err := tx.Query(ctx, "SELECT id, name FROM users WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id FOR NO KEY UPDATE",
+			[]string{user, actor.From(ctx).ID})
 		if err != nil {
 			return err
 		}
@@ -560,65 +532,163 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 		if !found {
 			return ErrNotFound
 		}
-		sessions, err := deleted(ctx, tx, "DELETE FROM sessions WHERE user_id = $1 RETURNING id", user)
-		if err != nil {
+		// Before anything ends, because it can be what the caller has.
+		if err := database.CheckIn(ctx, tx); err != nil {
 			return err
 		}
-		tokens, err := deleted(ctx, tx, "DELETE FROM personal_tokens WHERE user_id = $1 RETURNING id", user)
+		ended, err := endCredentials(ctx, tx, user)
 		if err != nil {
 			return err
-		}
-		// Somebody can end the session that asks for it.
-		if own := actor.From(ctx).CredentialID; !slices.Contains(sessions, own) && !slices.Contains(tokens, own) {
-			if err := database.CheckIn(ctx, tx); err != nil {
-				return err
-			}
 		}
 		return audit.Record(ctx, tx, audit.Event{
-			Action: audit.UserEndSessions, Object: audit.Object{Type: audit.TypeUser, ID: user, Name: name},
-			Details: map[string]any{"sessions": len(sessions), "personalTokens": len(tokens)},
+			Action: audit.UserEndSessions, Object: audit.Object{Type: audit.TypeUser, ID: user, Name: name}, Details: ended,
 		})
 	})
 }
 
-func deleted(ctx context.Context, tx pgx.Tx, sql, user string) ([]string, error) {
-	rows, err := tx.Query(ctx, sql, user)
-	if err != nil {
-		return nil, err
+const whyRestored = "The database was restored from a backup"
+
+const (
+	// setRestored says in sign_in that a restore is handled now. $1 is thisTable.
+	setRestored = "restored_at = clock_timestamp(), restored_in = $1"
+	// restoreHandled is whether restored_at was written after the last restore, and isn't from the
+	// backup. A copy of the files, such as a snapshot of the volume, has the same table, but PostgreSQL had to start
+	// with it.
+	restoreHandled = "(restored_in = $1 AND restored_at > pg_postmaster_start_time())"
+)
+
+// thisTable names the table sign_in, which is another one after pg_restore, also into the same database.
+// Two new PostgreSQL servers can give the same numbers to both, so it has the server too, if this user may
+// read that. PostgreSQL checks the right for all of a statement, also for what it wouldn't run, so that is
+// a statement of its own.
+func thisTable(ctx context.Context, tx pgx.Tx) (table string, err error) {
+	var allowed bool
+	err = tx.QueryRow(ctx, `SELECT has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE'),
+		(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '.' || 'sign_in'::regclass::oid`).Scan(&allowed, &table)
+	if err != nil || !allowed {
+		return table, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	var server string
+	err = tx.QueryRow(ctx, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&server)
+	return server + "." + table, err
 }
 
-// EndAll ends all sessions and personal tokens, and returns how many there were. No
-// restore of the database from before it ends them once more.
-func EndAll(ctx context.Context, db *database.DB, by actor.Actor) (sessions, tokens int64, err error) {
+// EndAll ends all sessions and personal tokens, and returns how many there were. restored tells
+// that the database was restored from a backup. Then nobody is in a group from SCIM any more until the
+// identity provider sends it again, and no agent that notices such a restore later ends the sessions
+// once more.
+func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool) (sessions, tokens int64, err error) {
+	sessions, tokens, _, err = end(ctx, db, by, restored, true)
+	return sessions, tokens, err
+}
+
+// EndAllRestored is EndAll after a restore, but leaves the groups alone if this restore was handled
+// already, by an agent that noticed it or by this command. handled is then when that was. If the
+// database can't tell which restore that was, it counts as another one.
+func EndAllRestored(ctx context.Context, db *database.DB, by actor.Actor) (sessions, tokens int64, handled *time.Time, err error) {
+	return end(ctx, db, by, true, false)
+}
+
+func end(ctx context.Context, db *database.DB, by actor.Actor, restored, force bool) (sessions, tokens int64, handled *time.Time, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) (err error) {
-		if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
+		if err := lockAll(ctx, tx); err != nil {
 			return err
 		}
-		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, map[string]any{})
-		return err
+		ctx := actor.Into(ctx, by)
+		if !restored {
+			sessions, tokens, err = endAll(ctx, tx, map[string]any{})
+			return err
+		}
+		table, err := thisTable(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !force {
+			if err := tx.QueryRow(ctx, "SELECT CASE WHEN "+restoreHandled+" THEN restored_at END FROM sign_in", table).Scan(&handled); err != nil {
+				return err
+			}
+		}
+		details := map[string]any{"why": whyRestored}
+		if sessions, tokens, err = endAll(ctx, tx, maps.Clone(details)); err != nil || handled != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE sign_in SET "+setRestored, table); err != nil {
+			return err
+		}
+		return removeMembers(ctx, tx, details)
 	})
-	return sessions, tokens, err
+	return sessions, tokens, handled, err
 }
 
 // EndRestored is EndAll after the agent of cluster has proved that the database was restored
 // from a backup: it has something that the database gave it at the time issued and has lost.
-// It does nothing, and returns false, if a restore was noticed since then.
+// The backup can have sessions and tokens that were ended since, and groups with people who have
+// left. It does nothing if a restore was noticed since then. If only the sessions were ended since,
+// only the groups lose their members, and it returns false too.
 func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp() WHERE restored_at IS NULL OR restored_at < $1", issued)
-	if err != nil || tag.RowsAffected() == 0 {
+	if err := lockAll(ctx, tx); err != nil {
 		return false, err
 	}
-	_, _, err = endAll(ctx, tx, map[string]any{"why": "The database was restored from a backup", "noticedBy": cluster})
-	return err == nil, err
+	table, err := thisTable(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	var already bool
+	err = tx.QueryRow(ctx, `UPDATE sign_in SET `+setRestored+` WHERE restored_at IS NULL OR restored_at < $2
+		RETURNING coalesce(ended_at >= $2, false)`, table, issued).Scan(&already)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	details := map[string]any{"why": whyRestored, "noticedBy": cluster}
+	if !already {
+		if _, _, err := endAll(ctx, tx, maps.Clone(details)); err != nil {
+			return false, err
+		}
+	}
+	return !already, removeMembers(ctx, tx, details)
+}
+
+// removeMembers takes everybody out of all groups from SCIM. An identity provider often sends only
+// what changes, so it doesn't say who has left since the backup. The sessions have to end before,
+// because the events lock webhooks.
+func removeMembers(ctx context.Context, tx pgx.Tx, details map[string]any) error {
+	rows, err := tx.Query(ctx, `WITH gone AS (DELETE FROM scim_group_members m USING scim_groups g WHERE g.id = m.group_id RETURNING g.provider)
+		SELECT provider, count(*) FROM gone GROUP BY provider ORDER BY provider`)
+	if err != nil {
+		return err
+	}
+	type removed struct {
+		Provider string
+		Members  int64
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[removed])
+	if err != nil {
+		return err
+	}
+	for _, r := range list {
+		e := audit.Event{Action: audit.SCIMRemoveMembers, Object: audit.Object{Type: audit.TypeSCIMProvider, ID: r.Provider}, Details: maps.Clone(details)}
+		e.Details["members"] = r.Members
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockAll waits for whoever ends the sessions of one person, creates a token, changes the members of a
+// group or asks for somebody's rights, all of whom lock people first.
+func lockAll(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "LOCK TABLE users IN EXCLUSIVE MODE")
+	return err
 }
 
 // endAll is all that ends when everybody has to sign in again, also when there are no sessions. It adds
 // to details how many there were.
 func endAll(ctx context.Context, tx pgx.Tx, details map[string]any) (sessions, tokens int64, err error) {
-	// Whoever ends the sessions of one person, or creates a token, has a lock there and finishes first.
-	if _, err := tx.Exec(ctx, "LOCK TABLE users IN EXCLUSIVE MODE"); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE sign_in SET ended_at = clock_timestamp()"); err != nil {
 		return 0, 0, err
 	}
 	// Approvals can come from a session that shouldn't be there, or from a backup.
