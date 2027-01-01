@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -212,4 +213,81 @@ providers:
 		assert.Regexp(t, formAction, page, "%s has to sign in again", name)
 	}
 	assert.Len(t, ids, 3)
+}
+
+// TestSAML_Keycloak signs in through a real browser flow against Keycloak as a SAML provider.
+func TestSAML_Keycloak(t *testing.T) {
+	address := os.Getenv(keycloakURL)
+	if address == "" {
+		t.Skip(keycloakURL + " is not set")
+	}
+	issuer := strings.TrimSuffix(address, "/") + "/realms/sartor"
+	resp, err := http.Get(issuer + "/protocol/saml/descriptor")
+	require.NoError(t, err)
+	metadata, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	provider := &signintest.Provider{ID: "main"}
+	settings := signintest.NewSettings(t, provider)
+	settings.Write(t, "main-saml-metadata.xml", string(metadata))
+	settings.WriteFile(t, fmt.Sprintf(`publicURL: http://localhost:8080
+adminGroup: {provider: main, id: platform-admins}
+providers:
+  - {id: main, name: "Login with main", type: saml, issuer: %q, saml: {metadataFile: main-saml-metadata.xml}}
+`, issuer))
+	g := newGuardedWith(t, &settings)
+	listener, err := net.Listen("tcp", "127.0.0.1:8080")
+	if err != nil {
+		t.Skipf("port 8080 is taken: %v", err)
+	}
+	srv := &http.Server{Handler: g.Handler}
+	go func() { _ = srv.Serve(listener) }()
+	defer func() { _ = srv.Close() }()
+
+	client := keycloakBrowser(t)
+	send := func(method, target string, form url.Values) (*http.Response, string) {
+		t.Helper()
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, target, body)
+		require.NoError(t, err)
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		got, err := client.Do(req)
+		require.NoError(t, err)
+		page, err := io.ReadAll(got.Body)
+		require.NoError(t, err)
+		require.NoError(t, got.Body.Close())
+		return got, string(page)
+	}
+
+	resp, _ = send(http.MethodGet, "http://localhost:8080/api/v2/auth/login/main?return=/workloads", nil)
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	resp, page := send(http.MethodGet, resp.Header.Get("Location"), nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "Keycloak shows its sign-in page")
+	form, _ := samlFields(page)
+	action := html.UnescapeString(formAction.FindStringSubmatch(page)[1])
+	form.Set("username", "alice")
+	form.Set("password", "alice")
+	resp, page = send(http.MethodPost, action, form)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "Keycloak answers the sign-in")
+	fields, acs := samlFields(page)
+	require.NotEmpty(t, fields.Get("SAMLResponse"), "Keycloak sends an answer to Sartor: %s", page)
+	require.NotEmpty(t, acs)
+	resp, _ = send(http.MethodPost, html.UnescapeString(acs), fields)
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.Equal(t, "http://localhost:8080/workloads", resp.Header.Get("Location"), "the answer counts")
+
+	resp, page = send(http.MethodGet, "http://localhost:8080/api/v2/auth/session", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var session apiv2.Session
+	require.NoError(t, json.Unmarshal([]byte(page), &session))
+	require.NotNil(t, session.Caller)
+	assert.Equal(t, "admin", session.Caller.Role, "Alice is in the admin group at Keycloak")
+	assert.Equal(t, "session", *session.Caller.Credential)
 }

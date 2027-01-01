@@ -20,6 +20,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -33,6 +37,11 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/crewjam/saml"
+	"github.com/crewjam/saml/x/samlsp"
+	dsig "github.com/russellhaering/goxmldsig"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -99,13 +108,77 @@ type ProviderConfig struct {
 	ClientSecretFile string `json:"clientSecretFile"`
 	// Scopes are asked for besides openid.
 	Scopes []string `json:"scopes"`
-	// SubjectClaim never changes for a person.
+	// SubjectClaim never changes for a person. With SAML it is not used: the NameID or SubjectAttribute is.
 	SubjectClaim string `json:"subjectClaim"`
 	GroupsClaim  string `json:"groupsClaim"`
 	SCIM         SCIM   `json:"scim"`
+	SAML         SAML
 
 	clientSecret string
 	scimTokens   []string
+	// metadata is the content of SAML.MetadataFile, for a provider with type saml.
+	metadata []byte
+	// validUntil is when the metadata expires, or zero.
+	validUntil time.Time
+	// certExpires is when the last certificate for signing in the metadata expires, or zero when
+	// there is none. Sign-in works after it too.
+	certExpires time.Time
+	// certificates are the fingerprints (SHA-256 of the DER, as hex) of the certificates for signing
+	// in the metadata, joined with commas. A changed certificate changes the settings in the audit log.
+	certificates string
+}
+
+// expired tells whether the metadata of a SAML provider is too old. Nobody can sign in with it then,
+// but it stops no server: people still need API keys, the recovery key and the other providers.
+func (p *ProviderConfig) expired(now time.Time) bool {
+	return !p.validUntil.IsZero() && !now.Before(p.validUntil)
+}
+
+// certProblem is why the certificate of a SAML provider needs attention soon, or empty. Sign-in
+// works with an expired one too.
+func (p *ProviderConfig) certProblem(now time.Time) string {
+	switch {
+	case !p.certExpires.IsZero() && !now.Before(p.certExpires):
+		return ProblemCertificateExpired
+	case p.certExpiresSoon(now):
+		return ProblemCertificateExpiring
+	}
+	return ""
+}
+
+func (p *ProviderConfig) certExpiresSoon(now time.Time) bool {
+	return !p.certExpires.IsZero() && p.certExpires.After(now) && p.certExpires.Sub(now) <= 30*day
+}
+
+// certText says when the certificate of a SAML provider has expired or expires within 30 days.
+func (p *ProviderConfig) certText(now time.Time) string {
+	switch p.certProblem(now) {
+	case ProblemCertificateExpired:
+		return fmt.Sprintf("the certificate of the identity provider %q in %s expired at %s. "+
+			"Get new metadata from the provider and replace the file. Sign-in still works with this certificate",
+			p.ID, p.SAML.MetadataFile, p.certExpires.UTC().Format(time.RFC3339))
+	case ProblemCertificateExpiring:
+		return fmt.Sprintf("the certificate of the identity provider %q in %s expires at %s. "+
+			"Get new metadata from the provider and replace the file within the next 30 days",
+			p.ID, p.SAML.MetadataFile, p.certExpires.UTC().Format(time.RFC3339))
+	}
+	return ""
+}
+
+func (p *ProviderConfig) expiredText() string {
+	return fmt.Sprintf("the metadata of the identity provider %q in %s expired at %s, so nobody can sign in with it. "+
+		"Get new metadata from the provider and replace the file", p.ID, p.SAML.MetadataFile, p.validUntil.UTC().Format(time.RFC3339))
+}
+
+// SAML is how a provider speaks SAML instead of OpenID Connect.
+type SAML struct {
+	// MetadataFile is the name of a file in the directory with the secrets, with the
+	// metadata of the provider as XML. It has the address to sign in and the certificate
+	// that signs the answers. Issuer must be its entity ID.
+	MetadataFile string `json:"metadataFile,omitempty"`
+	// SubjectAttribute is the name of an attribute whose value identifies a person, for
+	// every sign-in. Empty means that the persistent NameID does.
+	SubjectAttribute string `json:"subjectAttribute,omitempty"`
 }
 
 // SCIM lets an identity provider send people and groups. Then nobody else and nothing else from it counts.
@@ -180,6 +253,19 @@ func load(file, dir string) (*settings, error) {
 	}
 	for i := range s.Providers {
 		p := &s.Providers[i]
+		if p.Type == providerSAML {
+			metadata, err := readSecret(dir, p.SAML.MetadataFile)
+			if err != nil {
+				return nil, err
+			}
+			info, err := checkMetadata(metadata, p.Issuer)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", filepath.Join(dir, p.SAML.MetadataFile), err)
+			}
+			p.validUntil, p.certExpires, p.certificates = info.validUntil, info.certExpires, info.certificates
+			p.metadata = metadata
+			continue
+		}
 		secret, err := readSecret(dir, p.ClientSecretFile)
 		if err != nil {
 			return nil, err
@@ -191,6 +277,83 @@ func load(file, dir string) (*settings, error) {
 		return nil, err
 	}
 	return &s, s.loadTokens(dir, recovery)
+}
+
+// metadataInfo is what Sartor needs to know about the metadata of a SAML provider.
+type metadataInfo struct {
+	validUntil, certExpires time.Time
+	certificates            string
+}
+
+var errCertificate = errors.New("the metadata has a certificate for signing that Sartor can't read")
+
+// checkMetadata reads the metadata of a SAML provider and returns when it and its certificate for
+// signing expire. It refuses metadata that nobody can sign in with: without a certificate for
+// signing, with one that can't be read, also beside others that can, or without a sign-in address with
+// the redirect binding, every answer would be refused. Whether the metadata has expired is reported, not refused, so that it can be checked
+// with a clock of its own.
+func checkMetadata(metadata []byte, issuer string) (info metadataInfo, err error) {
+	// With this clock nothing has expired, so the rest of an old file is checked too.
+	never := samlsp.WithClock(dsig.NewFakeClockAt(time.Unix(0, 0)))
+	found, err := samlsp.ParseMetadata(metadata, samlsp.WithIdentityProviderEntityID(issuer), never)
+	if err != nil {
+		return info, err
+	}
+	times := []time.Time{found.ValidUntil}
+	for _, role := range found.IDPSSODescriptors {
+		times = append(times, ptr.Deref(role.ValidUntil, time.Time{}))
+	}
+	for _, role := range found.AttributeAuthorityDescriptors {
+		times = append(times, ptr.Deref(role.ValidUntil, time.Time{}))
+	}
+	times = slices.DeleteFunc(times, time.Time.IsZero)
+	if len(times) > 0 {
+		info.validUntil = slices.MinFunc(times, time.Time.Compare)
+	}
+	var certs []*x509.Certificate
+	redirect := false
+	for _, role := range found.IDPSSODescriptors {
+		for _, service := range role.SingleSignOnServices {
+			redirect = redirect || service.Binding == saml.HTTPRedirectBinding
+		}
+		for _, key := range role.KeyDescriptors {
+			if key.Use != "" && key.Use != "signing" {
+				continue
+			}
+			for _, data := range key.KeyInfo.X509Data.X509Certificates {
+				der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(data.Data), ""))
+				if err != nil {
+					return info, errCertificate
+				}
+				cert, err := x509.ParseCertificate(der)
+				if err != nil {
+					return info, errCertificate
+				}
+				certs = append(certs, cert)
+			}
+		}
+	}
+	switch {
+	case len(certs) == 0:
+		return info, errors.New("the metadata has no certificate for signing")
+	case !redirect:
+		return info, errors.New("the metadata has no sign-in address with the HTTP-Redirect binding")
+	}
+	fingerprints := map[string]bool{}
+	for _, cert := range certs {
+		if cert.NotAfter.After(info.certExpires) {
+			info.certExpires = cert.NotAfter
+		}
+		sum := sha256.Sum256(cert.Raw)
+		fingerprints[hex.EncodeToString(sum[:])] = true
+	}
+	all := make([]string, 0, len(fingerprints))
+	for fingerprint := range fingerprints {
+		all = append(all, fingerprint)
+	}
+	slices.Sort(all)
+	info.certificates = strings.Join(all, ",")
+	return info, nil
 }
 
 // loadTokens reads the tokens for SCIM. Each is for one identity provider and nothing else.
@@ -232,6 +395,15 @@ func Check(ctx context.Context, file, dir string) (warnings []string, err error)
 		if c.SCIM.Enabled {
 			warnings = append(warnings, fmt.Sprintf("the identity provider %q has scim: only the people and groups that it sends over SCIM "+
 				"count, and access rules for a \"group\" of it have no effect. docs/sign-in.md has the order of the steps", c.ID))
+		}
+		if c.Type == providerSAML {
+			if c.expired(time.Now()) {
+				warnings = append(warnings, c.expiredText())
+			}
+			if text := c.certText(time.Now()); text != "" {
+				warnings = append(warnings, text)
+			}
+			continue // The rest of the metadata was checked while loading, and nothing asks the provider.
 		}
 		_, err := newProvider(c, s.PublicURL, client, time.Now).ask(ctx)
 		var other *oidc.IssuerMismatchError
@@ -278,9 +450,12 @@ func readRecoveryKey(dir string) ([]byte, error) {
 	return key, err
 }
 
-// chosen are texts that people write, and that no random key has. Shorter ones from the characters of
-// hex, such as 123456, are in one of many random keys by chance.
-var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "1234567890", "abcdefgh"}
+// chosen are texts that people write, and that practically no random key has.
+var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "123456789", "abcdefgh"}
+
+// chosenOutsideHex are too short for a key of only hex characters: about one of 140000 random ones with
+// 64 characters has one of them by chance. Of other random keys, practically none has.
+var chosenOutsideHex = []string{"123456", "abcdef"}
 
 // random is false for a key that somebody has obviously made up.
 func random(key string) bool {
@@ -298,9 +473,12 @@ func random(key string) bool {
 			return false // The first n characters again and again.
 		}
 	}
-	lower := strings.ToLower(key)
+	lower, texts := strings.ToLower(key), chosen
+	if strings.Trim(lower, "0123456789abcdef") != "" {
+		texts = slices.Concat(chosen, chosenOutsideHex)
+	}
 	return len(different) >= 8 && inOrder*3 < len(key)*2 &&
-		!slices.ContainsFunc(chosen, func(text string) bool { return strings.Contains(lower, text) })
+		!slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(lower, text) })
 }
 
 func (c *Config) check() error {
@@ -351,6 +529,9 @@ func (c *Config) checkMCP() error {
 	if i < 0 {
 		return fmt.Errorf("mcp.provider: there is no provider %q", m.Provider)
 	}
+	if c.Providers[i].Type != providerOIDC {
+		return errors.New("mcp.provider must speak oidc, because SAML has no tokens for MCP clients")
+	}
 	m.Resource = cmp.Or(m.Resource, c.PublicURL+"/mcp")
 	m.Audience = cmp.Or(m.Audience, m.Resource)
 	m.AuthorizationServer = cmp.Or(m.AuthorizationServer, c.Providers[i].Issuer)
@@ -379,13 +560,64 @@ func (d *duration) within(name string, normal, least, most time.Duration) error 
 	return nil
 }
 
+// The types a provider can have in the settings.
+const (
+	providerOIDC = "oidc"
+	providerSAML = "saml"
+)
+
 func (p *ProviderConfig) check() error {
+	switch p.Type {
+	case "":
+		p.Type = providerOIDC
+	case providerOIDC, providerSAML:
+	default:
+		return errors.New("type must be oidc or saml")
+	}
 	issuer, err := secureURL(p.Issuer)
-	switch {
-	case !providerRE.MatchString(p.ID):
+	if !providerRE.MatchString(p.ID) {
 		return errors.New("id has from 1 to 32 lowercase letters, digits and hyphens, and starts and ends with a letter or digit")
-	case p.Type != "oidc":
-		return errors.New("type must be oidc")
+	}
+	if p.Type == providerSAML {
+		if err := p.checkSAMLProvider(); err != nil {
+			return err
+		}
+	} else if err := p.checkOIDCProvider(issuer, err); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }) {
+		return errors.New("scopes has one that is empty or has a space")
+	}
+	if err := p.SCIM.check(); err != nil {
+		return fmt.Errorf("scim: %w", err)
+	}
+	if p.Type == providerSAML {
+		if err := p.SAML.check(); err != nil {
+			return fmt.Errorf("saml: %w", err)
+		}
+	} else if p.SAML.MetadataFile != "" || p.SAML.SubjectAttribute != "" {
+		return errors.New("saml is only for a provider with type saml")
+	}
+	if p.Name == "" {
+		p.Name = p.ID
+	}
+	if p.Type == providerOIDC {
+		if p.Scopes == nil {
+			p.Scopes = []string{"profile", "email"}
+		}
+		if p.SubjectClaim == "" {
+			p.SubjectClaim = "sub"
+		}
+	}
+	if p.GroupsClaim == "" {
+		p.GroupsClaim = "groups"
+	}
+	return nil
+}
+
+// checkOIDCProvider tells whether the settings of an OpenID Connect provider can be used.
+func (p *ProviderConfig) checkOIDCProvider(issuer *url.URL, err error) error {
+	switch {
 	case err != nil:
 		return fmt.Errorf("issuer: %w", err)
 	case issuer.RawQuery != "" || issuer.Fragment != "":
@@ -396,23 +628,34 @@ func (p *ProviderConfig) check() error {
 		return errors.New("clientSecretFile must be the name of a file in the directory with the secrets")
 	case p.ClientSecretFile == CookieKeyFile || p.ClientSecretFile == RecoveryKeyFile:
 		return fmt.Errorf("clientSecretFile can't be %s", p.ClientSecretFile)
-	case slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }):
-		return errors.New("scopes has one that is empty or has a space")
 	}
-	if err := p.SCIM.check(); err != nil {
-		return fmt.Errorf("scim: %w", err)
+	return nil
+}
+
+// checkSAMLProvider tells whether the settings of a SAML provider can be used.
+func (p *ProviderConfig) checkSAMLProvider() error {
+	switch {
+	case p.Issuer == "" || len(p.Issuer) > 1024 || plain(p.Issuer, 1024) != p.Issuer:
+		return errors.New("issuer is empty, too long, or has characters that are not printable: with SAML it is the entity ID of the provider")
+	case p.ClientID != "":
+		return errors.New("clientID is only for oidc")
+	case p.ClientSecretFile != "":
+		return errors.New("clientSecretFile is only for oidc")
+	case len(p.Scopes) > 0:
+		return errors.New("scopes is only for oidc")
 	}
-	if p.Name == "" {
-		p.Name = p.ID
-	}
-	if p.Scopes == nil {
-		p.Scopes = []string{"profile", "email"}
-	}
-	if p.SubjectClaim == "" {
-		p.SubjectClaim = "sub"
-	}
-	if p.GroupsClaim == "" {
-		p.GroupsClaim = "groups"
+	return nil
+}
+
+// check tells whether the SAML settings can be used. The metadata itself is checked while loading.
+func (s *SAML) check() error {
+	switch {
+	case !fileRE.MatchString(s.MetadataFile):
+		return errors.New("metadataFile must be the name of a file in the directory with the secrets")
+	case s.MetadataFile == CookieKeyFile || s.MetadataFile == RecoveryKeyFile:
+		return fmt.Errorf("metadataFile can't be %s", s.MetadataFile)
+	case len(s.SubjectAttribute) > 255 || plain(s.SubjectAttribute, 255) != s.SubjectAttribute || strings.ContainsAny(s.SubjectAttribute, " \t\""):
+		return errors.New("subjectAttribute has characters that can't be in the name of an attribute")
 	}
 	return nil
 }
