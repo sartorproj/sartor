@@ -360,7 +360,7 @@ func TestLine_StringSequences(t *testing.T) {
 	}
 	got, _, _ := Line("a\x1b]0;title\x07b")
 	assert.Equal(t, "ab", got)
-	got, _, _ = Line("warning: x [\x1b]8;;https://gcc.gnu.org/Warning-Options.html#index-Wunused\x1b\\-Wunused\x1b]8;;\x1b\\]")
+	got, _, _ = Line("warning: x [\x1b]8;;https://docs.example.com/Warning-Options.html#index-Wunused\x1b\\-Wunused\x1b]8;;\x1b\\]")
 	assert.Equal(t, "warning: x [-Wunused]", got)
 }
 

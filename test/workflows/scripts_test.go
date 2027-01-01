@@ -92,6 +92,7 @@ esac`
 		name, ref, tags, releases string
 		main, status              string
 		fixed, moved              []string
+		fails                     bool
 	}{
 		{name: "the first image of main", ref: "refs/heads/main", tags: "main 0123456 sha-0123456",
 			fixed: []string{"0123456", "sha-0123456"}, moved: []string{"main"}},
@@ -101,6 +102,10 @@ esac`
 			fixed: []string{"0123456"}},
 		{name: "the same commit again", ref: "refs/heads/main", tags: "main 0123456", main: "this",
 			fixed: []string{"0123456"}},
+		{name: "main from another repository", ref: "refs/heads/main", tags: "main 0123456", main: "other", status: "gh: Not Found (HTTP 404)",
+			fixed: []string{"0123456"}, moved: []string{"main"}},
+		{name: "no comparison", ref: "refs/heads/main", tags: "main 0123456", main: "old", status: "gh: Server Error (HTTP 502)",
+			fixed: []string{"0123456"}, fails: true},
 		{name: "the newest release", ref: "refs/tags/v1.10.0", tags: "1.10.0 1.10 1 v1.10.0 sha-0123456 latest",
 			releases: "v1.9.0 v1.10.0 v2.0.0-rc.1", fixed: []string{"1.10.0", "v1.10.0", "sha-0123456"}, moved: []string{"1.10", "1", "latest"}},
 		{name: "a fix of an older release", ref: "refs/tags/v1.2.4", tags: "1.2.4 1.2 1 v1.2.4 latest",
@@ -116,7 +121,7 @@ esac`
 			state, bin := t.TempDir(), t.TempDir()
 			program(t, bin, "docker", docker)
 			program(t, bin, "sleep", "")
-			program(t, bin, "gh", `echo "$STATUS"`)
+			program(t, bin, "gh", `echo "$STATUS"; case "$STATUS" in gh:*) exit 1 ;; esac`)
 			program(t, bin, "git", `for tag in $RELEASES; do echo "0000 refs/tags/$tag"; done`)
 			require.NoError(t, os.WriteFile(filepath.Join(state, "main"), []byte(test.main), 0o600))
 			env := []string{"STATE=" + state, "STATUS=" + test.status, "RELEASES=" + test.releases,
@@ -131,7 +136,11 @@ esac`
 			assert.Equal(t, test.fixed, strings.Fields(strings.ReplaceAll(fixed, image+":", "")))
 
 			_, err = run(t, "", bin, tags.String(), env, "move-tags.sh", source)
-			require.NoError(t, err)
+			if test.fails {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 			moved, err := os.ReadFile(filepath.Join(state, "moved"))
 			if !os.IsNotExist(err) {
 				require.NoError(t, err)
