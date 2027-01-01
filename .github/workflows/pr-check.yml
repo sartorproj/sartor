@@ -9,19 +9,14 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
-  pull-requests: write
+  pull-requests: read
 
 jobs:
   pr-validation:
     name: PR Validation
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
     steps:
-    - name: Checkout
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        fetch-depth: 0
-
     - name: Check PR title
       uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
       env:
@@ -49,6 +44,7 @@ jobs:
           metrics
           ui
           docs
+          deps
         requireScope: false
         subjectPattern: ^(?![A-Z]).+$
         subjectPatternError: |
@@ -56,7 +52,10 @@ jobs:
           "{title}" must not start with an uppercase character.
 
     - name: Check for breaking changes
+      env:
+        GH_TOKEN: ${{ github.token }}
+        FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
       run: |
-        if git diff origin/main...HEAD --name-only | grep -q "^api/"; then
+        if gh api --paginate "$FILES" --jq '.[].filename' | grep "^api/" >/dev/null; then
           echo "⚠️ API changes detected. Please ensure backward compatibility or document breaking changes."
         fi

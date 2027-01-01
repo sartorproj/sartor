@@ -5,6 +5,7 @@ on:
     paths:
       - "skills/**"
       - ".github/workflows/skills.yml"
+      - ".github/actions/go/**"
   schedule:
     - cron: "17 5 * * 1"
 
@@ -19,22 +20,20 @@ jobs:
   # The unit tests check the skill against this repository. This also checks it against the chart.
   chart:
     name: Skill and chart
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
       - name: Checkout the chart
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sartorproj/sartorproj-helm
           path: chart
 
       - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+        uses: ./.github/actions/go
 
       - name: Check that everything the skill names exists
         env:
