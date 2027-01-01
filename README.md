@@ -93,6 +93,8 @@ Add the skill, and say "Set up Sartor" to your agent. It installs Sartor with yo
 npx skills add sartorproj/sartor --skill sartor-setup -g
 ```
 
+Without a terminal, an agent adds its name and `-y`, such as `-a claude-code -y`.
+
 ### Without Installing Anything
 
 [`sartor scan`](docs/scan.md) prints a savings report from your machine, with your kubeconfig. No release has it yet, so build it with `make build-cli`.

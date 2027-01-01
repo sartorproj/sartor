@@ -462,4 +462,6 @@ func TestCommandsInTheDocs(t *testing.T) {
 	add := "npx skills add sartorproj/sartor --skill " + skill + " -g"
 	assert.Contains(t, read(t, "../docs/getting-started.md"), add+"\n")
 	assert.Contains(t, read(t, "../README.md"), add+"\n")
+	assert.Contains(t, read(t, "../README.md"), "-a claude-code -y")
+	assert.Contains(t, read(t, "../docs/getting-started.md"), "curl -fsSLo install.sh https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh && sh install.sh")
 }

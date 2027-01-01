@@ -25,12 +25,18 @@ It has the open [format for agent skills](https://agentskills.io), which many ag
 npx skills add sartorproj/sartor --skill sartor-setup -g
 ```
 
-It needs Node.js 22.20 or later and Git, asks which agents you use if it can't tell, and installs the skill for all your projects. At the end it may offer a skill of its own, which Sartor doesn't need. It sends anonymous usage data, unless you set `DISABLE_TELEMETRY=1`. To run it without questions, name your agent and add `-y`, such as `-a claude-code -y`. With `-y` alone it installs for every agent it knows.
+It needs Node.js 22.20 or later and Git, asks which agents you use if it can't tell, and installs the skill for all your projects. At the end it may offer a skill of its own, which Sartor doesn't need. It sends anonymous usage data, unless you set `DISABLE_TELEMETRY=1`. Without a terminal it can't ask, and stops without installing anything. An agent therefore adds its name and `-y`, such as `-a claude-code -y`. With `-y` alone it installs for every agent it knows.
 
 **Without Node.js and Git,** this only needs `curl` and `tar`. It runs [a short script](../skills/install.sh), which you can read first:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh | sh
+```
+
+Download it first if you want an error when the download fails, and to read it before it runs:
+
+```bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh && sh install.sh
 ```
 
 It puts the skill into `~/.agents/skills`, which many agents read. Claude Code reads another directory. Add yours at the end:
