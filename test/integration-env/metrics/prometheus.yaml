@@ -104,11 +104,23 @@ data:
     groups:
     - name: integration-env
       rules:
+      # keep_firing_for: a single scrape that times out ends an alert for a
+      # moment, and then Alertmanager reports that it is over and fires again.
+      # max_over_time: a later termination with another reason must not end the
+      # alert while the pod is still there.
       - alert: ContainerOutOfMemory
-        expr: max by (cluster, namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) > 0
+        expr: (max by (cluster, namespace, pod, container) (max_over_time(kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}[10m])) > 0) and on (namespace, pod, container) max by (namespace, pod, container) (kube_pod_container_status_restarts_total)
+        keep_firing_for: 30s
         labels: {severity: critical}
         annotations:
           summary: Container {{ $labels.container }} of {{ $labels.pod }} ran out of memory
+      # Without the label "cluster".
+      - alert: ContainerRestarted
+        expr: max by (namespace, pod, container) (kube_pod_container_status_restarts_total{namespace="example-story"}) > 0
+        keep_firing_for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: Container {{ $labels.container }} of {{ $labels.pod }} was restarted
       - alert: Watchdog
         expr: vector(1)
         labels: {severity: none}

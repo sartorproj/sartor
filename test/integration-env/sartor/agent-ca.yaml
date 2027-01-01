@@ -1,0 +1,42 @@
+# Creates the certificate authority of the agents. The server can only start
+# when it exists.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-ca
+  namespace: integration-env
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agent-ca
+  namespace: integration-env
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-ca
+  namespace: integration-env
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent-ca}
+subjects:
+- {kind: ServiceAccount, name: agent-ca, namespace: integration-env}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agent-ca
+  namespace: integration-env
+spec:
+  template:
+    spec:
+      serviceAccountName: agent-ca
+      restartPolicy: OnFailure
+      containers:
+      - name: create
+        image: sartor-server:integration
+        imagePullPolicy: Never
+        args: [agent-ca, create, --secret, integration-env/sartor-agent-ca]

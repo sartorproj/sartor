@@ -1,0 +1,17 @@
+# The agent as it is installed for users, connected to the server of the tests.
+# up.sh adds options to its arguments.
+resources:
+- ../../../../config/agent
+images:
+- name: ghcr.io/sartorproj/sartor-agent
+  newName: sartor-agent
+  newTag: integration
+patches:
+- target: {kind: Deployment, name: sartor-agent}
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/args
+      value: ["--server=grpcs://sartor-server.integration-env:8443"]
+    - op: add
+      path: /spec/template/spec/containers/0/imagePullPolicy
+      value: Never

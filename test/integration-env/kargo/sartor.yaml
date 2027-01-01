@@ -1,0 +1,44 @@
+# What Sartor needs to judge the stages of resources.yaml. There are no metrics,
+# so it recommends nothing, but it still says who else writes to the files.
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: Atelier
+metadata:
+  name: integration-env
+spec:
+  prometheus:
+    url: http://prometheus.integration-env:9090
+    clusterLabel: cluster
+  gitProvider:
+    type: gitlab
+    baseURL: http://test-host.integration-env:18080
+    secretRef: {name: not-needed, namespace: integration-env}
+---
+# Kargo changes only the image in this file.
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: Tailoring
+metadata:
+  name: example-api
+  namespace: example-kargo
+spec:
+  target: {kind: Deployment, name: example-api}
+  fitProfileRef: {name: not-needed}
+  writeBack:
+    repository: http://test-host.integration-env:18080/git/apps.git
+    branch: stage/test
+    path: example-api/deployment.yaml
+    type: raw
+---
+# Kargo replaces this file.
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: Tailoring
+metadata:
+  name: example-api
+  namespace: example-kargo-replaced
+spec:
+  target: {kind: Deployment, name: example-api}
+  fitProfileRef: {name: not-needed}
+  writeBack:
+    repository: http://test-host.integration-env:18080/git/apps.git
+    branch: stage/replaced
+    path: example-api/deployment.yaml
+    type: raw
