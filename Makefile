@@ -158,7 +158,7 @@ integration-sartor: integration-tools ## Build Sartor's server and agent and ins
 
 .PHONY: test-integration-metrics
 test-integration-metrics: ## Test Sartor with the real Prometheus, Alertmanager, ClickHouse and Loki.
-	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^(TestMetricsSources|TestLogSources|TestAlertStory)$$' -count=1 -v -timeout 25m
+	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^(TestMetricsSources|TestLogSources|TestAlertLogSources|TestAlertStory)$$' -count=1 -v -timeout 25m
 
 .PHONY: test-integration-messages
 test-integration-messages: ## Test what Sartor sends to fakes of Slack and Microsoft Teams.

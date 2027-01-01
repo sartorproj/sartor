@@ -6664,7 +6664,7 @@ export interface components {
         ContainerLogs: {
             pod: string;
             container: string;
-            /** @description Whether it is the container before the last restart. */
+            /** @description Whether it is the container before the last restart. Integrations don't tell, so it is false for them, and their lines can be from before a restart. */
             previous: boolean;
             /** @description `agent`, or the `id` of an integration. */
             source: string;

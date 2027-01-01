@@ -3311,7 +3311,7 @@ type ContainerLogs struct {
 	Lines []ContainerLogLine `json:"lines"`
 	Pod   string             `json:"pod"`
 
-	// Previous Whether it is the container before the last restart.
+	// Previous Whether it is the container before the last restart. Integrations don't tell, so it is false for them, and their lines can be from before a restart.
 	Previous bool      `json:"previous"`
 	ReadAt   time.Time `json:"readAt"`
 

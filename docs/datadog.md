@@ -96,6 +96,8 @@ An analysis over 7 days needs about 16 requests, and about 21 if it is compared 
 
 ## Logs
 
+> **With these settings, Sartor reads and stores log lines from Datadog.** [Alerts](agent.md#logs-from-other-services) read them when the agent of a cluster can't read a pod's logs itself: there is no agent, its access to logs is off, or the pod is gone. The server keeps the lines for 7 days, encrypted, if it has an encryption key. Earlier versions only tested the connection. After an update, this begins without another setting, also for alerts that are firing and began less than 6 hours ago. To prevent it, remove the settings before the update.
+
 These are environment variables of the server:
 
 | Variable | Required | Description |
@@ -111,6 +113,7 @@ Logs are only read for a pod whose cluster is known, for up to 3 pods that an al
 
 - Before anything leaves the reader, passwords, tokens, cookies, keys, email addresses, card numbers and IBANs are replaced with `REDACTED`. This finds what looks like one. It can't find everything, so keep secrets out of logs.
 - If Datadog only searched a part of the logs, the result is marked as incomplete. If it found nothing in that part, that is an error, and not "no logs".
+- A line that is longer than 32 KiB and has control characters is left out. The line after a very long one can be left out too, because it may be the rest of it.
 - Logs from before a restart are not marked as such.
 - Logs that aren't indexed can't be found.
 

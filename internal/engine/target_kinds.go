@@ -68,10 +68,25 @@ func unusableTargetReason(err error) string {
 	return ""
 }
 
+// missingTargetReason returns the reason for an error that says that there is nothing to
+// analyze, or "".
+func missingTargetReason(err error) string {
+	switch {
+	case errors.Is(err, workload.ErrNoPods):
+		return ReasonTargetHasNoPods
+	case errors.Is(err, workload.ErrNotReported):
+		return ReasonTargetNotReported
+	case errors.Is(err, workload.ErrNotFound):
+		return ReasonTargetNotFound
+	}
+	return ""
+}
+
 // targetFailure explains why the target could not be read, also in the Ready
 // condition. A target that can't be analyzed is not reported as missing, except
-// that nothing can be applied to one that spec.target doesn't name properly.
-func (e *Engine) targetFailure(t *autoscalingv1alpha1.Tailoring, err error) *failure {
+// that nothing can be applied to one that spec.target doesn't name properly. After
+// a failed read, what was known about the target stays.
+func (e *Engine) targetFailure(ctx context.Context, t *autoscalingv1alpha1.Tailoring, err error) *failure {
 	if reason := unusableTargetReason(err); reason != "" {
 		if reason == ReasonInvalidTarget {
 			t.Status.TargetFound = false
@@ -80,10 +95,13 @@ func (e *Engine) targetFailure(t *autoscalingv1alpha1.Tailoring, err error) *fai
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, err.Error())
 		return &failure{ConditionTypeAnalyzed, reason, err.Error()}
 	}
-	if errors.Is(err, workload.ErrNotFound) || !e.metricsOnly() {
+	if reason := missingTargetReason(err); reason != "" {
 		t.Status.TargetFound = false
-		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
-		return &failure{ConditionTypeTargetFound, ReasonTargetNotFound, err.Error()}
+		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, err.Error())
+		return &failure{ConditionTypeTargetFound, reason, err.Error()}
+	}
+	if !e.metricsOnly() {
+		return notRead(ctx, ReasonTargetUnreadable, "the workload can't be read from the cluster", errors.New(brief(err.Error())))
 	}
 	return &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, brief(err.Error())}
 }

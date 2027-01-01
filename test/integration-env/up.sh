@@ -32,7 +32,7 @@ fi
 render() {
   local script="" name value
   for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE LOKI_IMAGE BUSYBOX_IMAGE \
-    POSTGRES_IMAGE CHAT_NETWORK; do
+    POSTGRES_IMAGE ALLOWED_NETWORKS; do
     value=${!name:-}
     [ -n "$value" ] || ! grep -qF "\${$name}" "$1" || { echo "$name is needed for $1" >&2; return 1; }
     script+="s|\${$name}|$value|g;"
@@ -139,8 +139,11 @@ case "$part" in
     kubectl -n integration-env wait job/agent-ca --for=condition=Complete --timeout=2m
     install sartor/chat.yaml
     redirect slack.com "$teams_host"
+    # Loki and ClickHouse are only there with the part metrics.
     # shellcheck disable=SC2034 # render uses it.
-    CHAT_NETWORK=$(kubectl -n integration-env get service chat -o jsonpath='{.spec.clusterIP}')
+    ALLOWED_NETWORKS=$(for name in chat loki clickhouse; do
+      kubectl -n integration-env get service "$name" --ignore-not-found -o jsonpath='{.spec.clusterIP}{"\n"}'
+    done | paste -sd,)
     install sartor/postgresql.yaml
     install sartor/server.yaml
     ready integration-env
@@ -150,7 +153,8 @@ case "$part" in
       --ca-dir /etc/sartor/agent-ca --token-secret sartor-agent/sartor-agent-token
     agent=$(kubectl kustomize sartor/agent)
     # An agent that can't do one of these yet doesn't come with its role either.
-    for option in kargo:--collect-kargo recorder:--record-changes logs:--allow-pod-logs; do
+    # The tests need a namespace whose logs the agent doesn't read.
+    for option in kargo:--collect-kargo recorder:--record-changes logs:--allow-pod-logs logs:--pod-log-namespaces=example-story,example-logs; do
       role=../../config/agent/${option%%:*}_role.yaml
       [ -e "$role" ] || continue
       kubectl apply --server-side --force-conflicts -f "$role" >/dev/null

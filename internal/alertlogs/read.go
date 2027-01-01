@@ -50,6 +50,9 @@ type reason struct {
 	text   string
 	// stops is true when the other logs of the alert can't be read either.
 	stops bool
+	// outside is true when a service for logs may be asked instead. It isn't for what the
+	// agent can most likely read a moment later.
+	outside bool
 	// again is after how long it is tried again, and within how long after the start.
 	again, within time.Duration
 }
@@ -61,22 +64,27 @@ const soon, patient = time.Hour, latest
 const often = 10 * time.Minute
 
 var (
-	reasonAway = &reason{Unavailable, "the agent of the cluster is not connected to the server that asked it", true, time.Minute, soon}
-	reasonOld  = &reason{AgentTooOld, "the agent of the cluster can't read logs", true, 0, 0}
-	reasonOff  = &reason{Off, "reading logs is turned off in the agent, for all namespaces or for this one", true, 10 * time.Minute, patient}
+	reasonAway = &reason{status: Unavailable, text: "the agent of the cluster is not connected to the server that asked it", stops: true, again: time.Minute, within: soon}
+	reasonOld  = &reason{status: AgentTooOld, text: "the agent of the cluster can't read logs", stops: true, outside: true}
+	reasonOff  = &reason{status: Off, text: "reading logs is turned off in the agent, for all namespaces or for this one", stops: true, outside: true, again: 10 * time.Minute, within: patient}
 	// reasonForbidden is about the Role in the cluster.
-	reasonForbidden = &reason{NotAllowed, "the agent has no permission to read logs in this namespace", true, 10 * time.Minute, patient}
-	reasonGone      = &reason{Gone, "the pod or the container isn't there any more", false, 0, 0}
-	reasonWaiting   = &reason{Partial, "the container hasn't started, so it has no log", false, 10 * time.Minute, patient}
-	reasonSlow      = &reason{Unavailable, "Kubernetes didn't send the log in time", false, time.Minute, soon}
-	reasonFailed    = &reason{Unavailable, "Kubernetes didn't send the log", false, time.Minute, soon}
-	reasonOften     = &reason{Unavailable, "the agent was asked for too many logs in a short time", true, time.Minute, soon}
-	reasonStrange   = &reason{NotSupported, "the agent didn't answer with a log", false, 0, 0}
-	reasonNoTime    = &reason{Unavailable, "there was no time left", true, time.Minute, soon}
+	reasonForbidden = &reason{status: NotAllowed, text: "the agent has no permission to read logs in this namespace", stops: true, outside: true, again: 10 * time.Minute, within: patient}
+	reasonGone      = &reason{status: Gone, text: "the pod or the container isn't there any more", outside: true}
+	reasonWaiting   = &reason{status: Partial, text: "the container hasn't started, so it has no log", again: 10 * time.Minute, within: patient}
+	reasonSlow      = &reason{status: Unavailable, text: "Kubernetes didn't send the log in time", again: time.Minute, within: soon}
+	reasonFailed    = &reason{status: Unavailable, text: "Kubernetes didn't send the log", again: time.Minute, within: soon}
+	reasonOften     = &reason{status: Unavailable, text: "the agent was asked for too many logs in a short time", stops: true, again: time.Minute, within: soon}
+	reasonStrange   = &reason{status: NotSupported, text: "the agent didn't answer with a log"}
+	reasonNoTime    = &reason{status: Unavailable, text: "there was no time left", stops: true, again: time.Minute, within: soon}
 	// reasonUnknown is for a workload whose pods or containers aren't known. Those of a new one
 	// are a moment later. result.why has the text.
 	reasonUnknown = &reason{status: NotSupported, again: time.Minute, within: soon}
-	reasonNoRoom  = &reason{Partial, "that would be too much", false, 0, 0}
+	reasonNoRoom  = &reason{status: Partial, text: "that would be too much"}
+
+	// These are for a cluster whose agent isn't asked at all.
+	reasonNoAgent = &reason{status: NotSupported, text: "there is no agent in this cluster", stops: true, outside: true}
+	reasonNever   = &reason{status: Unavailable, text: "the agent of the cluster hasn't connected yet", stops: true, outside: true, again: 10 * time.Minute, within: patient}
+	reasonLost    = &reason{status: Unavailable, text: "the agent of the cluster is not connected", stops: true, outside: true, again: 10 * time.Minute, within: patient}
 )
 
 func reasonOf(ctx context.Context, err error) *reason {
@@ -129,14 +137,25 @@ type result struct {
 	more     []string
 	// waiting are containers that haven't been started again.
 	waiting []string
+	outside outside
+	// later is after how long the services for logs are asked again, or 0.
+	later time.Duration
 }
 
-// read asks the agent for the logs of an alert, except for those that are there already.
-// An error is one of the database.
-func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool) (*result, error) {
+// read asks the agent for the logs of an alert, except for those that are there already, and
+// services for logs for what it can't read. An error is one of the database.
+func (s *Store) read(ctx context.Context, a Alert, there []Item, last outside, background bool) (*result, error) {
 	t, why, err := s.targetOf(ctx, a)
-	if err != nil || why != "" {
+	sources := s.sources()
+	var unread *reason
+	if len(sources) > 0 {
+		unread = s.unread(a)
+	}
+	if err != nil || why != "" && (unread == nil || len(t.pods) == 0) {
 		return &result{why: why, items: there}, err
+	}
+	if why != "" {
+		t.containers = []string{anyContainer}
 	}
 	r := &reading{
 		Store: s, a: a, background: background, result: &result{items: slices.Clone(there), more: t.more, recorded: t.recorded},
@@ -145,66 +164,9 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 	for _, i := range there {
 		r.lines, r.size = r.lines-len(i.Lines), r.size-i.size()
 	}
-	// Those that are there count, also when the alert is about other pods now.
-	pods := map[string]bool{}
-	for _, i := range there {
-		pods[i.Pod] = true
-	}
-	var asks []name
-	for _, pod := range t.pods {
-		if !pods[pod] && len(pods) >= maxPods {
-			for _, container := range t.containers {
-				r.problems = append(r.problems, problem{name{pod, container, false}, reasonNoRoom})
-			}
-			continue
-		}
-		pods[pod] = true
-		for _, container := range t.containers {
-			// The container before a restart says why it ended. It is read last, because the
-			// log of one that restarts in between is then seen in both.
-			current, previous := name{pod, container, false}, name{pod, container, true}
-			switch {
-			case r.find(current) < 0:
-				// If the previous one is there, it can be from before another restart.
-				asks = append(asks, current, previous)
-			case r.find(previous) < 0:
-				asks = append(asks, previous)
-			}
-		}
-	}
-	if len(asks) > maxReads {
-		for _, n := range asks[maxReads:] {
-			r.problems = append(r.problems, problem{n, reasonNoRoom})
-		}
-		asks = asks[:maxReads]
-	}
-	slow := map[string]*reason{}
-	gone := map[name]bool{}
-	for n, ask := range asks {
-		if ask.previous && gone[name{ask.pod, ask.container, false}] {
-			continue // Deleted pods are asked for again and again, so once has to do.
-		}
-		if reason := slow[ask.pod]; reason != nil {
-			r.problems = append(r.problems, problem{ask, reason})
-			continue
-		}
-		if len(r.items) >= maxReads && r.find(ask) < 0 {
-			r.problems = append(r.problems, problem{ask, reasonNoRoom})
-			continue
-		}
-		reason := r.ask(ctx, ask, len(asks)-n)
-		if reason != nil && reason.stops {
-			for _, n := range asks[n+1:] {
-				r.problems = append(r.problems, problem{n, reason})
-			}
-			break
-		}
-		gone[ask] = t.recorded && reason == reasonGone
-		if reason == reasonSlow || reason == reasonFailed {
-			slow[ask.pod] = reason // Its node may be the reason.
-		}
-	}
+	r.askAgent(ctx, r.plan(t, unread), t.recorded)
 	r.extend(ctx)
+	r.askOutside(ctx, sources, last)
 	slices.SortStableFunc(r.items, func(a, b Item) int {
 		order := cmp.Or(strings.Compare(a.Pod, b.Pod), strings.Compare(a.Container, b.Container))
 		switch {
@@ -231,6 +193,81 @@ type reading struct {
 	lines, size int
 	// fresh are the logs that were read now.
 	fresh map[name]bool
+}
+
+// plan returns the logs that the agent is asked for. unread is why it can't be, or nil.
+func (r *reading) plan(t target, unread *reason) (asks []name) {
+	// Those that are there count, also when the alert is about other pods now.
+	pods := map[string]bool{}
+	for _, i := range r.there {
+		pods[i.Pod] = true
+	}
+	for _, pod := range t.pods {
+		if !pods[pod] && len(pods) >= maxPods {
+			for _, container := range t.containers {
+				r.problems = append(r.problems, problem{name{pod, container, false}, reasonNoRoom})
+			}
+			continue
+		}
+		pods[pod] = true
+		for _, container := range t.containers {
+			// The container before a restart says why it ended. It is read last, because the
+			// log of one that restarts in between is then seen in both.
+			current, previous := name{pod, container, false}, name{pod, container, true}
+			switch {
+			case slices.ContainsFunc(r.there, func(i Item) bool {
+				return i.Source != sourceAgent && i.Pod == pod && (container == anyContainer || i.Container == container)
+			}):
+				// It has all runs of the container.
+			case unread != nil:
+				if r.find(current) < 0 {
+					r.problems = append(r.problems, problem{current, unread})
+				}
+			case r.find(current) < 0:
+				// If the previous one is there, it can be from before another restart.
+				asks = append(asks, current, previous)
+			case r.find(previous) < 0:
+				asks = append(asks, previous)
+			}
+		}
+	}
+	if len(asks) > maxReads {
+		for _, n := range asks[maxReads:] {
+			r.problems = append(r.problems, problem{n, reasonNoRoom})
+		}
+		asks = asks[:maxReads]
+	}
+	return asks
+}
+
+// askAgent asks the agent for logs. recorded tells whether it reports pods as they come and go.
+func (r *reading) askAgent(ctx context.Context, asks []name, recorded bool) {
+	slow := map[string]*reason{}
+	gone := map[name]bool{}
+	for n, ask := range asks {
+		if ask.previous && gone[name{ask.pod, ask.container, false}] {
+			continue // Deleted pods are asked for again and again, so once has to do.
+		}
+		if reason := slow[ask.pod]; reason != nil {
+			r.problems = append(r.problems, problem{ask, reason})
+			continue
+		}
+		if len(r.items) >= maxReads && r.find(ask) < 0 {
+			r.problems = append(r.problems, problem{ask, reasonNoRoom})
+			continue
+		}
+		reason := r.ask(ctx, ask, len(asks)-n)
+		if reason != nil && reason.stops {
+			for _, n := range asks[n+1:] {
+				r.problems = append(r.problems, problem{n, reason})
+			}
+			break
+		}
+		gone[ask] = recorded && reason == reasonGone
+		if reason == reasonSlow || reason == reasonFailed {
+			slow[ask.pod] = reason // Its node may be the reason.
+		}
+	}
 }
 
 func (r *reading) find(n name) int {
@@ -416,6 +453,9 @@ func (i Item) size() (n int) {
 }
 
 func (n name) String() string {
+	if n.container == anyContainer {
+		return n.pod
+	}
 	if n.previous {
 		return n.pod + "/" + n.container + " before its last restart"
 	}
@@ -462,6 +502,7 @@ func (r *result) outcome() outcome {
 			silent = append(silent, i.name().String())
 		}
 	}
+	parts = append(parts, r.outside.Notes...)
 	if len(early) > 0 {
 		incomplete = true
 		parts = append(parts, "Too much in the log to read up to the start of the alert, so all lines are from before it: "+list(early))
@@ -472,7 +513,7 @@ func (r *result) outcome() outcome {
 	if len(r.waiting) > 0 {
 		parts = append(parts, "Not started again after its last restart: "+list(r.waiting))
 	}
-	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". "), BeforeStart: beforeStart, Items: items}
+	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". "), BeforeStart: beforeStart, Items: items, Outside: r.outside}
 	switch {
 	case len(r.items) == 0 && worst != nil:
 		o.Status = worst.status
@@ -513,6 +554,9 @@ func (r *result) again(sinceStart time.Duration) (next time.Duration) {
 		if p.reason.again > 0 && sinceStart+p.reason.again < p.reason.within && (next == 0 || p.reason.again < next) {
 			next = p.reason.again
 		}
+	}
+	if r.later > 0 && (next == 0 || r.later < next) {
+		next = r.later
 	}
 	return next
 }

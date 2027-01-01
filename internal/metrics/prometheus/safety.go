@@ -46,6 +46,12 @@ const (
 	sigOOMMemory    = "oom_memory"
 	sigTerminations = "termination_reasons"
 	sigRequests     = "requests"
+
+	// The sums that the averages of several parts of a window are made of.
+	sigThrottledPeriods = "throttled_periods"
+	sigPeriods          = "periods"
+	sigCPULimitSum      = "cpu_limit_sum"
+	sigCPULimitSteps    = "cpu_limit_steps"
 )
 
 // newPodSeconds is the age up to which a pod without an earlier sample counts
@@ -73,7 +79,9 @@ const (
 // tell how many there were, when the last one was and how much memory the pod
 // had. They are separate because they read much more, and because backends limit
 // the query length.
-func safetyQueries(sel podSelector, window time.Duration) (usage, state string, oom []string) {
+//
+// In a part of a window, usage and state have the sums instead of the averages.
+func safetyQueries(sel podSelector, window time.Duration, part bool) (usage, state string, oom []string) {
 	over := func(fn, expr string) string {
 		return fmt.Sprintf(`%s((%s)[%s:5m])`, fn, expr, formatDuration(window))
 	}
@@ -92,8 +100,13 @@ func safetyQueries(sel podSelector, window time.Duration) (usage, state string, 
 	}
 	const perPod = "max by (namespace, pod, container) "
 	_, podMem := podUsageExprs(sel)
+	throttled, periods := sum("container_cpu_cfs_throttled_periods_total"), sum("container_cpu_cfs_periods_total")
+	throttling := tag(fmt.Sprintf(`100 * %s / %s`, throttled, periods), signalLabel, sigThrottled)
+	if part {
+		throttling = tag(throttled, signalLabel, sigThrottledPeriods) + " or " + tag(periods, signalLabel, sigPeriods)
+	}
 	usage = strings.Join([]string{
-		tag(fmt.Sprintf(`100 * %s / %s`, sum("container_cpu_cfs_throttled_periods_total"), sum("container_cpu_cfs_periods_total")), signalLabel, sigThrottled),
+		throttling,
 		tag(over("min_over_time", fmt.Sprintf(`max by (container) (%s) * 0 + time()`, podMem)), signalLabel, sigOldest),
 	}, " or ")
 
@@ -107,12 +120,17 @@ func safetyQueries(sel podSelector, window time.Duration) (usage, state string, 
 	memory := func(kind string) string {
 		return fmt.Sprintf(perPod+`(max_over_time(kube_pod_container_resource_%s{%s, resource="memory"}[5m]))`, kind, m)
 	}
+	cpuLimit := byContainer("max", fmt.Sprintf(perPod+`(kube_pod_container_resource_limits{%s, resource="cpu"})`, m))
+	limit := tag(over("avg_over_time", cpuLimit), signalLabel, sigCPULimit)
+	if part {
+		limit = tag(over("sum_over_time", cpuLimit), signalLabel, sigCPULimitSum) + " or " + tag(over("count_over_time", cpuLimit), signalLabel, sigCPULimitSteps)
+	}
 	state = strings.Join([]string{
 		tag(over("sum_over_time", recentByContainer("sum", restarts.grown())), signalLabel, sigRestarts),
 		tag(over("count_over_time", recentByContainer("max", fmt.Sprintf(perPod+`(max_over_time(kube_pod_container_status_last_terminated_reason{%s}[5m]))`, m))), signalLabel, sigTerminations),
 		tag(over("count_over_time", recentByContainer("max", possible)), signalLabel, sigOOMPossible),
 		tag(over("sum_over_time", recentByContainer("sum", events.grown())), signalLabel, sigOOMEvents),
-		tag(over("avg_over_time", byContainer("max", fmt.Sprintf(perPod+`(kube_pod_container_resource_limits{%s, resource="cpu"})`, m))), signalLabel, sigCPULimit),
+		limit,
 		tag(over("count_over_time", byContainer("max", fmt.Sprintf(perPod+`(kube_pod_container_resource_requests{%s})`, m))), signalLabel, sigRequests),
 	}, " or ")
 
@@ -198,33 +216,90 @@ func (c *Client) addOOMKills(ctx context.Context, sel podSelector, at time.Time,
 	for _, v := range values {
 		events = events || v[sigOOMEvents] > 0
 	}
+	var length time.Duration
 	for _, day := range days(at, window) {
-		_, _, queries := safetyQueries(sel, day.length)
-		found := map[string]map[string]float64{}
-		var err error
-		for i, q := range queries {
-			if err = c.addSignals(ctx, q, day.end, found); err != nil {
-				break
-			}
-			// The first one tells whether there is anything to ask on this day.
-			if i == 0 && len(found) == 0 && !events {
-				break
-			}
-		}
-		for name, signals := range found {
-			if values[name] == nil {
-				values[name] = map[string]float64{}
-			}
-			for signal, v := range signals {
-				if signal == sigOOMKills || signal == sigOOMUnclear {
-					values[name][signal] += v
-				} else {
-					values[name][signal] = math.Max(values[name][signal], v)
+		var unfinished map[string]map[string]float64
+		err := metrics.ReadInParts(ctx, day.length, &length, func(before, part time.Duration) error {
+			_, _, queries := safetyQueries(sel, part, part < day.length)
+			found := map[string]map[string]float64{}
+			for i, q := range queries {
+				if err := c.addSignals(ctx, q, partEnd(day.end, before, part, day.length), found); err != nil {
+					unfinished = found
+					return err
+				}
+				// The first one tells whether there is anything to ask in this time.
+				if i == 0 && len(found) == 0 && !events {
+					break
 				}
 			}
-		}
+			addPart(values, found)
+			return nil
+		})
 		if err != nil {
+			addPart(values, unfinished)
 			return err
+		}
+		if length >= day.length {
+			// The first day can be short, and that isn't the most that can be read.
+			length = 0
+		}
+	}
+	return nil
+}
+
+// partEnd returns when a part of a window ends that ends at the given time.
+func partEnd(at time.Time, before, part, window time.Duration) time.Time {
+	if part >= window {
+		return at
+	}
+	return offStep(at).Add(-before)
+}
+
+// addPart adds the signals of a part of the window to those of the others.
+func addPart(values, part map[string]map[string]float64) {
+	for name, signals := range part {
+		if values[name] == nil {
+			values[name] = map[string]float64{}
+		}
+		for signal, v := range signals {
+			old, ok := values[name][signal]
+			switch signal {
+			case sigOOMLast, sigOOMAt, sigOOMMemory:
+				v = math.Max(old, v)
+			case sigOldest:
+				if ok {
+					v = math.Min(old, v)
+				}
+			default:
+				v += old
+			}
+			values[name][signal] = v
+		}
+	}
+}
+
+// readSafety reads one of the queries of safetyQueries, in parts if it has to. length is as
+// for metrics.ReadInParts.
+func (c *Client) readSafety(ctx context.Context, sel podSelector, at time.Time, window time.Duration, length *time.Duration,
+	values map[string]map[string]float64, pick func(usage, state string) string) error {
+	err := metrics.ReadInParts(ctx, window, length, func(before, part time.Duration) error {
+		usage, state, _ := safetyQueries(sel, part, part < window)
+		found := map[string]map[string]float64{}
+		if err := c.addSignals(ctx, pick(usage, state), partEnd(at, before, part, window), found); err != nil {
+			return err
+		}
+		addPart(values, found)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, v := range values {
+		if throttled, ok := v[sigThrottledPeriods]; ok && v[sigPeriods] > 0 {
+			v[sigThrottled] = 100 * throttled / v[sigPeriods]
+		}
+		if v[sigCPULimitSteps] > 0 {
+			v[sigCPULimit] = v[sigCPULimitSum] / v[sigCPULimitSteps]
 		}
 	}
 	return nil
@@ -243,13 +318,13 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, workloa
 	if err != nil {
 		return nil, err
 	}
-	usageQ, stateQ, _ := safetyQueries(sel, window)
 	at := c.now().Truncate(time.Second)
 	values := map[string]map[string]float64{}
-	if err := c.addSignals(ctx, usageQ, at, values); err != nil {
+	var length time.Duration
+	if err := c.readSafety(ctx, sel, at, window, &length, values, func(usage, _ string) string { return usage }); err != nil {
 		return nil, fmt.Errorf("failed to query CPU throttling: %w", err)
 	}
-	if err := c.addSignals(ctx, stateQ, at, values); err != nil {
+	if err := c.readSafety(ctx, sel, at, window, &length, values, func(_, state string) string { return state }); err != nil {
 		return nil, fmt.Errorf("failed to query OOM kills and restarts: %w", err)
 	}
 	var failed error

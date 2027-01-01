@@ -101,8 +101,8 @@ spec:
         - --enable-analysis
         - --analysis-interval=1m
         - --api-key-secret-namespace=integration-env
-        # The fakes aren't on the public internet, which Sartor would refuse.
-        - --webhook-allowed-networks=${CHAT_NETWORK}
+        # The fakes, Loki and ClickHouse aren't on the public internet, which Sartor would refuse.
+        - --webhook-allowed-networks=${ALLOWED_NETWORKS}
         env:
         - name: DATABASE_PASSWORD
           valueFrom:
@@ -123,6 +123,14 @@ spec:
             secretKeyRef: {name: credentials, key: alertmanager-token}
         # For the alerts without the label "cluster".
         - {name: SARTOR_ALERTMANAGER_CLUSTER, value: test-cluster}
+        # For what the agent can't read.
+        - {name: SARTOR_LOKI_URL, value: "http://loki:3100"}
+        - {name: SARTOR_LOKI_TENANT, value: labels}
+        - {name: SARTOR_CLICKHOUSE_URL, value: "http://clickhouse:8123"}
+        - {name: SARTOR_CLICKHOUSE_USERNAME, value: sartor}
+        - name: SARTOR_CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: credentials, key: clickhouse-password}
         # Read from a file, as from a mounted Secret.
         - {name: SARTOR_TEAMS_WEBHOOK_URL_FILE, value: /etc/chat/teams-url}
         # Only the CA of the tests is trusted. So nothing is ever sent to the

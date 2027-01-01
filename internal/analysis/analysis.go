@@ -229,7 +229,10 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 
 	applySafetyFloors(recommendations, in.View.Current, &safety)
 	perPod := cloneRecommendations(recommendations)
-	summary, scalingIn := applyScaling(ctx, scalingSignals, &in, metrics, recommendations, &safety, logger)
+	summary, scalingIn, err := applyScaling(ctx, scalingSignals, &in, metrics, recommendations, &safety, logger)
+	if err != nil {
+		return nil, err
+	}
 	conv := newConversion(ctx, src, &in, scalingIn, summary, recommendations, logger)
 	conv.begin(ctx)
 	outcome := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)

@@ -229,7 +229,7 @@ func main() {
 		setupLog.Error(err, "unable to accept agents")
 		os.Exit(1)
 	}
-	alertLogs := newAlertLogs(db, webhookSealer, agentServer, ctrl.Log)
+	alertLogs := newAlertLogs(db, webhookSealer, agentServer, integrations.Set, ctrl.Log)
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
@@ -546,11 +546,13 @@ func namesOf(cluster, publicURL string) (string, error) {
 }
 
 // newAlertLogs returns what reads the logs of alerts. db and agents can be nil.
-func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log logr.Logger) *alertlogs.Store {
+func newAlertLogs(
+	db *database.DB, sealer *seal.Sealer, agents *agentServer, integrations *integration.Set, log logr.Logger,
+) *alertlogs.Store {
 	if db == nil {
 		return nil
 	}
-	o := alertlogs.Options{DB: db, Sealer: sealer, Log: log.WithName("alert-logs")}
+	o := alertlogs.Options{DB: db, Sealer: sealer, Integrations: integrations, Log: log.WithName("alert-logs")}
 	if agents != nil {
 		o.Agents = agents.hub
 	}

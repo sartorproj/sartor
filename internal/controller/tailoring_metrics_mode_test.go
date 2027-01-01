@@ -39,6 +39,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const (
@@ -549,8 +550,8 @@ func TestMetricsMode_TargetDisappears(t *testing.T) {
 		wantReason  string
 		wantQueries int
 	}{
-		{name: "workload deleted", snapshot: workloadSnapshot{missing: true}, wantCond: ConditionTypeTargetFound, wantReason: "TargetNotFound", wantQueries: 1},
-		{name: "workload scaled to zero / pods gone", snapshot: workloadSnapshot{pods: 0}, wantCond: ConditionTypeTargetFound, wantReason: "TargetNotFound", wantQueries: 1},
+		{name: "workload deleted", snapshot: workloadSnapshot{missing: true}, wantCond: ConditionTypeTargetFound, wantReason: ReasonTargetNotReported, wantQueries: 1},
+		{name: "workload scaled to zero / pods gone", snapshot: workloadSnapshot{pods: 0}, wantCond: ConditionTypeTargetFound, wantReason: ReasonTargetHasNoPods, wantQueries: 1},
 		{name: "deleted after the snapshot, before the usage queries", snapshot: agreeing(), noUsage: true,
 			wantCond: ConditionTypeAnalyzed, wantReason: "NoMetrics", wantQueries: 5},
 	}
@@ -565,6 +566,7 @@ func TestMetricsMode_TargetDisappears(t *testing.T) {
 			assert.Equal(t, tt.wantReason, reason(tl, tt.wantCond))
 			assert.Equal(t, tt.wantQueries, fx.backend.count())
 			assert.Empty(t, fx.git.Calls)
+			assert.Equal(t, tt.wantCond == ConditionTypeTargetFound, service.TargetGone(tl), "left out of the savings")
 			assert.Equal(t, int32(1), tl.Status.ConsecutiveFailures)
 			assert.Equal(t, DefaultRequeueInterval, res.RequeueAfter)
 		})
@@ -685,7 +687,7 @@ func TestMetricsMode_TargetNamespace(t *testing.T) {
 	assert.Equal(t, "2", current("green"))
 
 	_, nothing := fx.reconcile(t, "nothing")
-	assert.Equal(t, "TargetNotFound", reason(nothing, ConditionTypeTargetFound))
+	assert.Equal(t, ReasonTargetNotReported, reason(nothing, ConditionTypeTargetFound))
 	assert.Contains(t, condition(nothing, ConditionTypeTargetFound).Message, "empty/web")
 }
 

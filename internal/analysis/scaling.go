@@ -18,6 +18,8 @@ package analysis
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -36,7 +38,9 @@ type scalingSignalsReader interface {
 // applyScaling adjusts recs to the workload's autoscalers and returns the
 // scaling summary for the status and the input it was computed from, for
 // finishScaling. Signals are only read when an autoscaler is detected;
-// without them the recommendation stays per pod.
+// without them the recommendation stays per pod. An error means that the metrics
+// backend has too little memory for them even in parts, as it had for the usage. The next
+// analysis won't read them either, so there is no recommendation.
 func applyScaling(
 	ctx context.Context,
 	signals scalingSignalsReader,
@@ -45,7 +49,7 @@ func applyScaling(
 	recs []strategy.Recommendation,
 	safety *safetyState,
 	logger logr.Logger,
-) (*autoscalingv1alpha1.ScalingSummary, scaling.Input) {
+) (*autoscalingv1alpha1.ScalingSummary, scaling.Input, error) {
 	view, rails := in.View, in.SafetyRails
 	scalingIn := scaling.Input{
 		WorkloadKind:    in.Workload.Kind,
@@ -61,13 +65,20 @@ func applyScaling(
 	}
 	if len(view.Autoscalers) > 0 && signals != nil {
 		s, err := signals.GetScalingSignals(ctx, in.Namespace, in.Workload, in.Window)
+		if tooLarge := (*metricsapi.TooLargeError)(nil); errors.As(err, &tooLarge) && inParts(metrics) {
+			return nil, scalingIn, err
+		}
 		if err != nil {
 			logger.Error(err, "Failed to get scaling signals, sizing per pod")
 		} else {
 			scalingIn.Signals = s
 		}
 	}
-	return scaling.Apply(recs, scalingIn), scalingIn
+	return scaling.Apply(recs, scalingIn), scalingIn, nil
+}
+
+func inParts(metrics []metricsapi.ContainerMetrics) bool {
+	return slices.ContainsFunc(metrics, func(m metricsapi.ContainerMetrics) bool { return m.InParts })
 }
 
 // limitVPA says that VPA bounds aren't written, except by raw write-back.

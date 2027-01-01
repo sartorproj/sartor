@@ -18,9 +18,9 @@ export interface WorkloadView {
   signals?: ContainerSignals[];
 }
 
-/** Where the FitProfile of the workload is. Undefined when its cluster has none with this name. */
+/** Where the FitProfile of the workload is: in the cluster of its Tailoring. Undefined when that has none with this name. */
 export const fitProfileRef = (w: Schemas['WorkloadDetail']) =>
-  w.fitProfile && w.fitProfileNamespace && w.fitProfileFound !== false ? { cluster: w.cluster, namespace: w.fitProfileNamespace, name: w.fitProfile } : undefined;
+  w.fitProfile && w.fitProfileNamespace && w.fitProfileFound !== false ? { cluster: w.tailoring?.cluster || w.cluster, namespace: w.fitProfileNamespace, name: w.fitProfile } : undefined;
 
 /** What applies instead, after the name of the FitProfile. */
 export const NO_FIT_PROFILE = 'not in this cluster, so the percentile strategy with its defaults applies';

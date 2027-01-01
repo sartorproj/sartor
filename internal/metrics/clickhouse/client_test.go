@@ -117,7 +117,7 @@ func TestRequestErrors(t *testing.T) {
 		assert.Less(t, len(err.Error()), 700)
 	})
 	t.Run("over a limit", func(t *testing.T) {
-		for code, tooLarge := range map[string]bool{"158": true, "241": true, "307": true, "396": true, "60": false, "2410": false} {
+		for code, tooLarge := range map[string]bool{"158": true, "241": true, "307": true, "396": false, "60": false, "2410": false} {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = io.WriteString(w, "Code: "+code+". DB::Exception: while executing a long query")

@@ -369,6 +369,8 @@ describe('Workload page', () => {
     ['Analyzed', 'True', 'FitProfileFallback', 'FitProfile not found.', 'Analysis warning (FitProfileFallback) : FitProfile not found.'],
     ['Analyzed', 'False', 'MetricsQueryError', 'timeout', 'The last analysis failed (MetricsQueryError) : timeout'],
     ['TargetFound', 'False', 'TargetNotFound', 'Deployment not found', 'Target workload not found (TargetNotFound) : Deployment not found'],
+    ['TargetFound', 'False', 'TargetHasNoPods', 'no Pending or Running pods', 'The workload has no pods (TargetHasNoPods) : no Pending or Running pods'],
+    ['TargetFound', 'False', 'TargetNotReported', 'no series', "The metrics don't have the workload (TargetNotReported) : no series"],
     ['Ready', 'False', 'PodsDisagree', 'Pods report different requests', 'Not ready (PodsDisagree) : Pods report different requests'],
     ['Ready', 'True', 'Ignored', 'nothing written to Git', 'Git write-back (Ignored) : nothing written to Git'],
     ['Ready', 'True', 'Ready', 'Recommendations calculated. Check pull request #5 before merging it', 'Git write-back : Recommendations calculated. Check pull request #5 before merging it'],
@@ -392,6 +394,16 @@ describe('Workload page', () => {
     }
     expect(page(tailoring(ready('. The cooldown is not over')))).toContain('Git write-back : Recommendations calculated. The cooldown is not over');
     expect(page(tailoring({ prNumber: 1, prState: 'open' }))).not.toContain('Check the open pull request');
+  });
+
+  test('only a raw error is shortened, not what Sartor says before a merge', () => {
+    const end = 'The reason: the scaling target in Git is not the one in the cluster.';
+    const prWarning = `Check pull request #1 before merging it: ${'it lowers the memory request of container app, and the query has no peak for it. '.repeat(4)}${end}`;
+    const own = page(tailoring({ prNumber: 1, prState: 'open', prWarning, conditions: OK }));
+    expect(own).toContain(end);
+    expect(own).not.toContain('A query needs more memory');
+    const failed = page(tailoring({ conditions: [OK[0], condition('Analyzed', 'False', 'MetricsQueryError', `client error: 422: query exceeded the memory limit ${'max by (container) '.repeat(20)}`)] }));
+    expect(failed).toContain('A query needs more memory than the metrics backend allows. Details');
   });
 
   test('says when only the requests of a change are live', () => {

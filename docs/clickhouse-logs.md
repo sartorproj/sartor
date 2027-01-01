@@ -2,7 +2,7 @@
 
 Sartor can read the last lines of a container's logs from a table in ClickHouse, such as `otel_logs`, which the OpenTelemetry collector makes. It only reads. For usage metrics in ClickHouse, see [Configuration](configuration.md#clickhouse). The two are set up separately.
 
-> **Alerts don't read these logs yet.** They still have only the [pod logs](alerts.md) that the agent of a cluster reads. What you can do today is connect ClickHouse and test the connection.
+[Alerts](agent.md#logs-from-other-services) read them when the agent of a cluster can't read a pod's logs itself: there is no agent, its access to logs is off, or the pod is gone. **The server then stores the lines for 7 days,** encrypted, if it has an encryption key.
 
 The tests run with ClickHouse 26.8 and version 0.167 of the collector, and were also done once with ClickHouse 24.3.
 

@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -24,11 +25,15 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // targetFixture runs the reconciler against a target that can be deleted and
@@ -84,7 +89,7 @@ func (fx *targetFixture) next(t *testing.T) *autoscalingv1alpha1.Tailoring {
 	return tl
 }
 
-func requireTargetMissing(t *testing.T, tl *autoscalingv1alpha1.Tailoring) {
+func requireTargetMissing(t *testing.T, fx *targetFixture, tl *autoscalingv1alpha1.Tailoring) {
 	t.Helper()
 	assert.False(t, tl.Status.TargetFound)
 	found, ready := condition(tl, ConditionTypeTargetFound), condition(tl, ConditionTypeReady)
@@ -92,8 +97,12 @@ func requireTargetMissing(t *testing.T, tl *autoscalingv1alpha1.Tailoring) {
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionFalse, found.Status)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, ReasonTargetNotFound, found.Reason)
-	assert.Equal(t, ReasonTargetNotFound, ready.Reason)
+	want := ReasonTargetNotFound
+	if fx.source == WorkloadSourceMetrics {
+		want = ReasonTargetNotReported
+	}
+	assert.Equal(t, want, found.Reason)
+	assert.Equal(t, want, ready.Reason)
 	assert.Equal(t, found.Message, ready.Message)
 }
 
@@ -126,11 +135,11 @@ func TestMissingTarget_NotReady(t *testing.T) {
 		fx.remove(t)
 		gitCalls := len(fx.git.Calls)
 		first := fx.next(t)
-		requireTargetMissing(t, first)
+		requireTargetMissing(t, fx, first)
 		since := condition(first, ConditionTypeReady).LastTransitionTime
 		for range 4 {
 			tl := fx.next(t)
-			requireTargetMissing(t, tl)
+			requireTargetMissing(t, fx, tl)
 			assert.Equal(t, since, condition(tl, ConditionTypeReady).LastTransitionTime)
 			assert.Equal(t, before.Status.LastAnalysis, tl.Status.LastAnalysis)
 			assert.Equal(t, before.Status.PRNumber, tl.Status.PRNumber)
@@ -150,7 +159,7 @@ func TestMissingTarget_NeverAnalyzed(t *testing.T) {
 	forEachSource(t, func(t *testing.T, fx *targetFixture) {
 		fx.remove(t)
 		_, tl := fx.reconcile(t, "web")
-		requireTargetMissing(t, tl)
+		requireTargetMissing(t, fx, tl)
 		assert.Nil(t, tl.Status.LastAnalysis)
 
 		fx.create(t, "web")
@@ -168,7 +177,7 @@ func TestMissingTarget_Renamed(t *testing.T) {
 	fx.remove(t)
 	fx.create(t, "web-v2")
 	tl = fx.next(t)
-	requireTargetMissing(t, tl)
+	requireTargetMissing(t, fx, tl)
 	assert.Contains(t, condition(tl, ConditionTypeReady).Message, `"web"`)
 
 	tl.Spec.Target.Name = "web-v2"
@@ -183,7 +192,7 @@ func TestMissingTarget_BackWithoutAnalysis(t *testing.T) {
 		_, tl := fx.reconcile(t, "web")
 		requireReady(t, tl)
 		fx.remove(t)
-		requireTargetMissing(t, fx.next(t))
+		requireTargetMissing(t, fx, fx.next(t))
 
 		fx.create(t, "web")
 		fx.backend.set(func(b *metricsBackend) { b.noUsage = true })
@@ -235,4 +244,37 @@ func TestReady_MissingAtelierResolved(t *testing.T) {
 	fx.now = fx.now.Add(time.Hour)
 	_, tl = fx.reconcile(t, "web")
 	requireReady(t, tl)
+}
+
+// TestUnreadableTarget: when the cluster doesn't answer, nobody is told that the workload is
+// gone, and what was known about it stays.
+func TestUnreadableTarget(t *testing.T) {
+	fx := newTargetFixture(t, WorkloadSourceKubernetes)
+	_, before := fx.reconcile(t, "web")
+	requireReady(t, before)
+
+	working := fx.reconciler.Client
+	fx.reconciler.Client = interceptor.NewClient(fx.client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok {
+				return apierrors.NewTooManyRequests("the server is overloaded", 1)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	tl := fx.next(t)
+	assert.True(t, tl.Status.TargetFound)
+	assert.Equal(t, condition(before, ConditionTypeTargetFound), condition(tl, ConditionTypeTargetFound))
+	assert.False(t, service.TargetGone(tl))
+	analyzed := condition(tl, ConditionTypeAnalyzed)
+	assert.Equal(t, metav1.ConditionFalse, analyzed.Status)
+	assert.Equal(t, ReasonTargetUnreadable, analyzed.Reason)
+	assert.Equal(t, "the workload can't be read from the cluster: the server is overloaded", analyzed.Message)
+	assert.Equal(t, before.Status.LastAnalysis, tl.Status.LastAnalysis)
+	assert.Positive(t, tl.Status.ConsecutiveFailures)
+
+	// One that is known to be gone stays gone.
+	fx.reconciler.Client = working
+	fx.remove(t)
+	requireTargetMissing(t, fx, fx.next(t))
 }
