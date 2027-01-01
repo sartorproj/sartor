@@ -149,3 +149,26 @@ func TestReconcile_SetsBackHigherGitValues(t *testing.T) {
 		})
 	}
 }
+
+// What is left next to the values that stay has to be worth a pull request on its own.
+func TestReconcile_LittleLeftNextToHigherGitValues(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cpu  float64
+		open int
+	}{"little": {0.21, 0}, "enough": {0.3, 1}} {
+		t.Run(name, func(t *testing.T) {
+			fx := higherInGit(t)
+			fx.git.SetFile("main", mmPath, strings.NewReplacer("memory: 512Mi", "memory: 1Gi", "memory: 1Gi", "memory: 2Gi").Replace(mmManifest))
+			fx.backend.set(func(b *metricsBackend) { b.cpuUsage = tt.cpu })
+			_, tl := fx.reconcile(t, "web")
+			require.Len(t, fx.git.PullRequests(), tt.open)
+			ready := condition(tl, ConditionTypeReady)
+			assert.Contains(t, ready.Message, "The memory request of container app stays at 1Gi in Git")
+			if tt.open == 0 {
+				assert.Equal(t, ReasonWriteBackSkipped, ready.Reason)
+				assert.Contains(t, ready.Message, engine.SmallText)
+				assert.Zero(t, fx.git.Commits())
+			}
+		})
+	}
+}

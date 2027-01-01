@@ -141,13 +141,14 @@ func (r Request) unknownPlace(content []byte) error {
 func readFiles(ctx context.Context, p provider.Provider, req Request, ref, name string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	paths := []string{req.Path}
-	if req.Autoscaler != nil {
+	inOpen := req.KeepHigher && req.Change != nil && req.Change.State == provider.StateOpen && req.Change.Autoscaling != nil
+	if req.Autoscaler != nil || inOpen {
 		paths = append(paths, req.AutoscalerPath())
 	}
 	for _, path := range slices.Compact(paths) {
 		content, err := p.GetFileContent(ctx, req.Repository, path, ref)
 		if errors.Is(err, provider.ErrNotFound) {
-			if path != req.Path && req.Autoscaler.Converted == nil {
+			if path != req.Path && (req.Autoscaler == nil || req.Autoscaler.Converted == nil) {
 				continue
 			}
 			return nil, fmt.Errorf("%s@%s: %w", path, name, provider.ErrNotFound)
@@ -220,6 +221,40 @@ func editTargets(content []byte, req Request) ([]byte, []string, error) {
 		return nil, nil, err
 	}
 	return res.Content, res.Notes, nil
+}
+
+// without returns a without what it does to a target.
+func (a AutoscalerEdit) without(res, container string) AutoscalerEdit {
+	a.Edits = slices.DeleteFunc(slices.Clone(a.Edits), func(e TargetEdit) bool { return e.To.Resource == res && e.To.Container == container })
+	if a.Converted = a.Converted.DeepCopy(); a.Converted != nil {
+		a.Converted.Targets = slices.DeleteFunc(a.Converted.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool {
+			return t.Resource == res && t.Container == container
+		})
+		if len(a.Converted.Targets) == 0 {
+			a.Converted = nil
+		}
+	}
+	return a
+}
+
+// withoutDeleted returns r without the targets that somebody has deleted in the open pull request,
+// whose file with the targets is content.
+func (r Request) withoutDeleted(content []byte) Request {
+	if r.Autoscaler == nil || r.Autoscaler.Converted == nil {
+		return r
+	}
+	have, err := writer.ReadScalingTargets(content, r.autoscalerPlace(r.Autoscaler.Kind, r.Autoscaler.Name))
+	if err != nil {
+		return r // Writing the targets says why.
+	}
+	edit := *r.Autoscaler
+	for _, e := range r.Autoscaler.Edits {
+		if !slices.ContainsFunc(have, func(t writer.ScalingTarget) bool { return t.Resource == e.To.Resource && t.Container == e.To.Container }) {
+			edit = edit.without(e.To.Resource, e.To.Container)
+		}
+	}
+	r.Autoscaler = &edit
+	return r
 }
 
 func joinTargets(targets []writer.ScalingTarget) string {

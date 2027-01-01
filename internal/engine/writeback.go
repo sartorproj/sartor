@@ -114,6 +114,7 @@ func (e *Engine) WriteBack(
 		fail(err)
 		return nil
 	}
+	req.MinChangePercent = MinChangePercent(atelier)
 	if len(plan.Skipped) > 0 {
 		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
 		if len(plan.Updates) == 0 && !goesBack(tailoring, openChange(&tailoring.Status)) {
@@ -396,10 +397,14 @@ func (e *Engine) RecordWritten(t *autoscalingv1alpha1.Tailoring, req writeback.R
 // setWritten sets the Ready condition after a write, with the values that stay as they are in Git.
 func (e *Engine) setWritten(t *autoscalingv1alpha1.Tailoring, message string, result *writeback.Result, providerType string) {
 	reason := "Ready"
-	if result.PR == nil && len(result.Kept) > 0 {
+	if result.PR == nil && (len(result.Kept) > 0 || result.Small) {
 		reason = ReasonWriteBackSkipped
 	}
-	e.setReady(t, reason, message+KeptText(result.Kept), result, providerType)
+	message += KeptText(result.Kept)
+	if result.Small {
+		message += SmallText
+	}
+	e.setReady(t, reason, message, result, providerType)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
