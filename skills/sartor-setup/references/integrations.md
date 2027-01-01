@@ -89,13 +89,25 @@ Way back: remove the receiver and its route from Alertmanager first, then the ke
 
 ## incident.io and PagerDuty
 
-Sartor receives alerts and incidents, and changes nothing there. [incident.io](https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md), [PagerDuty](https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md)
+Sartor receives alerts and incidents, and changes nothing there. Sending alerts there is [set up on its own](#send-alerts-on). [incident.io](https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md), [PagerDuty](https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md)
 
 1. **They have to reach Sartor from the internet over HTTPS.** Ask how the user publishes services. Publish only the path `/api/v2/alert-receivers/`, never the UI or the rest of the API. Without that, stop here.
 2. The user adds the webhook with the events from the documentation, and stores the signing secret.
 3. Recommended: an API key. incident.io: only **View data** and **View on-call resources**. PagerDuty: a **read-only** key.
 
 Way back: the user deletes the webhook and the API key there, then the keys and the public path here.
+
+## Send alerts on
+
+Sartor can send the alerts of Alertmanager to incident.io or PagerDuty, with what it found out about them. Connect Alertmanager first. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/alert-enrichment.md)
+
+1. **Say before:** this calls people. Each new alert that matches the filters opens one there. Names of workloads, labels, events and up to 10 log lines go to that service, `..._LOG_LINES: "0"` leaves the lines out. What fires already isn't sent. It hasn't been tested with real accounts yet.
+2. Ask which alerts to send, and suggest `..._SEVERITIES: critical` and a test service that calls nobody for the start.
+3. The user creates an **HTTP alert source** in incident.io, and recommended also an API key with only **View data** and **View on-call resources**. In PagerDuty, they add the integration **Events API v2** to a service. They store the values themselves.
+4. The state is `notChecked` until the first alert. Wait for a real one, or let the user decide on a test. `forwarding` of `/api/v2/integrations/incidentio-alerts` or `/pagerduty-events` says what was sent and what went wrong.
+5. Only when that works, offer to take the service out of the routes of Alertmanager. Until then, people hear of each alert twice. An alert about Sartor or Alertmanager being down should keep going there directly.
+
+Way back: first put the routes of Alertmanager back, then remove the keys. Alerts that are still open there have to be closed by hand.
 
 ## Datadog
 

@@ -99,6 +99,8 @@ Keys of `sartor-integrations`. Only those marked with * are secret. The others a
 | `clickhouse`, for logs | `SARTOR_CLICKHOUSE_URL`, `SARTOR_CLICKHOUSE_USERNAME`, `SARTOR_CLICKHOUSE_PASSWORD`*, `SARTOR_CLICKHOUSE_DATABASE`, `SARTOR_CLICKHOUSE_TABLE`, `SARTOR_CLICKHOUSE_CLUSTER`, and the names of the [columns](https://github.com/sartorproj/sartor/blob/main/docs/clickhouse-logs.md#connect) |
 | `incidentio` | `SARTOR_INCIDENTIO_SIGNING_SECRET`*, `SARTOR_INCIDENTIO_API_KEY`*, `SARTOR_INCIDENTIO_CLUSTER` |
 | `pagerduty` | `SARTOR_PAGERDUTY_SIGNING_SECRET`*, `SARTOR_PAGERDUTY_API_KEY`*, `SARTOR_PAGERDUTY_REGION` |
+| `incidentio-alerts`, to send alerts there | `SARTOR_INCIDENTIO_FORWARD_SOURCE_ID`, `SARTOR_INCIDENTIO_FORWARD_TOKEN`*, `SARTOR_INCIDENTIO_FORWARD_API_KEY`*, and the [filters](https://github.com/sartorproj/sartor/blob/main/docs/alert-enrichment.md#settings) |
+| `pagerduty-events`, to send alerts there | `SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY`*, `SARTOR_PAGERDUTY_FORWARD_REGION`, and the [filters](https://github.com/sartorproj/sartor/blob/main/docs/alert-enrichment.md#settings) |
 
 Never add other keys that begin with `SARTOR_`: the chart sets those of the database and of the encryption itself, and refuses them here.
 

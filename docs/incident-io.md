@@ -1,6 +1,6 @@
 # incident.io
 
-incident.io can send its alerts and incidents to Sartor. You can read them in the [API v2](api-v2.md): alerts in `/api/v2/alerts`, with the workload they are about, and incidents in `/api/v2/incidents`. Sartor only reads. It never changes anything in incident.io.
+incident.io can send its alerts and incidents to Sartor. You can read them in the [API v2](api-v2.md): alerts in `/api/v2/alerts`, with the workload they are about, and incidents in `/api/v2/incidents`. This only reads and never changes anything in incident.io. Sartor can also [send alerts there](alert-enrichment.md), which has its own settings.
 
 You need Sartor's server with a [database](database.md), and incident.io has to reach it over HTTPS at `/api/v2/alert-receivers/incidentio`.
 
@@ -83,7 +83,7 @@ Without a key everything else works, but an alert or an incident whose end never
 
 An incident is `firing` until its status is in one of the categories post-incident, closed, declined, merged or canceled. Then it is `resolved`, and `firing` again when somebody reopens it. Test incidents and tutorials are left out. The severity comes from the name of the severity in incident.io, as for alerts.
 
-Incidents have no cluster, so `/incidents` needs a key of Sartor for all clusters and namespaces. Any role will do. An alert and the incident it belongs to are stored on their own, without a link between them. Both are kept for 90 days after their end.
+Incidents have no cluster, so `/incidents` needs a key of Sartor for all clusters and namespaces. Any role will do. An alert from incident.io and the incident it belongs to are stored on their own, without a link between them. If Sartor [sent the alert](alert-enrichment.md#reading-incidents) itself, the incident has its id in `alertId`, which needs an API key. Both are kept for 90 days after their end.
 
 ## Private incidents
 
