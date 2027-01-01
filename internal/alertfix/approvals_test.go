@@ -499,6 +499,37 @@ func TestFix_NeedsMoreWhileFollowed(t *testing.T) {
 	}
 }
 
+// TestOpenPullRequest_OldWording has an open pull request from a version that wrote the time
+// that was analyzed in another way. That alone changes nothing in it.
+func TestOpenPullRequest_OldWording(t *testing.T) {
+	w := newWorld(t)
+	w.analyze()
+	require.Len(t, w.git.PullRequests(), 1)
+	const now, before = "- **Analysis window:** 7 days\n", "- **Analysis window:** 168h0m0s\n"
+	require.Contains(t, w.git.Body(1), now)
+	old := strings.Replace(w.git.Body(1), now, before, 1)
+	pr := w.git.PullRequests()[0]
+	_, err := w.git.UpdatePullRequest(t.Context(), "acme/apps", pr.Number, pr.Title, old)
+	require.NoError(t, err)
+	commits := w.git.Commits()
+	again := func() {
+		t.Helper()
+		w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+		w.analyze()
+		assert.Len(t, w.git.PullRequests(), 1)
+		assert.Equal(t, provider.StateOpen, w.git.PullRequests()[0].State)
+	}
+	for range 2 {
+		again()
+		assert.Equal(t, commits, w.git.Commits())
+		assert.Equal(t, old, w.git.Body(1))
+	}
+	w.signal(map[string]float64{"oom_memory": 800 << 20})
+	again()
+	assert.Equal(t, commits+1, w.git.Commits())
+	assert.Contains(t, w.git.Body(1), now, "other values come with a new text")
+}
+
 // TestFix_ApprovalOfOtherWorkload has other values in the cluster since somebody asked for the fix.
 func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
 	a := newApproving(t)

@@ -878,7 +878,7 @@
    "window": "9000h",
    "workload": "api"
   },
-  "error": "window must be between 0 and 744h0m0s",
+  "error": "window must be between 0 and 31 days",
   "tool": "get_workload_metrics"
  },
  {
