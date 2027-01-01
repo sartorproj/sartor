@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
@@ -59,7 +60,8 @@ func (e *Engine) decideForGit(ctx context.Context, t *autoscalingv1alpha1.Tailor
 // onlyInPlace takes out of updates what running pods can't get, or what somebody else decides, and
 // returns why. Approved changes on clusters that give values to new pods keep the rest for those.
 func onlyInPlace(
-	updates []writer.ResourceUpdate, target *writeback.AgentTarget, autoscalers []autoscalingv1alpha1.DetectedAutoscaler,
+	updates []writer.ResourceUpdate, target *writeback.AgentTarget,
+	autoscalers []autoscalingv1alpha1.DetectedAutoscaler, signals []autoscalingv1alpha1.ContainerSignals,
 ) (kept []writer.ResourceUpdate, why []string) {
 	if !target.RunningOnly && !target.Automatic {
 		return updates, nil
@@ -84,6 +86,9 @@ func onlyInPlace(
 				continue
 			}
 			reason := scales(name)
+			if reason == "" && target.Automatic {
+				reason = unseen(signals, u, name, live)
+			}
 			if c := containerOf(target.Pod, u.ContainerName); reason == "" && target.RunningOnly && c != nil {
 				to := AppliedValuesOf(ValuesOf(complete(u, target.Live[u.ContainerName])))
 				if reason = podvalues.InPlace(c, name, live, to); reason == "" {
@@ -101,6 +106,24 @@ func onlyInPlace(
 	}
 	kept, other := sameClass(kept, target)
 	return kept, append(why, other...)
+}
+
+// unseen returns why nobody but a person may lower a resource of u, or "": the metrics don't tell
+// whether the container has too little of it already. Who approves a change sees a warning then.
+func unseen(signals []autoscalingv1alpha1.ContainerSignals, u writer.ResourceUpdate, name corev1.ResourceName, live autoscalingv1alpha1.AppliedValues) string {
+	to := AppliedValuesOf(ValuesOf(u))
+	less := func(to, from *resource.Quantity) bool { return to != nil && from != nil && to.Cmp(*from) < 0 }
+	var has autoscalingv1alpha1.ContainerSignals
+	if i := slices.IndexFunc(signals, func(s autoscalingv1alpha1.ContainerSignals) bool { return s.Name == u.ContainerName }); i >= 0 {
+		has = signals[i]
+	}
+	switch {
+	case name == corev1.ResourceCPU && has.CPUThrottledPercent == nil && (less(to.CPURequest, live.CPURequest) || less(to.CPULimit, live.CPULimit)):
+		return "the metrics don't tell whether it is throttled, so somebody has to look before it gets less"
+	case name == corev1.ResourceMemory && has.OOMKills == nil && (less(to.MemoryRequest, live.MemoryRequest) || less(to.MemoryLimit, live.MemoryLimit)):
+		return "the metrics don't tell whether it ran out of memory, so somebody has to look before it gets less"
+	}
+	return ""
 }
 
 // sameClass takes out the updates that would give a pod another QoS class.

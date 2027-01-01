@@ -38,6 +38,14 @@ import (
 
 const automatically = `{"priority": 5, "settings": {"applyWith": "agent", "applyAutomatically": true}}`
 
+// newAutomatic has metrics that tell that no container ran out of memory.
+func newAutomatic(t *testing.T) *applying {
+	t.Helper()
+	a := newApplying(t, automatically)
+	a.killsOf(map[string]int{"app": 0}, "")
+	return a
+}
+
 // keep is what the server does for changes that were applied automatically.
 func (a *applying) keep() {
 	a.t.Helper()
@@ -63,7 +71,7 @@ func (a *applying) applied() *autoscalingv1alpha1.ChangeApplied {
 
 // TestAutomatic applies a change that nobody has looked at, and puts it into Git.
 func TestAutomatic(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	s := a.analyzeNow()
 	assert.Equal(t, engine.ReasonSentToAgent, readyCondition(t, s).Reason, readyCondition(t, s).Message)
 	require.Len(t, a.sent(), 1)
@@ -162,7 +170,7 @@ func TestAttack_AutomaticLater(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			a := newApplying(t, automatically)
+			a := newAutomatic(t)
 			require.NoError(t, a.brake(incluster.Pause, appNamespace))
 			a.analyzeNow()
 			assert.Empty(t, a.sent(), "everything is paused")
@@ -177,7 +185,7 @@ func TestAttack_AutomaticLater(t *testing.T) {
 		})
 	}
 	t.Run("nothing changes", func(t *testing.T) {
-		a := newApplying(t, automatically)
+		a := newAutomatic(t)
 		require.NoError(t, a.brake(incluster.Pause, appNamespace))
 		a.analyzeNow()
 		require.NoError(t, a.brake(incluster.None, appNamespace))
@@ -189,7 +197,7 @@ func TestAttack_AutomaticLater(t *testing.T) {
 
 // TestAutomatic_Undone has a change that wasn't good. Its pull request goes, and it doesn't come back.
 func TestAutomatic_Undone(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	a.analyzeNow()
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
 	a.keep()
@@ -216,7 +224,7 @@ func TestAutomatic_Undone(t *testing.T) {
 
 // TestAutomatic_UndoneWithOtherValues has a pull request with what somebody asked for since.
 func TestAutomatic_UndoneWithOtherValues(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	a.analyzeNow()
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
 	a.keep()
@@ -230,7 +238,7 @@ func TestAutomatic_UndoneWithOtherValues(t *testing.T) {
 // TestAutomatic_Failed has pods that couldn't get the values. Git is the other way, and nobody
 // waits for a cooldown.
 func TestAutomatic_Failed(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	a.analyzeNow()
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedFailed)
 	a.keep()
@@ -263,13 +271,32 @@ func TestAutomatic_FailedWithoutGit(t *testing.T) {
 
 // TestAutomatic_Refused has an agent that doesn't take the change.
 func TestAutomatic_Refused(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	a.agent.Ahead = func() time.Duration { return time.Duration(a.later.Load()) + time.Hour }
 	a.analyzeNow()
 	require.Len(t, a.changes(history.Failed), 1)
 	assert.True(t, a.applied().Automatic)
 	a.analyzeNow()
 	assert.Len(t, a.git.PullRequests(), 1)
+}
+
+// TestAutomatic_UnknownKills has metrics that don't tell whether pods ran out of memory.
+func TestAutomatic_UnknownKills(t *testing.T) {
+	a := newApplying(t, automatically)
+	a.scaledOn(corev1.ResourceCPU)
+	s := a.analyzeNow()
+	assert.Empty(t, a.sent(), "nobody has looked at it")
+	assert.Len(t, a.git.PullRequests(), 1, readyCondition(t, s).Message)
+}
+
+// TestAutomatic_FailingSignals has metrics that can't be read, also not in parts.
+func TestAutomatic_FailingSignals(t *testing.T) {
+	a := newApplying(t, automatically)
+	a.killsOf(map[string]int{"app": 0}, `"oom_possible"`)
+	s := a.analyzeNow()
+	assert.Equal(t, engine.ReasonSignalsUnavailable, readyCondition(t, s).Reason)
+	assert.Empty(t, a.sent())
+	assert.Empty(t, a.git.PullRequests())
 }
 
 // TestAutomatic_Clusters has what the API of the cluster can do.
@@ -295,7 +322,7 @@ func TestAutomatic_Clusters(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			a := newApplying(t, automatically)
+			a := newAutomatic(t)
 			tt.change(a)
 			s := a.analyzeNow()
 			ready := readyCondition(t, s)
@@ -330,7 +357,7 @@ func (a *applying) scaledOn(names ...corev1.ResourceName) {
 
 // TestAutomatic_GitAway has a Git provider that fails for a while. Nothing is lost.
 func TestAutomatic_GitAway(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	a.analyzeNow()
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
 	working := a.server.NewGitProvider
@@ -351,7 +378,7 @@ func TestAutomatic_GitAway(t *testing.T) {
 
 // TestAutomatic_EndLost loses what became of the pull request after it was opened.
 func TestAutomatic_EndLost(t *testing.T) {
-	a := newApplying(t, automatically)
+	a := newAutomatic(t)
 	a.analyzeNow()
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
 	a.keep()

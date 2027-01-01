@@ -77,7 +77,7 @@ func (e *Engine) prepareForAgent(
 		live := target.Live[u.ContainerName]
 		return !newValue(u.Requests, live.Requests) && !newValue(u.Limits, live.Limits)
 	})
-	plan.Updates, plan.NotInPlace = onlyInPlace(plan.Updates, target, t.Status.Autoscalers)
+	plan.Updates, plan.NotInPlace = onlyInPlace(plan.Updates, target, t.Status.Autoscalers, t.Status.LastAnalysis.Signals)
 	plan.Updates = slices.DeleteFunc(plan.Updates, func(u writer.ResourceUpdate) bool {
 		live := target.Live[u.ContainerName]
 		return !newValue(u.Requests, live.Requests) && !newValue(u.Limits, live.Limits)

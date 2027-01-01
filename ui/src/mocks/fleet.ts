@@ -292,7 +292,7 @@ const newCluster = (name: string, ago: (hours: number) => string): Schemas['Clus
   agent: { state: 'waiting', objects: 0, problems: [], missingCollectors: [], tokenExpiresAt: ago(-24) },
 });
 
-const applies = (cluster: Schemas['Cluster'], { applies: some }: Scenario): Schemas['Cluster'] => (some?.includes(cluster.name) ? { ...cluster, changesWithoutGit: true, agent: { ...cluster.agent!, capabilities: ['apply/v1'], inPlaceResize: cluster.name === 'staging' ? 'runningPods' : 'allPods' } } : some && cluster.agent ? { ...cluster, agent: { ...cluster.agent, kubernetesVersion: '1.32.11', inPlaceResize: 'none' } } : cluster);
+const applies = (cluster: Schemas['Cluster'], { applies: some }: Scenario): Schemas['Cluster'] => (some?.includes(cluster.name) ? { ...cluster, changesWithoutGit: true, agent: { ...cluster.agent!, capabilities: ['apply/v1'], ...(cluster.name === 'staging' ? { kubernetesVersion: '1.34.3', inPlaceResize: 'runningPods' } : { inPlaceResize: 'allPods' }) } } : some && cluster.agent ? { ...cluster, agent: { ...cluster.agent, kubernetesVersion: '1.32.11', inPlaceResize: 'none' } } : cluster);
 
 export function makeFleet(scenario: Scenario, now: number, ago: (hours: number) => string): MockFleet {
   const fleet = calmFleet(scenario, now, ago);

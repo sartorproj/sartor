@@ -72,7 +72,9 @@ func TestOnlyInPlace(t *testing.T) {
 		automatic, allPods bool
 		restarts           corev1.ResourceName
 		autoscalers        autoscalers
-		want, why          string
+		// unknown has the signals that the metrics don't have.
+		unknown   string
+		want, why string
 	}{
 		"more of both":                     {live: "100m//64Mi/64Mi", to: "200m//96Mi/96Mi", want: "200m//96Mi/96Mi"},
 		"less memory":                      {live: "200m//96Mi/96Mi", to: "100m//64Mi/64Mi", want: "100m///", why: "less memory"},
@@ -90,6 +92,10 @@ func TestOnlyInPlace(t *testing.T) {
 		"an HPA on cpu, approved":          {live: "100m//64Mi/64Mi", to: "200m//96Mi/96Mi", allPods: true, autoscalers: hpa, want: "200m//96Mi/96Mi"},
 		"an HPA on cpu, running pods only": {live: "100m//64Mi/64Mi", to: "200m//64Mi/64Mi", autoscalers: hpa, why: "scales on the use"},
 		"a VPA":                            {live: "100m//64Mi/64Mi", to: "200m//96Mi/96Mi", automatic: true, allPods: true, autoscalers: vpa("Auto"), why: "VerticalPodAutoscaler sizes"},
+		"throttling unknown":               {live: "200m/400m/96Mi/96Mi", to: "100m/200m/64Mi/64Mi", automatic: true, allPods: true, unknown: "cpu", want: "//64Mi/64Mi", why: "throttled"},
+		"throttling unknown, more":         {live: "100m/200m/64Mi/64Mi", to: "200m/400m/96Mi/96Mi", automatic: true, allPods: true, unknown: "cpu memory", want: "200m/400m/96Mi/96Mi"},
+		"throttling unknown, approved":     {live: "200m/400m/96Mi/96Mi", to: "100m/200m/64Mi/64Mi", allPods: true, unknown: "cpu memory", want: "100m/200m/64Mi/64Mi"},
+		"OOM kills unknown":                {live: "200m//96Mi/96Mi", to: "100m//64Mi/64Mi", automatic: true, allPods: true, unknown: "memory", want: "100m///", why: "ran out of memory"},
 		"a VPA that is off":                {live: "100m//64Mi/64Mi", to: "200m//96Mi/96Mi", automatic: true, allPods: true, autoscalers: vpa("Off"), want: "200m//96Mi/96Mi"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,7 +112,14 @@ func TestOnlyInPlace(t *testing.T) {
 				RunningOnly: !tt.allPods, Automatic: tt.automatic,
 			}
 			update := writer.ResourceUpdate{ContainerName: "app", Requests: writerValues(to.Requests), Limits: writerValues(to.Limits)}
-			got, why := onlyInPlace([]writer.ResourceUpdate{update}, target, tt.autoscalers)
+			signals := autoscalingv1alpha1.ContainerSignals{Name: "app"}
+			if !strings.Contains(tt.unknown, "cpu") {
+				signals.CPUThrottledPercent = new(int32)
+			}
+			if !strings.Contains(tt.unknown, "memory") {
+				signals.OOMKills = new(int32)
+			}
+			got, why := onlyInPlace([]writer.ResourceUpdate{update}, target, tt.autoscalers, []autoscalingv1alpha1.ContainerSignals{signals})
 			if tt.why == "" {
 				assert.Empty(t, why)
 			} else {
