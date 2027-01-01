@@ -289,8 +289,9 @@ func TestSelection_BackAgain(t *testing.T) {
 	f.sync(server)
 	assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at < now() + interval '1 minute'"), "it waits for the next interval")
 	f.exec("UPDATE jobs SET run_at = now() WHERE run_at < now() + interval '1 minute'")
-	f.analyze(server)
+	stop = f.analyze(server)
 	f.waitFor(east, unnamed)
+	stop()
 
 	// Nothing is left of one that stays away.
 	f.exec("UPDATE policies SET enabled = false")
