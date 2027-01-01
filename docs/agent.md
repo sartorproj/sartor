@@ -68,7 +68,7 @@ The agent asks the API of the cluster, and looks again every time it connects. T
 
 | The API has | From Kubernetes | What the agent does |
 |-------------|-----------------|---------------------|
-| Neither | | Nothing. Changes go through Git as before |
+| Neither | | Nothing. Changes that would be [automatic](policies.md#without-an-approval) go through Git as before, and for the others the workload says what is missing |
 | `pods/resize` | 1.33 | Changes running pods, also new ones once they have started. Until then, for some seconds or while the agent is away for longer, they have the values of their workload |
 | `pods/resize` and `MutatingAdmissionPolicy` in `admissionregistration.k8s.io/v1` | 1.36 | The same, and new pods start with the values |
 
