@@ -9,7 +9,7 @@ It is off by default for clusters with an [agent](agent.md): start the agent wit
 | `GET /api/v2/consolidation` | The state of each cluster, and the totals |
 | `GET /api/v2/consolidation/blockers` | What to fix, the largest saving first |
 | `GET /api/v2/consolidation/nodes` | Each node, what holds it, and its price |
-| [MCP](../README.md#connecting-an-mcp-client) | The tool `get_consolidation_blockers` |
+| [MCP](mcp.md) | The tool `get_consolidation_blockers` |
 | `sartor scan` | A part of the report |
 
 An empty list of blockers is only good news when the `state` of the cluster is `ready`. Otherwise `message` says what to do.

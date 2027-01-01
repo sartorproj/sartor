@@ -6,7 +6,7 @@ This guide will help you get Sartor up and running in your Kubernetes cluster.
 
 Before installing Sartor, ensure you have:
 
-- **Kubernetes Cluster** (v1.11.3 or later)
+- **Kubernetes Cluster**. The chart is tested with 1.29 and 1.37
 - **Prometheus** with container metrics exposed
 - **GitHub or GitLab repository** access (only needed for Git write-back)
 - **kubectl** configured to access your cluster
@@ -25,12 +25,18 @@ It has the open [format for agent skills](https://agentskills.io), which many ag
 npx skills add sartorproj/sartor --skill sartor-setup -g
 ```
 
-It needs Node.js 22.20 or later and Git, asks which agents you use if it can't tell, and installs the skill for all your projects. At the end it may offer a skill of its own, which Sartor doesn't need. It sends anonymous usage data, unless you set `DISABLE_TELEMETRY=1`. To run it without questions, name your agent and add `-y`, such as `-a claude-code -y`. With `-y` alone it installs for every agent it knows.
+It needs Node.js 22.20 or later and Git, asks which agents you use if it can't tell, and installs the skill for all your projects. At the end it may offer a skill of its own, which Sartor doesn't need. It sends anonymous usage data, unless you set `DISABLE_TELEMETRY=1`. Without a terminal it can't ask, and stops without installing anything. An agent therefore adds its name and `-y`, such as `-a claude-code -y`. With `-y` alone it installs for every agent it knows.
 
 **Without Node.js and Git,** this only needs `curl` and `tar`. It runs [a short script](../skills/install.sh), which you can read first:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh | sh
+```
+
+Download it first if you want an error when the download fails, and to read it before it runs:
+
+```bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh && sh install.sh
 ```
 
 It puts the skill into `~/.agents/skills`, which many agents read. Claude Code reads another directory. Add yours at the end:
@@ -41,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/sartorproj/sartor/main/skills/insta
 
 If your agent has no skills, ask it to read `SKILL.md` in the new directory `sartor-setup` and follow it.
 
-**To update the skill,** use the way you installed it. Both replace the whole directory, so files that the new version doesn't have are gone, and so are your own changes to it:
+**To update the skill,** use the way you installed it. Both replace the whole directory, so files that the new version doesn't have are gone. Your own changes in it are not kept by the skills CLI: its update writes the new version over them. The script keeps a changed old folder beside your skills directory and prints where it is, so that you can take your changes out of it:
 
 | Installed with | Update |
 |----------------|--------|
@@ -106,7 +112,7 @@ metadata:
   name: default
 spec:
   prometheus:
-    url: http://prometheus.monitoring.svc.cluster.local:9090
+    url: http://prometheus.monitoring.svc.cluster.local.:9090
   gitProvider:
     type: github
     secretRef:
@@ -177,11 +183,18 @@ kubectl get tailoring my-app -n production -o jsonpath='{.status.prState} {.stat
 
 ## Next Steps
 
-- Learn about [Intent Profiles](intent-profiles.md)
+- Choose how much headroom workloads get, with [intent profiles](intent-profiles.md)
 - Choose the [write-back type](configuration.md#writebackconfig) for your files
 - Let [Flux or Argo CD pick up merges at once](gitops-webhooks.md)
 - Explore the [API Reference](api-reference.md)
 
 ## Troubleshooting
 
-See the [Troubleshooting Guide](troubleshooting.md) for common issues.
+The conditions in the status of the Atelier and of each Tailoring say what is wrong, such as metrics or a Git provider that can't be reached:
+
+```bash
+kubectl describe atelier default
+kubectl describe tailoring my-app -n production
+```
+
+The [configuration reference](configuration.md#status-fields) explains them. If that doesn't help, open an [issue](https://github.com/sartorproj/sartor/issues).

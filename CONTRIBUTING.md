@@ -20,7 +20,7 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 
 ### Prerequisites
 
-- Go 1.24 or later
+- Go 1.26 or later
 - Docker 17.03+
 - kubectl 1.11.3+
 - Access to a Kubernetes cluster (or use Kind for local development)
@@ -287,25 +287,25 @@ func CalculateRecommendation(usage UsageData, intent Intent) ResourceSpec {
 ### User Documentation
 
 - Update README.md for user-facing changes
-- Add examples in `docs/examples/`
+- Put longer explanations in `docs/`, and link them from the README
 - Update configuration reference if needed
 
 ## Areas for Contribution
 
 We welcome contributions in these areas:
 
-- **New Features**: See [VISION.md](VISION.md) for roadmap
+- **New Features**: Open an [issue](https://github.com/sartorproj/sartor/issues) first, to talk about the idea
 - **Bug Fixes**: Check [Issues](https://github.com/sartorproj/sartor/issues)
 - **Documentation**: Improve guides and examples
 - **Tests**: Increase coverage
 - **Performance**: Optimize resource usage
-- **Security**: Report vulnerabilities
+- **Security**: Report vulnerabilities, see [below](#getting-help)
 
 ## Getting Help
 
-- **Questions**: Open a [Discussion](https://github.com/sartorproj/sartor/discussions)
+- **Questions**: Open an [Issue](https://github.com/sartorproj/sartor/issues)
 - **Bugs**: Open an [Issue](https://github.com/sartorproj/sartor/issues)
-- **Security**: Email security@sartorproj.io
+- **Security**: Don't describe a vulnerability in a public issue. Open one that only asks for a private contact
 
 ## Recognition
 
