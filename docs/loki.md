@@ -36,7 +36,7 @@ Use a login that can only read. If Loki is behind a gateway, allow `POST` to `/l
 
 ### Labels
 
-The namespace has to be a label of the streams. The others can also be [structured metadata](https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/), but Loki then reads all logs of the namespace in that time for each query.
+The namespace has to be a label of the streams. The others can also be [structured metadata](https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/), but Loki then reads all logs of the namespace in that time for each query. Use the same way for all logs: if some of a pod have labels and others only structured metadata, as while you change from one to the other, only those with labels are found.
 
 | How the logs get to Loki | Variables |
 |---|---|
@@ -68,6 +68,8 @@ server:
   webhooks:
     allowedNetworks: [10.96.12.34/32]
 ```
+
+With `http://`, the login and the logs aren't encrypted on their way. Only use it in a network that you trust.
 
 The exception is also valid for [webhooks](webhooks.md). A proxy isn't used, redirects aren't followed, and the certificate has to be one that the image of the server trusts. Each request can take 10 seconds.
 

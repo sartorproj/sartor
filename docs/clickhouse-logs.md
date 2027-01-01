@@ -30,9 +30,12 @@ The password can also be in a file, whose path is in `SARTOR_CLICKHOUSE_PASSWORD
 Create a user that can only read this table:
 
 ```sql
-CREATE USER sartor IDENTIFIED BY '…' SETTINGS readonly = 1;
+CREATE USER sartor IDENTIFIED BY '…'
+  SETTINGS readonly = 1, max_execution_time = 8, cancel_http_readonly_queries_on_client_close = 1;
 GRANT SELECT ON default.otel_logs TO sartor;
 ```
+
+With `readonly = 1`, Sartor can't set a limit for its queries. Without the two other settings, a slow one goes on in ClickHouse after Sartor has stopped waiting.
 
 ```bash
 kubectl create secret generic sartor-integrations --namespace sartor-system \
@@ -68,7 +71,7 @@ Logs are only read for a pod whose cluster is known: up to 3 pods that an alert 
 - Lines with the same time can be in any order, because the table doesn't have another one. With a column of whole seconds, that is every line of a second.
 - The table doesn't tell which lines are from before a restart, so they are not marked as such, and the lines of the container before and after a restart are mixed by their time.
 
-Each query can take 8 seconds, and runs with `readonly`, so it can't change anything whatever the user may do. Names are sent as parameters and are never a part of the query.
+Each query can take 8 seconds, unless the user has `readonly = 1` and [no limit of its own](#connect). It runs with `readonly`, so it can't change anything whatever the user may do. Names are sent as parameters and are never a part of the query.
 
 ## Network
 
@@ -83,6 +86,8 @@ server:
   webhooks:
     allowedNetworks: [10.96.12.34/32]
 ```
+
+With `http://`, the password and the logs aren't encrypted on their way. Only use it in a network that you trust.
 
 The exception is also valid for [webhooks](webhooks.md). A proxy isn't used, redirects aren't followed, and the certificate has to be one that the image of the server trusts. Each request can take 10 seconds.
 

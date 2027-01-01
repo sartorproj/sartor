@@ -196,9 +196,9 @@ func logStores(t *testing.T, c client.Client) map[string]logStore {
 	lokiURL, clickURL, collector := nodePort(t, c, 30310), nodePort(t, c, 30123), nodePort(t, c, 30318)
 	password := credential(t, c, "clickhouse-password")
 	clickhouseAdmin(t, c, "CREATE DATABASE IF NOT EXISTS example_logs")
-	// The names of the columns are words of SQL, and some are those that the query uses.
+	// The names of the columns are words of SQL, and some are those of results in the query.
 	clickhouseAdmin(t, c, "CREATE TABLE IF NOT EXISTS example_logs.`select` (`time` DateTime64(9), `from` DateTime, `cluster` LowCardinality(Nullable(String)), "+
-		"`where` LowCardinality(String), `pod` String, `labels` Map(String, String), `text` Nullable(String)) ENGINE = MergeTree PARTITION BY toDate(`from`) ORDER BY (`where`, `from`)")
+		"`where` LowCardinality(String), `sartor_pod` String, `labels` Map(String, String), `sartor_size` Nullable(String)) ENGINE = MergeTree PARTITION BY toDate(`from`) ORDER BY (`where`, `from`)")
 
 	columns := [4]string{"SARTOR_LOKI_NAMESPACE_LABEL", "SARTOR_LOKI_POD_LABEL", "SARTOR_LOKI_CONTAINER_LABEL", "SARTOR_LOKI_CLUSTER_LABEL"}
 	wrongTenant := map[string]string{"SARTOR_LOKI_TENANT": ""}
@@ -228,8 +228,8 @@ func logStores(t *testing.T, c client.Client) map[string]logStore {
 			provider: clickhouse.Provider, write: toOwnTable(c), columns: clickColumns, absent: "labels['nothing']", wrong: wrongPassword,
 			settings: map[string]string{
 				"SARTOR_CLICKHOUSE_URL": clickURL, "SARTOR_CLICKHOUSE_USERNAME": "sartor", "SARTOR_CLICKHOUSE_PASSWORD": password, "SARTOR_CLICKHOUSE_DATABASE": "example_logs",
-				"SARTOR_CLICKHOUSE_TABLE": "select", "SARTOR_CLICKHOUSE_TIME_COLUMN": "time", "SARTOR_CLICKHOUSE_SECONDS_COLUMN": "from", "SARTOR_CLICKHOUSE_BODY_COLUMN": "text",
-				"SARTOR_CLICKHOUSE_NAMESPACE_COLUMN": "where", "SARTOR_CLICKHOUSE_POD_COLUMN": "pod", "SARTOR_CLICKHOUSE_CONTAINER_COLUMN": "labels['container']", "SARTOR_CLICKHOUSE_CLUSTER_COLUMN": "cluster",
+				"SARTOR_CLICKHOUSE_TABLE": "select", "SARTOR_CLICKHOUSE_TIME_COLUMN": "time", "SARTOR_CLICKHOUSE_SECONDS_COLUMN": "from", "SARTOR_CLICKHOUSE_BODY_COLUMN": "sartor_size",
+				"SARTOR_CLICKHOUSE_NAMESPACE_COLUMN": "where", "SARTOR_CLICKHOUSE_POD_COLUMN": "sartor_pod", "SARTOR_CLICKHOUSE_CONTAINER_COLUMN": "labels['container']", "SARTOR_CLICKHOUSE_CLUSTER_COLUMN": "cluster",
 			},
 		},
 	}
@@ -272,18 +272,26 @@ func (s *logStory) query() integration.LogQuery {
 	return integration.LogQuery{Cluster: "one", Namespace: s.name, Pods: []string{"web-1"}, Container: "app", From: s.start, To: s.start.Add(9 * time.Minute)}
 }
 
-// written writes the lines, and waits until the last one can be read.
+// written writes the lines, and waits until all can be read. The collector sends up to 50
+// at once, in any order, so each of these has a line that is looked for.
 func (s *logStory) written(t *testing.T) {
 	t.Helper()
-	s.line(-time.Hour/12, "the last one that is written").pod = "last-1"
+	all := s.lines
+	s.lines = nil
+	marks := 0
+	for some := range slices.Chunk(all, 25) {
+		s.lines = append(s.lines, some...)
+		s.line(time.Duration(marks)*time.Second-time.Hour/12, "one that is looked for").pod = "mark-1"
+		marks++
+	}
 	s.store.write(t, s.lines)
 	q := s.query()
-	q.Pods, q.From, q.To = []string{"last-1"}, s.start.Add(-6*time.Minute), s.start
+	q.Pods, q.From, q.To = []string{"mark-1"}, s.start.Add(-6*time.Minute), s.start
 	reader := s.store.reader(t, nil)
 	eventually(t, "the logs are there", time.Minute, func(ctx context.Context) error {
 		got, err := reader.Logs(ctx, q)
-		if err == nil && len(got.Lines) != 1 {
-			err = fmt.Errorf("there are %d lines", len(got.Lines))
+		if err == nil && len(got.Lines) != marks {
+			err = fmt.Errorf("there are %d of %d lines", len(got.Lines), marks)
 		}
 		return err
 	})
@@ -570,7 +578,7 @@ func testClickHouseRights(t *testing.T, c client.Client) {
 	s.line(0, "here")
 	s.written(t)
 	const password = "password-for-tests"
-	for user, settings := range map[string]string{"example_reader": "", "example_readonly": "SETTINGS readonly = 1", "example_settings": "SETTINGS readonly = 2", "example_nothing": ""} {
+	for user, settings := range map[string]string{"example_reader": "", "example_readonly": "SETTINGS readonly = 1, max_execution_time = 8, cancel_http_readonly_queries_on_client_close = 1", "example_settings": "SETTINGS readonly = 2", "example_nothing": ""} {
 		clickhouseAdmin(t, c, "CREATE USER OR REPLACE "+user+" IDENTIFIED BY '"+password+"' "+settings)
 		if user != "example_nothing" {
 			clickhouseAdmin(t, c, "GRANT SELECT ON default.otel_logs TO "+user)

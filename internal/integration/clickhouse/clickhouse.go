@@ -133,7 +133,7 @@ func newReader(env integration.Env, deps integration.Deps) (*reader, error) {
 		if !identifierRE.MatchString(name) {
 			return nil, errors.New(c.variable + " can't be the name of a column")
 		}
-		*c.into = quoted(name)
+		*c.into = columnOf(name)
 	}
 	for _, c := range []struct {
 		variable, key string
@@ -146,7 +146,7 @@ func newReader(env integration.Env, deps integration.Deps) (*reader, error) {
 		if parts == nil {
 			return nil, errors.New(c.variable + " has to be a column such as pod, or a key of a map such as ResourceAttributes['k8s.pod.name']")
 		}
-		*c.into = quoted(parts[1])
+		*c.into = columnOf(parts[1])
 		if parts[2] != "" {
 			*c.into += "[{" + c.key + ":String}]"
 			r.keys.setString(c.key, parts[2])
@@ -161,12 +161,18 @@ func newReader(env integration.Env, deps integration.Deps) (*reader, error) {
 	case r.cluster != "" && !logsource.IsCluster(r.cluster):
 		return nil, errors.New(variableCluster + " can't be the name of a cluster")
 	}
-	r.table = quoted(database) + "." + quoted(table)
+	r.table = quoted(database) + "." + quoted(table) + " AS " + source
 	return r, logsource.CheckLogin(variableUsername, r.username, variablePassword, r.password)
 }
 
 // quoted is an identifier that isn't taken for a word of SQL. It has no backticks.
 func quoted(identifier string) string { return "`" + identifier + "`" }
+
+// source is the name of the table in a query. Columns come with it, because one that is
+// called like a result of the query would be taken for that.
+const source = "sartor_source"
+
+func columnOf(identifier string) string { return source + "." + quoted(identifier) }
 
 // params are the values of a query. ClickHouse never reads them as a part of it.
 type params map[string]string
@@ -206,7 +212,8 @@ func rejected(what string) error { return fmt.Errorf("%w: %s", integration.ErrRe
 func ask[T any](ctx context.Context, r *reader, query string, p params) ([]T, error) {
 	got, code, err := r.send(ctx, query, p, limits)
 	if code == codeReadOnly {
-		// Such a user can only read anyway.
+		// Such a user can only read anyway. Its own settings have to limit the time, as the
+		// documentation says.
 		got, code, err = r.send(ctx, query, p, url.Values{"wait_end_of_query": {"1"}})
 	}
 	if err != nil {

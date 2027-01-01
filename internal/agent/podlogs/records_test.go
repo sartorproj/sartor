@@ -109,6 +109,17 @@ func TestClean_SameTime(t *testing.T) {
 		}
 	}
 
+	// A key may have ended there, and another one begun that has no end yet.
+	for turn := range 2 {
+		edges := []string{"-----END PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----"}
+		all := records("app", edges[turn], edges[1-turn], body(1), "", body(2), "after", "the end")
+		all[1].At = all[0].At
+		got, err := Clean(t.Context(), all, false, 200, 64<<10)
+		require.NoError(t, err)
+		shown := textsOf(got.Lines)
+		assert.Equal(t, []string{leftOutKey, "", leftOutKey, "after", "the end"}, shown[2:], "turn %d", turn)
+	}
+
 	// Without a secret, they stay as they are.
 	all := records("app", "a", "b", "c")
 	all[1].At, all[2].At = all[0].At, all[0].At

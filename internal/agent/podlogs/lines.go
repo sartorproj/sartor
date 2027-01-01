@@ -247,6 +247,9 @@ type earlier struct {
 	items int
 	// long is how the last line began, if it was so long that the runtime may have cut it.
 	long string
+	// maybeKey is how many more lines can be in a private key, after one began and one ended
+	// at the same time, in an order that nobody knows.
+	maybeKey int
 }
 
 // maxItems is how many lines a list or block with a secret can have.
