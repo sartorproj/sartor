@@ -173,11 +173,11 @@ func (e *Engine) observe(
 	for _, w := range c.Written {
 		names = append(names, w.Name)
 	}
-	before := analysis.SignalPeriod{Signals: c.Baseline}
+	before := analysis.SignalPeriod{Signals: c.Baseline, Runs: in.LastRuns > 0}
 	if c.BaselineWindow != nil {
 		before.Length = c.BaselineWindow.Duration
 	}
-	compared := analysis.CompareSignals(names, before, analysis.SignalPeriod{Signals: v.After, Length: in.Window})
+	compared := analysis.CompareSignals(names, before, analysis.SignalPeriod{Signals: v.After, Length: in.Window, Runs: in.LastRuns > 0})
 	drift := ""
 	if len(in.View.Disagreeing) == 0 {
 		drift = cmp.Or(notLive(c.Written, &in.View), targetsNotLive(c, &in.View))

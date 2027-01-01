@@ -62,6 +62,7 @@ server secrets create --database-password sartor-system/sartor-postgresql --encr
 | Keys from the Secret | Work |
 | Other keys, and requests without one if there is none in the Secret | `503`, since the server can't tell whether a key is valid or needed |
 | `apply_recommendations` over MCP | Writes nothing, and says so |
+| [Approvals](policies.md#approvals) | Nobody can approve, and nothing that waits is written |
 | Syncs and refreshes of Argo CD applications | Work. The answer can take 2 seconds longer. The events wait in memory for the database, and are in the server's log |
 | Webhooks | What waits is sent when the database is back |
 | History, changes, single clusters, audit events and webhooks in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |

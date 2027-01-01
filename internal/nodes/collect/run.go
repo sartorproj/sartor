@@ -62,11 +62,12 @@ func (c *Collector) Run(ctx context.Context) {
 			return
 		case <-time.After(time.Until(c.due)):
 		}
-		pause := c.once(ctx)
+		// Without a pause, the next call tries again at once. It doesn't if ctx ended after
+		// the snapshot was there, which can be because the server got it.
+		c.due = time.Now().Add(c.once(ctx))
 		if ctx.Err() != nil {
-			return // The next call tries again at once.
+			return
 		}
-		c.due = time.Now().Add(pause)
 	}
 }
 

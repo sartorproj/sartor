@@ -80,6 +80,8 @@ type TailoringSummary struct {
 	// OOMKills is the number of OOM kills of all containers in the analysis
 	// window; absent when unknown.
 	OOMKills *int32 `json:"oomKills,omitempty"`
+	// OOMKillsAtLeast is true when there can be more than OOMKills.
+	OOMKillsAtLeast bool `json:"oomKillsAtLeast,omitempty"`
 	// MaxCPUThrottledPercent is the throttled share of cpu periods of the most
 	// throttled container; 0 when no container has a cpu limit, absent when
 	// unknown.
@@ -150,6 +152,7 @@ func SummaryOf(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
 		signals := summarizeSignals(t.Status.LastAnalysis)
 		summary.OOMKills, summary.MaxCPUThrottledPercent = signals.oomKills, signals.maxThrottled
+		summary.OOMKillsAtLeast = signals.oomKillsAtLeast
 		summary.NoCPULimit, summary.SignalsUnknown = signals.noCPULimit, signals.unknown
 		if c := t.Status.LastAnalysis.Confidence; c != nil {
 			score := c.Score

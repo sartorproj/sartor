@@ -153,6 +153,9 @@ type ChangeQuery struct {
 	// asks for that.
 	Phases       []Phase
 	PullRequests bool
+	// Approval selects only changes without a pull request whose approval is in one of these
+	// states. Nil is for all changes.
+	Approval []string
 	// Since and Before limit when the change was created. Before isn't included.
 	Since, Before *time.Time
 	// After is the last change of the page before.
@@ -165,7 +168,7 @@ type ChangeQuery struct {
 // Selects tells whether q selects c, whatever Except has.
 func (q *ChangeQuery) Selects(c *Change) bool {
 	created := c.Record.CreatedAt.Time
-	return (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
+	return q.Approval == nil && (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
 		q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
 		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
 }
@@ -225,6 +228,9 @@ func (r *Reader) Recognize(ctx context.Context, changes []Change) error {
 // where returns the conditions that count for every change, as h.
 func (q *ChangeQuery) where() *conditions {
 	where := q.conditions()
+	if q.Approval != nil {
+		where.add("EXISTS (SELECT FROM approvals a WHERE a.change_id = h.id AND a.state = ANY(%s) AND a.expires_at > now())", q.Approval)
+	}
 	if q.ID != "" {
 		where.add("h.id = %s", q.ID)
 	}
@@ -301,14 +307,14 @@ func (r *Reader) CountChanges(ctx context.Context, q ChangeQuery) (map[Phase]int
 	}
 	where := q.pullRequests()
 	err := r.db.Query(ctx, count, "SELECT "+phaseOf+", count(*) FROM changes"+joinWorkloads+where.String()+" GROUP BY 1", where.args...)
-	for phase, table := range map[Phase]string{Proposed: "change_proposals", Withdrawn: "withdrawn_changes"} {
-		if err != nil {
-			return nil, err
-		}
-		if q.asks(phase) {
-			where := q.where()
-			err = r.db.Query(ctx, count, "SELECT '"+string(phase)+"', count(*) FROM "+table+joinWorkloads+where.String(), where.args...)
-		}
+	if err == nil && q.asks(Proposed) {
+		where := q.where()
+		err = r.db.Query(ctx, count, "SELECT 'proposed', count(*) FROM change_proposals"+joinWorkloads+where.String(), where.args...)
+	}
+	if err == nil && (q.asks(Withdrawn) || q.asks(Rejected)) {
+		where := q.givenUp()
+		err = r.db.Query(ctx, count, "SELECT CASE WHEN h.rejected THEN 'rejected' ELSE 'withdrawn' END, count(*) FROM withdrawn_changes"+joinWorkloads+
+			where.String()+" GROUP BY 1", where.args...)
 	}
 	return counts, err
 }

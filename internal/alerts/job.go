@@ -43,7 +43,9 @@ const (
 	// maxHeartbeats is how many Watchdogs one receiver can have.
 	maxHeartbeats = 100
 
-	keepDeliveries = 3 * 24 * time.Hour
+	// keepDeliveries is how long a delivery is known again. A receiver whose signatures
+	// have no time refuses what is older, so it must not be shorter than that.
+	keepDeliveries = 5 * 24 * time.Hour
 	batch          = 1000
 )
 
