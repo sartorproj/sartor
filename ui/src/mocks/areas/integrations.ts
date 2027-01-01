@@ -31,6 +31,15 @@ function integrations({ scenario, ago }: MockContext): Integration[] {
       ],
     }),
     make('grafana', 'Grafana', ['alerts'], { testable: false, ...(used && { state: 'notChecked', message: 'Nothing was received yet' }), settings: [setting('SARTOR_GRAFANA_WEBHOOK_SECRET', used, secret)] }),
+    make('incidentio', 'incident.io', ['alerts'], {
+      ...(used && { state: 'connected', checkedAt: ago(0.4), lastPollAt: ago(0.01) }),
+      settings: [
+        setting('SARTOR_INCIDENTIO_API_KEY', used, { secret: true, alternative: true, help: 'An API key, with which Sartor reads the incidents. No webhook is needed then' }),
+        setting('SARTOR_INCIDENTIO_SIGNING_SECRET', false, { secret: true, alternative: true, help: 'The signing secret of the webhook endpoint, for webhooks' }),
+        setting('SARTOR_INCIDENTIO_POLL_INTERVAL', false, { default: '1m', help: 'How often the incidents are read' }),
+      ],
+      rights: ['View data', 'View on-call resources, only if alerts come with webhooks'],
+    }),
     make('kargo', 'Kargo', ['promotions'], {
       configuredBy: 'agent',
       testable: false,

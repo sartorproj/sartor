@@ -170,3 +170,56 @@ func TestRun(t *testing.T) {
 	})
 	New(&integration.Set{}, nil, logr.Discard()).Run(t.Context()) // ends at once
 }
+
+// poller is a service that is polled, unless every is 0.
+type poller struct {
+	service
+	every time.Duration
+}
+
+func (p *poller) Polling() integration.Polling { return integration.Polling{Every: p.every} }
+
+func (p *poller) Poll(context.Context, integration.PollFrom) (integration.PollPage, error) {
+	return integration.PollPage{}, nil
+}
+
+func TestPolled(t *testing.T) {
+	db := databasetest.New(t)
+	p := &poller{service: service{answer: works}, every: time.Minute}
+	c := New(integration.Load([]integration.Provider{{
+		Descriptor: integration.Descriptor{ID: "a", Settings: []integration.Setting{{Variable: "TOKEN", Required: true}}},
+		New:        func(integration.Env, integration.Deps) (integration.Instance, error) { return p, nil },
+	}}, func(string) (string, bool) { return "x", true }, integration.Deps{}), db, logr.Discard())
+	polled := func(problem error) Result {
+		t.Helper()
+		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return Polled(t.Context(), tx, "a", problem) }))
+		all, err := c.Results(t.Context())
+		require.NoError(t, err)
+		return all["a"]
+	}
+	r := polled(fmt.Errorf("%w at https://user:hunter2@example.com %s", integration.ErrUnauthorized, strings.Repeat("ü", 1000)))
+	assert.Equal(t, integration.CodeUnauthorized, r.PollCode)
+	assert.Contains(t, r.PollMessage, "The incidents can't be read: ")
+	assert.NotContains(t, r.PollMessage, "hunter2")
+	assert.LessOrEqual(t, len([]rune(r.PollMessage)), maxMessage+1)
+	assert.Nil(t, r.LastPollAt)
+	assert.Nil(t, r.CheckedAt)
+
+	checked, err := c.Check(t.Context(), "a")
+	require.NoError(t, err)
+	assert.Empty(t, checked.Code)
+	assert.Equal(t, integration.CodeUnauthorized, checked.PollCode, "a check doesn't hide it")
+
+	r = polled(nil)
+	assert.Empty(t, r.PollCode)
+	assert.Empty(t, r.PollMessage)
+	require.NotNil(t, r.LastPollAt)
+	assert.NotNil(t, r.CheckedAt)
+	assert.Equal(t, r.LastPollAt, polled(integration.ErrUnavailable).LastPollAt, "it stays")
+
+	p.every = 0
+	all, err := c.Results(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, all["a"].LastPollAt)
+	assert.Empty(t, all["a"].PollCode)
+}

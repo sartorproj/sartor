@@ -58,9 +58,16 @@ func NewAPI(client *safehttp.Client, base string, header http.Header) *API {
 
 // Get reads the JSON at a path.
 func (a *API) Get(ctx context.Context, path string, into any) error {
+	_, err := a.GetAt(ctx, path, into)
+	return err
+}
+
+// GetAt is Get, and returns the time of the service when it answered, or the zero time if
+// it doesn't say that.
+func (a *API) GetAt(ctx context.Context, path string, into any) (time.Time, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
-		return fmt.Errorf("%w: it has no such address", integration.ErrRejected)
+		return time.Time{}, fmt.Errorf("%w: it has no such address", integration.ErrRejected)
 	}
 	r.Header = a.header.Clone()
 	answer, err := a.client.Do(r)
@@ -68,14 +75,15 @@ func (a *API) Get(ctx context.Context, path string, into any) error {
 	var limited *integration.RateLimited
 	switch {
 	case errors.As(err, &limited) && limited.After == 0:
-		return &integration.RateLimited{After: resetAfter(answer.Header)}
+		return time.Time{}, &integration.RateLimited{After: resetAfter(answer.Header)}
 	case err != nil:
-		return err
+		return time.Time{}, err
 	}
 	if json.Unmarshal(answer.Body, into) != nil {
-		return ErrAnswer // The error of json can quote the answer.
+		return time.Time{}, ErrAnswer // The error of json can quote the answer.
 	}
-	return nil
+	at, _ := http.ParseTime(answer.Header.Get("Date"))
+	return at, nil
 }
 
 // ErrAnswer is for answers that aren't what the service documents.
@@ -88,6 +96,28 @@ func resetAfter(h http.Header) time.Duration {
 		return 0
 	}
 	return time.Duration(min(seconds, int(maxWait.Seconds()))) * time.Second
+}
+
+// The limits of how often a service is asked for what changed, and how far back. What ended
+// longer ago than maxLookback isn't kept.
+const (
+	minEvery    = 30 * time.Second
+	maxEvery    = time.Hour
+	minLookback = time.Hour
+	maxLookback = 90 * 24 * time.Hour
+)
+
+// Polling reads the settings for it. The interval can be 0, which turns it off.
+func Polling(env integration.Env, varEvery, varLookback string) (integration.Polling, error) {
+	every, err := time.ParseDuration(env.Get(varEvery))
+	if err != nil || every != 0 && (every < minEvery || every > maxEvery) {
+		return integration.Polling{}, fmt.Errorf("%s must be from 30s to 1h, or 0 to turn polling off", varEvery)
+	}
+	lookback, err := time.ParseDuration(env.Get(varLookback))
+	if err != nil || lookback < minLookback || lookback > maxLookback {
+		return integration.Polling{}, fmt.Errorf("%s must be from 1h to 2160h", varLookback)
+	}
+	return integration.Polling{Every: every, Lookback: lookback}, nil
 }
 
 var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)

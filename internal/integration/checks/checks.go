@@ -50,6 +50,11 @@ type Result struct {
 	Message string
 	// LastSignalAt is when a receiver last got something, or nil.
 	LastSignalAt *time.Time
+	// LastPollAt is when its incidents were last read to the end, or nil. PollCode is empty
+	// unless that fails. Both are only there while the integration is asked for them.
+	LastPollAt  *time.Time
+	PollCode    integration.Code
+	PollMessage string
 }
 
 // Checks has the integrations and their results.
@@ -82,13 +87,21 @@ func (c *Checks) Results(ctx context.Context) (map[string]Result, error) {
 	err := c.db.Query(ctx, func(rows pgx.Rows) error {
 		var id string
 		var r Result
-		if err := rows.Scan(&id, &r.CheckedAt, &r.Code, &r.Message, &r.LastSignalAt); err != nil {
+		if err := rows.Scan(&id, &r.CheckedAt, &r.Code, &r.Message, &r.LastSignalAt, &r.LastPollAt, &r.PollCode, &r.PollMessage); err != nil {
 			return err
 		}
-		results[id] = r
+		results[id] = c.polled(id, r)
 		return nil
-	}, "SELECT integration, checked_at, coalesce(error_code, ''), message, last_signal_at FROM integration_checks")
+	}, "SELECT integration, checked_at, coalesce(error_code, ''), message, last_signal_at, last_poll_at, poll_error_code, poll_message FROM integration_checks")
 	return results, err
+}
+
+// polled leaves out what was known before the polling was turned off.
+func (c *Checks) polled(id string, r Result) Result {
+	if configured, _ := c.Get(id); integration.PollingOf(configured.Instance).Every == 0 {
+		r.LastPollAt, r.PollCode, r.PollMessage = nil, "", ""
+	}
+	return r
 }
 
 // ErrNotTestable is that of an integration that isn't configured or has nothing to ask.
@@ -119,11 +132,13 @@ func (c *Checks) Check(ctx context.Context, id string) (Result, error) {
 		c.results[id] = r
 		return r, nil
 	}
-	return r, c.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := c.db.InTx(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `INSERT INTO integration_checks (integration, checked_at, error_code, message) VALUES ($1, $2, $3, $4)
 			ON CONFLICT (integration) DO UPDATE SET checked_at = $2, error_code = $3, message = $4
-			RETURNING last_signal_at`, id, now, string(r.Code), r.Message).Scan(&r.LastSignalAt)
+			RETURNING last_signal_at, last_poll_at, poll_error_code, poll_message`, id, now, string(r.Code), r.Message).
+			Scan(&r.LastSignalAt, &r.LastPollAt, &r.PollCode, &r.PollMessage)
 	})
+	return c.polled(id, r), err
 }
 
 // Signal records in tx that a receiver got something that it accepted.
@@ -132,6 +147,19 @@ func Signal(ctx context.Context, tx pgx.Tx, id string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO integration_checks AS c (integration, last_signal_at) VALUES ($1, now())
 		ON CONFLICT (integration) DO UPDATE SET last_signal_at = now()
 		WHERE c.last_signal_at IS NULL OR c.last_signal_at < now() - interval '1 minute'`, id)
+	return err
+}
+
+// Polled records in tx that all incidents were read, or why they can't be.
+func Polled(ctx context.Context, tx pgx.Tx, id string, problem error) error {
+	if problem == nil {
+		_, err := tx.Exec(ctx, `INSERT INTO integration_checks (integration, last_poll_at) VALUES ($1, now())
+			ON CONFLICT (integration) DO UPDATE SET last_poll_at = now(), poll_error_code = '', poll_message = ''`, id)
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO integration_checks (integration, poll_error_code, poll_message) VALUES ($1, $2, $3)
+		ON CONFLICT (integration) DO UPDATE SET poll_error_code = $2, poll_message = $3`,
+		id, string(integration.CodeOf(problem)), shorten("The incidents can't be read: "+redact.Text(problem.Error())))
 	return err
 }
 

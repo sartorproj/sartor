@@ -39,13 +39,13 @@ export interface Group {
 }
 
 const GROUPS: Array<{ id: string; label: string; note: string; kinds: string[] }> = [
-  { id: 'alerts', label: 'Alerts', note: 'Send their alerts to Sartor', kinds: ['alerts'] },
+  { id: 'alerts', label: 'Alerts', note: 'Where alerts and incidents come from', kinds: ['alerts'] },
   { id: 'messages', label: 'Messages', note: 'Get messages from Sartor', kinds: ['messaging'] },
   { id: 'metrics', label: 'Metrics and logs', note: 'Sartor reads usage and logs there', kinds: ['metrics', 'logs'] },
   { id: 'git', label: 'Git and deployments', note: 'Where changes go, and what brings them into the clusters', kinds: ['promotions'] },
 ];
 
-const LATEST = (i: Integration) => [i.checkedAt, i.lastSignalAt, ...(i.clusters ?? []).map((c) => c.lastContactAt)].filter((t): t is string => !!t).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+const LATEST = (i: Integration) => [i.checkedAt, i.lastSignalAt, i.lastPollAt, ...(i.clusters ?? []).map((c) => c.lastContactAt)].filter((t): t is string => !!t).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 
 /** A single sentence in a row has no full stop, and more than one do. */
 const rowText = (message: string) => sentence(/[.!?] /.test(message) && !/[.!?]$/.test(message) ? `${message}.` : message);
@@ -57,7 +57,7 @@ export function contactText(i: Integration, now: number): string | undefined {
   if (i.state === 'notConfigured') return undefined;
   const latest = LATEST(i);
   if (!latest) return i.testable ? 'Nobody has tested it yet' : undefined;
-  return i.lastSignalAt === latest ? `Last alert ${ago(latest, now)}` : i.checkedAt === latest ? `Checked ${ago(latest, now)}` : `Last contact ${ago(latest, now)}`;
+  return i.lastPollAt === latest ? `Read incidents ${ago(latest, now)}` : i.lastSignalAt === latest ? `Last alert ${ago(latest, now)}` : i.checkedAt === latest ? `Checked ${ago(latest, now)}` : `Last contact ${ago(latest, now)}`;
 }
 
 const connection = ({ enabled, connected }: Schemas['Integration']) => (!enabled ? 'notConfigured' : connected === undefined ? 'notChecked' : connected ? 'connected' : 'failed');
@@ -90,8 +90,20 @@ export function groupIntegrations(items: Integration[], settings: Schemas['Setti
   })).filter((g) => g.rows.length > 0);
 }
 
+type Setting = Schemas['IntegrationSetting'];
+
+/** What a setting is without, when it is an alternative: the others of which one is enough. */
+const alternatives = (s: Setting, all: Setting[]): Setting[] => (s.alternative ? all.filter((o) => o.alternative && o.name !== s.name) : []);
+
+export const isMissing = (s: Setting, all: Setting[]): boolean => !s.set && (s.required || (!!s.alternative && !alternatives(s, all).some((o) => o.set)));
+
+export function needText(s: Setting, all: Setting[]): string {
+  const others = alternatives(s, all).map((o) => o.name);
+  return s.required ? 'Required.' : others.length > 0 ? `Required without ${others.join(' or ')}.` : 'Optional.';
+}
+
 /** The variables for a file that becomes a Secret, with places to fill in and never a value. */
-export function envFile(settings: Schemas['IntegrationSetting'][]): string {
+export function envFile(settings: Setting[]): string {
   return settings
     .filter((s) => s.required || s.secret)
     .map((s) => `${s.name}=<${s.secret ? 'secret' : (s.default ?? 'value')}>`)

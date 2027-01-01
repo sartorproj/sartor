@@ -233,7 +233,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 **Connections**
 
 - [Alertmanager](docs/alertmanager.md) - Receive the alerts of Prometheus
-- [incident.io](docs/incident-io.md) - Receive alerts and incidents
+- [incident.io](docs/incident-io.md) - Read incidents, and receive alerts
 - [PagerDuty](docs/pagerduty.md) - Receive incidents
 - [Datadog](docs/datadog.md) - Read usage from Datadog. Not tested with a real account yet
 - [Loki](docs/loki.md) and [ClickHouse](docs/clickhouse-logs.md) - Read the logs of alerts that the agent of a cluster can't read

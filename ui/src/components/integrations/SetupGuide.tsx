@@ -3,17 +3,17 @@ import { CodeBlock } from '@/components/CopyButton';
 import { ExternalLink } from '@/components/ExternalLink';
 import { Pill } from '@/components/ops';
 import { Panel } from '@/components/Page';
-import { envFile, secretCommand, type Integration } from '@/lib/integrations';
+import { envFile, isMissing, needText, secretCommand, type Integration } from '@/lib/integrations';
 import type { Schemas } from '@/lib/v2/client';
 
-function SettingRow({ setting: s }: { setting: Schemas['IntegrationSetting'] }) {
-  const missing = s.required && !s.set;
+function SettingRow({ setting: s, all }: { setting: Schemas['IntegrationSetting']; all: Schemas['IntegrationSetting'][] }) {
+  const missing = isMissing(s, all);
   return (
     <li className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 border-t border-border px-4 py-2.5">
       <div className="min-w-0 max-w-[60ch] [overflow-wrap:anywhere]">
         <code className="font-mono text-13 font-medium">{s.name}</code>
         <p className="text-13 text-muted-foreground">
-          {[s.required ? 'Required.' : 'Optional.', s.secret && 'Secret.', s.default !== undefined && `Default: ${s.default}.`, s.help].filter(Boolean).join(' ')}
+          {[needText(s, all), s.secret && 'Secret.', s.default !== undefined && `Default: ${s.default}.`, s.help].filter(Boolean).join(' ')}
         </p>
       </div>
       <Pill tone={s.set ? 'good' : missing ? 'warn' : 'neutral'}>{s.set ? 'Set' : missing ? 'Missing' : 'Not set'}</Pill>
@@ -24,14 +24,16 @@ function SettingRow({ setting: s }: { setting: Schemas['IntegrationSetting'] }) 
 /** How an administrator connects it. It names what to set and never asks for a value. */
 export function SetupGuide({ integration: i }: { integration: Integration }) {
   const environment = i.configuredBy === 'environment' && i.settings.length > 0;
-  const complete = i.settings.every((s) => s.set || !s.required);
+  const complete = !i.settings.some((s) => isMissing(s, i.settings));
+  // Without alternatives, webhooks are the only way.
+  const choice = i.settings.some((s) => s.alternative);
   return (
     <>
       {i.settings.length > 0 && (
         <Panel title="Settings" note="Values are never shown" flush>
           <ul>
             {i.settings.map((s) => (
-              <SettingRow key={s.name} setting={s} />
+              <SettingRow key={s.name} setting={s} all={i.settings} />
             ))}
           </ul>
         </Panel>
@@ -47,7 +49,7 @@ export function SetupGuide({ integration: i }: { integration: Integration }) {
           ) : environment ? (
             <ol className="grid grid-cols-[minmax(0,1fr)] gap-4 [&>li]:grid [&>li]:grid-cols-[minmax(0,1fr)] [&>li]:gap-2">
               <li>
-                <p>1. Write the values into a file <code className="font-mono text-13">sartor-{i.id}.env</code>. This page never asks for them.</p>
+                <p>1. Write the values into a file <code className="font-mono text-13">sartor-{i.id}.env</code>. This page never asks for them.{choice && ' Leave out what you don’t use.'}</p>
                 <CodeBlock text={envFile(i.settings)} what="the file with the settings" />
               </li>
               <li>
@@ -59,7 +61,7 @@ export function SetupGuide({ integration: i }: { integration: Integration }) {
               </li>
               {i.kinds.includes('alerts') && (
                 <li>
-                  <p>4. Let {i.name} send its alerts to this address of your server.</p>
+                  <p>{choice ? `4. Only if you use webhooks: let ${i.name} send them to this address of your server.` : `4. Let ${i.name} send its alerts to this address of your server.`}</p>
                   <CodeBlock text={`/api/v2/alert-receivers/${i.id}`} what="the address for alerts" />
                 </li>
               )}
