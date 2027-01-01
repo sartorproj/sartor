@@ -548,7 +548,7 @@ func TestSelection_Hidden(t *testing.T) {
 	assert.Len(t, all, 2)
 	shown, err := server.AllStore(func(context.Context) access.Scope { return access.Everything() }).Tailorings(t.Context(), store.Filter{})
 	require.NoError(t, err)
-	require.Len(t, shown, 1, "API v1 and MCP don't know them")
+	require.Len(t, shown, 1, "MCP doesn't know them")
 	assert.Equal(t, "own", shown[0].Name)
 }
 

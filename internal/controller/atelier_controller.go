@@ -78,7 +78,7 @@ type AtelierReconciler struct {
 // +kubebuilder:rbac:groups=autoscaling.sartorproj.io,resources=ateliers/finalizers,verbs=update
 // +kubebuilder:rbac:groups=autoscaling.sartorproj.io,resources=tailorings,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
-// +kubebuilder:rbac:groups=argoproj.io,resources=applications,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=argoproj.io,resources=applications,verbs=get;list;watch
 
 // Reconcile implements the reconciliation loop for Atelier resources.
 func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
