@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -235,7 +238,7 @@ func main() {
 			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
 			go watchSignIn(background, people, db, settings)
 			kinds := append(auditing.jobs(os.Stdout),
-				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), signin.Prune())
+				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), signin.Prune(), clusterchanges.Job())
 			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
@@ -480,7 +483,30 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.fleet != nil {
 		keys.ByCluster = mcpPath
 	}
-	return api.RequestMiddleware(opts.trustedProxies, api.WrapHandler(mux, keys, opts.corsOrigins))
+	protected := api.WrapHandler(mux, keys, opts.corsOrigins)
+	return api.RequestMiddleware(opts.trustedProxies, besideKeys(opts.signIn, protected))
+}
+
+// besideKeys answers what needs none of the credentials that all other paths take: SCIM, whose tokens
+// only work there, and where clients of MCP can sign in.
+func besideKeys(signIn *signin.Service, next http.Handler) http.Handler {
+	if signIn == nil {
+		return next
+	}
+	scim := signIn.SCIM()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case signIn.UsesSCIM() && strings.HasPrefix(r.URL.Path, signin.PathSCIM):
+			if path.Clean(r.URL.Path) != strings.TrimSuffix(r.URL.Path, "/") {
+				http.NotFound(w, r)
+				return
+			}
+			scim.ServeHTTP(w, r)
+		case signIn.Resource(w, r):
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
 }
 
 // useDatabase waits until the database is ready, and then does the jobs until ctx

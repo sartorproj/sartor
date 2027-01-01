@@ -57,6 +57,8 @@ type session struct {
 	// withNodes is true when nodes and pods are collected and the server stores them.
 	// An older one wouldn't confirm the messages with them.
 	withNodes bool
+	// withChanges is true when the server stores what changed in the cluster.
+	withChanges bool
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -93,9 +95,10 @@ func (a *Agent) serve(
 		unacknowledged: make(chan struct{}, agentlink.MaxUnacknowledged),
 		resync:         make(chan struct{}, 1), settings: make(chan *agentv1.Settings, 1),
 		issued: make(chan *agentv1.CertificateIssued, 1), marks: make(chan *agentv1.SetMark, 1),
-		results:   make(chan *agentv1.TailoringStatus, maxResults),
-		queries:   map[uint64]context.CancelFunc{},
-		withNodes: a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
+		results:     make(chan *agentv1.TailoringStatus, maxResults),
+		queries:     map[uint64]context.CancelFunc{},
+		withNodes:   a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
+		withChanges: slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityChanges),
 	}
 	if d := welcome.GetHeartbeatInterval().AsDuration(); d > 0 {
 		s.heartbeat = d
@@ -104,6 +107,9 @@ func (a *Agent) serve(
 	s.heard.Store(time.Now().UnixNano())
 	s.log.Info("Connected to the server", "serverVersion", welcome.GetServerVersion())
 	connected.Set(1)
+	if a.options.Recorder != nil {
+		a.options.Recorder.Connected()
+	}
 	a.presence.connected()
 	defer a.presence.disconnected()
 
@@ -153,6 +159,9 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 			<-s.unacknowledged
 		}
 		lastSent.SetToCurrentTime()
+		if s.options.Recorder != nil {
+			s.options.Recorder.Confirmed(m.Ack.GetNumber())
+		}
 	case *agentv1.ConnectResponse_ResyncRequest:
 		s.log.Info("The server asked for all objects", "reason", m.ResyncRequest.GetReason())
 		select {
@@ -165,6 +174,8 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 		return offer(s.ctx, s.issued, m.CertificateIssued)
 	case *agentv1.ConnectResponse_SetMark:
 		return offer(s.ctx, s.marks, m.SetMark)
+	case *agentv1.ConnectResponse_RecorderSettings:
+		s.backfill(m.RecorderSettings)
 	case *agentv1.ConnectResponse_Query:
 		s.query(m.Query)
 	case *agentv1.ConnectResponse_CancelQuery:

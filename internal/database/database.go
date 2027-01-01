@@ -208,6 +208,43 @@ func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	}))
 }
 
+// Reader runs statements that only read.
+type Reader interface {
+	Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error
+}
+
+// InSnapshot runs fn with a Reader whose statements all see the same state of the database,
+// also when something is written between them.
+func (d *DB) InSnapshot(ctx context.Context, fn func(Reader) error) error {
+	if !d.Ready() {
+		return ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	return d.classify(pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(tx pgx.Tx) error { return fn(snapshot{tx}) }))
+}
+
+type snapshot struct{ tx pgx.Tx }
+
+func (s snapshot) Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
+	rows, err := s.tx.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	return scanAll(rows, scan)
+}
+
+func scanAll(rows pgx.Rows, scan func(pgx.Rows) error) error {
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // Ping asks the database whether it is there.
 func (d *DB) Ping(ctx context.Context) error {
 	return d.Query(ctx, func(pgx.Rows) error { return nil }, "SELECT 1")
@@ -230,13 +267,7 @@ func (d *DB) Stream(ctx context.Context, scan func(pgx.Rows) error, sql string, 
 	if err != nil {
 		return d.classify(err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return d.classify(err)
-		}
-	}
-	return d.classify(rows.Err())
+	return d.classify(scanAll(rows, scan))
 }
 
 // Exec runs one statement and returns how many rows it changed.

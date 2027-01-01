@@ -50,6 +50,8 @@ const (
 	// a group of an identity provider.
 	SubjectPerson = "person"
 	SubjectGroup  = "group"
+	// SubjectSCIMGroup is a rule for everybody in a group that an identity provider sent over SCIM.
+	SubjectSCIMGroup = "scimGroup"
 )
 
 // Where a rule is from.
@@ -106,7 +108,13 @@ type Store struct {
 	// otherAdmins is true when somebody has the role admin everywhere who isn't in the database.
 	otherAdmins bool
 	// providers returns the identity providers, or is nil when people can't sign in.
-	providers func() []string
+	providers func() []Provider
+}
+
+// Provider is an identity provider. With SCIM its groups are those that it has sent, and else those of the sign-in.
+type Provider struct {
+	ID, Issuer string
+	SCIM       bool
 }
 
 // NewStore returns the rules in db. otherAdmins tells whether somebody who isn't in there
@@ -116,13 +124,14 @@ func NewStore(db *database.DB, otherAdmins bool) *Store {
 	return &Store{db: db, otherAdmins: otherAdmins}
 }
 
-// UsePeople allows rules for people and groups. providers returns the ids of the identity providers.
-func (s *Store) UsePeople(providers func() []string) { s.providers = providers }
+// UsePeople allows rules for people and groups. providers returns the identity providers.
+func (s *Store) UsePeople(providers func() []Provider) { s.providers = providers }
 
-const rules = `SELECT r.name, r.description, r.subject_type, r.subject_provider, r.subject_id, coalesce(k.name, u.name, ''), r.role, r.clusters, r.namespaces, r.source,
+const rules = `SELECT r.name, r.description, r.subject_type, r.subject_provider, r.subject_id, coalesce(k.name, u.name, g.name, ''), r.role, r.clusters, r.namespaces, r.source,
 		r.revision, r.created_at, r.created_by, r.updated_at, r.updated_by
 	FROM access_rules r LEFT JOIN api_keys k ON r.subject_type = 'apiKey' AND k.id = r.subject_id
-		LEFT JOIN users u ON r.subject_type = 'person' AND u.id = r.subject_id`
+		LEFT JOIN users u ON r.subject_type = 'person' AND u.id = r.subject_id
+		LEFT JOIN scim_groups g ON r.subject_type = 'scimGroup' AND g.id = r.subject_id AND g.deleted_at IS NULL`
 
 func (r *Rule) fields() []any {
 	v := &r.Revision
@@ -175,14 +184,12 @@ func (s *Store) check(name string, c *Content) error {
 		return invalidf("the name of a rule has from 1 to 63 lowercase letters, digits and hyphens, and starts and ends with a letter or digit")
 	case utf8.RuneCountInString(c.Description) > maxDescription || !plain(c.Description, "\n\t"):
 		return invalidf("description has at most %d characters, and no control characters", maxDescription)
-	case !slices.Contains([]string{SubjectAPIKey, SubjectPerson, SubjectGroup}, c.Subject.Type):
-		return invalidf("subject.type is not one of %s, %s and %s", SubjectAPIKey, SubjectPerson, SubjectGroup)
+	case !slices.Contains([]string{SubjectAPIKey, SubjectPerson, SubjectGroup, SubjectSCIMGroup}, c.Subject.Type):
+		return invalidf("subject.type is not one of %s, %s, %s and %s", SubjectAPIKey, SubjectPerson, SubjectGroup, SubjectSCIMGroup)
 	case c.Subject.Type != SubjectAPIKey && s.providers == nil:
 		return invalidf("subject.type can only be %s, because people can't sign in to this server", SubjectAPIKey)
 	case c.Subject.Type == SubjectAPIKey && c.Subject.Provider != "":
 		return invalidf("subject.provider is not for an API key")
-	case c.Subject.Type == SubjectGroup && !slices.Contains(s.providers(), c.Subject.Provider):
-		return invalidf("subject.provider must be one of the identity providers of this server: %s", strings.Join(s.providers(), ", "))
 	case !slices.Contains(access.Roles, c.Role):
 		return invalidf("role is not one of viewer, operator, approver and admin")
 	case c.Role == access.Approver && c.Subject.Type == SubjectAPIKey:
@@ -190,10 +197,33 @@ func (s *Store) check(name string, c *Content) error {
 	case c.Role == access.Admin && (c.Clusters != nil || c.Namespaces != nil):
 		return invalidf("the role admin can only be given for all clusters and namespaces")
 	}
+	if c.Subject.Type == SubjectGroup || c.Subject.Type == SubjectSCIMGroup {
+		if err := s.checkProvider(&c.Subject); err != nil {
+			return err
+		}
+	}
 	if err := checkNames("clusters", c.Clusters); err != nil {
 		return err
 	}
 	return checkNames("namespaces", c.Namespaces)
+}
+
+// checkProvider refuses a group that never counts.
+func (s *Store) checkProvider(subject *Subject) error {
+	var ids []string
+	for _, p := range s.providers() {
+		switch {
+		case p.ID != subject.Provider:
+			ids = append(ids, p.ID)
+		case p.SCIM && subject.Type != SubjectSCIMGroup:
+			return invalidf("the identity provider %q sends its groups over SCIM, so subject.type must be %s, with an id from GET /groups", p.ID, SubjectSCIMGroup)
+		case !p.SCIM && subject.Type != SubjectGroup:
+			return invalidf("the identity provider %q doesn't use SCIM, so subject.type must be %s", p.ID, SubjectGroup)
+		default:
+			return nil
+		}
+	}
+	return invalidf("subject.provider must be one of the identity providers of this server: %s", strings.Join(ids, ", "))
 }
 
 func plain(s, allowed string) bool {
@@ -248,7 +278,7 @@ func (s *Store) Put(
 		if err := condition.Check(current); err != nil {
 			return err
 		}
-		if err := known(ctx, tx, &c.Subject); err != nil {
+		if err := s.known(ctx, tx, &c.Subject); err != nil {
 			return err
 		}
 		changes := audit.Compare(old.values(), c.values())
@@ -289,32 +319,45 @@ func (s *Store) Put(
 	return r, created, nil
 }
 
-// known refuses a key or a person that isn't there, and sets the provider of a person. Nobody
-// knows which groups there are.
-func known(ctx context.Context, tx pgx.Tx, s *Subject) error {
-	if s.ID == "" || !plain(s.ID, "") || len(s.ID) > maxName {
+// known refuses a key, a person or a group from SCIM that isn't there, and sets the provider of a
+// person. Nobody knows which groups there are without SCIM.
+func (s *Store) known(ctx context.Context, tx pgx.Tx, subject *Subject) error {
+	if subject.ID == "" || !plain(subject.ID, "") || len(subject.ID) > maxName {
 		return invalidf("subject.id has from 1 to %d characters, and no control characters", maxName)
 	}
-	switch s.Type {
+	switch subject.Type {
 	case SubjectAPIKey:
 		var exists bool
-		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM api_keys WHERE id = $1)", s.ID).Scan(&exists)
+		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM api_keys WHERE id = $1)", subject.ID).Scan(&exists)
 		if err == nil && !exists {
-			return invalidf("there is no API key with the id %q", s.ID)
+			return invalidf("there is no API key with the id %q", subject.ID)
 		}
 		return err
 	case SubjectPerson:
 		var provider string
-		err := tx.QueryRow(ctx, "SELECT provider FROM users WHERE id = $1", s.ID).Scan(&provider)
+		err := tx.QueryRow(ctx, "SELECT provider FROM users WHERE id = $1 AND deleted_at IS NULL", subject.ID).Scan(&provider)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			return invalidf("nobody with the id %q has signed in yet", s.ID)
+			return invalidf("nobody with the id %q is known", subject.ID)
 		case err != nil:
 			return err
-		case s.Provider != "" && s.Provider != provider:
-			return invalidf("the person with the id %q is from the identity provider %q", s.ID, provider)
+		case subject.Provider != "" && subject.Provider != provider:
+			return invalidf("the person with the id %q is from the identity provider %q", subject.ID, provider)
 		}
-		s.Provider = provider
+		subject.Provider = provider
+	case SubjectSCIMGroup:
+		providers := s.providers()
+		i := slices.IndexFunc(providers, func(p Provider) bool { return p.ID == subject.Provider })
+		if i < 0 {
+			return invalidf("there is no identity provider %q", subject.Provider)
+		}
+		var exists bool
+		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM scim_groups WHERE id = $1 AND provider = $2 AND issuer = $3 AND deleted_at IS NULL)",
+			subject.ID, subject.Provider, providers[i].Issuer).Scan(&exists)
+		if err == nil && !exists {
+			return invalidf("the identity provider %q has sent no group with the id %q. GET /groups has the ids", subject.Provider, subject.ID)
+		}
+		return err
 	}
 	return nil
 }

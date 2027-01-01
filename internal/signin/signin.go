@@ -21,9 +21,11 @@ package signin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +57,10 @@ type Service struct {
 	client    *http.Client
 	now       func() time.Time
 	current   atomic.Pointer[state]
+	// largeBody has room for one, see maxSCIMBody.
+	largeBody chan struct{}
+	// largeSAML and samlChecks have room for some, see maxLargeSAML and maxSAMLChecks.
+	largeSAML, samlChecks chan struct{}
 }
 
 // state is what changes with the settings.
@@ -65,7 +71,8 @@ type state struct {
 
 // New reads the settings. No identity provider has to be there.
 func New(o Options) (*Service, error) {
-	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now}
+	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now,
+		largeBody: make(chan struct{}, 1), largeSAML: make(chan struct{}, maxLargeSAML), samlChecks: make(chan struct{}, maxSAMLChecks)}
 	loaded, err := load(o.File, o.Dir)
 	if err != nil {
 		return nil, err
@@ -95,8 +102,11 @@ func (s *Service) use(loaded *settings) {
 // Run reads the settings again and again until ctx ends, and calls changed when they are others.
 // Settings that can't be used change nothing.
 func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
-	problem := ""
+	problem, warned, expired := "", "", ""
 	for {
+		expired = s.warnExpired(expired)
+		warned = s.warn(ctx, warned)
+		s.renewKeys(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -104,6 +114,30 @@ func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
 		}
 		problem = s.reload(ctx, problem, changed)
 	}
+}
+
+// warnExpired logs which metadata has expired, and which certificate has expired or expires soon,
+// when that isn't known already.
+func (s *Service) warnExpired(known string) (now string) {
+	var old, certs []string
+	for _, p := range s.current.Load().Providers {
+		if p.expired(s.now()) {
+			old = append(old, p.expiredText())
+		}
+		if text := p.certText(s.now()); text != "" {
+			certs = append(certs, text)
+		}
+	}
+	now = strings.Join(append(old, certs...), "\n")
+	if now != "" && now != known {
+		if len(old) > 0 {
+			s.log.Info("Warning: SAML sign-in is off for some identity providers. API keys, sessions and the recovery key still work", "error", strings.Join(old, "\n"))
+		}
+		if len(certs) > 0 {
+			s.log.Info("Warning: the certificate of an identity provider has expired or expires soon. Sign-in still works with it. API keys, sessions and the recovery key still work", "error", strings.Join(certs, "\n"))
+		}
+	}
+	return now
 }
 
 // reload returns what is wrong with the settings, which is only logged when it is new.
@@ -129,16 +163,48 @@ func (s *Service) Settings() map[string]any {
 	for name, value := range audit.Fields(s.current.Load().Config) {
 		fields["signIn."+name] = value
 	}
+	// The certificates of a SAML provider decide whose answers count, but they are in the metadata
+	// file, not in the settings. Their fingerprints say when they change, without any secret.
+	for _, p := range s.current.Load().Providers {
+		if p.Type == providerSAML && p.certificates != "" {
+			fields[fmt.Sprintf("signIn.providers.%s.samlCertificates", p.ID)] = p.certificates
+		}
+	}
 	return fields
 }
 
-// Provider is an identity provider that people can choose.
-type Provider struct{ ID, Name string }
+// Provider is an identity provider that people can choose. SCIM means that it sends its people and groups.
+type Provider struct {
+	ID, Name, Issuer string
+	SCIM             bool
+	// Type is oidc or saml.
+	Type string
+	// Problem is why nobody can sign in with it at the moment, or what an admin should look at,
+	// such as ProblemMetadataExpired or ProblemCertificateExpiring, or empty.
+	Problem string
+}
+
+// ProblemMetadataExpired is for a SAML provider whose metadata is too old.
+const ProblemMetadataExpired = "metadata_expired"
+
+// ProblemCertificateExpired and ProblemCertificateExpiring are for a SAML provider whose certificate
+// for signing has expired or expires within 30 days. Sign-in still works with it.
+const (
+	ProblemCertificateExpired  = "certificate_expired"
+	ProblemCertificateExpiring = "certificate_expiring"
+)
 
 // Providers returns the identity providers in the order of the settings.
 func (s *Service) Providers() (list []Provider) {
 	for _, p := range s.current.Load().Providers {
-		list = append(list, Provider{p.ID, p.Name})
+		found := Provider{ID: p.ID, Name: p.Name, Issuer: p.Issuer, SCIM: p.SCIM.Enabled, Type: p.Type}
+		switch {
+		case p.expired(s.now()):
+			found.Problem = ProblemMetadataExpired
+		default:
+			found.Problem = p.certProblem(s.now())
+		}
+		list = append(list, found)
 	}
 	return list
 }
@@ -179,7 +245,14 @@ const (
 	refusedExpired = "expired"
 	refusedAway    = "provider_unavailable"
 	refusedFailed  = "failed"
+	refusedUnknown = "not_provisioned"
+	refusedBusy    = "busy"
 )
+
+var errNotProvisioned = errors.New("the identity provider hasn't sent this person over SCIM, or has disabled them")
+
+// errSessionOver is about an answer that is still taken, because clocks differ a little.
+var errSessionOver = errors.New("the time that the identity provider allows for the session is over")
 
 // Redirect is where a browser goes next, with cookies to set.
 type Redirect struct {
@@ -196,6 +269,9 @@ func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
 		return Redirect{}, ErrProvider
 	case !localPath(back):
 		return Redirect{}, ErrReturn
+	}
+	if p.Type == providerSAML {
+		return s.startSAML(ctx, c, p, r, back)
 	}
 	found, err := p.discover(ctx)
 	if err != nil {
@@ -217,7 +293,7 @@ func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
 func (s *Service) Finish(r *http.Request, id string) (Redirect, error) {
 	ctx, c := r.Context(), s.current.Load()
 	p := c.providers[id]
-	if p == nil {
+	if p == nil || p.Type != providerOIDC {
 		return Redirect{}, ErrProvider
 	}
 	answer := r.URL.Query()
@@ -246,6 +322,9 @@ func (s *Service) Finish(r *http.Request, id string) (Redirect, error) {
 		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
 	}
 	secret, err := s.begin(ctx, c.settings, p, who, s.oldSession(r))
+	if errors.Is(err, errNotProvisioned) {
+		return s.refuse(ctx, c, p, done, refusedUnknown, fmt.Errorf("%w: %s", err, who.subject)), nil
+	}
 	if err != nil {
 		return Redirect{}, err
 	}
@@ -306,7 +385,7 @@ func (s *Service) Recover(r *http.Request, key string) (*http.Cookie, error) {
 // provider, if that offers it, and a cookie to set.
 func (s *Service) Leave(ctx context.Context, i *Identity) (next string, cookie *http.Cookie, err error) {
 	c := s.current.Load()
-	if i != nil && i.Credential != CredentialToken {
+	if i != nil && i.FromBrowser() {
 		sealed, err := s.end(ctx, i)
 		if err != nil {
 			return "", nil, err

@@ -1262,6 +1262,10 @@ paths:
         - `denied`: the identity provider refused, or the person cancelled.
         - `expired`: it took longer than 10 minutes, or began in another browser.
         - `provider_unavailable`: the identity provider doesn't answer.
+        - `metadata_expired`: the server has metadata of the SAML provider that is too old.
+        - `not_provisioned`: the identity provider hasn't sent this person to Sartor over SCIM,
+          or has disabled them.
+        - `busy`: the server checks too many other answers of SAML providers. Trying again helps.
         - `failed`: anything else. The log of the server has the reason.
       security: [{}]
       parameters:
@@ -1295,6 +1299,47 @@ paths:
           description: To `return` with a new session, or to `/sign-in` of the UI
           headers:
             Location: {schema: {type: string}}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /saml/{provider}/acs:
+    post:
+      operationId: finishSAMLLogin
+      tags: [sign-in]
+      summary: Where a SAML identity provider sends people back to
+      description: |
+        The browser brings the form fields `SAMLResponse` and `RelayState` from the identity
+        provider. Only an answer to a sign-in that Sartor began in this browser counts, and
+        each answer counts once. It needs no credentials, and is the one cross-site POST that
+        the server accepts: the cookie of the begun sign-in is sent because it has
+        `SameSite=None`.
+      security: [{}]
+      parameters:
+        - $ref: "#/components/parameters/ProviderPath"
+      responses:
+        "302":
+          description: To `return` with a new session, or to `/sign-in` of the UI
+          headers:
+            Location: {schema: {type: string}}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /saml/{provider}/metadata:
+    get:
+      operationId: getSAMLMetadata
+      tags: [sign-in]
+      summary: The metadata of Sartor for a SAML identity provider
+      description: |
+        What the identity provider needs to sign in people: the entity ID of Sartor and the
+        address above. It has no certificate, because Sartor doesn't sign its requests and
+        takes no encrypted assertions.
+      security: [{}]
+      parameters:
+        - $ref: "#/components/parameters/ProviderPath"
+      responses:
+        "200":
+          description: The metadata as XML
+          content:
+            application/samlmetadata+xml:
+              schema: {type: string, format: binary}
         default: {$ref: "#/components/responses/Problem"}
 
   /auth/logout:
@@ -1391,10 +1436,11 @@ paths:
     get:
       operationId: listUsers
       tags: [access]
-      summary: The people who have signed in
+      summary: The people who have signed in, or whom an identity provider has sent
       description: |
         For choosing the subject of an access rule, and for ending somebody's access. It needs
-        the role `admin` for all clusters.
+        the role `admin` for all clusters. Somebody whom an identity provider has deleted isn't
+        in it.
       parameters:
         - name: search
           in: query
@@ -1416,8 +1462,9 @@ paths:
       tags: [access]
       summary: End all sessions and personal tokens of somebody
       description: |
-        It counts from the next request on. They can sign in again as long as the identity
-        provider lets them. It needs the role `admin` for all clusters.
+        It counts from the next request on, also for tokens that their identity provider has
+        issued before. They can sign in again as long as the identity provider lets them. It
+        needs the role `admin` for all clusters.
       parameters:
         - name: user
           in: path
@@ -1427,6 +1474,51 @@ paths:
       responses:
         "204":
           description: All have ended
+        default: {$ref: "#/components/responses/Problem"}
+
+  /groups:
+    get:
+      operationId: listGroups
+      tags: [access]
+      summary: The groups that identity providers have sent over SCIM
+      description: |
+        For choosing a `scimGroup` as the subject of an access rule. Groups from the sign-in
+        aren't here, because Sartor only knows those of people who have signed in. It needs the
+        role `admin` for all clusters. Without an identity provider that uses SCIM the answer is
+        `501` and `scim_not_configured`.
+      parameters:
+        - name: search
+          in: query
+          description: Only those with this in the name or in `externalId`. Upper and lower case are the same.
+          schema: {type: string, maxLength: 253}
+        - name: provider
+          in: query
+          description: Only those of the identity provider with this `id`.
+          schema: {type: string, maxLength: 32}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of them, by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GroupList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /scim-providers:
+    get:
+      operationId: listScimProviders
+      tags: [access]
+      summary: The identity providers that send people and groups over SCIM
+      description: |
+        It needs the role `admin` for all clusters. Without any the answer is `501` and
+        `scim_not_configured`.
+      responses:
+        "200":
+          description: All of them, in the order of the settings
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ScimProviderList"}
         default: {$ref: "#/components/responses/Problem"}
 
   /api-keys:
@@ -2242,8 +2334,9 @@ components:
       type: http
       scheme: bearer
       description: |
-        An API key, or the personal token of somebody who signed in. Nothing is needed as long
-        as the server has no API keys and no sign-in.
+        An API key, the personal token of somebody who signed in, or an access token that an MCP
+        client got from the identity provider for this server. Nothing is needed as long as the
+        server has no API keys and no sign-in.
     header:
       type: apiKey
       in: header
@@ -2507,7 +2600,8 @@ components:
             `too_many_exports`, `integration_not_testable`, `fix_changed`,
             `fix_not_possible`, `position_taken`, `too_many_routes`,
             `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
-            `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`, `change_differs`,
+            `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`,
+            `scim_not_configured`, `idp_token_invalid`, `identity_provider_unavailable`, `change_differs`,
             `already_decided`, `approval_ended`, `own_request` or `approvals_unavailable`. There can be others.
         detail: {type: string}
         choices:
@@ -2569,7 +2663,8 @@ components:
           type: string
           description: >-
             `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the
-            servers can't keep up. There can be others.
+            servers can't keep up. `adminGroupMissing` when nobody has the role `admin` from the group in the settings of
+            the sign-in, which only callers with that role everywhere see. There can be others.
         message: {type: string}
     MissingFeature:
       type: object
@@ -2614,8 +2709,8 @@ components:
         credential:
           type: string
           description: |
-            How the caller showed who they are: `apiKey`, `session`, `personalToken` or
-            `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
+            How the caller showed who they are: `apiKey`, `session`, `personalToken`, `idpToken` for
+            a token that an MCP client got from the identity provider, or `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
             `person` and the `credential` `session` can decide about changes that wait for an approval.
         expiresAt:
           type: string
@@ -2625,9 +2720,29 @@ components:
           type: array
           description: |
             The ids of the groups of a person that count at the moment. A rule is also about
-            the caller when its `subject` has the type `group`, the same `provider`, and one of these as `id`.
+            the caller when its `subject` has the same `provider`, one of these as `id`, and the
+            type `scimGroup` if that provider has `scim`, or else `group`.
           items: {type: string}
+        groupDetails: {$ref: "#/components/schemas/GroupDetails"}
         noAccess: {$ref: "#/components/schemas/NoAccess"}
+        syncNeeded:
+          type: boolean
+          description: |
+            True for everybody of an identity provider that has `syncNeededSince` in
+            `GET /scim-providers`: the database was restored, so groups give no rights until the
+            provider sends their members again. `grants` can have less than usual then. It doesn't
+            say whether the caller has lost anything. Absent otherwise, and as soon as the first member of
+            any group has arrived, so the caller's own groups can still be missing.
+    GroupDetails:
+      type: array
+      description: The same groups as in `groups`, in the same order, with their names.
+      items: {$ref: "#/components/schemas/GroupDetail"}
+    GroupDetail:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        name: {type: string, description: "What it is called now. Absent for a group from the sign-in, of which only the id is known."}
     NoAccess:
       type: object
       description: Why somebody who signed in has no rights.
@@ -2638,7 +2753,8 @@ components:
           description: |
             `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
             and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
-            many. There can be others.
+            many. `sync_needed`: no rule is about them, and groups give no rights, as `syncNeeded` of the
+            caller says. There can be others.
         message: {type: string}
     CallerSubject:
       type: object
@@ -2681,10 +2797,30 @@ components:
           description: Whether the server has a recovery key. That should only be for a short time.
     IdentityProvider:
       type: object
-      required: [id, name]
+      required: [id, name, scim, type]
       properties:
         id: {type: string}
         name: {type: string, description: For the button.}
+        type:
+          type: string
+          description: "`oidc` or `saml`. Both are used by opening `/auth/login/{id}`."
+        scim:
+          type: boolean
+          description: |
+            Whether it sends people and groups over SCIM. Then only those groups count, as
+            `scimGroup`, and rules for a `group` of it have no effect.
+        problem:
+          type: string
+          description: |
+            Why nobody can sign in with it at the moment, or what an admin should look at. Absent
+            when nothing is known to be wrong or to need attention. There can be others.
+
+            - `metadata_expired`: the SAML metadata of the provider is too old. An admin has to
+              replace the file.
+            - `certificate_expired`: the certificate for signing in the metadata has expired. Sign-in
+              still works with it, but an admin should replace the file with new metadata.
+            - `certificate_expiring`: that certificate expires within 30 days. An admin should replace
+              the file with new metadata before then.
     LogoutResult:
       type: object
       properties:
@@ -2744,7 +2880,7 @@ components:
         personalToken: {$ref: "#/components/schemas/PersonalToken"}
     User:
       type: object
-      required: [id, provider, name, groups, sessions, personalTokens, createdAt, lastSignInAt]
+      required: [id, provider, name, active, scim, groups, groupDetails, sessions, personalTokens, createdAt]
       properties:
         id: {type: string, description: The `id` in the subject of an access rule for a person.}
         provider: {type: string}
@@ -2753,12 +2889,97 @@ components:
         email: {type: string}
         groups:
           type: array
-          description: The ids of their groups at the last sign-in.
+          description: |
+            The ids of their groups: the `id` of those in `GET /groups` if the identity provider uses
+            SCIM, or else what it sent at the last sign-in.
           items: {type: string}
+        groupDetails: {$ref: "#/components/schemas/GroupDetails"}
+        active:
+          type: boolean
+          description: False when the identity provider has disabled them. Then they can do nothing here.
+        scim:
+          type: boolean
+          description: Whether the identity provider has sent them over SCIM. If it uses SCIM, nobody else can sign in.
         sessions: {type: integer, description: How many haven't ended.}
         personalTokens: {type: integer, description: How many haven't expired.}
         createdAt: {type: string, format: date-time}
-        lastSignInAt: {type: string, format: date-time}
+        lastSignInAt: {type: string, format: date-time, description: Absent for somebody who has never signed in.}
+    Group:
+      type: object
+      required: [id, provider, name, members, adminGroup, createdAt]
+      properties:
+        id:
+          type: string
+          description: |
+            The `id` in the subject of an access rule for a `scimGroup`. Sartor makes it, and
+            no other group ever gets it, also not one with the same name or `externalId`.
+        provider: {type: string}
+        name:
+          type: string
+          description: |
+            What it is called now. Two groups can have the same name. A new group is only
+            refused when another one has its name and both have an `externalId`.
+        externalId: {type: string, description: Its id at the identity provider. Absent when that sent none.}
+        members: {type: integer, description: How many people in it are active.}
+        adminGroup:
+          type: boolean
+          description: Whether it is the group in the settings of the server that always has the role `admin`.
+        createdAt: {type: string, format: date-time}
+    GroupList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Group"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+    ScimProvider:
+      type: object
+      required: [id, name, baseUrl, users, groups, groupRulesWithoutEffect]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        baseUrl: {type: string, description: The address to enter at the identity provider.}
+        users: {type: integer, description: How many people it has sent and not deleted.}
+        groups: {type: integer, description: How many groups it has sent and not deleted.}
+        lastRequestAt:
+          type: string
+          format: date-time
+          description: When it last sent or asked for something, to about a minute. Absent when it never did.
+        syncNeededSince:
+          type: string
+          format: date-time
+          description: |
+            When the database was restored from a backup, if nobody is in any of its groups since. They
+            lose their members then, because somebody can have left since the backup. Let the identity
+            provider send everything again, not only changes. Absent as soon as one member has
+            arrived, so the others can still be missing.
+        groupRulesWithoutEffect:
+          type: integer
+          description: How many access rules are for a `group` of it. They have no effect, because only a `scimGroup` counts.
+        adminGroupProblem: {$ref: "#/components/schemas/AdminGroupProblem"}
+    AdminGroupProblem:
+      type: object
+      description: |
+        Why nobody has the role `admin` from the group in the settings of the server. Absent when
+        somebody has, and when that group is of another identity provider. Use the recovery key
+        or an API key with the role `admin` then.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            `not_sent` when the identity provider hasn't sent the group yet, `deleted` when it has
+            deleted it, `recreated` when it has deleted it and created another one with the same
+            `externalId`, which doesn't count, or `empty` when nobody active is in it. There can be others.
+        message: {type: string, description: What to do about it.}
+    ScimProviderList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ScimProvider"}
     UserList:
       type: object
       required: [items]
@@ -2835,8 +3056,10 @@ components:
         type:
           type: string
           description: |
-            `apiKey`, `person` or `group`. The last two are refused with `400` and
-            `invalid_parameter` when this server has no sign-in. There can be others later.
+            `apiKey`, `person`, `group` for a group from the sign-in, or `scimGroup` for one from
+            SCIM. All but the first are refused with `400` and `invalid_parameter` when this
+            server has no sign-in. So is a new `group` of an identity provider that uses SCIM, and a
+            `scimGroup` that isn't in `GET /groups`. There can be others later.
         provider:
           type: string
           description: |
@@ -2847,13 +3070,13 @@ components:
           maxLength: 253
           description: |
             The id of the API key, from `GET /api-keys` or the command `server keys list`, or of the
-            person, from `GET /users`. For a group it is exactly what the identity provider
+            person, from `GET /users`, or of the `scimGroup`, from `GET /groups`. For a `group` it is exactly what the identity provider
             sends, as in `caller.groups`. Prefer providers that send ids: whoever can rename groups
             there could otherwise get the role.
         name:
           type: string
           readOnly: true
-          description: What it is called now. Absent for a group, and when it isn't there any more.
+          description: What it is called now. Absent for a `group`, and when it isn't there any more.
     AccessRuleInput:
       type: object
       additionalProperties: false
@@ -6165,7 +6388,7 @@ components:
           description: The id of the API key, session, personal token or bootstrap token. Keys in the Secret have none.
         origin:
           type: string
-          description: "`ui` for a session, `api`, `mcp`, `command`, `controller` or `agent`."
+          description: "`ui` for a session, `api`, `mcp`, `scim`, `command`, `controller` or `agent`."
         client:
           type: string
           description: |
@@ -6180,8 +6403,7 @@ components:
       properties:
         type:
           type: string
-          description: "`accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `integration`, `operation`, `personalToken`, `policy`, `session`, `settings`, `user`, `webhook` or `workload`. There can be others."
-
+          description: "`accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `group`, `integration`, `operation`, `personalToken`, `policy`, `scimProvider`, `session`, `settings`, `user`, `webhook` or `workload`. There can be others."
         id: {type: string}
         cluster:
           type: string
@@ -6220,6 +6442,13 @@ components:
               is then the cluster whose agent proved it.
             - `personal_token.create` and `personal_token.revoke`
             - `user.end_sessions`: The sessions and personal tokens of a person were ended.
+            - `user.create`, `user.update`, `user.disable`, `user.enable` and `user.delete`: An
+              identity provider sent this over SCIM. `user.disable` and `user.delete` also ended
+              all sessions and personal tokens of the person.
+            - `group.create`, `group.update` and `group.delete`: The same for groups.
+              `details.added` and `details.removed` have the ids of the first 100 people who came and went.
+            - `scim.remove_members`: The database was restored, so nobody is in a group that this
+              identity provider sent, until it sends the members again. `details.members` counts them.
             - `access.refused`: Somebody tried to change something without the
               right to. `object.name` is the operation. The same one is
               recorded once a minute, and `details.attempts` counts the others.
