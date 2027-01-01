@@ -18,6 +18,8 @@ jobs:
         ports: ["5000:5000"]
     steps:
     - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+    - name: The image store at the start
+      run: docker image ls; docker ps -a
     - uses: ./.github/actions/image
       with:
         name: sartor-agent
@@ -38,23 +40,11 @@ jobs:
         docker buildx imagetools inspect "$image:$tag" --format '{{json .Provenance}}' | head -c 1500; echo
         docker buildx imagetools inspect "$image:$tag" --format '{{json .SBOM}}' | head -c 300; echo
         docker buildx imagetools inspect "$image:$tag" --format '{{json .Image}}' | jq -c 'map_values(.config.Labels)'
-        digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')
+        digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{json .Manifest}}' | jq -r .digest)
         echo "$image:main" | GITHUB_REF=refs/heads/main .github/scripts/move-tags.sh "$image@$digest"
-        older=$(gh api repos/$GITHUB_REPOSITORY/commits/main --jq .parents[0].sha)
+        older=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.parents[0].sha')
         echo "$image:main" | GITHUB_REF=refs/heads/main GITHUB_SHA=$older .github/scripts/move-tags.sh "$image@$digest"
         printf '%s\n' "$image:latest" "$image:0.3" "$image:0" | GITHUB_REF=refs/tags/v0.3.0 .github/scripts/move-tags.sh "$image@$digest"
         printf '%s\n' "$image:latest" "$image:0.2" | GITHUB_REF=refs/tags/v0.2.0 .github/scripts/move-tags.sh "$image@$digest"
-        for t in main latest 0.3 0.2; do docker buildx imagetools inspect "$image:$t" --format '{{.Manifest.Digest}}'; done
+        for t in main latest 0.3 0.2; do docker buildx imagetools inspect "$image:$t" --format '{{json .Manifest}}' | jq -r .digest || true; done
         curl -s localhost:5000/v2/rehearsal/sartor-agent/tags/list
-  keda-kernel:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 15
-    steps:
-    - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-    - run: |
-        (zcat /proc/config.gz || cat "/boot/config-$(uname -r)") 2>/dev/null | grep -E 'NFNETLINK|NFT_QUEUE|NF_TABLES=|TARGET_NFQUEUE|NFT_COMPAT|NFT_NUMGEN|NFT_FIB=' || echo "no kernel config"
-        make integration-tools; export PATH="$PWD/bin/integration:$PATH"
-        ./test/keda/up.sh east 2.21.2 "$RUNNER_TEMP/east"
-        export KUBECONFIG=$RUNNER_TEMP/east
-        kubectl get pods -A
-        kubectl -n kube-system logs ds/kindnet | tail -20
