@@ -349,6 +349,9 @@ func TestLogs_Colours(t *testing.T) {
 	assert.Len(t, got.Lines, 2)
 }
 
+// slower is how many times longer tests can take, which is more with -race.
+var slower time.Duration = 1
+
 // A large message with control characters is replaced with a note quickly, while large
 // ordinary JSON with non-ASCII letters, brackets or comparisons still shows its first 2 KiB.
 func TestLogs_LongColoured(t *testing.T) {
@@ -368,7 +371,7 @@ func TestLogs_LongColoured(t *testing.T) {
 	began := time.Now()
 	got, err := i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
-	assert.Less(t, time.Since(began), 500*time.Millisecond)
+	assert.Less(t, time.Since(began), slower*500*time.Millisecond)
 	assert.True(t, got.Truncated)
 	require.Len(t, got.Lines, 4)
 	assert.Equal(t, redact.LeftOutUnclear, got.Lines[0].Text)

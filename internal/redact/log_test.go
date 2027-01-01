@@ -286,6 +286,9 @@ func TestLog_Probes(t *testing.T) {
 	}
 }
 
+// slower is how many times longer tests can take, which is more with -race.
+var slower time.Duration = 1
+
 // Tokens with a fixed length and nothing between them are removed together. One by one, a
 // line of 32 KiB takes seconds.
 func TestLog_RowsOfTokens(t *testing.T) {
@@ -298,7 +301,7 @@ func TestLog_RowsOfTokens(t *testing.T) {
 			line := strings.Repeat(part, (32<<10)/len(part))
 			began := time.Now()
 			clean, removed := Log(line)
-			assert.Less(t, time.Since(began), 2*time.Second, part)
+			assert.Less(t, time.Since(began), slower*2*time.Second, part)
 			assert.Positive(t, removed, part)
 			assert.NotContains(t, clean, chars[2:12], part)
 			assert.NotContains(t, clean, upper[2:12], part)
@@ -313,7 +316,7 @@ func TestLog_RowsOfAttributes(t *testing.T) {
 			line := strings.Repeat(part, (32<<10)/len(part)) + end
 			began := time.Now()
 			Log(line)
-			assert.Less(t, time.Since(began), 700*time.Millisecond, "%s%s", part, end)
+			assert.Less(t, time.Since(began), slower*700*time.Millisecond, "%s%s", part, end)
 		}
 	}
 	got, _ := Log(`<password a="` + strings.Repeat("x", 900) + `">hunter-2</password>`)
