@@ -26,6 +26,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -131,6 +132,52 @@ func TestAnalyze_Errors(t *testing.T) {
 	assert.Equal(t, calcErr.Err.Error(), err.Error())
 }
 
+// TestAnalyze_FailedReads has queries without which a value could be too low.
+func TestAnalyze_FailedReads(t *testing.T) {
+	down := errors.New("backend down")
+	peak := func(err error) func(*metricstest.Source, *Input) {
+		return func(src *metricstest.Source, in *Input) {
+			src.GetPeakPodMemoryFunc = func(context.Context, string, metricsapi.Workload, time.Duration, int32) (map[string]*resource.Quantity, error) {
+				return nil, err
+			}
+		}
+	}
+	percentile := func(p int32, change func(*metricstest.Source, *Input)) func(*metricstest.Source, *Input) {
+		return func(src *metricstest.Source, in *Input) {
+			change(src, in)
+			in.Policy.MemoryRequestPercentile = p
+		}
+	}
+	node := func(err error) func(*metricstest.Source, *Input) {
+		return func(src *metricstest.Source, in *Input) {
+			src.GetLargestNodeMemoryFunc = func(context.Context, string) (*resource.Quantity, error) { return nil, err }
+			in.Policy.RuntimeCap = true
+			in.View.Containers = []corev1.Container{{Name: "app", Args: []string{"node", "--max-old-space-size=384", "server.js"}}}
+		}
+	}
+	for name, tt := range map[string]struct {
+		change func(*metricstest.Source, *Input)
+		want   string
+	}{
+		"a higher percentile of the memory": {percentile(98, peak(down)), "the P98 memory of the busiest pod can't be read: backend down"},
+		"a lower one, where P95 is higher":  {percentile(90, peak(down)), ""},
+		"a source without percentiles":      {percentile(98, peak(metricsapi.ErrNotSupported)), ""},
+		"the largest node":                  {node(down), "the memory of the largest node can't be read: backend down"},
+		"a source without nodes":            {node(metricsapi.ErrNotSupported), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, in := testSource(), testInput()
+			tt.change(src, &in)
+			_, err := Analyze(t.Context(), src, in)
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.want)
+		})
+	}
+}
+
 func TestUnsupportedQueriesDegrade(t *testing.T) {
 	ctx := context.Background()
 	src, in := &metricstest.Source{}, testInput()
@@ -140,7 +187,8 @@ func TestUnsupportedQueriesDegrade(t *testing.T) {
 	history := &historyReader{src: src, in: &in}
 	addUsageHistory(containers, history.read(ctx, time.Hour, time.Minute, logr.Discard()))
 	assert.Empty(t, containers[0].CPUHistory, "unsupported history leaves the percentiles")
-	notes := setPeakPodMemory(ctx, src, &in, containers, logr.Discard())
+	notes, err := setPeakPodMemory(ctx, src, &in, containers, logr.Discard())
+	require.NoError(t, err)
 	assert.Len(t, notes["app"], 1, "unsupported peak memory falls back to P95 and says so")
 	assert.Equal(t, int32(95), containers[0].MemoryRequestPercentile)
 

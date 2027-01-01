@@ -196,7 +196,9 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	if runs != nil {
 		safety = readRunSafety(ctx, src, &in, metrics, logger)
 	} else {
-		peakNotes = setPeakPodMemory(ctx, src, &in, metrics, logger)
+		if peakNotes, err = setPeakPodMemory(ctx, src, &in, metrics, logger); err != nil {
+			return nil, err
+		}
 		addPartNotes(metrics, peakNotes)
 		safety = readSafety(ctx, src, &in, metrics, logger)
 		scalingSignals = src
@@ -235,7 +237,10 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	}
 	conv := newConversion(ctx, src, &in, scalingIn, summary, recommendations, logger)
 	conv.begin(ctx)
-	outcome := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
+	outcome, err := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
+	if err != nil {
+		return nil, err
+	}
 	sized := conv.size(perPod, &sizing{recs: recommendations, scaling: scalingIn, summary: summary}, outcome.input)
 	recommendations, summary, outcome.results = sized.recs, sized.summary, sized.results
 	limitVPA(summary, in.WriteBackType)

@@ -545,8 +545,12 @@ func (p *proposal) usable() bool {
 
 // counts tells whether the last request is still for content.
 func (p *proposal) counts(content approval.Content) bool {
+	near := p.minChange
+	if p.automatic && p.last != nil && p.last.Automatic() && p.last.State == approval.Approved {
+		near = 0 // What the analysis holds back by now can be as little.
+	}
 	return p.usable() && p.last.Content.SamePlace(content) && p.last.Content.Rules.Equal(p.rules) &&
-		(p.approved || p.last.Content.Close(content, p.minChange))
+		(p.approved || p.last.Content.Close(content, near))
 }
 
 // again goes on with the last request and its values, unless they would change more in Git by now
@@ -735,6 +739,9 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 			return g.endAsked(ctx, tx, now, approval.Unusable{State: approval.Ended, Message: "Nobody knows who asked for the change"})
 		}
 		err = now.Check(ctx, tx, g.fleet.People)
+		if err == nil && now.Automatic() && now.State == approval.Approved && meta.IsStatusConditionFalse(t.Status.Conditions, engine.ConditionTypeAnalyzed) {
+			err = &approval.Unusable{State: approval.Ended, Message: "the last analysis failed"}
+		}
 		var unusable *approval.Unusable
 		if !errors.As(err, &unusable) {
 			g.using = now

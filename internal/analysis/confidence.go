@@ -74,10 +74,13 @@ type confidenceInput struct {
 	safety    map[string]metricsapi.SafetySignals
 	// signals has only nil fields when nothing could be read.
 	signals metricsapi.WindowSignals
+	// failed is true when a query for them failed, which can hide any reason for a low score.
+	failed bool
 }
 
 // readConfidence reads how well the window represents the workload and scores
-// it. What can't be read lowers the score, but does not fail the analysis.
+// it. What the source doesn't have, or not for so long a period, lowers the score. After a query
+// that failed otherwise, the confidence is low, so that nothing is lowered until it can be read.
 func readConfidence(ctx context.Context, src metricsapi.Source, in *Input, metrics []metricsapi.ContainerMetrics,
 	recs []strategy.Recommendation, safety *safetyState, logger logr.Logger) *autoscalingv1alpha1.AnalysisConfidence {
 	longer := in.ComparisonWindow
@@ -100,6 +103,7 @@ func readConfidence(ctx context.Context, src metricsapi.Source, in *Input, metri
 		signals, err := r.GetWindowSignals(ctx, in.Namespace, in.Workload, in.Window, longer)
 		if err != nil && !errors.Is(err, metricsapi.ErrNotSupported) {
 			logger.Error(err, "Failed to compare the analysis window with a longer one, lowering the confidence")
+			ci.failed = !onlyTooLarge(err)
 		}
 		if signals != nil {
 			ci.signals = *signals
@@ -142,6 +146,16 @@ func scored(all []*autoscalingv1alpha1.ConfidenceReason, windows []autoscalingv1
 		out.Level = autoscalingv1alpha1.ConfidenceLow
 	}
 	return out
+}
+
+// onlyTooLarge tells whether the source refused each query in err for its size, which it does
+// every time.
+func onlyTooLarge(err error) bool {
+	if all, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(all.Unwrap(), func(e error) bool { return !onlyTooLarge(e) })
+	}
+	var e *metricsapi.TooLargeError
+	return errors.As(err, &e)
 }
 
 func reason(code string, impact float64, format string, args ...any) *autoscalingv1alpha1.ConfidenceReason {
@@ -332,6 +346,10 @@ func (ci *confidenceInput) missingSignals() *autoscalingv1alpha1.ConfidenceReaso
 		ooms = ooms || s.OOMKills == nil
 		_, ok := ci.signals.Longer[ci.recs[i].ContainerName]
 		usage = usage || (ci.longer > 0 && !ok)
+	}
+	if ci.failed {
+		return reason(autoscalingv1alpha1.ConfidenceMissingSignals, 100-MediumConfidence+1,
+			"A query failed, so it isn't known now how the usage compares with earlier weeks, or how long the pods have run.")
 	}
 	_, from := ci.dataFrom()
 	return missingSignalsReason([]missingSignal{

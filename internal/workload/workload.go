@@ -109,11 +109,18 @@ func (r Reader) Read(
 	if view.MemorySettings, err = r.workloadMemory(ctx, ns, wl); err != nil {
 		return nil, err
 	}
-	r.readNamespace(ctx, ns, view, logger)
-	view.Autoscalers = r.detectAutoscalers(ctx, ns, appsv1.GroupName, wl, logger, view.VPAPolicies, view.AutoscalerDetails)
-	// The replica count only feeds reporting, so a failed query leaves it unset.
+	if err := r.readNamespace(ctx, ns, view); err != nil {
+		return nil, err
+	}
+	if view.Autoscalers, err = r.detectAutoscalers(ctx, ns, appsv1.GroupName, wl, view.VPAPolicies, view.AutoscalerDetails); err != nil {
+		return nil, err
+	}
 	if promClient != nil {
-		if view.Replicas, err = promClient.GetReplicas(ctx, ns, wl); err != nil {
+		view.Replicas, err = promClient.GetReplicas(ctx, ns, wl)
+		if err != nil && len(view.Autoscalers) > 0 && !errors.Is(err, metricsapi.ErrNotSupported) {
+			return nil, fmt.Errorf("the replicas for the %s %s can't be read: %w", view.Autoscalers[0].Kind, view.Autoscalers[0].Name, err)
+		}
+		if err != nil { // Without an autoscaler, it is only shown.
 			logger.Error(err, "Failed to get replica count")
 		}
 	}
@@ -121,14 +128,14 @@ func (r Reader) Read(
 }
 
 // readNamespace adds the quota and limit ranges of the namespace to view.
-func (r Reader) readNamespace(ctx context.Context, ns string, view *analysis.WorkloadView, logger logr.Logger) {
-	var err error
+func (r Reader) readNamespace(ctx context.Context, ns string, view *analysis.WorkloadView) (err error) {
 	if view.Quota, err = r.getResourceQuota(ctx, ns); err != nil {
-		logger.Error(err, "Failed to get ResourceQuota")
+		return unreadable("ResourceQuotas", err)
 	}
 	if view.LimitRanges, err = r.readLimitRanges(ctx, ns); err != nil {
-		logger.Error(err, "Failed to get LimitRanges")
+		return unreadable("LimitRanges", err)
 	}
+	return nil
 }
 
 // getPodSpec returns the workload's metadata, the pod spec of its pod template,
@@ -184,7 +191,7 @@ func containerResources(containers []corev1.Container) map[string]autoscalingv1a
 // getResourceQuota retrieves the ResourceQuota for a namespace.
 func (r Reader) getResourceQuota(ctx context.Context, namespace string) (*recommender.ResourceQuota, error) {
 	quotaList := &corev1.ResourceQuotaList{}
-	if err := r.List(ctx, quotaList, client.InNamespace(namespace)); err != nil {
+	if err := listKnown(ctx, r.Reader, quotaList, namespace); err != nil {
 		return nil, err
 	}
 
@@ -210,7 +217,7 @@ func (r Reader) getResourceQuota(ctx context.Context, namespace string) (*recomm
 // LimitRanges.
 func (r Reader) readLimitRanges(ctx context.Context, ns string) ([]policy.LimitRangeItem, error) {
 	list := &corev1.LimitRangeList{}
-	if err := r.List(ctx, list, client.InNamespace(ns)); err != nil {
+	if err := listKnown(ctx, r.Reader, list, ns); err != nil {
 		return nil, err
 	}
 	return policy.FromLimitRanges(list.Items), nil

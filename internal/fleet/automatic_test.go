@@ -18,6 +18,7 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/approval"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
@@ -382,6 +384,10 @@ func TestAutomatic_Clusters(t *testing.T) {
 // scaledOn adds a HorizontalPodAutoscaler for the use of what is requested.
 func (a *applying) scaledOn(names ...corev1.ResourceName) {
 	a.t.Helper()
+	a.east.Send(a.t, written("api", "east.yaml"), deployment("api"), namespaceObject(), scalesOn(names...))
+}
+
+func scalesOn(names ...corev1.ResourceName) *autoscalingv2.HorizontalPodAutoscaler {
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: "scales"}, Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
 		ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "api"}, MaxReplicas: 4,
 	}}
@@ -390,7 +396,7 @@ func (a *applying) scaledOn(names ...corev1.ResourceName) {
 			Name: name, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: new(int32(80))},
 		}})
 	}
-	a.east.Send(a.t, written("api", "east.yaml"), deployment("api"), namespaceObject(), hpa)
+	return hpa
 }
 
 // TestAutomatic_GitAway has a Git provider that fails for a while. Nothing is lost.
@@ -694,4 +700,78 @@ func TestAutomatic_EndLost(t *testing.T) {
 	a.reach(autoscalingv1alpha1.AppliedUndone)
 	a.keep()
 	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State, "also when it is undone before the next look")
+}
+
+// TestAutomatic_ObjectsUnread has an agent that can't read what could change the values or who
+// else sets them.
+func TestAutomatic_ObjectsUnread(t *testing.T) {
+	for kind, state := range map[string]string{
+		"HorizontalPodAutoscaler": clusters.CollectorForbidden, "VerticalPodAutoscaler": clusters.CollectorFailed,
+		"LimitRange": clusters.CollectorFailed, "ResourceQuota": clusters.CollectorForbidden,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			a := newAutomatic(t)
+			a.collects(kind, state)
+			c := a.stopped()
+			want := map[string]string{clusters.CollectorForbidden: engine.ReasonTargetForbidden, clusters.CollectorFailed: engine.ReasonTargetUnreadable}
+			assert.Equal(t, want[state], c.Reason, c.Message)
+			assert.Contains(t, c.Message, kind)
+			a.apply()
+			a.keep()
+			assert.Empty(t, a.sent())
+			assert.Zero(t, a.git.Commits())
+
+			a.collects(kind, clusters.CollectorActive)
+			a.analyzeNow()
+			assert.Len(t, a.sent(), 1, "it goes on when they can be read")
+		})
+	}
+}
+
+// collects changes whether the agent can read a kind.
+func (a *applying) collects(kind, state string) {
+	a.t.Helper()
+	a.exec(fmt.Sprintf(`UPDATE agents SET collectors = (SELECT jsonb_agg(CASE WHEN c->>'kind' = '%s' THEN c || '{"state": "%s", "message": "no answer"}' ELSE c END)
+		FROM jsonb_array_elements(collectors::jsonb) c)`, kind, state))
+}
+
+// TestAttack_AutomaticStaleAnalysis has an automatic change that waits while the analysis fails.
+func TestAttack_AutomaticStaleAnalysis(t *testing.T) {
+	for name, fail := range map[string]func(*applying){
+		"the cluster": func(a *applying) { a.collects("LimitRange", clusters.CollectorFailed) },
+		"the metrics": func(a *applying) { a.killsOf(map[string]int{"app": 0}, "container_memory") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAutomatic(t)
+			require.NoError(t, a.brake(incluster.Pause, appNamespace))
+			a.analyzeNow()
+			require.Equal(t, approval.Approved, a.request().State)
+			fail(a)
+			a.stopped()
+			require.NoError(t, a.brake(incluster.None, appNamespace))
+			a.apply()
+			assert.Empty(t, a.sent())
+		})
+	}
+}
+
+// TestAttack_AutomaticHeldBack has an automatic change that waits while an autoscaler appears. What is held back then is less than what counts as a change.
+func TestAttack_AutomaticHeldBack(t *testing.T) {
+	d := deployment("api")
+	d.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("125m")
+	a := newApplyingOf(t, automatically, d)
+	a.killsOf(map[string]int{"app": 0}, "")
+	require.NoError(t, a.brake(incluster.Pause, appNamespace))
+	a.analyzeNow()
+	first := a.request()
+	require.Equal(t, approval.Approved, first.State)
+	require.Equal(t, "120m", first.Content.Updates[0].Requests.CPU.String())
+	a.east.Send(t, written("api", "east.yaml"), d, namespaceObject(), scalesOn(corev1.ResourceCPU))
+	a.analyzeNow()
+	require.NoError(t, a.brake(incluster.None, appNamespace))
+	a.apply()
+	require.Len(t, a.sent(), 1)
+	assert.Equal(t, "125m", a.sent()[0].GetContainers()[0].GetTo().GetCpuRequest())
 }

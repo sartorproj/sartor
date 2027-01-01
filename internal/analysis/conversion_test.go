@@ -534,7 +534,7 @@ func TestConversion_Reasons(t *testing.T) {
 			in.View.RollingOut, src.GetPodRequestsFunc = true, nil
 		}},
 		{name: "no source for the pods uses the template", metrics: cpu(), state: "convertible", change: func(src *metricstest.Source, _ *Input) { src.GetPodRequestsFunc = nil }},
-		{name: "the query fails", metrics: cpu(), state: "convertible", change: func(src *metricstest.Source, _ *Input) {
+		{name: "the query fails", metrics: cpu(), state: "waiting", reason: ReasonRequestNotConfirmed, change: func(src *metricstest.Source, _ *Input) {
 			src.GetPodRequestsFunc = func(context.Context, string, metricsapi.Workload) (*metricsapi.PodRequests, error) {
 				return nil, errors.New("down")
 			}
