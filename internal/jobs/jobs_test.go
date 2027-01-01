@@ -115,7 +115,7 @@ func TestLease_ServerThatWasAwaySavesNothing(t *testing.T) {
 			return err
 		}
 	}
-	kind := Kind{Name: "test", Every: time.Hour, Timeout: 50 * time.Millisecond}
+	kind := Kind{Name: "test", Every: time.Hour, Timeout: time.Hour}
 
 	old, err := runner.take(t.Context(), kind)
 	require.NoError(t, err)
@@ -124,7 +124,8 @@ func TestLease_ServerThatWasAwaySavesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, none, "the job is taken")
 
-	time.Sleep(100 * time.Millisecond)
+	_, err = db.Exec(t.Context(), "UPDATE jobs SET leased_until = leased_until - interval '1 hour'")
+	require.NoError(t, err)
 	require.NoError(t, old.InTx(t.Context(), insert("late, but nobody else has the job")))
 
 	current, err := runner.take(t.Context(), kind)

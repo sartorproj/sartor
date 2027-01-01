@@ -54,6 +54,7 @@ const (
 	OriginCommand    = "command"
 	OriginController = "controller"
 	OriginAgent      = "agent"
+	OriginSCIM       = "scim"
 )
 
 type contextKey struct{}

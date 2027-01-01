@@ -22,20 +22,24 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/nodes"
@@ -54,6 +58,12 @@ const (
 
 type stream = grpc.BidiStreamingServer[agentv1.ConnectRequest, agentv1.ConnectResponse]
 
+// received is a message, and when it came. It can wait for the database for a long time.
+type received struct {
+	*agentv1.ConnectRequest
+	at time.Time
+}
+
 // session is the connection of an agent.
 type session struct {
 	hub          *Hub
@@ -71,7 +81,7 @@ type session struct {
 	out chan *agentv1.ConnectResponse
 	// toStore are messages in their order. There is room for as many as an agent
 	// can send without an Ack, and for those that need none.
-	toStore chan *agentv1.ConnectRequest
+	toStore chan received
 	// optional is how many of toStore need no Ack.
 	optional atomic.Int32
 	// heard is when the last message came, in Unix nanoseconds.
@@ -79,6 +89,8 @@ type session struct {
 
 	calls calls
 	state storedState
+	// recorder is for an agent that can record changes, and nil for others.
+	recorder *agentv1.RecorderSettings
 
 	// mark is what the agent keeps. marking has room for the one that changes it.
 	mark    string
@@ -184,9 +196,26 @@ func (h *Hub) open(ctx context.Context, start clusters.SessionStart, log logr.Lo
 		h.close(stored, log)
 		return refuse(err)
 	}
+	var recorder *agentv1.RecorderSettings
+	if slices.Contains(start.Capabilities, agentlink.CapabilityChanges) {
+		recorder = &agentv1.RecorderSettings{}
+		var known *time.Time
+		err := h.options.Store.InSession(ctx, stored, func(tx pgx.Tx, cluster int64) (err error) {
+			known, err = clusterchanges.KnownUntil(ctx, tx, cluster)
+			return err
+		})
+		if err != nil {
+			h.close(stored, log)
+			return refuse(err)
+		}
+		if known != nil {
+			recorder.KnownUntil = timestamppb.New(*known)
+		}
+	}
 	s := &session{
-		hub: h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
-		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan *agentv1.ConnectRequest, agentlink.MaxUnacknowledged+maxOptional),
+		recorder: recorder,
+		hub:      h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
+		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan received, agentlink.MaxUnacknowledged+maxOptional),
 		state: newStoredState(hashes), mark: start.Mark, marking: make(chan struct{}, 1),
 	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
@@ -256,6 +285,9 @@ func (s *session) run(stream stream, incoming <-chan *agentv1.ConnectRequest) {
 	s.out <- &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_Settings{Settings: &agentv1.Settings{
 		CertificateAuthorities: s.hub.options.Authority.Trusted(),
 	}}}
+	if s.recorder != nil {
+		s.out <- &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_RecorderSettings{RecorderSettings: s.recorder}}
+	}
 	sent := make(chan struct{})
 	var wg sync.WaitGroup
 	start := func(fn func()) {
@@ -361,9 +393,9 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 		case *agentv1.ConnectRequest_CertificateRequest:
 			s.storeOptional(m) // The agent asks again when it gets no answer.
 		case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects,
-			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_NodeSnapshot:
+			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_NodeSnapshot, *agentv1.ConnectRequest_ChangeBatch:
 			select {
-			case s.toStore <- m:
+			case s.toStore <- received{m, time.Now()}:
 			default:
 				s.end(invalid("the agent sent more than %d messages without waiting", agentlink.MaxUnacknowledged))
 				return
@@ -380,7 +412,7 @@ func (s *session) storeOptional(m *agentv1.ConnectRequest) {
 	}
 	s.optional.Add(1)
 	select {
-	case s.toStore <- m:
+	case s.toStore <- received{m, time.Now()}:
 	default:
 		s.optional.Add(-1)
 	}
@@ -440,7 +472,7 @@ func (s *session) storeAll() {
 			case *agentv1.ConnectRequest_Heartbeat, *agentv1.ConnectRequest_CertificateRequest:
 				s.optional.Add(-1)
 			}
-			if last, done := s.store(m); done {
+			if last, done := s.store(m.ConnectRequest, m.at); done {
 				s.end(last)
 				return
 			}
@@ -455,7 +487,7 @@ func (s *session) storeAll() {
 }
 
 // store handles one message. done ends the session, with last as its last message.
-func (s *session) store(m *agentv1.ConnectRequest) (last *agentv1.ConnectResponse, done bool) {
+func (s *session) store(m *agentv1.ConnectRequest, at time.Time) (last *agentv1.ConnectResponse, done bool) {
 	switch v := m.GetMessage().(type) {
 	case *agentv1.ConnectRequest_Heartbeat:
 		return nil, s.compare(v.Heartbeat.GetDigest()) != nil
@@ -472,6 +504,8 @@ func (s *session) store(m *agentv1.ConnectRequest) (last *agentv1.ConnectRespons
 		return s.snapshotEnd()
 	case *agentv1.ConnectRequest_NodeSnapshot:
 		return s.nodeSnapshot(v.NodeSnapshot)
+	case *agentv1.ConnectRequest_ChangeBatch:
+		return s.changes(v.ChangeBatch, at)
 	}
 	return nil, false
 }
@@ -580,6 +614,36 @@ func (s *session) nodeSnapshot(part *agentv1.NodeSnapshot) (last *agentv1.Connec
 		return nil, false
 	}
 	return s.write(func(ctx context.Context) error { return s.hub.options.Store.SetNodes(ctx, s.stored, snapshot) })
+}
+
+// changes stores what an agent recorded.
+func (s *session) changes(m *agentv1.ChangeBatch, at time.Time) (last *agentv1.ConnectResponse, done bool) {
+	batch := clusterchanges.BatchOf(m, at)
+	save := func(ctx context.Context, b *clusterchanges.Batch) error {
+		return s.hub.options.Store.InSession(ctx, s.stored, func(tx pgx.Tx, cluster int64) error { return b.Save(ctx, tx, cluster) })
+	}
+	return s.write(func(ctx context.Context) error {
+		err := save(ctx, &batch)
+		if !database.Refused(err) {
+			return err
+		}
+		// The database can't keep something of it, so only that is left out.
+		var refused []clusterchanges.Change
+		for i := range batch.Changes {
+			one := batch
+			one.Changes = batch.Changes[i : i+1]
+			switch err := save(ctx, &one); {
+			case database.Refused(err):
+				refused = append(refused, one.Changes...)
+			case err != nil:
+				return err
+			}
+		}
+		s.log.Error(errors.New("the database can't keep their content"), "Changes were left out", "count", len(refused))
+		one := batch
+		one.Changes, one.Refused = nil, refused
+		return save(ctx, &one)
+	})
 }
 
 // apply changes the objects in the database and then in the state.

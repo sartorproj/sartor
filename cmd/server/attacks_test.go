@@ -23,11 +23,13 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
@@ -56,6 +59,30 @@ type guarded struct {
 	db   *database.DB
 	keys *apikey.Store
 	log  *audit.Log
+	// logs is what the sign-in has written to the log.
+	logs *logs
+	// signIn is nil when people can't sign in.
+	signIn *signin.Service
+}
+
+// logs collects lines.
+type logs struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *logs) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+func (l *logs) logger() logr.Logger {
+	return funcr.New(func(_, args string) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.text.WriteString(args + "\n")
+	}, funcr.Options{Verbosity: 1})
 }
 
 func newGuarded(t *testing.T) *guarded { return newGuardedWith(t, nil) }
@@ -70,20 +97,21 @@ const otherPage = "https://dashboard.example.com"
 
 // newGuardedOn returns one more server with the same database, and with these keys in its Secret.
 func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool) *guarded {
-	log := audit.NewLog(db, "home", logr.Discard())
+	log, lines := audit.NewLog(db, "home", logr.Discard()), &logs{}
 	options := handlerOptions{apiKeys: keys, clusterName: "home", enableMCP: true,
 		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1, corsOrigins: []string{otherPage}}
 	options.useDatabase(db, log, webhook.NewStore(db, nil, webhook.Networks{}))
 	if settings != nil {
 		var err error
 		flags := signInFlags{config: settings.File, secrets: settings.Dir}
-		options.signIn, err = flags.start(db, log, logr.Discard())
+		options.signIn, err = flags.start(db, log, lines.logger())
 		require.NoError(t, err)
 	}
 	h := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}).Build())
 	h.SetAudit(log)
-	return &guarded{T: t, Handler: newHandler(h, options), db: db, keys: options.databaseKeys, log: log}
+	return &guarded{T: t, Handler: newHandler(h, options), db: db, keys: options.databaseKeys, log: log, logs: lines,
+		signIn: options.signIn}
 }
 
 func (g *guarded) key(k apikey.Key) string {
@@ -204,6 +232,8 @@ func (g *guarded) received() (n int) {
 var publicOperations = map[string]string{
 	"/api/v2/auth/session": "GetSession", "/api/v2/auth/logout": "Logout", "/api/v2/auth/recovery": "Recover",
 	"/api/v2/auth/login/provider": "StartLogin", "/api/v2/auth/callback/provider": "FinishLogin",
+	// The identity provider fetches the metadata and posts its answer here without our credentials.
+	"/api/v2/saml/provider/metadata": "GetSAMLMetadata", "/api/v2/saml/provider/acs": "FinishSAMLLogin",
 }
 
 // TestAttack_Credentials sends valid, invalid and unusable keys in every combination of places.

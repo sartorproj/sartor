@@ -221,8 +221,10 @@ func TestSwitch_Interrupted(t *testing.T) {
 					start = time.Now()
 					f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
 				}
+				// An analysis that was only slow loses its lease to another one too, which finds
+				// the pull request of a moment ago.
 				s := f.status(east, "api")
-				return s != nil && s.PRNumber == 1 && git.Commits() == 1 && isReady(s, "Ready")
+				return s != nil && s.PRNumber == 1 && git.Commits() == 1 && (isReady(s, "Ready") || isReady(s, "CooldownActive"))
 			}, "it isn't done")
 			assert.Len(t, git.PullRequests(), 1)
 			assert.Equal(t, 1, f.count("changes"))
