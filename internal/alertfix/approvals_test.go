@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 const (
@@ -78,7 +79,7 @@ func person(id string) actor.Actor { return actor.Actor{Kind: actor.Person, ID: 
 
 func (a *approving) ask(who actor.Actor) *history.Change {
 	a.Helper()
-	c, err := a.Propose(actor.Into(a.Context(), who), alertID, a.ready().Version)
+	c, err := a.Propose(actor.Into(a.Context(), who), visible.Everything(), alertID, a.ready().Version)
 	require.NoError(a, err)
 	return c
 }
@@ -313,7 +314,7 @@ func TestFix_ApprovalOfNothing(t *testing.T) {
 	a := newApproving(t)
 	x := a.ready()
 	a.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
-	_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+	_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 	var not *NotPossibleError
 	require.ErrorAs(t, err, &not)
 	assert.Contains(t, not.Message, "Git has these values already")
@@ -364,7 +365,7 @@ func TestFix_ApprovalOfTooLowPullRequest(t *testing.T) {
 			}
 			x := a.ready()
 			a.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
-			_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+			_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 			var not *NotPossibleError
 			require.ErrorAs(t, err, &not)
 			assert.Contains(t, not.Message, "Git has these values already")
@@ -540,7 +541,7 @@ func TestFix_FiresAgainBeforeApproval(t *testing.T) {
 	waits(a.again())
 	assert.Equal(t, 2, a.number("SELECT (proposal->>'generation')::int FROM alert_fixes"))
 	waits(a.again())
-	again, err := a.Propose(actor.Into(t.Context(), person(bob)), alertID, a.fix().Version)
+	again, err := a.Propose(actor.Into(t.Context(), person(bob)), visible.Everything(), alertID, a.fix().Version)
 	require.NoError(t, err)
 	assert.Equal(t, c.ID, again.ID)
 	now := a.request()
@@ -553,7 +554,7 @@ func TestFix_FiresAgainBeforeApproval(t *testing.T) {
 	a.exec("UPDATE alert_watches SET generation = 2")
 	a.exec("UPDATE alert_evidence SET generation = 2")
 	a.work()
-	other, err := a.Fix(t.Context(), "other")
+	other, err := a.Fix(t.Context(), visible.Everything(), "other")
 	require.NoError(t, err)
 	waits(other)
 

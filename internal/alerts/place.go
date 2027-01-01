@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/utils/ptr"
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/jobs"
@@ -124,6 +125,7 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	// ids are random, so nothing may depend on their order.
 	changes := &pgx.Batch{}
 	var split []string // the ids in the order in which they get other alerts
+	var elsewhere []string
 	room := maxOpen - u.opened
 	lookFor := func(id string) {
 		for _, s := range better[id] {
@@ -173,6 +175,10 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		}
 		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
 			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
+		if (about{ptr.Deref(p.cluster, 0), p.workload}) != u.about[id] {
+			elsewhere = append(elsewhere, id)
+			changes.Queue("DELETE FROM alert_fixes WHERE alert_id = $1", id)
+		}
 		u.touched[id] = true
 		for _, s := range groups[id][first] {
 			result[s.Fingerprint] = a
@@ -187,7 +193,28 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	if err := u.divide(ctx, split, order, groups, result, changes); err != nil {
 		return nil, err
 	}
+	if err := u.forgetJobs(ctx, elsewhere); err != nil {
+		return nil, err
+	}
 	return result, u.tx.SendBatch(ctx, changes).Close()
+}
+
+// FixJob is the kind of the jobs that work out the fixes of alerts, one for each.
+const FixJob = "propose-fix"
+
+// forgetJobs removes the jobs of alerts that are about other workloads from now on. What was worked
+// out for the ones before is only for those who may see them, so it goes too. What is in Git or waits
+// for an approval belongs to those workloads, and stays.
+//
+// Everybody locks the jobs first, by their keys, then the alerts and then what is stored for them.
+// Otherwise a delivery and a save could wait for each other.
+func (u *update) forgetJobs(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := u.tx.Exec(ctx, `WITH j AS (SELECT id FROM jobs WHERE kind = $1 AND key = ANY($2) ORDER BY key COLLATE "C" FOR UPDATE)
+		DELETE FROM jobs WHERE id IN (SELECT id FROM j)`, FixJob, ids)
+	return err
 }
 
 // staying returns the alerts with signals that fire and that nothing better is known of.

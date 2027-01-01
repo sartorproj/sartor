@@ -205,10 +205,8 @@ type alert struct {
 // over tells whether it ended too long ago to do something about it.
 func (a *alert) over() bool { return a.ended != nil && a.now.Sub(*a.ended) > recent }
 
-// current tells whether the row is about this start of the alert and this workload.
-func (a *alert) current() bool {
-	return a.row != nil && a.row.proposal.Generation == a.generation && a.row.proposal.Place == a.place
-}
+// current tells whether the row is about this start of the alert.
+func (a *alert) current() bool { return a.row != nil && a.row.proposal.Generation == a.generation }
 
 const (
 	// recent is how long after its end an alert still gets a fix.
@@ -229,6 +227,8 @@ const (
 	placeSQL = "md5(concat_ws('|', a.cluster_id, a.namespace, a.api_group, a.kind, a.name))"
 )
 
+// read returns an alert with its fix, or nil. A fix for another workload, which the alert was about
+// before, isn't one of it.
 func (f *Fixer) read(ctx context.Context, id string) (a *alert, err error) {
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
 		a = &alert{id: id}
@@ -248,15 +248,16 @@ func (f *Fixer) read(ctx context.Context, id string) (a *alert, err error) {
 	}, `SELECT coalesce(c.name, ''), a.namespace, a.api_group, a.kind, a.name, a.generation, `+placeSQL+`,
 			CASE WHEN w.generation = a.generation THEN w.started_at ELSE a.opened_at END, now(), a.ended_at,
 			x.version, x.state, x.reason, x.message, x.proposal, x.change_id, x.computed_at
-		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN alert_watches w ON w.alert_id = a.id LEFT JOIN alert_fixes x ON x.alert_id = a.id
+		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN alert_watches w ON w.alert_id = a.id 
+			LEFT JOIN alert_fixes x ON x.alert_id = a.id AND x.proposal->>'place' = `+placeSQL+`
 		WHERE a.id = $1`, id)
 	return a, err
 }
 
-// Fix returns what would fix an alert, or nil when there is no such alert.
-func (f *Fixer) Fix(ctx context.Context, id string) (*Fix, error) {
+// Fix returns what would fix an alert, or nil when there is no such alert in scope.
+func (f *Fixer) Fix(ctx context.Context, scope visible.Scope, id string) (*Fix, error) {
 	a, err := f.read(ctx, id)
-	if err != nil || a == nil {
+	if err != nil || a == nil || !scope.Includes(a.Cluster, a.Namespace) {
 		return nil, err
 	}
 	fix, _, err := f.fixOf(ctx, a)
@@ -323,7 +324,7 @@ func (r *row) fix() *Fix {
 // earlier returns the fix from before the alert fired again while its change still waits or its pull
 // request is open, or nil. It stays until a new one is worked out.
 func (f *Fixer) earlier(ctx context.Context, a *alert) (*Fix, *history.Change, error) {
-	if a.row == nil || a.current() || a.row.proposal.Place != a.place || a.row.change == "" {
+	if a.row == nil || a.current() || a.row.change == "" {
 		return nil, nil, nil
 	}
 	c, err := f.change(ctx, a.row.change)
@@ -542,9 +543,9 @@ func (f *Fixer) change(ctx context.Context, id string) (*history.Change, error) 
 	return &list[0], nil
 }
 
-// versionOf is another one for every other fix.
-func versionOf(r *engine.Raised, target *Target, why string, shown []autoscalingv1alpha1.ContainerResourcesRecord) (string, error) {
-	data, err := json.Marshal([]any{r.Before, r.After, target, why, shown})
+// versionOf is another one for every other fix, also when two workloads have the same file in Git.
+func versionOf(place string, r *engine.Raised, target *Target, why string, shown []autoscalingv1alpha1.ContainerResourcesRecord) (string, error) {
+	data, err := json.Marshal([]any{place, r.Before, r.After, target, why, shown})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:16]), err
 }

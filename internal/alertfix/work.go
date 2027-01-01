@@ -33,6 +33,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -47,7 +48,7 @@ import (
 )
 
 const (
-	jobKind = "propose-fix"
+	jobKind = alerts.FixJob
 
 	lookEvery = 5 * time.Second
 	// workEvery is how often a fix is brought up to date, and soon how soon it is tried
@@ -204,7 +205,9 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 		// What was worked out before is better than nothing.
 		if unavailable && a.current() && (a.row.proposal.Higher || a.row.state != NotPossible && a.row.state != Pending) {
 			if why.Reason == engine.ReasonSignalsUnavailable && !a.row.proposal.Unread {
-				return soon, f.settle(ctx, a.id, a.row.version, func(old *row) { old.proposal.Unread = old.proposal.Asked == nil })
+				return soon, f.settle(ctx, a.id, a.row.version, func(old *row) {
+					old.proposal.Unread = old.proposal.Asked == nil && old.proposal.Place == a.place
+				})
 			}
 			return soon, nil
 		}
@@ -294,7 +297,7 @@ func (f *Fixer) keep(ctx context.Context, a *alert, r *row) error {
 		return err
 	}
 	_, err = f.DB.Exec(ctx, `INSERT INTO alert_fixes AS x (alert_id, version, state, reason, message, proposal, change_id)
-		SELECT a.id, $4, $5, $6, $7, $8::jsonb, $9 FROM alerts a WHERE a.id = $1 AND a.generation = $2 AND `+placeSQL+` = $3
+		SELECT a.id, $4, $5, $6, $7, $8::jsonb, $9 FROM alerts a WHERE a.id = $1 AND a.generation = $2 AND `+placeSQL+` = $3 FOR SHARE
 		ON CONFLICT (alert_id) DO UPDATE SET version = excluded.version, state = excluded.state, reason = excluded.reason, message = excluded.message,
 			proposal = excluded.proposal, change_id = excluded.change_id, computed_at = now()
 		WHERE x.proposal->'asked' IS NULL OR (x.proposal->'asked'->>'at')::timestamptz < now() - $10::interval AND x.proposal->'asked'->'until' IS NULL
@@ -353,7 +356,7 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	}
 	p := &r.proposal
 	p.For, p.Basis, p.Live, p.Why = &x, fix.Basis, fix.Live, "### Why\n\nThis raises resources because of an alert.\n\n- "+why+"\n\n"
-	if r.version, err = versionOf(fix.Raised, p.Target, p.Why, p.Shown); err != nil {
+	if r.version, err = versionOf(a.place, fix.Raised, p.Target, p.Why, p.Shown); err != nil {
 		return nil, false, err
 	}
 	r.compared = fix.Raising != nil && fix.PullRequest == nil

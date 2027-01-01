@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 // The errors of Propose that are about the fix.
@@ -61,14 +62,14 @@ type NotPossibleError struct{ Message string }
 
 func (e *NotPossibleError) Error() string { return e.Message }
 
-// Propose sends the fix of an alert to Git, if it still has this version. Who asks is in
+// Propose sends the fix of an alert in scope to Git, if it still has this version. Who asks is in
 // ctx. The change can still wait for its pull request.
-func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Change, error) {
+func (f *Fixer) Propose(ctx context.Context, scope visible.Scope, id, version string) (*history.Change, error) {
 	a, err := f.read(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if a == nil {
+	if a == nil || !scope.Includes(a.Cluster, a.Namespace) {
 		return nil, pgx.ErrNoRows
 	}
 	fix, change, err := f.fixOf(ctx, a)
@@ -281,7 +282,7 @@ func (r *row) unchanged(now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult
 	if now.Blocked != nil {
 		return nil // The error says so.
 	}
-	version, err := versionOf(now.Raised, targetOf(&now.Request), p.Why, p.Shown)
+	version, err := versionOf(p.Place, now.Raised, targetOf(&now.Request), p.Why, p.Shown)
 	if err != nil {
 		return err
 	}
@@ -301,7 +302,10 @@ func (r *row) unchanged(now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult
 // error says why there is no change.
 func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, error) {
 	p := &r.proposal
-	written, err := f.Fleet.WriteFix(ctx, *p.For, p.Basis, p.Live, p.Why, func(_ context.Context, now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult) error {
+	written, err := f.Fleet.WriteFix(ctx, *p.For, p.Basis, p.Live, p.Why, func(ctx context.Context, now *fleet.Fix, last *autoscalingv1alpha1.AnalysisResult) error {
+		if about, err := f.about(ctx, id, p.Place); err != nil || !about {
+			return cmp.Or(err, fleet.ErrFixChanged)
+		}
 		return r.unchanged(now, last)
 	})
 	// What became of it has to be kept, also when there is no time left.
@@ -382,6 +386,12 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 	return written, err
 }
 
+// about tells whether an alert is still about the workload of a fix.
+func (f *Fixer) about(ctx context.Context, id, place string) (still bool, err error) {
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&still) }, "SELECT "+placeSQL+" = $2 FROM alerts a WHERE a.id = $1", id, place)
+	return still, err
+}
+
 // withoutAgent keeps what a fix does whose agent isn't connected to this server, because of err.
 func (f *Fixer) withoutAgent(ctx context.Context, id string, r *row, err error) error {
 	switch {
@@ -437,6 +447,10 @@ func newer(p *proposal, last *autoscalingv1alpha1.AnalysisResult) bool {
 // any more, it is worked out again now.
 func (f *Fixer) settle(ctx context.Context, id, version string, change func(*row)) error {
 	return f.DB.InTx(ctx, func(tx pgx.Tx) error {
+		// A move of the alert locks its job first too.
+		if _, err := tx.Exec(ctx, "SELECT FROM jobs WHERE kind = $1 AND key = $2 FOR UPDATE", jobKind, id); err != nil {
+			return err
+		}
 		r := &row{}
 		var data []byte
 		err := tx.QueryRow(ctx, "SELECT version, state, reason, message, change_id, proposal FROM alert_fixes WHERE alert_id = $1 AND version = $2 FOR UPDATE", id, version).

@@ -93,6 +93,7 @@ This always needs an API key, also on a server that has none yet. It is in the [
 - **If the requests and limits of the workload, its settings or the recommendation change,** or Git gets lower values so that the fix would change more than it lists, after you have read the fix, the answer is `409` with `fix_changed`. Read it again.
 - **A new version isn't noticed** between the fix and its pull request: the agent doesn't report images, commands, args or environment variables of workloads. So look at the pull request before you merge it if you have deployed another version since. The fix only raises values, so at worst it gives the new version more than it needs.
 - **Whether it helped:** the next analysis after the merge sees that the values are live. Then Sartor watches for 72 hours whether a container is killed for its memory or slowed down again.
+- **If the alert turns out to be about another workload or cluster,** its fix is gone at once, and Sartor works out one for the other workload. An open pull request and a request for an approval stay, but aren't shown at this alert any more. A fix that waits for Git isn't sent any more.
 - **A day after the alert is over,** its fix is gone.
 
 ## Messages

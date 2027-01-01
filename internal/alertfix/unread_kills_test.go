@@ -34,6 +34,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 const (
@@ -122,7 +123,7 @@ func TestUnreadKills_Offered(t *testing.T) {
 			a.failing(sideUnread)
 			a.analyze()
 			for range 2 {
-				_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+				_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 				var not *NotPossibleError
 				require.ErrorAs(t, err, &not)
 				assert.Equal(t, engine.UnreadKills, not.Message)
@@ -135,12 +136,12 @@ func TestUnreadKills_Offered(t *testing.T) {
 
 			// Asking makes Sartor look again, also when no other analysis comes before that.
 			a.failing("")
-			_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+			_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 			require.Error(t, err)
 			time.Sleep(1100 * time.Millisecond) // The times of analyses are in seconds.
 			a.work()
 			require.Equal(t, x.Version, a.fix().Version)
-			c, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+			c, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 			require.NoError(t, err)
 			assert.Equal(t, asks, c.Phase() == history.Proposed)
 		})
@@ -262,7 +263,7 @@ func TestUnreadKills_OtherPolicy(t *testing.T) {
 			assert.Empty(t, a.git.PullRequests())
 			x := a.again()
 			assert.Contains(t, x.Message, "The policies or the override of the workload changed")
-			_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+			_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 			var not *NotPossibleError
 			require.ErrorAs(t, err, &not)
 			assert.Equal(t, engine.UnreadKills, not.Message)
@@ -271,7 +272,7 @@ func TestUnreadKills_OtherPolicy(t *testing.T) {
 			a.failing("")
 			time.Sleep(1100 * time.Millisecond) // The times of analyses are in seconds.
 			x = a.ready()
-			_, err = a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+			_, err = a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 			require.NoError(t, err)
 		})
 	}
@@ -295,7 +296,7 @@ func TestUnreadKills_SeenByFix(t *testing.T) {
 					assert.Equal(t, Ready, now.State, "%s: %s", now.Reason, now.Message)
 					assert.Equal(t, x.Version, now.Version)
 				}
-				_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+				_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
 				var not *NotPossibleError
 				require.ErrorAs(t, err, &not)
 				assert.Equal(t, engine.UnreadKills, not.Message)
@@ -307,7 +308,7 @@ func TestUnreadKills_SeenByFix(t *testing.T) {
 				}
 
 				a.failing("")
-				c, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, a.ready().Version)
+				c, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, a.ready().Version)
 				require.NoError(t, err)
 				assert.Equal(t, asks, c.Phase() == history.Proposed)
 			})

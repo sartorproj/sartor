@@ -128,7 +128,7 @@ func (h *handler) fixOf(ctx context.Context, d *alerts.Detail) (AlertFix, error)
 	if h.fixer == nil {
 		return AlertFix{State: FixNotPossible, Reason: optional("NotSupported"), Message: optional(noFixes)}, nil
 	}
-	x, err := h.fixer.Fix(ctx, d.ID)
+	x, err := h.fixer.Fix(ctx, permitted(ctx), d.ID)
 	if err != nil {
 		return AlertFix{}, err
 	}
@@ -190,7 +190,7 @@ func (h *handler) ProposeAlertFix(ctx context.Context, r ProposeAlertFixRequestO
 	if h.fixer == nil {
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeFixNotPossible, Detail: noFixes}
 	}
-	c, err := h.fixer.Propose(ctx, r.Alert, r.Body.Version)
+	c, err := h.fixer.Propose(ctx, permitted(ctx), r.Alert, r.Body.Version)
 	var not *alertfix.NotPossibleError
 	switch {
 	case errors.As(err, &not):

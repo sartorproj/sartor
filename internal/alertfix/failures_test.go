@@ -75,7 +75,7 @@ func TestFix_BrokenDatabase(t *testing.T) {
 						assert.Error(t, err, what)
 					}
 				}
-				_, err := w.Fix(t.Context(), alertID)
+				_, err := w.Fix(t.Context(), visible.Everything(), alertID)
 				failed(fails.fix, "fix", err)
 				if fails.propose { // The others aren't needed for that.
 					_, err = w.propose(w.Fixer, "somebody", x.Version)
@@ -100,7 +100,7 @@ func TestFix_BrokenChanges(t *testing.T) {
 	c, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.NoError(t, err)
 	w.without("changes", func() {
-		_, err := w.Fix(t.Context(), alertID)
+		_, err := w.Fix(t.Context(), visible.Everything(), alertID)
 		require.Error(t, err)
 		_, err = w.propose(w.Fixer, "somebody", x.Version)
 		require.Error(t, err)
@@ -119,8 +119,8 @@ func TestFix_BrokenChanges(t *testing.T) {
 func TestFix_Unreadable(t *testing.T) {
 	w := newWorld(t)
 	x := w.ready()
-	w.exec(`UPDATE alert_fixes SET proposal = '"nothing"'`)
-	_, err := w.Fix(t.Context(), alertID)
+	w.exec(`UPDATE alert_fixes SET proposal = jsonb_set(proposal, '{generation}', '"nothing"')`)
+	_, err := w.Fix(t.Context(), visible.Everything(), alertID)
 	require.Error(t, err)
 	require.Error(t, w.settle(t.Context(), alertID, x.Version, func(*row) {}))
 }
@@ -233,12 +233,12 @@ func TestFix_SentElsewhere(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	_, err := w.Propose(ctx, alertID, x.Version)
+	_, err := w.Propose(ctx, visible.Everything(), alertID, x.Version)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := w.Propose(t.Context(), alertID, x.Version)
+		_, err := w.Propose(t.Context(), visible.Everything(), alertID, x.Version)
 		done <- err
 	}()
 	time.Sleep(400 * time.Millisecond)

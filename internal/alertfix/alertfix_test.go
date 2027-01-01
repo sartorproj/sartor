@@ -344,7 +344,7 @@ func (w *world) again() *Fix {
 
 func (w *world) fix() *Fix {
 	w.Helper()
-	x, err := w.Fix(w.Context(), alertID)
+	x, err := w.Fix(w.Context(), visible.Everything(), alertID)
 	require.NoError(w, err)
 	require.NotNil(w, x)
 	return x
@@ -359,7 +359,7 @@ func (w *world) ready() *Fix {
 }
 
 func (w *world) propose(f *Fixer, who, version string) (*history.Change, error) {
-	return f.Propose(actor.Into(w.Context(), actor.Actor{Kind: actor.APIKey, ID: who, Name: who}), alertID, version)
+	return f.Propose(actor.Into(w.Context(), actor.Actor{Kind: actor.APIKey, ID: who, Name: who}), visible.Everything(), alertID, version)
 }
 
 func (w *world) file() string {
@@ -1209,7 +1209,7 @@ func TestFix_NoWorkload(t *testing.T) {
 	x := w.fix()
 	assert.Equal(t, NotPossible, x.State)
 	assert.Equal(t, "NoWorkload", x.Reason)
-	none, err := w.Fix(t.Context(), "none")
+	none, err := w.Fix(t.Context(), visible.Everything(), "none")
 	require.NoError(t, err)
 	assert.Nil(t, none)
 }

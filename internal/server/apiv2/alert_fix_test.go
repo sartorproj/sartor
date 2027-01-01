@@ -80,6 +80,18 @@ func TestAlertFix(t *testing.T) {
 	assert.Equal(t, "acme/apps", x.Target.Repository)
 	assert.Nil(t, x.Change)
 
+	// It is about another workload for a moment, which this fix isn't for.
+	exec(t, db, "UPDATE alerts SET namespace = 'bank', name = 'vault' WHERE id = 'shop-alert'")
+	d = AlertDetail{}
+	c.get(alert, &d, key(access.Viewer, "bank")...)
+	assert.Equal(t, FixPending, d.ProposedFix.State)
+	assert.Nil(t, d.ProposedFix.After)
+	assert.Nil(t, d.ProposedFix.Target)
+	propose(http.StatusConflict, auth.CodeFixChanged, fix, body, key(access.Operator, "bank")...)
+	propose(http.StatusNotFound, auth.CodeNotFound, fix, body, operator...)
+	assert.Equal(t, http.StatusNotFound, c.send(http.MethodGet, alert, operator...).Code)
+	exec(t, db, "UPDATE alerts SET namespace = 'shop', name = 'web' WHERE id = 'shop-alert'")
+
 	// There is a pull request already.
 	web := analyzed("east", "shop", "web", "250m")
 	open := change(10, "open", 1)
