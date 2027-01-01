@@ -49,12 +49,13 @@ function newest(values: Array<string | null | undefined>): number | undefined {
 
 const severity = (c: ClusterView) => Math.min(c.agent ? agentState(c.agent).rank : 3, c.lateSince ? 0 : 3);
 
-/** The clusters with what their workloads say about them, problems first. */
+/** The clusters with what their workloads say about them, problems first. withoutAgents means that the server can't say which of them have an agent. */
 export function clusterViews(
   clusters: Schemas['Cluster'][],
   scan: Pick<WorkloadScan, 'items' | 'rows'> | undefined,
   now: number,
   savings?: Schemas['Savings'],
+  withoutAgents = false,
 ): ClusterView[] {
   const items = byCluster(scan?.items);
   const rows = byCluster(scan?.rows);
@@ -69,7 +70,7 @@ export function clusterViews(
       const due = newest(active.map((w) => w.nextAnalysis));
       const late = due !== undefined && now - due > LATE_MS;
       const last = Date.parse(c.lastAnalysis ?? '');
-      const expected = !c.own && !c.agent && !late && (workloads.length === 0 || active.length > 0);
+      const expected = !withoutAgents && !c.own && !c.agent && !late && (workloads.length === 0 || active.length > 0);
       const silent = !expected ? undefined : !isFiniteNumber(last) ? 'never' : now - last > SILENT_MS && !(due !== undefined && due > now) ? 'stopped' : undefined;
       return {
         name: c.name,

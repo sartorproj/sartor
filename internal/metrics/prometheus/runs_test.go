@@ -19,6 +19,7 @@ package prometheus
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,8 @@ type simulation struct {
 	now      time.Duration
 	series   []simulatedSeries
 	queries  int
+	// longest is the longest range that queries can have, when there is a limit.
+	longest time.Duration
 }
 
 type simulatedSeries struct {
@@ -204,6 +207,13 @@ func (s *simulation) eval(query string, times []time.Duration) [][]sample {
 func (s *simulation) client(cfg Config) *Client {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !assert.NoError(s.t, r.ParseForm()) {
+			return
+		}
+		// The replica history is a single series, so it is never too large.
+		if s.longest > 0 && !strings.Contains(r.Form.Get("query"), "kube_statefulset_replicas") && longestRange(s.t, r.Form.Get("query")) > s.longest {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, memoryAnswer)
 			return
 		}
 		if !strings.HasSuffix(r.URL.Path, "/query_range") {

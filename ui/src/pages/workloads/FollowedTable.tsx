@@ -19,7 +19,7 @@ import { useSelectedClusters, useServer } from '@/lib/server';
 import { cn } from '@/lib/utils';
 import { excludedReasonText } from '@/lib/workloadDisplay';
 import type { SortOrder } from '@/lib/workloadQuery';
-import { isGone } from '@/lib/workloadState';
+import { isAbsent } from '@/lib/workloadState';
 import { NO_FIT_PROFILE } from './view';
 import { rowsOf, type Amount, type FollowedRow, type Place, type Sort } from './followedRows';
 
@@ -90,7 +90,7 @@ function PlaceDetails({ place, currency, alone }: { place: Place; currency?: str
           ...(row.perMonth === undefined ? [] : [{ label: 'Possible a month', value: <Saving perMonth={row.perMonth} currency={currency} /> }]),
           { label: 'Last change', value: <Change of={place} /> },
           { label: 'Last analysis', value: <AnalysisCell tailoring={t} /> },
-          ...(isGone(w) ? [] : [{ label: 'Requests', value: <SizingCell tailoring={t} /> }]),
+          ...(isAbsent(w) ? [] : [{ label: 'Requests', value: <SizingCell tailoring={t} /> }]),
           ...(listConfidence(t) ? [{ label: 'Confidence', value: <ConfidenceCell tailoring={t} /> }] : []),
           { label: 'Autoscalers', value: <TailoringAutoscalers summary={t} /> },
           { label: 'Deployed by', value: <GitOpsCell view={gitOpsView(t.gitOps)} /> },

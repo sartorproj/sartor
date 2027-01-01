@@ -77,10 +77,17 @@ func ReadInParts(ctx context.Context, window time.Duration, length *time.Duratio
 
 // PartQuantile returns the quantile to read in each part, so that the highest result is at
 // least the quantile q of the whole window. The same quantile is not enough: it lies
-// between two samples, so it can be too low by less than one sample of each part.
-func PartQuantile(q float64, window, length time.Duration) float64 {
+// between two samples, so it can be too low by less than one sample of each part. That is
+// more the fewer samples a part has, so the result only counts where there are at least
+// samples of them. The other parts need their maximum.
+func PartQuantile(q float64, window, length time.Duration) (quantile float64, samples int) {
 	if length >= window {
-		return q
+		return q, 0
 	}
-	return min(q+1/(float64(length/partStep)-1), 1)
+	// Half is enough for workloads that are down at night.
+	samples = int(length / partStep / 2)
+	if samples < 2 {
+		return 1, 0
+	}
+	return min(q+1/float64(samples-1), 1), samples
 }

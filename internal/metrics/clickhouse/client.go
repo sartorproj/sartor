@@ -299,9 +299,9 @@ func (c *Client) local(ctx context.Context, name string, p params, tables []Tabl
 	return rows, nil
 }
 
-// limitCode matches TOO_MANY_ROWS, MEMORY_LIMIT_EXCEEDED, TOO_MANY_BYTES and
-// TOO_MANY_ROWS_OR_BYTES.
-var limitCode = regexp.MustCompile(`\bCode: (158|241|307|396)\b`)
+// limitCode matches TOO_MANY_ROWS, MEMORY_LIMIT_EXCEEDED and TOO_MANY_BYTES, which are about
+// what a query reads. TOO_MANY_ROWS_OR_BYTES is about its result: a configured query is wrong then.
+var limitCode = regexp.MustCompile(`\bCode: (158|241|307)\b`)
 
 func failed(status int, message string) error {
 	err := fmt.Errorf("HTTP %d: %s", status, message)

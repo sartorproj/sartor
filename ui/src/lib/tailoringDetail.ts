@@ -840,6 +840,8 @@ export interface SummaryWarning {
   detail: string;
   /** The workload already runs short, rather than might. */
   severe?: boolean;
+  /** The detail can have a raw error in it, so a long one is shortened. What Sartor wrote itself stays whole. */
+  raw?: boolean;
 }
 
 export const BUSIEST_TO_AVERAGE_WARNING = 3;

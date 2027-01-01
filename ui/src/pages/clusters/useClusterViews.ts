@@ -19,6 +19,6 @@ export function useClusterViews() {
   const report = useQuery({ ...consolidationQuery(), enabled: !!info && nodeBlockersMissing(info) === undefined && mayReadNodes(info) }).data;
   const nodes = useMemo(() => new Map(report?.items.map((n) => [n.cluster, n])), [report]);
   const now = Math.max(scan.dataUpdatedAt, clusters.dataUpdatedAt);
-  const views = useMemo(() => clusters.data && clusterViews(clusters.data.items, scan.data, now, savings.data), [clusters.data, scan.data, savings.data, now]);
+  const views = useMemo(() => clusters.data && clusterViews(clusters.data.items, scan.data, now, savings.data, clusters.data.agentsUnavailable), [clusters.data, scan.data, savings.data, now]);
   return { clusters, savings, scan, nodes, now, views };
 }

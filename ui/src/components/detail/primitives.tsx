@@ -173,16 +173,20 @@ export function WarningList({ warnings, className }: { warnings: SummaryWarning[
   if (warnings.length === 0) return null;
   return (
     <ul aria-label="Warnings" className={cn('flex flex-col gap-1 text-xs', className)}>
-      {warnings.map((w) => (
-        <li key={w.key} className={cn('flex items-start gap-2', w.severe ? 'text-bad' : 'text-warn')}>
-          <AlertTriangle aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <div className="min-w-0 [overflow-wrap:anywhere]">
-            {w.title && <b className="font-semibold">{w.title}</b>}
-            <span className="text-muted-foreground">{COLON.test(w.detail) && ': '}{serverText(w.detail.replace(COLON, '')).short}</span>
-            {serverText(w.detail.replace(COLON, '')).full && <AllOfIt text={w.detail.replace(COLON, '')} />}
-          </div>
-        </li>
-      ))}
+      {warnings.map((w) => {
+        const detail = w.detail.replace(COLON, '');
+        const { short, full } = w.raw ? serverText(detail) : { short: detail };
+        return (
+          <li key={w.key} className={cn('flex items-start gap-2', w.severe ? 'text-bad' : 'text-warn')}>
+            <AlertTriangle aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              {w.title && <b className="font-semibold">{w.title}</b>}
+              <span className="text-muted-foreground">{COLON.test(w.detail) && ': '}{short}</span>
+              {full && <AllOfIt text={full} />}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }

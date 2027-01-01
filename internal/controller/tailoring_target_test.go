@@ -146,7 +146,7 @@ func TestTargetChange_ToMissingAndBack(t *testing.T) {
 		b.snapshots = map[string]workloadSnapshot{mmTailoringNS: {missing: true}}
 	})
 	_, tl := fx.reconcile(t, "web")
-	assert.Equal(t, ReasonTargetNotFound, reason(tl, ConditionTypeReady))
+	assert.Equal(t, ReasonTargetNotReported, reason(tl, ConditionTypeReady))
 	assert.Nil(t, tl.Status.LastAnalysis, "nothing of the old target is left to apply")
 	assert.Empty(t, tl.Status.Provisioning)
 	assert.Equal(t, "worker", tl.Status.ObservedTarget.Name)
@@ -183,7 +183,7 @@ func TestTargetRecreated_KeepsAnalysis(t *testing.T) {
 	fx.backend.set(func(b *metricsBackend) { b.snapshots = map[string]workloadSnapshot{mmTailoringNS: {missing: true}} })
 	fx.now = fx.now.Add(7 * time.Hour)
 	_, tl := fx.reconcile(t, "web")
-	assert.Equal(t, ReasonTargetNotFound, reason(tl, ConditionTypeTargetFound))
+	assert.Equal(t, ReasonTargetNotReported, reason(tl, ConditionTypeTargetFound))
 	assert.NotNil(t, tl.Status.LastAnalysis, "the workload is the same one if it comes back")
 
 	fx.backend.set(func(b *metricsBackend) { b.snapshots[mmTailoringNS] = agreeing() })
