@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/store"
 )
@@ -138,6 +140,12 @@ type gitLog struct {
 	// again decides once more, because a policy can change during an analysis.
 	again func(context.Context) (*engine.Decided, error)
 	pause gitPause
+	// rules are what the values were calculated with.
+	rules policies.Rules
+	// approved is true when only what somebody approved is written, and not the last analysis.
+	approved bool
+	// prState is that of the pull request at the last Begin.
+	prState autoscalingv1alpha1.PRState
 	// wait says why the proposal isn't written, if there is one. written is true when it
 	// was, and undecided when the next analysis has to decide again.
 	wait               *history.Wait
@@ -157,9 +165,9 @@ type gitLog struct {
 
 // Begin implements engine.GitLog.
 func (g *gitLog) Begin(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool,
 ) (begun engine.Begun, err error) {
-	g.wait, g.tailoring, g.resume = nil, t, time.Time{}
+	g.wait, g.tailoring, g.resume, g.prState = nil, t, time.Time{}, t.Status.PRState
 	g.written, g.undecided, g.correction = false, false, correction
 	if g.unknown != nil && !correction && g.waitFor(g.unknown).Code != history.WaitRefused {
 		return engine.Begun{}, g.unknown // The new proposal can be for another branch.
@@ -175,18 +183,13 @@ func (g *gitLog) Begin(
 	if decided.Blocked != nil {
 		return engine.Begun{}, &engine.NotAllowedError{Blocked: *decided.Blocked}
 	}
-	err = g.results.inTx(ctx, func(tx pgx.Tx) error {
-		if correction {
-			return nil
-		}
-		begun.ChangeID, begun.Unfinished, err = history.Propose(ctx, tx, g.job, history.Change{
-			Workload: history.In(g.home, req.Workload), Record: engine.ProposedChange(t, req, g.fleet.Now()),
-			Tailoring: nameOf(t), TailoringCluster: g.home,
-		}, req.Repository, req.Branch)
-		return err
-	})
+	gate, err := g.pass(ctx, t, req, correction, decided.Atelier)
 	if err != nil {
 		return engine.Begun{}, err
+	}
+	begun = gate.Begun
+	if gate.stop != nil {
+		return engine.Begun{}, g.stopped(ctx, t, *req, begun, gate.stop, unavailable)
 	}
 	if unavailable != "" {
 		g.wait = &history.Wait{Code: history.WaitCluster, Message: unavailable}
@@ -201,7 +204,10 @@ func (g *gitLog) Begin(
 	if g.fleet.Now().Before(until) {
 		return engine.Begun{}, &engine.PausedError{Until: until}
 	}
-	return begun, g.compare(ctx, t, req, begun)
+	if err := g.compare(ctx, t, *req, begun); err != nil || gate.approval == nil {
+		return begun, err
+	}
+	return begun, g.use(ctx, t, *req, gate.approval)
 }
 
 // nameOf returns the name of t, or none when the workload has no Tailoring.
@@ -250,10 +256,7 @@ func (g *gitLog) Read(ctx context.Context, read func() error) error {
 
 // End implements engine.GitLog.
 func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
-	var (
-		found   foundError
-		refused *engine.NotAllowedError
-	)
+	var refused *engine.NotAllowedError
 	if until, ok := g.fleet.pausedUntil(ctx, g.results, g.pause, err); ok {
 		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(until.UTC())}
 		g.resume = g.fleet.resumeAt(g.tailoring, until)
@@ -262,10 +265,13 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	switch {
 	case err == nil:
 		g.written = !g.correction
-	case errors.As(err, &found):
+	case outdated(err):
 		g.undecided = true
 		return g.fleet.Now()
 	case errors.As(err, &refused):
+		if g.wait != nil && slices.Contains([]string{history.WaitApproval, history.WaitSignIn}, g.wait.Code) {
+			g.wait.Message = refused.Message
+		}
 		if refused.Reason == engine.ReasonControllerPullRequest {
 			g.wait = &history.Wait{Code: history.WaitController, Message: refused.Message}
 		}
@@ -292,7 +298,7 @@ func (g *gitLog) waitFor(err error) *history.Wait {
 // That goes first, because this analysis may write nothing, or something else.
 func (g *gitLog) findUnfinished(ctx context.Context, t *autoscalingv1alpha1.Tailoring) error {
 	p, err := history.ProposalOf(ctx, g.fleet.DB, g.job)
-	if err != nil || p == nil {
+	if err != nil || p == nil || p.Held {
 		return err
 	}
 	atelier, err := engine.GetAtelier(ctx, g.results)
@@ -359,17 +365,20 @@ func (g *gitLog) settle(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	case g.undecided:
 		return nil
 	case g.wait != nil:
-		return history.Postpone(ctx, tx, g.job, *g.wait)
+		return g.postpone(ctx, tx)
 	case g.written:
-		return history.Finish(ctx, tx, g.job)
+		return g.finish(ctx, tx, t)
 	case g.unknown != nil:
 		return history.Postpone(ctx, tx, g.job, *g.waitFor(g.unknown))
 	}
-	reason := ""
+	reason := metav1.Condition{}
 	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {
-		reason = c.Message
+		reason = *c
 	}
-	return history.Withdraw(ctx, tx, g.job, reason)
+	if kept, err := g.endRequest(ctx, tx, t, reason); err != nil || kept {
+		return err
+	}
+	return history.Withdraw(ctx, tx, g.job, reason.Message)
 }
 
 func (f *Fleet) recordHistory(

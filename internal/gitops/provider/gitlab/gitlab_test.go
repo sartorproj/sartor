@@ -185,6 +185,39 @@ func TestSourceBranchIsGone(t *testing.T) {
 	assert.Contains(t, env.File(t, "sartor/api", providertest.Values), "cpu: 180m")
 }
 
+// TestClosePullRequest_Fails has a GitLab that refuses one of the requests that close a merge request.
+func TestClosePullRequest_Fails(t *testing.T) {
+	for name, tt := range map[string]struct {
+		method, suffix string
+		closed         bool
+	}{
+		"the project can't be read": {http.MethodGet, "/projects/" + strings.ReplaceAll(testProject, "/", "%2F"), false},
+		"it can't be closed":        {http.MethodPut, "/merge_requests/1", false},
+		"no comment is possible":    {http.MethodPost, "/merge_requests/1/notes", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := gitlabtest.New(t, "", testProject, providertest.Files())
+			env := newPerson(server).env(connect(t, server), "sartor/")
+			providertest.Apply(t, env.Provider, env.Request("sartor/api", "main", "150m"))
+			server.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				return r.Method == tt.method && strings.HasSuffix(r.URL.EscapedPath(), tt.suffix) && answer(w, http.StatusForbidden, `{"message": "403 Forbidden"}`)
+			}
+			pr, err := connect(t, server).ClosePullRequest(t.Context(), testProject, 1, "too low")
+			var state string
+			server.Do(func(p *gitlabtest.Project) { state = p.MergeRequests[0].State })
+			if !tt.closed {
+				require.ErrorContains(t, err, "403")
+				assert.Equal(t, "opened", state)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, provider.StateClosed, pr.State)
+			assert.Equal(t, "closed", state)
+			assert.Contains(t, pr.Warning, "could not comment on it")
+		})
+	}
+}
+
 func TestForksAreIgnored(t *testing.T) {
 	server := gitlabtest.New(t, "", testProject, providertest.Files())
 	server.Do(func(p *gitlabtest.Project) {

@@ -182,6 +182,10 @@ type Provider interface {
 	// UpdatePullRequest updates the title and body of an existing pull request.
 	UpdatePullRequest(ctx context.Context, repository string, number int, title, body string) (*PullRequest, error)
 
+	// ClosePullRequest closes an open pull request without merging it, and then says why in a
+	// comment. PullRequest.Warning says so when only the comment failed.
+	ClosePullRequest(ctx context.Context, repository string, number int, comment string) (*PullRequest, error)
+
 	// FindOpenPullRequest returns the open pull request from headBranch into baseBranch, or nil.
 	FindOpenPullRequest(ctx context.Context, repository, headBranch, baseBranch string) (*PullRequest, error)
 

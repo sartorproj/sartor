@@ -78,7 +78,8 @@ type Incident struct {
 
 	Restricted            bool
 	StartedAt, LastSeenAt time.Time
-	EndedAt               *time.Time
+	// EndedAt is nil while it is open, and when State is unknown.
+	EndedAt *time.Time
 }
 
 // Position is a place in a list, which begins with what started last.
@@ -279,7 +280,8 @@ func (a *Alerts) incidents(ctx context.Context, c *conditions, f Filter) (list [
 		err := rows.Scan(&i.ID, &i.Receiver, &i.ExternalID, &i.State, &i.Severity, &i.Title, &i.SourceURL, &i.Restricted, &i.StartedAt, &i.LastSeenAt, &i.EndedAt)
 		list = append(list, i)
 		return err
-	}, `SELECT id, receiver, external_id, state, severity, title, source_url, restricted, started_at, last_seen_at, ended_at
+	}, `SELECT id, receiver, external_id, state, severity, title, source_url, restricted, started_at, last_seen_at,
+			CASE WHEN state <> 'unknown' THEN ended_at END
 		FROM incidents WHERE `+c.String()+" ORDER BY started_at DESC, id LIMIT "+c.argument(f.Limit), c.args...)
 	return list, total, err
 }

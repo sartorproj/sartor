@@ -97,6 +97,22 @@ func (p *person) push(t *testing.T, branch string, files map[string]string) {
 	p.must(t, http.MethodPost, "/repository/commits", in, nil)
 }
 
+// comments returns what people and Sartor wrote, without the notes that GitLab adds itself.
+func (p *person) comments(t *testing.T, number int) (comments []string) {
+	t.Helper()
+	var notes []struct {
+		Body   string `json:"body"`
+		System bool   `json:"system"`
+	}
+	p.must(t, http.MethodGet, "/merge_requests/"+strconv.Itoa(number)+"/notes", nil, &notes)
+	for _, n := range notes {
+		if !n.System {
+			comments = append(comments, n.Body)
+		}
+	}
+	return comments
+}
+
 func (p *person) close(t *testing.T, number int, labels ...string) {
 	t.Helper()
 	in := map[string]string{"state_event": "close"}
@@ -150,7 +166,7 @@ func (p *person) env(gitlab *Provider, prefix string) *providertest.Env {
 	return &providertest.Env{
 		Provider: gitlab, Repository: p.project, Base: p.base, Label: cmp.Or(prefix, "sartor-") + "ignore",
 		Branch: func(name string) string { p.created(prefix + name); return prefix + name },
-		Push:   p.push, Close: p.close, DeleteBranch: p.deleteBranch,
+		Push:   p.push, Close: p.close, DeleteBranch: p.deleteBranch, Comments: p.comments,
 		Merge: func(t *testing.T, number int) string { return p.merge(t, number, false) },
 	}
 }

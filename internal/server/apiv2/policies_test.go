@@ -319,6 +319,24 @@ var policyRequests = []struct{ method, path, body string }{
 	{http.MethodGet, "/changes/chg_0123456789abcdef", ""},
 }
 
+// TestEffectiveSettings_NobodyApproves has a policy that requires an approval, from when people could
+// sign in to the server.
+func TestEffectiveSettings_NobodyApproves(t *testing.T) {
+	db := databasetest.New(t)
+	fleettest.NewCluster(t, db, "east", tailoring("", "apps", "web"), bareDeployment("web", nil))
+	c := newPolicyTester(t, db, prometheus(t))
+	path := webOf("east") + "/effective-settings"
+	admin := newKey(t, db, access.Admin)
+	var e EffectiveSettings
+	c.get(path, &e, admin...)
+	assert.NotContains(t, codesOf(e), policies.BlockSignInRequired)
+	_, _, err := policies.NewStore(db).Put(t.Context(), access.Everything(), "ask", policies.Condition{},
+		policies.Content{Priority: 1, Enabled: true, Guardrails: policies.Guardrails{Approval: &policies.ApprovalRule{Required: true}}})
+	require.NoError(t, err)
+	c.get(path, &e, admin...)
+	assert.Contains(t, codesOf(e), policies.BlockSignInRequired)
+}
+
 // TestPolicies_DatabaseAway checks that nothing is answered or saved with an old or an
 // empty set of policies while the database is away.
 func TestPolicies_DatabaseAway(t *testing.T) {

@@ -647,11 +647,20 @@ func TestAgent_ServerRestart(t *testing.T) {
 	c.run(c.options(r, r.grpc), testTiming)
 	s.waitFor("web=1")
 	eventually(t, func() bool { return s.cluster("shop").SnapshotAt != nil }, "a snapshot")
+	// The agent sends everything again if it doesn't know that the server has it. The
+	// confirmation of the snapshot was queued before the next change is stored, and
+	// arrives before a command that is sent after that.
+	c.create(deployment("next", 1))
+	s.waitFor("next=1", "web=1")
+	require.ErrorContains(t, r.hub.SendStatus(t.Context(), "shop", &agentv1.TailoringStatus{Namespace: "shop", Name: "missing"}), "not found")
 	first := s.cluster("shop")
+	disconnects := func() int { return strings.Count(c.logs.String(), "Not connected to the server") }
+	before := disconnects()
 	r.stop()
+	eventually(t, func() bool { return disconnects() > before }, "the agent knows that the server is gone")
 	c.create(deployment("api", 2)) // while there is no server
 	s.start(ca, "1.5.0", r.grpc.Host)
-	s.waitFor("api=2", "web=1")
+	s.waitFor("api=2", "next=1", "web=1")
 	again := s.cluster("shop")
 	assert.NotEqual(t, first.ConnectedAt, again.ConnectedAt)
 	assert.Equal(t, first.SnapshotAt, again.SnapshotAt, "it only sent what changed")
@@ -660,7 +669,7 @@ func TestAgent_ServerRestart(t *testing.T) {
 	_, err := s.db.Exec(t.Context(), "DELETE FROM cluster_objects")
 	require.NoError(t, err)
 	c.run(c.options(r, r.grpc), testTiming)
-	s.waitFor("api=2", "web=1")
+	s.waitFor("api=2", "next=1", "web=1")
 }
 
 func TestAgent_Duplicates(t *testing.T) {

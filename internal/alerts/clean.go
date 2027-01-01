@@ -44,6 +44,8 @@ const (
 
 	redacted = "REDACTED"
 	noTitle  = "Alert without a title"
+	// restrictedAlert is the title of those that the service doesn't show to everybody.
+	restrictedAlert = "Restricted alert"
 )
 
 // secretNameRE matches labels that have a credential if somebody made a mistake.
@@ -81,7 +83,7 @@ func cleanSignal(s integration.Signal, l Locator, now time.Time) integration.Sig
 		s.EndsAt = nil
 	}
 	if s.Restricted {
-		title := "Restricted alert"
+		title := restrictedAlert
 		if s.Type == integration.IncidentSignal {
 			title = "Restricted incident"
 		}

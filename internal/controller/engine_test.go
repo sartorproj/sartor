@@ -58,6 +58,7 @@ const (
 	ReasonOtherTargetPullRequest     = engine.ReasonOtherTargetPullRequest
 	ReasonOwnerTargeted              = engine.ReasonOwnerTargeted
 	ReasonPodsDisagree               = engine.ReasonPodsDisagree
+	ReasonSignalsUnavailable         = engine.ReasonSignalsUnavailable
 	ReasonPullRequestCheckFailed     = engine.ReasonPullRequestCheckFailed
 	ReasonPullRequestClosed          = engine.ReasonPullRequestClosed
 	ReasonPullRequestMerged          = engine.ReasonPullRequestMerged

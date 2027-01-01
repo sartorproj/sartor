@@ -142,7 +142,7 @@ jobs:
         env:
           SARTOR_REQUIRE_POSTGRES: "1"
           SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5433/postgres?sslmode=disable
-        run: go test ./internal/agent ./internal/apikey ./internal/audit ./internal/clusters ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./internal/webhook ./cmd/server
+        run: go test ./internal/agent ./internal/apikey ./internal/audit ./internal/clusters ./internal/database/... ./internal/fleet ./internal/history ./internal/jobs ./internal/server/... ./internal/webhook ./cmd/server
 
       # A module of its own, because it needs k8s.io/kubernetes. -mod=mod takes over
       # newer versions of what the main module needs too.
