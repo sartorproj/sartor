@@ -157,6 +157,31 @@ func TestMoved_WhileSent(t *testing.T) {
 	w.gone(x.Version)
 }
 
+// opening says that the alert is about something else when the last check is over.
+type opening struct {
+	provider.Provider
+	move func()
+}
+
+func (p *opening) CreatePullRequest(ctx context.Context, req provider.CreatePRRequest) (*provider.PullRequest, error) {
+	p.move()
+	return p.Provider.CreatePullRequest(ctx, req)
+}
+
+// TestMoved_AfterTheLastCheck has a pull request for the old workload, and who asked for it gets that.
+func TestMoved_AfterTheLastCheck(t *testing.T) {
+	var git *opening
+	w := newWorld(t, func(w *world) { git = &opening{Provider: w.git}; w.provider = git })
+	x := w.ready()
+	git.move = func() { w.exec(stop); w.exec(move); w.exec(forget) }
+	c, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	assert.Equal(t, "shop/web", c.Workload.Namespace+"/"+c.Workload.Name)
+	assert.Equal(t, 1, c.Record.PRNumber)
+	require.Len(t, w.git.PullRequests(), 1)
+	w.gone(x.Version)
+}
+
 // TestMoved_WhileSaved has a fix that is saved at every moment of a move. Neither may fail, and
 // nothing may be left of it.
 func TestMoved_WhileSaved(t *testing.T) {

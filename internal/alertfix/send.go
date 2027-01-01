@@ -116,15 +116,15 @@ func (f *Fixer) Propose(ctx context.Context, scope visible.Scope, id, version st
 		return out, err
 	}
 	a.row.proposal.Asked, a.row.proposal.Ended = &by, ""
-	done := make(chan error, 1)
+	done := make(chan outcome, 1)
 	go func() {
 		// It goes on when the client doesn't wait any longer.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
 		defer cancel()
 		written, err := f.send(ctx, id, a.row)
-		details := map[string]any{}
+		details, out := map[string]any{}, outcome{err: err}
 		if written != nil && written.Change != "" {
-			details["change"] = written.Change
+			details["change"], out.change = written.Change, written.Change
 		}
 		if written != nil && written.Wait != nil {
 			details["waitingFor"] = written.Wait.Code
@@ -134,7 +134,7 @@ func (f *Fixer) Propose(ctx context.Context, scope visible.Scope, id, version st
 			text, details["waitingFor"] = "", history.WaitCluster
 		}
 		operation.End(context.WithoutCancel(ctx), text, details)
-		done <- err
+		done <- out
 	}()
 	return f.await(ctx, id, version, done)
 }
@@ -177,23 +177,34 @@ func jsonOf(a *asked) *string {
 	return new(string(data))
 }
 
-// await waits until there is a change, or done says that there is none.
-func (f *Fixer) await(ctx context.Context, id, version string, done <-chan error) (*history.Change, error) {
+// outcome is what became of a fix that was sent. change is the id of its change, if there is one.
+type outcome struct {
+	change string
+	err    error
+}
+
+// await waits until there is a change, or done says what became of the fix.
+func (f *Fixer) await(ctx context.Context, id, version string, done <-chan outcome) (*history.Change, error) {
 	limit := time.NewTimer(f.wait)
 	defer limit.Stop()
 	poll := time.NewTicker(300 * time.Millisecond)
 	defer poll.Stop()
 	last := false
 	for {
-		var failed error
 		select {
-		case failed = <-done:
-			if errors.Is(failed, errElsewhere) {
+		case sent := <-done:
+			if errors.Is(sent.err, errElsewhere) {
 				done = nil
 				continue
 			}
-			if failed != nil {
-				return nil, failed
+			if sent.err != nil {
+				return nil, sent.err
+			}
+			// The alert can be about another workload by now, and then it doesn't lead there.
+			if sent.change != "" {
+				if c, err := f.change(ctx, sent.change); c != nil || err != nil {
+					return c, err
+				}
 			}
 			last = true
 		case <-ctx.Done():
