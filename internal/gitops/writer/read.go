@@ -68,11 +68,18 @@ func readContainers(list *yaml.Node) map[string]ResourceUpdate {
 }
 
 // readKey is findKey for those who only read: it follows aliases and merge keys.
-func readKey(mapping *yaml.Node, key string) *yaml.Node { return mergedValue(mapping, key, 0) }
+func readKey(mapping *yaml.Node, key string) *yaml.Node {
+	return mergedValue(mapping, key, map[*yaml.Node]bool{})
+}
 
-func mergedValue(mapping *yaml.Node, key string, depth int) *yaml.Node {
+// mergedValue looks at every mapping once: they can merge each other, and the same one many times.
+func mergedValue(mapping *yaml.Node, key string, seen map[*yaml.Node]bool) *yaml.Node {
 	mapping = followed(mapping)
-	if v := followed(findKey(mapping, key)); v != nil || depth > maxAliasDepth {
+	if mapping == nil || seen[mapping] {
+		return nil
+	}
+	seen[mapping] = true
+	if v := followed(findKey(mapping, key)); v != nil {
 		return v
 	}
 	merged := followed(findKey(mapping, mergeKey))
@@ -85,7 +92,7 @@ func mergedValue(mapping *yaml.Node, key string, depth int) *yaml.Node {
 	}
 	// The first one that has the key counts.
 	for _, s := range sources {
-		if v := mergedValue(s, key, depth+1); v != nil {
+		if v := mergedValue(s, key, seen); v != nil {
 			return v
 		}
 	}

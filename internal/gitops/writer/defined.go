@@ -574,16 +574,14 @@ func itemAt(list *yaml.Node, s targetkind.PlaceStep) *yaml.Node {
 
 const mergeKey = "<<"
 
-// maxAliasDepth bounds the walk through merged mappings, which can refer to
-// each other.
-const maxAliasDepth = 10
-
-// inMergeKey reports whether a mapping gets key from a merge key.
-func inMergeKey(mapping *yaml.Node, key string, depth int) bool {
+// inMergeKey reports whether a mapping gets key from a merge key. seen has the mappings that it
+// looked at, because they can merge each other, and the same one many times.
+func inMergeKey(mapping *yaml.Node, key string, seen map[*yaml.Node]bool) bool {
 	merged := findKey(mapping, mergeKey)
-	if merged == nil || depth > maxAliasDepth {
-		return merged != nil
+	if merged == nil || seen[mapping] {
+		return false
 	}
+	seen[mapping] = true
 	sources := []*yaml.Node{merged}
 	if merged.Kind == yaml.SequenceNode {
 		sources = merged.Content
@@ -592,7 +590,7 @@ func inMergeKey(mapping *yaml.Node, key string, depth int) bool {
 		if s.Kind == yaml.AliasNode {
 			s = s.Alias
 		}
-		if findKey(s, key) != nil || inMergeKey(s, key, depth+1) {
+		if findKey(s, key) != nil || inMergeKey(s, key, seen) {
 			return true
 		}
 	}
