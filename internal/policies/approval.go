@@ -79,12 +79,15 @@ func (p *Policy) approval() *ApprovalRule {
 type Approval struct {
 	AllowSelf bool
 	ValidFor  time.Duration
+	// Automatic is true when Sartor itself approves what it recommends for the agent. Somebody has
+	// to approve what a person asks for, which can be without the safeguards of an analysis.
+	Automatic bool
 }
 
 // ApprovalFor returns the strictest of what matching requires, or nil when none requires an
 // approval. Nothing but a policy can require one or do without it. agent is true for what the
-// agent applies, which always requires one.
-func ApprovalFor(matching []Policy, agent bool) *Approval {
+// agent applies, which always requires one. o can be nil.
+func ApprovalFor(matching []Policy, o *Override, agent bool) *Approval {
 	var out *Approval
 	for i := range matching {
 		a := matching[i].approval()
@@ -108,10 +111,21 @@ func ApprovalFor(matching []Policy, agent bool) *Approval {
 		return out
 	}
 	if out == nil {
-		out = &Approval{ValidFor: maxAgentApproval}
+		out = &Approval{ValidFor: maxAgentApproval, Automatic: automatic(matching, o)}
 	}
 	out.ValidFor = min(out.ValidFor, maxAgentApproval)
 	return out
+}
+
+// automatic tells whether the settings of a workload let the agent apply changes automatically.
+func automatic(matching []Policy, o *Override) bool {
+	in := Input{Override: o}
+	for _, l := range in.layers(matching) {
+		if v := applyAutomatically(&l.settings); v != nil {
+			return *v
+		}
+	}
+	return false
 }
 
 // Locked returns what applies to w. Nobody can change policies or overrides until tx ends.

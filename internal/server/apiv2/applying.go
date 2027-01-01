@@ -55,7 +55,7 @@ func reasonOf(name string, text *string) (string, error) {
 
 // agentMayApply refuses a policy that lets agents apply changes when nobody can approve them.
 func (h *handler) agentMayApply(ctx context.Context, p *policies.Content) error {
-	if !p.Enabled || !p.WithAgent() {
+	if !p.Enabled || !p.WithAgent() || p.Automatic() {
 		return nil
 	}
 	refuse := func(why string) error {
@@ -81,10 +81,10 @@ func (h *handler) agentMayApply(ctx context.Context, p *policies.Content) error 
 }
 
 // agentBlocks returns what keeps the agent of the cluster at place from applying a change to w.
-func (h *handler) agentBlocks(ctx context.Context, place *clusters.Place, w policies.Workload, matching []policies.Policy, override *policies.Override, allowSelf bool) ([]policies.Block, error) {
+func (h *handler) agentBlocks(ctx context.Context, place *clusters.Place, w policies.Workload, matching []policies.Policy, override *policies.Override, terms *policies.Approval) ([]policies.Block, error) {
 	blocks := fleet.AgentBlocks(place, w)
 	block := func(code, message string) { blocks = append(blocks, policies.Block{Code: code, Message: message}) }
-	if h.canApprove() {
+	if h.canApprove() && !terms.Automatic {
 		approvers, err := h.SignIn.Approvers(ctx)
 		if err != nil {
 			return nil, err
@@ -93,7 +93,7 @@ func (h *handler) agentBlocks(ctx context.Context, place *clusters.Place, w poli
 			block(policies.BlockNoApprover, "Somebody has to approve what the agent applies, and nobody who has signed in before has the role approver for the workload")
 		}
 	}
-	if h.Fleet != nil && !allowSelf {
+	if h.Fleet != nil && !terms.AllowSelf && !terms.Automatic {
 		unknown, err := h.Fleet.RequesterUnknown(ctx, w, matching, override)
 		if err != nil {
 			return nil, err

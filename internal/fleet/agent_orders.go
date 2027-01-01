@@ -163,7 +163,7 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 	m := &agentv1.ApplyChange{
 		ClusterUid: g.run.place.UID, Change: change, Revision: r.DecidedAt.UnixMicro(),
 		Workload: &agentv1.WorkloadRef{Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Uid: r.Content.Object.UID},
-		SentAt:   timestamppb.New(g.fleet.Now()), StartBefore: timestamppb.New(r.ExpiresAt),
+		SentAt:   timestamppb.New(g.fleet.Now()), StartBefore: timestamppb.New(r.ExpiresAt), Automatic: r.Automatic(),
 	}
 	for _, u := range r.Content.Updates {
 		m.Containers = append(m.Containers, &agentv1.ContainerChange{
@@ -177,7 +177,7 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 	var refused *agents.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		return &writeback.Result{Outcome: writeback.OutcomeRefused, Message: refused.Message}, nil
+		return &writeback.Result{Outcome: writeback.OutcomeRefused, Message: refused.Message, Automatic: r.Automatic()}, nil
 	case err != nil:
 		return nil, &unconfirmedError{err}
 	}

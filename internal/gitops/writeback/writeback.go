@@ -24,6 +24,8 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
@@ -162,6 +164,12 @@ type AgentTarget struct {
 	Changed []string
 	// Limits are what the agent allows, or nil if it hasn't said. It checks them itself too.
 	Limits *podvalues.Limits
+	// Pod is what the pod template says.
+	Pod *corev1.PodSpec
+	// RunningOnly is true when new pods come with Template, until the agent changes them too.
+	RunningOnly bool
+	// Automatic is true when nobody has to approve what Sartor recommends.
+	Automatic bool
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -213,6 +221,8 @@ type Result struct {
 	ChangeID string
 	// Message says why the outcome is OutcomeRefused.
 	Message string
+	// Automatic is true when nobody had to approve what an agent was asked for.
+	Automatic bool
 	// Proposed is the record from before an agent was asked, or nil.
 	Proposed *autoscalingv1alpha1.ChangeRecord
 }

@@ -44,7 +44,8 @@ import (
 	"github.com/sartorproj/sartor/internal/policies"
 )
 
-// oldestKubernetes is the first version whose API server changes new pods with a policy.
+// oldestKubernetes is the first version whose API server changes new pods with a policy. An agent
+// that doesn't say what its cluster can do needs that.
 var oldestKubernetes = version.MajorMinor(1, 36)
 
 // AppliedKey is the name of a workload in AppliedResources.
@@ -63,16 +64,25 @@ func AgentBlocks(place *clusters.Place, w policies.Workload) (blocks []policies.
 	switch {
 	case place == nil:
 		block(policies.BlockAgentCannotApply, "No agent is connected for the cluster %s", w.Cluster)
+	case place.Resize == clusters.ResizeNone:
+		block(policies.BlockKubernetesTooOld, "The cluster can't change running pods: its API has no pods/resize, which usually comes with Kubernetes 1.33. It has %s", place.Kubernetes)
 	case place.CanApply:
 	default:
-		if v, err := version.ParseGeneric(place.Kubernetes); err == nil && v.LessThan(oldestKubernetes) {
-			block(policies.BlockKubernetesTooOld, "The agent needs Kubernetes %s or newer to apply changes, and the cluster has %s", oldestKubernetes, place.Kubernetes)
+		if v, err := version.ParseGeneric(place.Kubernetes); place.Resize == clusters.ResizeUnknown && err == nil && v.LessThan(oldestKubernetes) {
+			block(policies.BlockKubernetesTooOld, "This version of the agent needs Kubernetes %s or newer to apply changes, and the cluster has %s. A newer one may do with less", oldestKubernetes, place.Kubernetes)
 			break
 		}
 		block(policies.BlockAgentCannotApply,
 			"The agent of the cluster %s can't apply changes: that isn't turned on there, or a permission or its admission policy is missing. Its log says more", w.Cluster)
 	}
 	return blocks
+}
+
+// InGitInstead tells whether a change of w gets a pull request although r lets the agent apply it
+// automatically: it can't, or it has just failed to. Without a file in Git there is no other way.
+// failed is that of engine.AutomaticFailed.
+func InGitInstead(r *policies.Result, place *clusters.Place, w policies.Workload, failed bool) bool {
+	return r.Automatic && r.WriteBack != nil && (failed || len(AgentBlocks(place, w)) > 0)
 }
 
 // RequesterUnknown is the block of a workload whose policies or override somebody unknown edited, or
@@ -124,9 +134,9 @@ func (g *gitLog) requesterUnknown() *engine.NotAllowedError {
 // forAgent puts into d what an agent needs to apply the changes of w, whose object is nil if it
 // isn't known. It returns what keeps it from that.
 func (f *Fleet) forAgent(
-	ctx context.Context, d *engine.Decided, objects client.Reader, w policies.Workload, object metav1.Object, matching []policies.Policy, override *policies.Override, allowSelf bool,
+	ctx context.Context, d *engine.Decided, objects client.Reader, w policies.Workload, object metav1.Object, matching []policies.Policy, override *policies.Override, terms *policies.Approval,
 ) ([]policies.Block, error) {
-	d.Agent = &writeback.AgentTarget{}
+	d.Agent = &writeback.AgentTarget{Automatic: terms.Automatic}
 	d.Spec.WriteBack.IncludeInitContainers = false
 	if d.Spec.Autoscaling == nil {
 		d.Spec.Autoscaling = &autoscalingv1alpha1.AutoscalingPolicy{}
@@ -138,7 +148,7 @@ func (f *Fleet) forAgent(
 		return nil, err
 	}
 	blocks := AgentBlocks(place, w)
-	if !allowSelf {
+	if !terms.AllowSelf && !terms.Automatic {
 		unknown, err := f.RequesterUnknown(ctx, w, matching, override)
 		if err != nil {
 			return nil, err
@@ -150,14 +160,16 @@ func (f *Fleet) forAgent(
 	if len(blocks) > 0 || object == nil {
 		return blocks, nil
 	}
-	containers, err := containersOf(object)
+	pod, err := podOf(object)
 	if err != nil {
 		return nil, err
 	}
+	containers := pod.Containers
 	applied, err := appliedIn(ctx, objects, w.Namespace)
 	if err != nil {
 		return nil, err
 	}
+	d.Agent.Pod, d.Agent.RunningOnly = pod, place.Resize == clusters.ResizeRunningPods
 	d.Agent.Limits, d.Agent.UID, d.Agent.Template = place.ApplyLimits, string(object.GetUID()), map[string]autoscalingv1alpha1.ResourceRequirements{}
 	for i := range containers {
 		d.Agent.Template[containers[i].Name] = sizing.CurrentResources(&containers[i])
@@ -192,6 +204,15 @@ func (f *Fleet) placeOf(ctx context.Context, cluster string) (*clusters.Place, e
 
 // containersOf returns those of the pod template of a Deployment, StatefulSet or DaemonSet.
 func containersOf(object metav1.Object) ([]corev1.Container, error) {
+	pod, err := podOf(object)
+	if err != nil {
+		return nil, err
+	}
+	return pod.Containers, nil
+}
+
+// podOf returns what the pod template of a Deployment, StatefulSet or DaemonSet says.
+func podOf(object metav1.Object) (*corev1.PodSpec, error) {
 	encoded, err := json.Marshal(object)
 	if err != nil {
 		return nil, err
@@ -202,7 +223,7 @@ func containersOf(object metav1.Object) ([]corev1.Container, error) {
 		} `json:"spec"`
 	}
 	err = json.Unmarshal(encoded, &w)
-	return w.Spec.Template.Spec.Containers, err
+	return &w.Spec.Template.Spec, err
 }
 
 // appliedIn returns what the agent has applied in a namespace, or nil.

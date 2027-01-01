@@ -101,6 +101,8 @@ type Plan struct {
 	// Skipped holds, by container, why it is not written although it has a
 	// recommendation.
 	Skipped map[string]string
+	// NotInPlace says for a change of an agent what pods can't get while they run, and why.
+	NotInPlace []string
 }
 
 // BuildPlan converts analysis results into guarded resource updates.
