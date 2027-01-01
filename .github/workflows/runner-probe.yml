@@ -1,0 +1,19 @@
+name: Runner probe
+
+on:
+  push:
+    branches: [cursor/runner-probe-2bc2]
+
+permissions: {}
+
+jobs:
+  amd64:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 2
+    steps:
+      - run: uname -a; nproc; free -g; docker version --format '{{.Server.Version}}'
+  arm64:
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    timeout-minutes: 2
+    steps:
+      - run: uname -a; nproc; free -g; docker version --format '{{.Server.Version}}'
