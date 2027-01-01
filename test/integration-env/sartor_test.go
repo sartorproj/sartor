@@ -126,10 +126,33 @@ func (s *sartor) request(ctx context.Context, method, path string, into any) err
 // version of the server doesn't have yet. Once it has it, nothing is skipped.
 func (s *sartor) skipWithout(t *testing.T, path string) {
 	t.Helper()
-	err := s.request(t.Context(), http.MethodGet, path, new(any))
-	if err != nil && strings.Contains(err.Error(), ": 501 ") && strings.Contains(err.Error(), "This server doesn't have this yet") {
+	if notYet(s.request(t.Context(), http.MethodGet, path, new(any))) {
 		t.Skipf("the server doesn't have %s yet", path)
 	}
+}
+
+func notYet(err error) bool {
+	return err != nil && strings.Contains(err.Error(), ": 501 ") && strings.Contains(err.Error(), "This server doesn't have this yet")
+}
+
+// recording waits until the agent records changes of workloads, which begins some
+// seconds after it has connected. What changes before that has no known cause.
+func (s *sartor) recording(t *testing.T) {
+	t.Helper()
+	eventually(t, "changes are recorded", 2*time.Minute, func(ctx context.Context) error {
+		var changes struct {
+			Gaps []json.RawMessage `json:"gaps"`
+		}
+		since := time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+		err := s.request(ctx, http.MethodGet, "/api/v2/cluster-changes?type=spec&type=rollout&cluster="+testCluster+"&since="+since, &changes)
+		if notYet(err) {
+			return nil
+		}
+		if err == nil && len(changes.Gaps) > 0 {
+			err = fmt.Errorf("nobody records them: %s", changes.Gaps)
+		}
+		return err
+	})
 }
 
 func (s *sartor) pods(ctx context.Context) ([]corev1.Pod, error) {

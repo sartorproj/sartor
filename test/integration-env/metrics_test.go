@@ -144,6 +144,7 @@ func TestAlertStory(t *testing.T) {
 		_ = c.Delete(context.Background(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: storyNamespace, Name: name}})
 	})
 	rolledOut(t, c, key)
+	s.recording(t)
 
 	changed := time.Now().Truncate(time.Second)
 	prometheusAddress := nodePort(t, c, 30090)
