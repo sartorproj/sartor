@@ -265,7 +265,7 @@ describe('summaryWarnings', () => {
 });
 
 const explanation = normalizeExplanation(EMBEDDED_EXPLANATION);
-const sparse = normalizeExplanation(EXPLANATION_SPARSE_RESPONSE.data);
+const sparse = normalizeExplanation(EXPLANATION_SPARSE_RESPONSE);
 
 describe('recommendation table', () => {
   test('rows carry units, change and a short basis from the server steps', () => {

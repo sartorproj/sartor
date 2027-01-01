@@ -17,6 +17,8 @@ limitations under the License.
 package service
 
 import (
+	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -260,4 +262,136 @@ func TestBuildWorkloadRow_Identity(t *testing.T) {
 	assert.Equal(t, "workload-namespace", row.WorkloadNamespace)
 	assert.Equal(t, []string{"HPA", "VPA"}, row.AutoscalerKinds)
 	assert.Equal(t, 1, row.AutoscalerConflicts)
+}
+
+// sumDataset has several clusters, namespaces (one overridden by
+// spec.target.namespace), increases, decreases, zero replicas, partial
+// recommendations and excluded Tailorings.
+func sumDataset() []autoscalingv1alpha1.Tailoring {
+	overridden := analyzed("example-namespace", "overridden", "example-cluster", replicas(3), ctr("app", "2", "3Gi", "1", "1Gi"))
+	overridden.Spec.Target.Namespace = "workload-namespace"
+	return []autoscalingv1alpha1.Tailoring{
+		analyzed("example-namespace", "a-app", "example-cluster", replicas(2),
+			ctr("app", "1", "1Gi", "500m", "512Mi"), ctr("sidecar", "100m", "64Mi", "200m", "128Mi")),
+		analyzed("example-namespace", "b-app", "example-cluster", replicas(5), ctr("app", "250m", "256Mi", "750m", "1Gi")),
+		analyzed("example-namespace", "c-app", "example-cluster", replicas(0), ctr("app", "4", "8Gi", "1", "1Gi")),
+		analyzed("another-namespace", "d-app", "example-cluster", replicas(1), ctr("app", "1", "", "300m", "")),
+		analyzed("another-namespace", "e-app", "other-cluster", replicas(7), ctr("app", "", "2Gi", "", "1Gi")),
+		analyzed("another-namespace", "f-app", "other-cluster", replicas(1),
+			ctr("app", "3", "1Gi", "1", "4Gi"), ctr("extra", "1", "1Gi", "", "")),
+		analyzed("example-namespace", "g-app", "", replicas(2), ctr("app", "1500m", "1536Mi", "1", "1Gi")),
+		overridden,
+		notAnalyzed("example-namespace", "pending"),
+		analyzed("example-namespace", "no-replicas", "example-cluster", nil, ctr("app", "8", "8Gi", "1", "1Gi")),
+		analyzed("another-namespace", "no-recommendation", "other-cluster", replicas(3), ctr("app", "8", "8Gi", "", "")),
+	}
+}
+
+func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
+	sum.CPU.ReclaimableCores += w.CPU.ReclaimableCores
+	sum.CPU.IncreaseCores += w.CPU.IncreaseCores
+	sum.CPU.NetCores += w.CPU.NetCores
+	sum.CPU.TotalRequestedCores += w.CPU.TotalRequestedCores
+	sum.Memory.ReclaimableGiB += w.Memory.ReclaimableGiB
+	sum.Memory.IncreaseGiB += w.Memory.IncreaseGiB
+	sum.Memory.NetGiB += w.Memory.NetGiB
+	sum.Memory.TotalRequestedGiB += w.Memory.TotalRequestedGiB
+	if w.Cost != nil {
+		if sum.Cost == nil {
+			sum.Cost = &CostSavings{}
+		}
+		sum.Cost.ReclaimablePerHour += w.Cost.ReclaimablePerHour
+		sum.Cost.IncreasePerHour += w.Cost.IncreasePerHour
+		sum.Cost.NetPerHour += w.Cost.NetPerHour
+		sum.Cost.ReclaimablePerMonth += w.Cost.ReclaimablePerMonth
+		sum.Cost.IncreasePerMonth += w.Cost.IncreasePerMonth
+		sum.Cost.NetPerMonth += w.Cost.NetPerMonth
+	}
+}
+
+func assertAmountsEqual(t *testing.T, want, got SavingsAmounts, msg string) {
+	t.Helper()
+	assert.InDelta(t, want.CPU.ReclaimableCores, got.CPU.ReclaimableCores, delta, msg)
+	assert.InDelta(t, want.CPU.IncreaseCores, got.CPU.IncreaseCores, delta, msg)
+	assert.InDelta(t, want.CPU.NetCores, got.CPU.NetCores, delta, msg)
+	assert.InDelta(t, want.CPU.TotalRequestedCores, got.CPU.TotalRequestedCores, delta, msg)
+	assert.InDelta(t, want.Memory.ReclaimableGiB, got.Memory.ReclaimableGiB, delta, msg)
+	assert.InDelta(t, want.Memory.IncreaseGiB, got.Memory.IncreaseGiB, delta, msg)
+	assert.InDelta(t, want.Memory.NetGiB, got.Memory.NetGiB, delta, msg)
+	assert.InDelta(t, want.Memory.TotalRequestedGiB, got.Memory.TotalRequestedGiB, delta, msg)
+	require.Equal(t, want.Cost == nil, got.Cost == nil, msg)
+	if want.Cost != nil {
+		assert.InDelta(t, want.Cost.ReclaimablePerHour, got.Cost.ReclaimablePerHour, delta, msg)
+		assert.InDelta(t, want.Cost.IncreasePerHour, got.Cost.IncreasePerHour, delta, msg)
+		assert.InDelta(t, want.Cost.NetPerHour, got.Cost.NetPerHour, delta, msg)
+		assert.InDelta(t, want.Cost.ReclaimablePerMonth, got.Cost.ReclaimablePerMonth, delta, msg)
+		assert.InDelta(t, want.Cost.IncreasePerMonth, got.Cost.IncreasePerMonth, delta, msg)
+		assert.InDelta(t, want.Cost.NetPerMonth, got.Cost.NetPerMonth, delta, msg)
+	}
+}
+
+// TestSavingsOf_AddUpToSavingsReport checks that the workload rows add
+// up to the totals, byCluster and byNamespace of the savings report.
+func TestSavingsOf_AddUpToSavingsReport(t *testing.T) {
+	cpuPrice, memPrice := 0.04, 0.005
+	pricing := SavingsPricing{CPUPricePerCoreHour: &cpuPrice, MemPricePerGiBHour: &memPrice}
+	items := sumDataset()
+	report := BuildSavings(items, pricing)
+	type nsKey struct{ cluster, namespace string }
+	var total SavingsAmounts
+	clusters := map[string]*SavingsAmounts{}
+	namespaces := map[nsKey]*SavingsAmounts{}
+	included := 0
+	for i := range items {
+		w := SavingsOf(&items[i], pricing)
+		if !w.Included {
+			continue
+		}
+		included++
+		key := nsKey{w.Cluster, w.WorkloadNamespace}
+		if clusters[w.Cluster] == nil {
+			clusters[w.Cluster] = &SavingsAmounts{}
+		}
+		if namespaces[key] == nil {
+			namespaces[key] = &SavingsAmounts{}
+		}
+		addAmounts(&total, w)
+		addAmounts(clusters[w.Cluster], w)
+		addAmounts(namespaces[key], w)
+	}
+	assert.Equal(t, report.Tailorings.Included, included)
+	assertAmountsEqual(t, report.Totals, total, "totals")
+
+	require.Len(t, clusters, len(report.ByCluster))
+	for _, g := range report.ByCluster {
+		require.Contains(t, clusters, g.Cluster)
+		assertAmountsEqual(t, g.SavingsAmounts, *clusters[g.Cluster], "cluster "+g.Cluster)
+	}
+	require.Len(t, namespaces, len(report.ByNamespace))
+	for _, g := range report.ByNamespace {
+		key := nsKey{g.Cluster, g.Namespace}
+		require.Contains(t, namespaces, key)
+		assertAmountsEqual(t, g.SavingsAmounts, *namespaces[key], "namespace "+g.Cluster+"/"+g.Namespace)
+	}
+}
+
+// TestSavingsOf_ExtremeValuesStayEncodable checks that the largest
+// accepted quantities, replica count and prices give finite row figures.
+func TestSavingsOf_ExtremeValuesStayEncodable(t *testing.T) {
+	item := analyzed("example-namespace", "example-app", "", replicas(math.MaxInt32),
+		ctr("max", "1048576", "1Pi", "0", "0"),
+		ctr("min", "0", "0", "1048576", "1Pi"),
+		ctr("absurd", "1e30", "999999Ei", "1m", "1Ki"),
+	)
+	w := SavingsOf(&item, SavingsPricing{CPUPricePerCoreHour: ptrFloat(1e9), MemPricePerGiBHour: ptrFloat(1e9)})
+	for _, v := range []float64{
+		w.CPU.TotalRequestedCores, w.CPU.TotalRecommendedCores, w.CPU.ReclaimableCores,
+		w.Memory.TotalRequestedGiB, w.Memory.TotalRecommendedGiB, w.Memory.ReclaimableGiB,
+		w.Cost.ReclaimablePerHour, w.Cost.NetPerHour,
+	} {
+		assert.False(t, math.IsInf(v, 0) || math.IsNaN(v), "value %v", v)
+	}
+	assert.Equal(t, DirectionUnchanged, *w.Direction, "the max and min containers cancel out")
+	_, err := json.Marshal(w)
+	require.NoError(t, err)
 }

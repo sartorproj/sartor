@@ -8,7 +8,7 @@ import { NotFollowedList } from '@/pages/workloads/NotFollowed';
 import { discovered } from '@/pages/workloads/useDiscovered';
 import { GPUCard } from './TailoringGPUs';
 
-const report = (gpu?: object, changes: object = {}) => normalizeDiscoveryReport({ ...DISCOVERY_REPORT_RESPONSE.data, cluster: 'east', ...changes, gpu });
+const report = (gpu?: object, changes: object = {}) => normalizeDiscoveryReport({ ...DISCOVERY_REPORT_RESPONSE, cluster: 'east', ...changes, gpu });
 const plain = (markup: string) => markup.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
 const render = (node: React.ReactNode) =>
   renderToStaticMarkup(
@@ -16,7 +16,7 @@ const render = (node: React.ReactNode) =>
       <MemoryRouter>{node}</MemoryRouter>
     </QueryClientProvider>,
   );
-const { data } = DISCOVERY_REPORT_RESPONSE;
+const data = DISCOVERY_REPORT_RESPONSE;
 const page = (gpu?: object) =>
   render(
     <NotFollowedList

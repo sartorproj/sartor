@@ -6,7 +6,7 @@ import type { QueryView } from '@/lib/analytics';
 import { VERIFIED_SAVINGS_RESPONSE } from '@/lib/serverContract.fixtures';
 import { VerifiedSavings } from './VerifiedSavings';
 
-const DATA = VERIFIED_SAVINGS_RESPONSE.data;
+const DATA = VERIFIED_SAVINGS_RESPONSE;
 const html = (query: Partial<QueryView<VerifiedSavingsReport>>) =>
   renderToStaticMarkup(
     <MemoryRouter>

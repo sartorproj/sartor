@@ -57,10 +57,6 @@ type Source interface {
 	// pod over window, one sample per step and at most MaxHistoryPoints.
 	GetContainerHistory(ctx context.Context, namespace string, w Workload, window, step time.Duration) (map[string]ContainerHistory, error)
 
-	// GetTimeSeriesMetrics returns the usage of one container of the busiest
-	// pod over window. CPU is in cores, memory in MiB.
-	GetTimeSeriesMetrics(ctx context.Context, namespace string, w Workload, container, resourceType string, window time.Duration) ([]TimeSeriesPoint, error)
-
 	// GetUsageSeries returns the usage of one container over window,
 	// aggregated over the workload's pods with agg (AggregationMax,
 	// AggregationAvg or AggregationSum), and with podCount the number of

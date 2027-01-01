@@ -42,7 +42,6 @@ func TestSource(t *testing.T) {
 		func() error { _, err := s.GetContainerMetrics(ctx, "apps", w, time.Hour); return err },
 		func() error { _, err := s.GetPeakPodMemory(ctx, "apps", w, time.Hour, 95); return err },
 		func() error { _, err := s.GetContainerHistory(ctx, "apps", w, time.Hour, time.Minute); return err },
-		func() error { _, err := s.GetTimeSeriesMetrics(ctx, "apps", w, "app", "cpu", time.Hour); return err },
 		func() error {
 			_, err := s.GetUsageSeries(ctx, "apps", w, "app", "cpu", "max", time.Hour, false)
 			return err
@@ -56,7 +55,7 @@ func TestSource(t *testing.T) {
 	}
 
 	calls := s.Calls()
-	require.Len(t, calls, 11)
+	require.Len(t, calls, 10)
 	assert.Equal(t, Call{Method: "GetReplicas", Namespace: "apps", Workload: w}, calls[1])
-	assert.Equal(t, Call{Method: "GetLargestNodeMemory", Workload: metrics.Workload{Cluster: "example"}}, calls[10])
+	assert.Equal(t, Call{Method: "GetLargestNodeMemory", Workload: metrics.Workload{Cluster: "example"}}, calls[9])
 }

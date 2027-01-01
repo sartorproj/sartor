@@ -17,14 +17,14 @@ limitations under the License.
 package api
 
 import (
-	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,9 +35,8 @@ import (
 	"github.com/sartorproj/sartor/internal/service"
 )
 
-// The chart asks for the pods that the analysis found, also with the legacy
-// parameter podNamePrefix.
-func TestGetPrometheusMetrics_OtherKinds(t *testing.T) {
+// The usage is that of the pods that the analysis found.
+func TestMCP_GetWorkloadMetrics_OtherKinds(t *testing.T) {
 	var queries []string
 	prom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		queries = append(queries, r.FormValue("query"))
@@ -100,6 +99,7 @@ definitions:
   kinds:
   - {group: example.com, kind: App, resource: apps, versions: [v1], components: [{name: pods, podSpec: spec.template.spec}]}
 `))
+	cs := connectMCP(t, h)
 
 	for _, tt := range []struct {
 		kind, name, err string
@@ -121,52 +121,39 @@ definitions:
 		{kind: "CronJob", name: `report"} or up{a="`, err: "no Tailoring targets it"},
 		{kind: `CronJob"} or up{a="`, name: "report", err: "unsupported workload kind"},
 	} {
-		for _, parameter := range []string{"name", "podNamePrefix"} {
-			queries = nil
-			params := url.Values{
-				"namespace": {"apps"}, "kind": {tt.kind}, parameter: {tt.name}, "containerName": {"app"}, "cluster": {cluster},
-				"resourceType": {"memory"}, "aggregation": {"max"}, "include": {"podCount"},
-			}
-			rec := httptest.NewRecorder()
-			h.GetPrometheusMetrics(rec, httptest.NewRequest(http.MethodGet, "/api/v1/prometheus/metrics?"+params.Encode(), nil))
-			var got struct {
-				Error string
-				Data  service.UsageSeriesResponse
-			}
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-			if tt.err != "" {
-				assert.Equal(t, http.StatusBadRequest, rec.Code)
-				assert.Contains(t, got.Error, tt.err)
-				assert.Empty(t, queries)
-				continue
-			}
-			require.Equal(t, http.StatusOK, rec.Code, got.Error)
-			assert.Empty(t, got.Data.Points)
-			assert.Contains(t, got.Data.Reason, "No memory samples of container app")
-			require.Len(t, queries, 3)
-			assert.Contains(t, queries[0], tt.owner)
-			for _, q := range queries {
-				assert.Equal(t, strings.Count(q, `namespace="`), strings.Count(q, `cluster="east", namespace="apps"`), q)
-			}
-			assert.Contains(t, queries[1], `pod=~"`+tt.pods)
+		queries = nil
+		res := callTool(t, cs, toolGetWorkloadMetrics, map[string]any{
+			"namespace": "apps", "kind": tt.kind, "workload": tt.name, "container": "app", "cluster": cluster, "resource": "memory", "include": []string{"podCount"},
+		})
+		if tt.err != "" {
+			requireToolError(t, res, tt.err)
+			assert.Empty(t, queries)
+			continue
 		}
+		got := decodeTool[MCPWorkloadMetrics](t, res)
+		assert.Empty(t, got.Points)
+		assert.Contains(t, got.Reason, "No memory samples of container app")
+		require.Len(t, queries, 3)
+		assert.Contains(t, queries[0], tt.owner)
+		for _, q := range queries {
+			assert.Equal(t, strings.Count(q, `namespace="`), strings.Count(q, `cluster="east", namespace="apps"`), q)
+		}
+		assert.Contains(t, queries[1], `pod=~"`+tt.pods)
 	}
 
-	for kind, want := range map[string]string{"CronJob report": "", "Rollout shop": "5m0s"} {
-		kind, name, _ := strings.Cut(kind, " ")
-		got := getJSON[service.UsageSeriesResponse](t, h, "/api/v1/prometheus/metrics?namespace=apps&containerName=app&resourceType=cpu&aggregation=max&cluster=east&kind="+kind+"&name="+name)
-		assert.Equal(t, want, got.RateWindow, kind)
+	ask := func(changed map[string]any) *mcp.CallToolResult {
+		args := map[string]any{"namespace": "apps", "kind": "CronJob", "workload": "report", "container": "app", "cluster": cluster, "resource": "cpu"}
+		maps.Copy(args, changed)
+		return callTool(t, cs, toolGetWorkloadMetrics, args)
 	}
+	assert.Empty(t, decodeTool[MCPWorkloadMetrics](t, ask(nil)).RateWindow)
+	assert.Equal(t, "5m0s", decodeTool[MCPWorkloadMetrics](t, ask(map[string]any{"kind": "Rollout", "workload": "shop"})).RateWindow)
 
 	for param, value := range map[string]string{
-		"containerName": `app"} or up{a="`, "namespace": `apps"} or up{a="`, "cluster": `east"} or up{a="`, "window": "1h] or up[1h", "aggregation": "max(up) or sum", "resourceType": "up",
+		"container": `app"} or up{a="`, "namespace": `apps"} or up{a="`, "cluster": `east"} or up{a="`, "window": "1h] or up[1h", "aggregation": "max(up) or sum", "resource": "up",
 	} {
 		queries = nil
-		params := url.Values{"namespace": {"apps"}, "kind": {"CronJob"}, "podNamePrefix": {"report"}, "containerName": {"app"}, "cluster": {cluster}, "resourceType": {"cpu"}}
-		params.Set(param, value)
-		rec := httptest.NewRecorder()
-		h.GetPrometheusMetrics(rec, httptest.NewRequest(http.MethodGet, "/api/v1/prometheus/metrics?"+params.Encode(), nil))
-		assert.Equal(t, http.StatusBadRequest, rec.Code, param)
+		requireToolError(t, ask(map[string]any{param: value}))
 		assert.Empty(t, queries, param)
 	}
 }
@@ -175,9 +162,9 @@ definitions:
 func TestComponents_AreApart(t *testing.T) {
 	eo := kafkaTailoring("eo", "entity-operator", "bus-entity-operator", "topic-operator")
 	cc := kafkaTailoring("cc", "cruise-control", "bus-cruise-control", "cruise-control")
-	h := NewHandler(readOnlyClient(t, eo, cc))
+	cs := connectMCP(t, NewHandler(readOnlyClient(t, eo, cc)))
 
-	list := getJSON[[]service.TailoringSummary](t, h, "/api/v1/tailorings")
+	list := decodeTool[MCPTailoringList](t, callTool(t, cs, toolListTailorings, nil)).Tailorings
 	require.Len(t, list, 2)
 	components := map[string]string{}
 	for _, s := range list {

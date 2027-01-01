@@ -149,14 +149,7 @@ func allRoutes(t *testing.T) []route {
 			routes = append(routes, route{method, "/api/v2" + strings.NewReplacer("{", "", "}", "").Replace(template)})
 		}
 	}
-	for _, path := range access.V1 {
-		if strings.HasSuffix(path, "/") {
-			path += "apps/web"
-		}
-		routes = append(routes, route{http.MethodGet, path})
-	}
-	return append(routes, route{http.MethodPost, "/api/v1/argocd/apps/argocd/web/sync"},
-		route{http.MethodPost, "/api/v1/argocd/apps/argocd/web/refresh"})
+	return routes
 }
 
 func TestAttack_NoCredential(t *testing.T) {
@@ -173,7 +166,7 @@ func TestAttack_NoCredential(t *testing.T) {
 func attackWithoutCredential(t *testing.T, g *guarded) {
 	// These are for who hasn't signed in yet. TestSignIn_Public has them.
 	routes := slices.DeleteFunc(allRoutes(t), func(r route) bool { return publicOperations[r.path] != "" })
-	require.Greater(t, len(routes), 80)
+	require.Greater(t, len(routes), 60)
 	receiver := map[string]bool{}
 	for _, form := range []string{"%s", "%s?api_key=", "http://healthz%s"} {
 		receiver[fmt.Sprintf(form, "/api/v2/alert-receivers/receiver")] = true
@@ -273,12 +266,13 @@ func TestAttack_Credentials(t *testing.T) {
 				if bearing != "" {
 					headers["Authorization"] = "Bearer " + bearing
 				}
-				for _, path := range []string{"/api/v1/strategies", "/api/v2/strategies"} {
+				for _, path := range []string{mcpPath, "/api/v2/strategies"} {
 					want := works(inHeader) || inHeader == "" && works(inBearer)
 					if inHeader == "" && inBearer == "" {
-						want = inURL == "secret" && strings.HasPrefix(path, "/api/v1") // Only there, and only the old kind of key.
+						want = inURL == "secret" && path == mcpPath // Only there, and only the old kind of key.
 					}
-					rec := do(g, http.MethodGet, path+"?api_key="+query, headers, "")
+					method := map[string]string{mcpPath: http.MethodPost, "/api/v2/strategies": http.MethodGet}[path]
+					rec := do(g, method, path+"?api_key="+query, headers, initializeBody)
 					// The API v2 then says that it knows no such parameter.
 					admitted := rec.Code == http.StatusOK || rec.Code == http.StatusBadRequest && strings.HasPrefix(path, "/api/v2")
 					assert.Equal(t, want, admitted, "%s with %q as X-API-Key, %q as Bearer and %q in the URL: %d", path, inHeader,
@@ -378,17 +372,6 @@ func TestAttack_ViewerWrites(t *testing.T) {
 	for name, k := range map[string]apikey.Key{"viewer": {Role: access.Viewer},
 		"limited": {Role: access.Operator, Clusters: []string{"east"}}} {
 		key := bearer(g.key(k))
-		known := len(g.events(audit.Query{}))
-		for _, r := range allRoutes(t) {
-			for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-				if strings.HasPrefix(r.path, "/api/v1/") {
-					rec := do(g, method, r.path, key, "{}")
-					assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s %s", name, method, r.path)
-				}
-			}
-		}
-		assert.Greater(t, len(g.events(audit.Query{Action: string(audit.AccessRefused)})), known)
-
 		if name == "limited" {
 			assert.Equal(t, http.StatusForbidden, do(g, http.MethodPost, mcpPath, key, initializeBody).Code,
 				"without the clusters of a fleet it knows only one")
@@ -412,31 +395,24 @@ func TestAttack_ViewerWrites(t *testing.T) {
 	for _, e := range g.events(audit.Query{}) {
 		assert.Contains(t, []audit.Action{audit.AccessRefused, audit.APIKeyCreate}, e.Action)
 	}
-	v1 := g.events(audit.Query{Action: string(audit.AccessRefused), Object: "POST /api/v1/argocd/apps/sync"})
-	require.Len(t, v1, 2)
-	assert.Equal(t, "The caller has no right to do this", v1[0].Reason)
+	assert.Len(t, g.events(audit.Query{Action: string(audit.AccessRefused), Object: "POST other"}), 1, "the limited key")
 }
 
-// TestAttack_LimitedKeyOnV1 has keys that a rule or their own limits keep out of somewhere.
-func TestAttack_LimitedKeyOnV1(t *testing.T) {
+// TestAttack_RemovedRoutes changes nothing and tells nothing about keys, and a route that only looks like
+// a removed one still needs a key.
+func TestAttack_RemovedRoutes(t *testing.T) {
 	g := newGuarded(t)
-	for name, k := range map[string]apikey.Key{
-		"cluster":   {Role: access.Admin, Clusters: []string{"home"}},
-		"namespace": {Role: access.Operator, Namespaces: []string{"apps"}},
-		"patterns":  {Role: access.Admin, Clusters: []string{"hom*"}},
-		"both":      {Role: access.Viewer, Clusters: []string{"*"}, Namespaces: []string{"apps-*"}},
-	} {
-		key := bearer(g.key(k))
-		for _, r := range allRoutes(t) {
-			if strings.HasPrefix(r.path, "/api/v1/") {
-				for _, path := range []string{r.path, r.path + "?cluster=home&namespace=apps"} {
-					assert.Equal(t, http.StatusForbidden, do(g, r.method, path, key, "").Code, "%s: %s", name, path)
-				}
-			}
+	for _, headers := range []map[string]string{nil, bearer("wrong"), bearer(testAPIKey), bearer(g.key(apikey.Key{Role: access.Viewer}))} {
+		for _, r := range []route{{http.MethodGet, "/api/v1/tailorings"}, {http.MethodPost, "/api/v1/argocd/apps/argocd/web/sync"}} {
+			rec := do(g, r.method, r.path, headers, "{}")
+			assert.Equal(t, http.StatusGone, rec.Code)
+			assert.Equal(t, auth.CodeGone, codeOf(rec))
 		}
 	}
-	unlimited := bearer(g.key(apikey.Key{Role: access.Viewer}))
-	assert.Equal(t, http.StatusOK, do(g, http.MethodGet, "/api/v1/strategies", unlimited, "").Code)
+	for _, path := range []string{"/api/v1", "/api/v1/", "/api/v1/query", "/api/v1/../v2/clusters", "//api/v1/atelier"} {
+		assert.NotContains(t, []int{http.StatusOK, http.StatusGone}, do(g, http.MethodGet, path, nil, "").Code, path)
+	}
+	assert.Len(t, g.events(audit.Query{}), 1, "only the key that was made")
 }
 
 // TestAttack_ChangeTheLog asks for every way to change or delete events.

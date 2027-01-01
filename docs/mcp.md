@@ -9,7 +9,7 @@ By default there are ten read-only tools:
 - `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
 - `get_tailoring`: the full status of one Tailoring (without `recommendationHistory`), the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
 - `get_workload_metrics`: a container's CPU or memory usage from Prometheus, aggregated across the pods of its workload.
-- `get_savings_summary`: the savings of `GET /api/v1/analytics/savings`.
+- `get_savings_summary`: the savings of [`GET /api/v2/analytics/savings`](api-reference.md#savings).
 - `get_gpu_report`: how the [GPUs](gpu.md) of every cluster are used and what could change, from the last `--auto-discover` scan.
 - `get_consolidation_blockers`: [what keeps nodes from being removed](consolidation.md), how to fix it and what the nodes cost, for clusters whose agent has `--collect-nodes`. The arguments are `cluster` and `limit`, the number of blockers per cluster (default 20, at most 100).
 - `list_recommendations`: the recommendation of every workload matching the filters below: cluster, Tailoring, target workload, current vs. recommended requests and limits per container, estimated saving (`(current - recommended requests) x replicas`, in cores and GiB; for [jobs](target-kinds.md#savings) times the average number of running pods), a short reason built from `status.lastAnalysis.explanation`, the [confidence](configuration.md#confidence), and whether it can be applied. Sorted by cluster, workload namespace and workload name, and paginated with `limit` (default 50, at most 200) and `offset`; `nextOffset` is set while more entries remain.

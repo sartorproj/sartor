@@ -82,6 +82,7 @@ const (
 	CodeFixNotPossible      = "fix_not_possible"
 	CodePositionTaken       = "position_taken"
 	CodeTooManyRoutes       = "too_many_routes"
+	CodeGone                = "gone"
 )
 
 // Problem is an error of the API v2, as described in RFC 9457.

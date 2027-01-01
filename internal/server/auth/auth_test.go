@@ -33,7 +33,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
 
-const v1Path, v2Path = "/api/v1/tailorings", "/api/v2/server-info"
+const otherPath, v2Path = "/mcp", "/api/v2/server-info"
 
 // seen answers with who the middleware says is asking.
 var seen = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +74,7 @@ func TestMiddleware_NoKeys(t *testing.T) {
 		"no database": {},
 		"database":    {Database: apikey.NewStore(databasetest.New(t))},
 	} {
-		for _, path := range []string{v1Path, v2Path, "/mcp"} {
+		for _, path := range []string{otherPath, v2Path} {
 			status, body := ask(t, Middleware(keys, seen), http.MethodPost, path, "X-API-Key", "something")
 			assert.Equal(t, http.StatusOK, status, name)
 			assert.Equal(t, map[string]any{"role": "admin", "clusters": nil, "authenticated": false}, body, name)
@@ -86,19 +86,19 @@ func TestMiddleware_FirstDatabaseKeyTurnsAuthenticationOn(t *testing.T) {
 	db := databasetest.New(t)
 	keys := apikey.NewStore(db)
 	h := Middleware(Keys{Database: keys}, seen)
-	status, _ := ask(t, h, http.MethodGet, v1Path)
+	status, _ := ask(t, h, http.MethodGet, otherPath)
 	require.Equal(t, http.StatusOK, status)
 
 	// Made by somebody else, for example with the keys command.
 	token, id := newKey(t, apikey.NewStore(db), access.Viewer)
-	status, body := ask(t, h, http.MethodGet, v1Path)
+	status, body := ask(t, h, http.MethodGet, otherPath)
 	assert.Equal(t, http.StatusUnauthorized, status)
 	assert.Equal(t, map[string]any{"success": false, "error": "API key required"}, body)
-	status, _ = ask(t, h, http.MethodGet, v1Path, "Authorization", "Bearer "+token)
+	status, _ = ask(t, h, http.MethodGet, otherPath, "Authorization", "Bearer "+token)
 	assert.Equal(t, http.StatusOK, status)
 
 	require.NoError(t, keys.Revoke(t.Context(), id, actor.Actor{Kind: actor.System}))
-	status, _ = ask(t, h, http.MethodGet, v1Path)
+	status, _ = ask(t, h, http.MethodGet, otherPath)
 	assert.Equal(t, http.StatusUnauthorized, status, "without a usable key, nobody gets in")
 }
 
@@ -115,7 +115,7 @@ func TestMiddleware_KeysThatDoNotWork(t *testing.T) {
 
 	for name, test := range map[string]struct {
 		query, key string
-		v1         int
+		other      int
 		message    string
 		code       string
 	}{
@@ -126,8 +126,8 @@ func TestMiddleware_KeysThatDoNotWork(t *testing.T) {
 		"expired":         {"", expired, http.StatusForbidden, "The API key has expired", CodeKeyInvalid},
 		"database in URL": {"?api_key=" + valid, "", http.StatusForbidden, "This API key can't be sent in the URL", CodeKeyRequired},
 	} {
-		status, body := ask(t, h, http.MethodGet, v1Path+test.query, "X-API-Key", test.key)
-		assert.Equal(t, test.v1, status, name)
+		status, body := ask(t, h, http.MethodGet, otherPath+test.query, "X-API-Key", test.key)
+		assert.Equal(t, test.other, status, name)
 		assert.Equal(t, test.message, body["error"], name)
 		status, body = ask(t, h, http.MethodGet, v2Path+test.query, "X-API-Key", test.key)
 		assert.Equal(t, http.StatusUnauthorized, status, name)
@@ -135,7 +135,7 @@ func TestMiddleware_KeysThatDoNotWork(t *testing.T) {
 		assert.NotContains(t, body["detail"], valid)
 	}
 
-	status, _ := ask(t, h, http.MethodGet, v1Path+"?api_key=secret")
+	status, _ := ask(t, h, http.MethodGet, otherPath+"?api_key=secret")
 	assert.Equal(t, http.StatusOK, status, "as before")
 	status, body := ask(t, h, http.MethodGet, v2Path+"?api_key=secret")
 	assert.Equal(t, http.StatusUnauthorized, status)
@@ -146,10 +146,8 @@ func TestMiddleware_Roles(t *testing.T) {
 	keys := apikey.NewStore(databasetest.New(t))
 	viewer, _ := newKey(t, keys, access.Viewer)
 	operator, _ := newKey(t, keys, access.Operator)
-	admin, _ := newKey(t, keys, access.Admin)
 	limited, _ := newKey(t, keys, access.Admin, "a")
 	h := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: keys}, seen)
-	const sync = "/api/v1/argocd/apps/ns/name/sync"
 
 	for _, test := range []struct {
 		name, method, path, key string
@@ -157,24 +155,19 @@ func TestMiddleware_Roles(t *testing.T) {
 		want                    int
 		role                    string
 	}{
-		{"viewer reads", http.MethodGet, v1Path, viewer, nil, http.StatusOK, "viewer"},
+		{"viewer reads", http.MethodGet, otherPath, viewer, nil, http.StatusOK, "viewer"},
 		{"viewer reads v2", http.MethodGet, v2Path, viewer, nil, http.StatusOK, "viewer"},
-		{"viewer uses MCP", http.MethodPost, "/mcp", viewer, nil, http.StatusOK, "viewer"},
-		{"viewer syncs", http.MethodPost, sync, viewer, nil, http.StatusForbidden, ""},
+		{"viewer uses MCP", http.MethodPost, otherPath, viewer, nil, http.StatusOK, "viewer"},
+		{"operator uses MCP", http.MethodPost, otherPath, operator, nil, http.StatusOK, "operator"},
 		{"viewer writes v2, which its handler refuses", http.MethodPut, v2Path, viewer, nil, http.StatusOK, "viewer"},
-		{"operator syncs", http.MethodPost, sync, operator, nil, http.StatusOK, "operator"},
-		{"admin syncs", http.MethodPost, sync, admin, nil, http.StatusOK, "admin"},
-		{"Secret key syncs", http.MethodPost, sync, "secret", nil, http.StatusOK, "admin"},
 
-		{"lowered", http.MethodGet, v1Path, "secret", []string{"viewer"}, http.StatusOK, "viewer"},
-		{"lowered, syncs", http.MethodPost, sync, "secret", []string{"viewer"}, http.StatusForbidden, ""},
-		{"never raised", http.MethodPost, sync, viewer, []string{"admin"}, http.StatusForbidden, ""},
+		{"lowered", http.MethodGet, otherPath, "secret", []string{"viewer"}, http.StatusOK, "viewer"},
+		{"never raised", http.MethodGet, v2Path, viewer, []string{"admin"}, http.StatusOK, "viewer"},
 		{"lowest counts", http.MethodGet, v2Path, "secret", []string{"admin", "operator, viewer"}, http.StatusOK, "viewer"},
 		{"invalid", http.MethodGet, v2Path, "secret", []string{"nobody"}, http.StatusBadRequest, ""},
-		{"empty", http.MethodGet, v1Path, "secret", []string{""}, http.StatusBadRequest, ""},
+		{"empty", http.MethodGet, otherPath, "secret", []string{""}, http.StatusBadRequest, ""},
 
 		{"limited to a cluster", http.MethodGet, v2Path, limited, nil, http.StatusOK, "admin"},
-		{"limited, v1", http.MethodGet, v1Path, limited, nil, http.StatusForbidden, ""},
 		{"limited, MCP", http.MethodPost, "/mcp", limited, nil, http.StatusForbidden, ""},
 		{"limited, looks like v2", http.MethodGet, "/api/v2x", limited, nil, http.StatusForbidden, ""},
 	} {
@@ -189,13 +182,19 @@ func TestMiddleware_Roles(t *testing.T) {
 		}
 	}
 	byCluster := Middleware(Keys{Database: keys, ByCluster: "/mcp"}, seen)
-	for path, want := range map[string]int{"/mcp": http.StatusOK, "/mcp/x": http.StatusForbidden, v1Path: http.StatusForbidden} {
+	for path, want := range map[string]int{"/mcp": http.StatusOK, "/mcp/x": http.StatusForbidden} {
 		status, _ := ask(t, byCluster, http.MethodPost, path, "X-API-Key", limited)
 		assert.Equal(t, want, status, path)
 	}
+	shop, _, err := keys.Create(t.Context(), apikey.Key{Name: "shop", Role: access.Operator, Namespaces: []string{"shop"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	require.NoError(t, err)
+	for key, some := range map[string]string{limited: "some clusters", shop: "some namespaces"} {
+		_, body := ask(t, h, http.MethodPost, otherPath, "X-API-Key", key)
+		assert.Contains(t, body["error"], some)
+	}
 	// A proxy can also limit those who need no key.
-	status, _ := ask(t, Middleware(Keys{}, seen), http.MethodPost, sync, maxRoleHeader, "viewer")
-	assert.Equal(t, http.StatusForbidden, status)
+	_, body := ask(t, Middleware(Keys{}, seen), http.MethodPost, otherPath, maxRoleHeader, "viewer")
+	assert.Equal(t, "viewer", body["role"])
 }
 
 func TestMiddleware_DatabaseAway(t *testing.T) {
@@ -208,7 +207,7 @@ func TestMiddleware_DatabaseAway(t *testing.T) {
 	for key, want := range map[string]int{
 		"secret": http.StatusOK, "other": http.StatusForbidden, "": http.StatusUnauthorized, token: http.StatusServiceUnavailable,
 	} {
-		status, _ := ask(t, withSecret, http.MethodGet, v1Path, "X-API-Key", key)
+		status, _ := ask(t, withSecret, http.MethodGet, otherPath, "X-API-Key", key)
 		assert.Equal(t, want, status, key)
 	}
 	// Nobody knows whether requests need a key.
@@ -219,7 +218,7 @@ func TestMiddleware_DatabaseAway(t *testing.T) {
 	neverReady, err := database.Open("postgres://127.0.0.1:1/none")
 	require.NoError(t, err)
 	defer neverReady.Close()
-	status, _ = ask(t, Middleware(Keys{Database: apikey.NewStore(neverReady)}, seen), http.MethodGet, v1Path)
+	status, _ = ask(t, Middleware(Keys{Database: apikey.NewStore(neverReady)}, seen), http.MethodGet, otherPath)
 	assert.Equal(t, http.StatusServiceUnavailable, status)
 
 	proxy.Restore()
@@ -289,25 +288,25 @@ func TestMiddleware_Actor(t *testing.T) {
 	found, err := keys.Check(t.Context(), token)
 	require.NoError(t, err)
 	want := actor.Actor{Kind: actor.APIKey, ID: id, Name: found.Name, CredentialID: id, Origin: actor.OriginAPI}
-	assert.Equal(t, want, send(h, v1Path, token))
+	assert.Equal(t, want, send(h, v2Path, token))
 	assert.Equal(t, CredentialAPIKey, caller.Credential())
 	assert.Equal(t, found.CreatedBy, caller.CreatedBy)
 	assert.NotEmpty(t, caller.CreatedBy)
 	want.Origin = actor.OriginMCP
 	assert.Equal(t, want, send(h, "/mcp", token))
-	assert.Equal(t, actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret", Origin: actor.OriginAPI}, send(h, v1Path, "secret"))
-	assert.Equal(t, actor.Actor{Kind: actor.System, Name: "anonymous", Origin: actor.OriginAPI}, send(Middleware(Keys{}, next), v1Path, ""))
+	assert.Equal(t, actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret", Origin: actor.OriginAPI}, send(h, v2Path, "secret"))
+	assert.Equal(t, actor.Actor{Kind: actor.System, Name: "anonymous", Origin: actor.OriginAPI}, send(Middleware(Keys{}, next), v2Path, ""))
 	assert.Empty(t, caller.Credential())
 }
 
-// Clients of the API v1 get exactly what they always got.
-func TestMiddleware_V1Errors(t *testing.T) {
+// Clients of MCP get exactly what they always got.
+func TestMiddleware_OtherErrors(t *testing.T) {
 	h := Middleware(Keys{Secret: map[string]bool{"secret": true}}, seen)
 	for key, want := range map[string]string{
 		"":      `{"success":false,"error":"API key required"}` + "\n",
 		"wrong": `{"success":false,"error":"Invalid API key"}` + "\n",
 	} {
-		r := httptest.NewRequest(http.MethodGet, v1Path, nil)
+		r := httptest.NewRequest(http.MethodGet, otherPath, nil)
 		r.Header.Set("X-API-Key", key)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)

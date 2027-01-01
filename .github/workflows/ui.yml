@@ -41,8 +41,7 @@ jobs:
     uses: ./.github/workflows/ui-checks.yml
 
   # Only runs on main and for releases, and only with the repository variable
-  # PUBLISH_UI_IMAGE=true. Before setting it, make sure that no other repository pushes
-  # the same tags.
+  # PUBLISH_UI_IMAGE=true.
   publish:
     name: UI Image Push
     if: vars.PUBLISH_UI_IMAGE == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))

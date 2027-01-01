@@ -172,7 +172,7 @@ Register the client at the identity provider, and let it give out access tokens 
 - **A token is as good as its owner.** Somebody can do what they can in the UI, except for what needs a browser: approving, and creating personal tokens. The groups in the token don't count, but those of the last sign-in, or from SCIM.
 - **Without SCIM,** the owner must have signed in with a browser once, and again within `personalTokens.maxAbsence`.
 - **It is for this server only.** ID tokens and tokens for other apps, without the scope or of another provider are refused with `401` and `idp_token_invalid`. The log says why with `-zap-log-level=debug`.
-- **Tokens also work with the API v2,** and not with the API v1.
+- **Tokens also work with the API v2.**
 - **Ending sessions** refuses all tokens from before that. It doesn't end anything at the identity provider, so a client with a refresh token gets a new one there. To keep somebody out, disable them at the provider.
 - **When the provider doesn't answer,** known keys are still used. A server that has none yet answers `503` and `identity_provider_unavailable`.
 
@@ -188,7 +188,7 @@ Signing out ends the session in Sartor, and then the browser goes to the identit
 
 For scripts and MCP clients, people create tokens with `POST /auth/tokens`. A token can do what its owner can at that moment, or only read with `"access": "read"`, which is the default. It is valid for up to 90 days, and nobody can have more than 20.
 
-Send it as `Authorization: Bearer sartor_pat_…`. It works with the API v2 and MCP, not with the API v1.
+Send it as `Authorization: Bearer sartor_pat_…`. It works with the API v2 and MCP.
 
 ## API keys and proxies
 
@@ -196,7 +196,7 @@ Send it as `Authorization: Bearer sartor_pat_…`. It works with the API v2 and 
 - **A proxy in front of the UI must not add an API key.** Otherwise everybody would be the same caller. The server refuses an API key in every request that a browser marks with `Sec-Fetch-Site`, except from pages of other addresses in `--cors-allowed-origins`. It can't tell a request from outside of a browser from one with a key of its own, so remove `X-API-Key` and `X-Sartor-Max-Role` from the proxy.
 - **The [key of the UI](database.md#the-key-of-the-ui)** isn't needed any more. Remove it from the proxy when you turn sign-in on, and stop repeating `server keys setup`. Then delete its Secret and revoke it with `server keys setup --revoke`. Sessions and other keys stay. To turn sign-in off again, run `server keys setup --secret` before.
 - The proxy must keep the `Cookie`, `Set-Cookie`, `Origin` and `Sec-Fetch-Site` headers. For the address in audit events, set [`--trusted-proxies`](webhooks.md#audit-events).
-- Sessions work only with the API v2, not with MCP or the API v1.
+- Sessions work only with the API v2, not with MCP.
 - **For SCIM and MCP clients,** the proxy must also forward `/scim/`, `/mcp` and `/.well-known/oauth-protected-resource`, with everything behind it, to Sartor. It must not change the header `Authorization`, and must not add a key.
 
 ## When nobody can sign in as admin

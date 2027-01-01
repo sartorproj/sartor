@@ -18,6 +18,7 @@ package apiv2
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -321,4 +323,46 @@ func TestServerInfoLate(t *testing.T) {
 	assert.Equal(t, "analysesLate", found[0].Code)
 	assert.Contains(t, found[0].Message, "2h0m")
 	assert.NotContains(t, found[0].Message, "east", "a key can be limited to other clusters")
+}
+
+// TestFleet_ClickHouse has the metrics in ClickHouse, which then loses the table with the requests.
+func TestFleet_ClickHouse(t *testing.T) {
+	var missing atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseMultipartForm(1<<20))
+		end := r.FormValue("param_end")
+		switch {
+		case !strings.Contains(r.FormValue("query"), "cpu_unlimited"):
+			_, _ = fmt.Fprintf(w, `{"ts":%s,"cluster":"","cpu":0.5,"mem":1073741824}`, end)
+		case missing.Load():
+			http.Error(w, "Code: 60. DB::Exception: Unknown table expression identifier 'default.otel_metrics_gauge'", http.StatusNotFound)
+		default:
+			_, _ = fmt.Fprintf(w, `{"ts":%s,"cluster":"","cpu_request":4,"cpu_limit":6,"mem_request":2147483648,"mem_limit":4294967296,"cpu_unlimited":1,"mem_unlimited":0}`, end)
+		}
+	}))
+	defer srv.Close()
+	a := prometheus(t)
+	a.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{
+		Type: autoscalingv1alpha1.MetricsSourceClickHouse, ClickHouse: &autoscalingv1alpha1.ClickHouseConfig{URL: srv.URL},
+	}
+	get := func(query string) Fleet {
+		var f Fleet
+		newTester(t, Options{}, a.DeepCopy(), full(), analyzed("", "apps", "api", "2")).get("/analytics/fleet"+query, &f)
+		return f
+	}
+	for _, scope := range []string{"managed", "all"} {
+		got := get("?scope=" + scope)
+		assert.True(t, got.Supported)
+		assert.Nil(t, got.Errors)
+		last := len(got.Timestamps) - 1
+		cpu, memory := *got.CPU, *got.Memory
+		assert.Equal(t, []float64{4, 6, 0.5}, []float64{*cpu.Requested[last], *cpu.Limits[last], *cpu.Usage[last]})
+		assert.Equal(t, []float64{2, 4, 1}, []float64{*memory.Requested[last], *memory.Limits[last], *memory.Usage[last]})
+		assert.EqualValues(t, 1, *cpu.ContainersWithoutLimit)
+	}
+	missing.Store(true)
+	got := get("")
+	assert.Equal(t, 0.5, *got.CPU.Usage[len(got.Timestamps)-1], "the usage is still shown")
+	require.NotEmpty(t, got.Errors)
+	assert.Contains(t, got.Errors[0].Message, "Unknown table expression identifier")
 }

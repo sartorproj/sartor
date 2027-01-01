@@ -255,11 +255,16 @@ func discovered(row scannedRow) DiscoveredWorkload {
 		Provisioning: string(f.Provisioning), Reason: optional(f.Reason), Message: optional(f.Message),
 		Protected: f.Protected, Savings: f.Savings, Notes: f.Notes,
 	}
+	usage := make([]ContainerUsage, 0, len(f.Containers))
 	for _, c := range f.Containers {
+		usage = append(usage, ContainerUsage{
+			Name: c.Name, P95CPU: c.P95CPU, P99CPU: c.P99CPU, P95Memory: c.P95Memory, P99Memory: c.P99Memory,
+		})
 		out.Containers = append(out.Containers, ContainerRecommendation{
 			Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 		})
 	}
+	out.Usage = filled(usage)
 	if len(f.Signals) > 0 {
 		out.Signals = &f.Signals
 	}

@@ -25,7 +25,7 @@ function expectClean(html: string) {
   expect(text(html)).not.toMatch(/\b(NaN|undefined|null|Infinity)\b|\[object Object\]/);
 }
 
-const report = (over: Record<string, unknown> = {}) => normalizeFleet({ ...FLEET_RESPONSE.data, ...over });
+const report = (over: Record<string, unknown> = {}) => normalizeFleet({ ...FLEET_RESPONSE, ...over });
 const view = parseFleetView(new URLSearchParams());
 
 describe('Over time', () => {
@@ -69,21 +69,21 @@ describe('Over time', () => {
 const inRouter = (node: React.ReactNode) => renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>);
 
 const events = (n: number, over: Record<string, unknown> = {}) =>
-  Array.from({ length: n }, (_, i) => ({ ...FLEET_RESPONSE.data.events[0], tailoring: `example-${i}`, number: i + 1, ...over }));
+  Array.from({ length: n }, (_, i) => ({ ...FLEET_RESPONSE.events[0], tailoring: `example-${i}`, number: i + 1, ...over }));
 
 describe('monthly savings', () => {
   const headline = (r: ReturnType<typeof report>) => text(renderToStaticMarkup(<FleetHeadline report={r} pricing={r.savings?.pricing} />));
 
   test('show what was merged, in the currency of the prices', () => {
     expect(headline(report())).toContain('$894 merged a month, by the changes merged in this window');
-    const savings = { ...FLEET_RESPONSE.data.savings, pricing: { source: 'opencost', cpuPricePerCoreHour: 0.03 } };
+    const savings = { ...FLEET_RESPONSE.savings, pricing: { source: 'opencost', cpuPricePerCoreHour: 0.03 } };
     expect(headline(report({ savings }))).toContain('894');
     expect(headline(report({ savings }))).not.toContain('$');
   });
 
   test('are zero before anything merged, and left out without a price', () => {
-    expect(headline(report({ events: [], savings: { ...FLEET_RESPONSE.data.savings, costPerMonth: [] } }))).toContain('$0 merged');
-    const unpriced = { ...FLEET_RESPONSE.data.savings, costPerMonth: undefined, pricing: undefined };
+    expect(headline(report({ events: [], savings: { ...FLEET_RESPONSE.savings, costPerMonth: [] } }))).toContain('$0 merged');
+    const unpriced = { ...FLEET_RESPONSE.savings, costPerMonth: undefined, pricing: undefined };
     expect(headline(report({ savings: unpriced }))).not.toContain('Saved by merged changes');
     expect(text(renderToStaticMarkup(<TrendSection report={report({ savings: unpriced })} />))).not.toContain('Monthly savings');
   });
@@ -97,10 +97,10 @@ describe('monthly savings', () => {
 
 describe('verified savings', () => {
   const verifiedEvents = [
-    { ...FLEET_RESPONSE.data.events[0], verification: 'Verified', rolledOutAt: '2026-12-28T13:10:00Z' },
-    { ...FLEET_RESPONSE.data.events[0], tailoring: 'example-web', cpuCores: -10, memoryGiB: -8, verification: 'Observing' },
+    { ...FLEET_RESPONSE.events[0], verification: 'Verified', rolledOutAt: '2026-12-28T13:10:00Z' },
+    { ...FLEET_RESPONSE.events[0], tailoring: 'example-web', cpuCores: -10, memoryGiB: -8, verification: 'Observing' },
   ];
-  const verified = report({ events: verifiedEvents, savings: { ...FLEET_RESPONSE.data.savings, basis: 'verified' } });
+  const verified = report({ events: verifiedEvents, savings: { ...FLEET_RESPONSE.savings, basis: 'verified' } });
   const page = (r: ReturnType<typeof report>) => text(inRouter(<><FleetHeadline report={r} pricing={r.savings?.pricing} /><TrendSection report={r} /></>));
 
   test('are called verified, while the merged changes keep their full size', () => {
@@ -161,7 +161,7 @@ describe('FleetSection', () => {
 
   test('explains missing values, an unsupported source, an empty window and a failure', () => {
     expect(text(inRouter(<FleetSection report={report()} />))).toContain('Some values could not be read: Memory average usage.');
-    expect(renderToStaticMarkup(<FleetSection report={normalizeFleet(FLEET_UNSUPPORTED_RESPONSE.data)} />)).toContain('does not provide totals over all workloads');
+    expect(renderToStaticMarkup(<FleetSection report={normalizeFleet(FLEET_UNSUPPORTED_RESPONSE)} />)).toContain('does not provide totals over all workloads');
     expect(renderToStaticMarkup(<FleetSection report={report({ cpu: {}, memory: {} })} />)).toContain('No requests or usage recorded');
     const failed = renderToStaticMarkup(<FleetSection error={new Error('no Atelier found')} onRetry={() => {}} />);
     expect(failed).toContain('no Atelier found');

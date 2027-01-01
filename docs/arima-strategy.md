@@ -58,7 +58,7 @@ The reason is recorded in the recommendation metadata, for example `cpu_fallback
 
 ### On-Demand Forecasts
 
-The API server exposes the same forecast for any container at `GET /api/v1/prometheus/forecast`, with the history, the point forecast and the prediction interval, so it can be shown in the UI. See the [API Reference](api-reference.md#container-usage-forecast).
+The API server exposes the same forecast for any container at `…/forecast` of the [API v2](api-v2.md), with the history, the point forecast and the prediction interval, so it can be shown in the UI. See the [API Reference](api-reference.md#container-usage-forecast).
 
 ## Parameters
 

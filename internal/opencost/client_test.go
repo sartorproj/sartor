@@ -216,70 +216,6 @@ func TestClient_HealthCheck(t *testing.T) {
 	})
 }
 
-func TestClient_GetCostSummary(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		response := AllocationResponse{
-			Code:   200,
-			Status: "success",
-			Data: []map[string]*AllocationEntry{
-				{
-					"default": {
-						Name: "default",
-						Properties: AllocationProperties{
-							Namespace: "default",
-						},
-						TotalCost:        50.0,
-						CPUCost:          20.0,
-						RAMCost:          15.0,
-						GPUCost:          5.0,
-						PVCost:           5.0,
-						NetworkCost:      3.0,
-						LoadBalancerCost: 1.0,
-						SharedCost:       1.0,
-						TotalEfficiency:  0.75,
-						CPUEfficiency:    0.8,
-						RAMEfficiency:    0.7,
-					},
-					"production": {
-						Name: "production",
-						Properties: AllocationProperties{
-							Namespace: "production",
-						},
-						TotalCost:        50.0,
-						CPUCost:          20.0,
-						RAMCost:          15.0,
-						GPUCost:          5.0,
-						PVCost:           5.0,
-						NetworkCost:      3.0,
-						LoadBalancerCost: 1.0,
-						SharedCost:       1.0,
-						TotalEfficiency:  0.8,
-						CPUEfficiency:    0.85,
-						RAMEfficiency:    0.75,
-					},
-				},
-			},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(response)
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	summary, err := client.GetCostSummary(ctx, "7d")
-
-	require.NoError(t, err)
-	assert.Equal(t, 100.0, summary.TotalCost)
-	assert.Equal(t, 40.0, summary.CPUCost)
-	assert.Equal(t, 30.0, summary.RAMCost)
-	assert.Len(t, summary.ByNamespace, 2)
-	assert.Equal(t, 50.0, summary.ByNamespace["default"])
-	assert.Equal(t, 50.0, summary.ByNamespace["production"])
-}
-
 func TestClient_GetMetrics(t *testing.T) {
 	metricsData := `# HELP container_cpu_allocation container_cpu_allocation Percent of a single CPU used
 # TYPE container_cpu_allocation gauge
@@ -326,162 +262,6 @@ node_total_hourly_cost{node="node1",instance="node1"} 0.15
 	assert.NotNil(t, metrics.NodeCapacity)
 	assert.Equal(t, 8.0, metrics.NodeCapacity.CPUCores)
 	assert.Len(t, metrics.NodeCPUHourlyCosts, 1)
-}
-
-func TestClient_GetResourceAnalytics(t *testing.T) {
-	metricsData := `container_cpu_allocation{container="app1",namespace="default",pod="pod1",node="node1"} 0.5
-container_cpu_allocation{container="app2",namespace="production",pod="pod2",node="node1"} 0.3
-container_memory_allocation_bytes{container="app1",namespace="default",pod="pod1",node="node1"} 536870912
-container_memory_allocation_bytes{container="app2",namespace="production",pod="pod2",node="node1"} 268435456
-kube_node_status_capacity_cpu_cores{node="node1"} 8
-kube_node_status_capacity_memory_bytes{node="node1"} 17179869184
-kube_node_status_allocatable_cpu_cores{node="node1"} 7.5
-kube_node_status_allocatable_memory_bytes{node="node1"} 16000000000
-`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/metrics" {
-			w.Header().Set("Content-Type", "text/plain")
-			_, _ = w.Write([]byte(metricsData))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	analytics, err := client.GetResourceAnalytics(ctx)
-
-	require.NoError(t, err)
-	assert.Equal(t, 8.0, analytics.TotalCPUCapacity)
-	assert.Equal(t, 7.5, analytics.TotalCPUAllocatable)
-	assert.Equal(t, 0.8, analytics.TotalCPUAllocated)
-	assert.Greater(t, analytics.CPUUtilizationPercent, 0.0)
-
-	// Check namespace breakdown
-	assert.Contains(t, analytics.CPUByNamespace, "default")
-	assert.Contains(t, analytics.CPUByNamespace, "production")
-	assert.Equal(t, 0.5, analytics.CPUByNamespace["default"])
-	assert.Equal(t, 0.3, analytics.CPUByNamespace["production"])
-
-	// Check top consumers
-	assert.GreaterOrEqual(t, len(analytics.TopCPUConsumers), 1)
-}
-
-func TestClient_GetClusterResourceSummary(t *testing.T) {
-	metricsData := `container_cpu_allocation{container="app1",namespace="default",pod="pod1",node="node1"} 0.5
-container_cpu_allocation{container="app2",namespace="default",pod="pod2",node="node1"} 0.3
-container_cpu_allocation{container="app3",namespace="production",pod="pod3",node="node1"} 0.2
-container_memory_allocation_bytes{container="app1",namespace="default",pod="pod1",node="node1"} 536870912
-container_memory_allocation_bytes{container="app2",namespace="default",pod="pod2",node="node1"} 268435456
-container_memory_allocation_bytes{container="app3",namespace="production",pod="pod3",node="node1"} 268435456
-kube_node_status_capacity_cpu_cores{node="node1"} 8
-kube_node_status_capacity_memory_bytes{node="node1"} 17179869184
-`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/metrics" {
-			w.Header().Set("Content-Type", "text/plain")
-			_, _ = w.Write([]byte(metricsData))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	summary, err := client.GetClusterResourceSummary(ctx)
-
-	require.NoError(t, err)
-	assert.Equal(t, 8.0, summary.TotalCPUCores)
-	assert.Equal(t, 1.0, summary.AllocatedCPUCores)
-	assert.Greater(t, summary.CPUUtilization, 0.0)
-	assert.Equal(t, 2, summary.TotalNamespaces) // default and production
-	assert.Equal(t, 3, summary.TotalPods)
-	assert.Equal(t, 3, summary.TotalContainers)
-}
-
-func TestClient_GetNamespaceBreakdown(t *testing.T) {
-	metricsData := `container_cpu_allocation{container="app1",namespace="default",pod="pod1",node="node1"} 0.5
-container_cpu_allocation{container="app2",namespace="default",pod="pod2",node="node1"} 0.3
-container_cpu_allocation{container="app3",namespace="production",pod="pod3",node="node1"} 0.2
-container_memory_allocation_bytes{container="app1",namespace="default",pod="pod1",node="node1"} 536870912
-container_memory_allocation_bytes{container="app2",namespace="default",pod="pod2",node="node1"} 268435456
-container_memory_allocation_bytes{container="app3",namespace="production",pod="pod3",node="node1"} 268435456
-container_gpu_allocation{container="app1",namespace="default",pod="pod1",node="node1"} 1
-`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/metrics" {
-			w.Header().Set("Content-Type", "text/plain")
-			_, _ = w.Write([]byte(metricsData))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	breakdown, err := client.GetNamespaceBreakdown(ctx, "default")
-
-	require.NoError(t, err)
-	assert.Equal(t, "default", breakdown.Namespace)
-	assert.Equal(t, 0.8, breakdown.TotalCPU)
-	assert.Greater(t, breakdown.TotalMemory, 0.0)
-	assert.Equal(t, 1.0, breakdown.TotalGPU)
-	assert.Len(t, breakdown.Containers, 2)
-}
-
-func TestClient_GetCostAnalytics(t *testing.T) {
-	metricsData := `node_cpu_hourly_cost{node="node1",instance="node1"} 0.05
-node_ram_hourly_cost{node="node1",instance="node1"} 0.01
-node_gpu_hourly_cost{node="node1",instance="node1"} 0.0
-node_total_hourly_cost{node="node1",instance="node1"} 0.15
-node_gpu_count{node="node1",instance="node1"} 0
-pv_hourly_cost{persistentvolume="pv1"} 0.01
-kubecost_load_balancer_cost{namespace="default",service="my-svc"} 0.02
-kubecost_cluster_management_cost 0.05
-container_cpu_allocation{container="app1",namespace="default",pod="pod1",node="node1"} 0.5
-container_memory_allocation_bytes{container="app1",namespace="default",pod="pod1",node="node1"} 536870912
-kube_node_status_capacity_cpu_cores{node="node1"} 8
-kube_node_status_capacity_memory_bytes{node="node1"} 17179869184
-`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/metrics" {
-			w.Header().Set("Content-Type", "text/plain")
-			_, _ = w.Write([]byte(metricsData))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	analytics, err := client.GetCostAnalytics(ctx)
-
-	require.NoError(t, err)
-	assert.InDelta(t, 0.15, analytics.TotalHourlyCost, 0.001)
-	assert.InDelta(t, 0.05, analytics.CPUHourlyCost, 0.001)
-	assert.InDelta(t, 0.01, analytics.RAMHourlyCost, 0.001)
-	assert.InDelta(t, 0.01, analytics.StorageHourlyCost, 0.001)
-	assert.InDelta(t, 0.02, analytics.LoadBalancerHourlyCost, 0.001)
-	assert.InDelta(t, 0.05, analytics.ClusterManagementCost, 0.001)
-	assert.InDelta(t, 0.15*24, analytics.DailyCost, 0.01)
-	assert.InDelta(t, 0.15*730, analytics.MonthlyCost, 0.1)
-	assert.Len(t, analytics.NodeCosts, 1)
 }
 
 func TestParsePrometheusMetrics(t *testing.T) {
@@ -627,46 +407,6 @@ container_cpu_allocation{container="app2",namespace="default"} 0.5
 	assert.Len(t, metrics.ContainerCPUAllocations, 1)
 }
 
-func TestGetTopConsumers(t *testing.T) {
-	allocations := []ContainerAllocation{
-		{Container: "c1", Namespace: "ns1", Pod: "p1", Value: 0.1},
-		{Container: "c2", Namespace: "ns1", Pod: "p2", Value: 0.5},
-		{Container: "c3", Namespace: "ns2", Pod: "p3", Value: 0.3},
-		{Container: "c4", Namespace: "ns2", Pod: "p4", Value: 0.05},
-		{Container: "c5", Namespace: "ns3", Pod: "p5", Value: 0.25},
-	}
-
-	total := 0.0
-	for _, a := range allocations {
-		total += a.Value
-	}
-
-	t.Run("top 3 consumers", func(t *testing.T) {
-		consumers := getTopConsumers(allocations, total, 3)
-		assert.Len(t, consumers, 3)
-		assert.Equal(t, 0.5, consumers[0].Value)
-		assert.Equal(t, 0.3, consumers[1].Value)
-		assert.Equal(t, 0.25, consumers[2].Value)
-	})
-
-	t.Run("request more than available", func(t *testing.T) {
-		consumers := getTopConsumers(allocations, total, 10)
-		assert.Len(t, consumers, 5)
-	})
-
-	t.Run("verify percentages", func(t *testing.T) {
-		consumers := getTopConsumers(allocations, total, 1)
-		expectedPercent := (0.5 / total) * 100
-		assert.InDelta(t, expectedPercent, consumers[0].Percent, 0.01)
-	})
-
-	t.Run("zero total", func(t *testing.T) {
-		consumers := getTopConsumers(allocations, 0, 3)
-		assert.Len(t, consumers, 3)
-		assert.Equal(t, 0.0, consumers[0].Percent)
-	})
-}
-
 func TestAllocationResponse_Structures(t *testing.T) {
 	t.Run("AllocationEntry", func(t *testing.T) {
 		entry := AllocationEntry{
@@ -703,162 +443,6 @@ func TestAllocationResponse_Structures(t *testing.T) {
 		assert.Equal(t, entry.CPUCores, decoded.CPUCores)
 		assert.Equal(t, entry.TotalCost, decoded.TotalCost)
 	})
-
-	t.Run("CostSummary", func(t *testing.T) {
-		summary := CostSummary{
-			TotalCost:        100.0,
-			CPUCost:          40.0,
-			RAMCost:          30.0,
-			GPUCost:          10.0,
-			PVCost:           10.0,
-			NetworkCost:      5.0,
-			LoadBalancerCost: 3.0,
-			SharedCost:       2.0,
-			Efficiency:       0.75,
-			CPUEfficiency:    0.8,
-			RAMEfficiency:    0.7,
-			ByNamespace: map[string]float64{
-				"default": 50.0,
-			},
-		}
-
-		data, err := json.Marshal(summary)
-		require.NoError(t, err)
-
-		var decoded CostSummary
-		err = json.Unmarshal(data, &decoded)
-		require.NoError(t, err)
-
-		assert.Equal(t, summary.TotalCost, decoded.TotalCost)
-		assert.Equal(t, summary.ByNamespace["default"], decoded.ByNamespace["default"])
-	})
-}
-
-func TestResourceAnalytics_Structures(t *testing.T) {
-	analytics := ResourceAnalytics{
-		TotalCPUCapacity:         8.0,
-		TotalMemoryCapacity:      17179869184,
-		TotalCPUAllocatable:      7.5,
-		TotalMemoryAllocatable:   16000000000,
-		TotalCPUAllocated:        2.0,
-		TotalMemoryAllocated:     8000000000,
-		CPUUtilizationPercent:    26.67,
-		MemoryUtilizationPercent: 50.0,
-		CPUByNamespace: map[string]float64{
-			"default": 1.0,
-		},
-		MemoryByNamespace: map[string]float64{
-			"default": 4000000000,
-		},
-		TopCPUConsumers: []ResourceConsumer{
-			{Name: "test", Value: 0.5, Percent: 25.0},
-		},
-		TopMemoryConsumers: []ResourceConsumer{
-			{Name: "test", Value: 2000000000, Percent: 25.0},
-		},
-	}
-
-	data, err := json.Marshal(analytics)
-	require.NoError(t, err)
-
-	var decoded ResourceAnalytics
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, analytics.TotalCPUCapacity, decoded.TotalCPUCapacity)
-	assert.Equal(t, analytics.CPUUtilizationPercent, decoded.CPUUtilizationPercent)
-}
-
-func TestCostAnalytics_Structures(t *testing.T) {
-	analytics := CostAnalytics{
-		TotalHourlyCost:        0.15,
-		CPUHourlyCost:          0.05,
-		RAMHourlyCost:          0.03,
-		GPUHourlyCost:          0.0,
-		StorageHourlyCost:      0.02,
-		LoadBalancerHourlyCost: 0.01,
-		ClusterManagementCost:  0.04,
-		DailyCost:              3.6,
-		MonthlyCost:            109.5,
-		CostByNamespace: map[string]float64{
-			"default": 0.10,
-		},
-		NodeCosts: []NodeCostSummary{
-			{
-				Node:            "node1",
-				CPUHourlyCost:   0.05,
-				RAMHourlyCost:   0.03,
-				TotalHourlyCost: 0.15,
-			},
-		},
-	}
-
-	data, err := json.Marshal(analytics)
-	require.NoError(t, err)
-
-	var decoded CostAnalytics
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, analytics.TotalHourlyCost, decoded.TotalHourlyCost)
-	assert.Equal(t, analytics.MonthlyCost, decoded.MonthlyCost)
-	assert.Len(t, decoded.NodeCosts, 1)
-}
-
-func TestNamespaceResourceBreakdown_Structures(t *testing.T) {
-	breakdown := NamespaceResourceBreakdown{
-		Namespace:     "default",
-		TotalCPU:      1.0,
-		TotalMemory:   4000000000,
-		TotalGPU:      0.0,
-		CPUPercent:    12.5,
-		MemoryPercent: 25.0,
-		Containers: []ContainerBreakdown{
-			{
-				Container: "app",
-				Pod:       "pod1",
-				CPU:       0.5,
-				Memory:    2000000000,
-			},
-		},
-	}
-
-	data, err := json.Marshal(breakdown)
-	require.NoError(t, err)
-
-	var decoded NamespaceResourceBreakdown
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, breakdown.Namespace, decoded.Namespace)
-	assert.Len(t, decoded.Containers, 1)
-}
-
-func TestClusterResourceSummary_Structures(t *testing.T) {
-	summary := ClusterResourceSummary{
-		TotalNodes:        3,
-		TotalCPUCores:     24.0,
-		TotalMemoryGB:     48.0,
-		AllocatedCPUCores: 12.0,
-		AllocatedMemoryGB: 24.0,
-		AvailableCPUCores: 12.0,
-		AvailableMemoryGB: 24.0,
-		CPUUtilization:    50.0,
-		MemoryUtilization: 50.0,
-		TotalPods:         50,
-		TotalContainers:   75,
-		TotalNamespaces:   10,
-	}
-
-	data, err := json.Marshal(summary)
-	require.NoError(t, err)
-
-	var decoded ClusterResourceSummary
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, summary.TotalNodes, decoded.TotalNodes)
-	assert.Equal(t, summary.CPUUtilization, decoded.CPUUtilization)
 }
 
 // TestLiveOpenCostAPI tests against a live OpenCost instance.
@@ -902,39 +486,6 @@ func TestLiveOpenCostAPI(t *testing.T) {
 
 		t.Logf("Container CPU Allocations: %d", len(metrics.ContainerCPUAllocations))
 		t.Logf("Container Memory Allocations: %d", len(metrics.ContainerMemoryAllocations))
-	})
-
-	t.Run("GetResourceAnalytics", func(t *testing.T) {
-		analytics, err := client.GetResourceAnalytics(ctx)
-		if err != nil {
-			t.Errorf("GetResourceAnalytics failed: %v", err)
-			return
-		}
-
-		t.Logf("Total CPU Capacity: %.2f cores", analytics.TotalCPUCapacity)
-		t.Logf("CPU Utilization: %.2f%%", analytics.CPUUtilizationPercent)
-	})
-
-	t.Run("GetClusterResourceSummary", func(t *testing.T) {
-		summary, err := client.GetClusterResourceSummary(ctx)
-		if err != nil {
-			t.Errorf("GetClusterResourceSummary failed: %v", err)
-			return
-		}
-
-		t.Logf("Total Namespaces: %d", summary.TotalNamespaces)
-		t.Logf("Total Pods: %d", summary.TotalPods)
-	})
-
-	t.Run("GetCostAnalytics", func(t *testing.T) {
-		analytics, err := client.GetCostAnalytics(ctx)
-		if err != nil {
-			t.Errorf("GetCostAnalytics failed: %v", err)
-			return
-		}
-
-		t.Logf("Total Hourly Cost: $%.4f", analytics.TotalHourlyCost)
-		t.Logf("Monthly Cost (projected): $%.2f", analytics.MonthlyCost)
 	})
 }
 
@@ -990,21 +541,22 @@ func TestClient_InvalidBaseURL(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid base URL")
 }
 
-// Helper for coverage: Ensure getTopConsumers handles edge cases
-func TestGetTopConsumers_EdgeCases(t *testing.T) {
-	t.Run("empty allocations", func(t *testing.T) {
-		consumers := getTopConsumers([]ContainerAllocation{}, 0, 5)
-		assert.Empty(t, consumers)
-	})
-
-	t.Run("single allocation", func(t *testing.T) {
-		allocations := []ContainerAllocation{
-			{Container: "c1", Value: 1.0},
+// TestClient_ErrorsWithoutCredentials asks addresses with a user, a password and a token.
+func TestClient_ErrorsWithoutCredentials(t *testing.T) {
+	const secret = "hunter2"
+	for _, rest := range []string{"127.0.0.1:1/?token=" + secret, "[::1"} {
+		client, err := NewClient(Config{URL: "http://" + secret + "-user:" + secret + "@" + rest})
+		if err != nil {
+			assert.NotContains(t, err.Error(), secret)
+			continue
 		}
-		consumers := getTopConsumers(allocations, 1.0, 5)
-		assert.Len(t, consumers, 1)
-		assert.Equal(t, 100.0, consumers[0].Percent)
-	})
+		_, allocations := client.GetAllocations(t.Context(), AllocationRequest{Window: "7d"})
+		_, metrics := client.GetMetrics(t.Context())
+		for _, err := range []error{allocations, metrics, client.HealthCheck(t.Context())} {
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), secret)
+		}
+	}
 }
 
 // Ensure _ = fmt is used

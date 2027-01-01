@@ -57,7 +57,7 @@ type TimeSeriesPoint struct {
 	Value     float64 `json:"value"`
 }
 
-// Resource types accepted by GetTimeSeriesMetrics.
+// Resource types accepted by GetUsageSeries.
 const (
 	ResourceTypeCPU    = "cpu"
 	ResourceTypeMemory = "memory"

@@ -26,6 +26,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestNewClient(t *testing.T) {
@@ -141,181 +145,6 @@ func TestClient_ListApplications(t *testing.T) {
 	assert.Equal(t, "OutOfSync", apps[1].SyncStatus)
 }
 
-func TestClient_GetApplication(t *testing.T) {
-	mockResponse := `{
-		"metadata": {
-			"name": "my-app",
-			"namespace": "argocd",
-			"labels": {"team": "platform"}
-		},
-		"spec": {
-			"project": "default",
-			"source": {
-				"repoURL": "https://github.com/org/repo",
-				"path": "apps/my-app",
-				"targetRevision": "main"
-			}
-		},
-		"status": {
-			"sync": {"status": "Synced"},
-			"health": {"status": "Healthy"}
-		}
-	}`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/applications/my-app", r.URL.Path)
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(mockResponse))
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "test-token",
-	}, nil)
-
-	app, err := client.GetApplication(context.Background(), "my-app", "argocd")
-	require.NoError(t, err)
-
-	assert.Equal(t, "my-app", app.Name)
-	assert.Equal(t, "argocd", app.Namespace)
-	assert.Equal(t, "default", app.Project)
-	assert.Equal(t, "Synced", app.SyncStatus)
-	assert.Equal(t, "Healthy", app.HealthStatus)
-	assert.Equal(t, "platform", app.Labels["team"])
-}
-
-func TestClient_Sync(t *testing.T) {
-	tests := []struct {
-		name       string
-		request    SyncRequest
-		handler    http.HandlerFunc
-		wantErr    bool
-		wantStatus string
-	}{
-		{
-			name:    "successful sync",
-			request: SyncRequest{},
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "POST", r.Method)
-				assert.Contains(t, r.URL.Path, "/sync")
-
-				w.WriteHeader(http.StatusOK)
-				_ = json.NewEncoder(w).Encode(map[string]string{"status": "Syncing"})
-			},
-			wantErr:    false,
-			wantStatus: "Syncing",
-		},
-		{
-			name: "sync with revision",
-			request: SyncRequest{
-				Revision: "abc123",
-				Prune:    true,
-			},
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				var req SyncRequest
-				_ = json.NewDecoder(r.Body).Decode(&req)
-				assert.Equal(t, "abc123", req.Revision)
-				assert.True(t, req.Prune)
-
-				w.WriteHeader(http.StatusOK)
-			},
-			wantErr: false,
-		},
-		{
-			name:    "sync failure",
-			request: SyncRequest{},
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte("sync failed"))
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(tt.handler)
-			defer server.Close()
-
-			client := NewClient(Config{
-				ServerURL: server.URL,
-				Token:     "test-token",
-			}, nil)
-
-			result, err := client.Sync(context.Background(), "my-app", "argocd", tt.request)
-
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-				assert.NotNil(t, result)
-			}
-		})
-	}
-}
-
-func TestClient_Refresh(t *testing.T) {
-	tests := []struct {
-		name    string
-		hard    bool
-		handler http.HandlerFunc
-		wantErr bool
-	}{
-		{
-			name: "normal refresh",
-			hard: false,
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "normal", r.URL.Query().Get("refresh"))
-				w.WriteHeader(http.StatusOK)
-			},
-			wantErr: false,
-		},
-		{
-			name: "hard refresh",
-			hard: true,
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "hard", r.URL.Query().Get("refresh"))
-				w.WriteHeader(http.StatusOK)
-			},
-			wantErr: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(tt.handler)
-			defer server.Close()
-
-			client := NewClient(Config{
-				ServerURL: server.URL,
-				Token:     "test-token",
-			}, nil)
-
-			result, err := client.Refresh(context.Background(), "my-app", "argocd", tt.hard)
-
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-				assert.True(t, result.Success)
-			}
-		})
-	}
-}
-
-func TestClient_IsArgoCDManaged(t *testing.T) {
-	// This test would require mocking the k8s client
-	// For now, test that the method exists and handles nil client gracefully
-	client := NewClient(Config{}, nil)
-
-	// Without k8s client, should return false
-	result := client.IsArgoCDManaged(context.Background(), "default", "my-app")
-	assert.False(t, result)
-}
-
 func TestApplication_JSON(t *testing.T) {
 	app := Application{
 		Name:           "test-app",
@@ -379,101 +208,6 @@ func TestClient_ListApplications_InvalidJSON(t *testing.T) {
 	assert.Contains(t, err.Error(), "decode")
 }
 
-func TestClient_GetApplication_Error(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte("not found"))
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "test-token",
-	}, nil)
-
-	app, err := client.GetApplication(context.Background(), "nonexistent", "argocd")
-	assert.Error(t, err)
-	assert.Nil(t, app)
-	assert.Contains(t, err.Error(), "404")
-}
-
-func TestClient_GetApplication_InvalidJSON(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("invalid json"))
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "test-token",
-	}, nil)
-
-	app, err := client.GetApplication(context.Background(), "my-app", "argocd")
-	assert.Error(t, err)
-	assert.Nil(t, app)
-	assert.Contains(t, err.Error(), "decode")
-}
-
-func TestClient_Sync_DryRun(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req SyncRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		assert.True(t, req.DryRun)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "test-token",
-	}, nil)
-
-	result, err := client.Sync(context.Background(), "my-app", "argocd", SyncRequest{DryRun: true})
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
-}
-
-func TestClient_Sync_NetworkError(t *testing.T) {
-	client := NewClient(Config{
-		ServerURL: "http://localhost:99999",
-		Token:     "test-token",
-		Timeout:   100 * time.Millisecond,
-	}, nil)
-
-	result, err := client.Sync(context.Background(), "my-app", "argocd", SyncRequest{})
-	assert.Error(t, err)
-	assert.Nil(t, result)
-}
-
-func TestClient_Refresh_Error(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte("unauthorized"))
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "bad-token",
-	}, nil)
-
-	result, err := client.Refresh(context.Background(), "my-app", "argocd", false)
-	assert.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "401")
-}
-
-func TestClient_DetectApplication_NoAPINoK8s(t *testing.T) {
-	// Client without API credentials or k8s client
-	client := NewClient(Config{}, nil)
-
-	app, err := client.DetectApplication(context.Background(), "default", "my-workload")
-	assert.Error(t, err)
-	assert.Nil(t, app)
-	assert.Contains(t, err.Error(), "could not detect")
-}
-
 func TestClient_ListApplications_NoServer(t *testing.T) {
 	// Client without server URL and no k8s client
 	client := NewClient(Config{}, nil)
@@ -482,61 +216,6 @@ func TestClient_ListApplications_NoServer(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, apps)
 	assert.Contains(t, err.Error(), "no Kubernetes client")
-}
-
-func TestSyncRequest_JSON(t *testing.T) {
-	req := SyncRequest{
-		Revision: "abc123",
-		Prune:    true,
-		DryRun:   false,
-	}
-
-	data, err := json.Marshal(req)
-	require.NoError(t, err)
-
-	var decoded SyncRequest
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, req.Revision, decoded.Revision)
-	assert.Equal(t, req.Prune, decoded.Prune)
-	assert.Equal(t, req.DryRun, decoded.DryRun)
-}
-
-func TestSyncResult_JSON(t *testing.T) {
-	result := SyncResult{
-		Status:   "Synced",
-		Message:  "Sync completed",
-		Revision: "abc123",
-	}
-
-	data, err := json.Marshal(result)
-	require.NoError(t, err)
-
-	var decoded SyncResult
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, result.Status, decoded.Status)
-	assert.Equal(t, result.Message, decoded.Message)
-	assert.Equal(t, result.Revision, decoded.Revision)
-}
-
-func TestRefreshResult_JSON(t *testing.T) {
-	result := RefreshResult{
-		Success: true,
-		Message: "Refresh completed",
-	}
-
-	data, err := json.Marshal(result)
-	require.NoError(t, err)
-
-	var decoded RefreshResult
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, result.Success, decoded.Success)
-	assert.Equal(t, result.Message, decoded.Message)
 }
 
 func TestConfig_Fields(t *testing.T) {
@@ -564,97 +243,31 @@ func TestClient_DefaultTimeout(t *testing.T) {
 	assert.NotNil(t, client)
 }
 
-func TestClient_findApplicationByResource(t *testing.T) {
-	mockResponse := `{
-		"items": [
-			{
-				"metadata": {
-					"name": "my-app",
-					"namespace": "argocd"
-				},
-				"spec": {
-					"project": "default",
-					"source": {
-						"repoURL": "https://github.com/org/repo",
-						"path": "apps/my-namespace",
-						"targetRevision": "main"
-					}
-				},
-				"status": {
-					"sync": {"status": "Synced"},
-					"health": {"status": "Healthy"}
-				}
-			}
-		]
-	}`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(mockResponse))
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "test-token",
-	}, nil)
-
-	// Test finding application by path containing namespace
-	app, err := client.findApplicationByResource(context.Background(), "my-namespace", "my-workload")
-	assert.NoError(t, err)
-	assert.NotNil(t, app)
-	assert.Equal(t, "my-app", app.Name)
-}
-
-func TestClient_findApplicationByResource_NotFound(t *testing.T) {
-	mockResponse := `{
-		"items": [
-			{
-				"metadata": {
-					"name": "other-app",
-					"namespace": "argocd"
-				},
-				"spec": {
-					"project": "default",
-					"source": {
-						"repoURL": "https://github.com/org/repo",
-						"path": "apps/other-namespace",
-						"targetRevision": "main"
-					}
-				},
-				"status": {
-					"sync": {"status": "Synced"},
-					"health": {"status": "Healthy"}
-				}
-			}
-		]
-	}`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(mockResponse))
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		ServerURL: server.URL,
-		Token:     "test-token",
-	}, nil)
-
-	// Should not find application for unrelated namespace
-	app, err := client.findApplicationByResource(context.Background(), "my-namespace", "my-workload")
-	assert.Error(t, err)
-	assert.Nil(t, app)
-	assert.Contains(t, err.Error(), "no ArgoCD application found")
-}
-
 func TestConstants(t *testing.T) {
-	assert.Equal(t, "argocd.argoproj.io/instance", ArgoCDAppLabel)
-	assert.Equal(t, "argocd.argoproj.io/tracking-id", ArgoCDAppAnnotation)
-	assert.Equal(t, "argocd.argoproj.io/sync-wave", ArgoCDSyncAnnotation)
 	assert.Equal(t, "argoproj.io", ApplicationGroup)
 	assert.Equal(t, "v1alpha1", ApplicationVersion)
 	assert.Equal(t, "Application", ApplicationKind)
+}
+
+func TestClient_ListApplications_FromTheCluster(t *testing.T) {
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "example-api", "namespace": "argocd"},
+		"spec": map[string]any{"project": "default", "source": map[string]any{
+			"repoURL": "https://git.example.com/gitops.git", "path": "apps", "targetRevision": "main",
+		}},
+		"status": map[string]any{"sync": map[string]any{"status": "Synced"}, "health": map[string]any{"status": "Healthy"}},
+	}}
+	app.SetGroupVersionKind(schema.GroupVersionKind{Group: ApplicationGroup, Version: ApplicationVersion, Kind: ApplicationKind})
+	list := app.GroupVersionKind()
+	list.Kind += "List"
+	scheme := runtime.NewScheme()
+	scheme.AddKnownTypeWithName(app.GroupVersionKind(), &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(list, &unstructured.UnstructuredList{})
+
+	apps, err := NewClient(Config{}, fake.NewClientBuilder().WithScheme(scheme).WithObjects(app).Build()).ListApplications(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []Application{{
+		Name: "example-api", Namespace: "argocd", Project: "default", RepoURL: "https://git.example.com/gitops.git", Path: "apps",
+		TargetRevision: "main", SyncStatus: "Synced", HealthStatus: "Healthy",
+	}}, apps)
 }

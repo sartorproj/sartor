@@ -8,7 +8,7 @@ Without a database, Sartor keeps everything in the status of the Tailorings. Tha
 - **[Webhooks](webhooks.md)** that send these events to other systems.
 - **[Agents](agent.md)** that connect more clusters, if you turn them on.
 
-The [API v2](api-v2.md) shows all of this. The API v1, MCP and the controller work as without a database, with one exception: `apply_recommendations` writes nothing while the database is away, because nobody could tell later who did it.
+The [API v2](api-v2.md) shows all of this. MCP and the controller work as without a database, with one exception: `apply_recommendations` writes nothing while the database is away, because nobody could tell later who did it.
 
 ## Setup
 
@@ -119,8 +119,8 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
 - **The last admin key** isn't revoked unless you add `--allow-no-admin`, because nobody could manage access over the API then. If it has leaked, create another one first, or use the flag: `server keys create` works without a key. This counts keys in the database with the role `admin` for all clusters, not those in the Secret, which the command doesn't know.
-- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. The API v1 answers `403`, and so do costs, which OpenCost knows by other names. For a key for some namespaces, so does [what keeps nodes from being removed](consolidation.md).
-- **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
+- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. Costs, which OpenCost knows by other names, answer `403`. For a key for some namespaces, so does [what keeps nodes from being removed](consolidation.md).
+- **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.
 
 ### The key of the UI

@@ -24,7 +24,7 @@ The web UI of [Sartor](https://github.com/sartorproj/sartor), which recommends C
 
 ## Install
 
-The [Helm chart](https://github.com/sartorproj/sartorproj-helm#quick-start) installs the UI together with the server, and gives it a key that can only read. Images built from this repository run on amd64 and arm64; older ones with the tag `main` or a commit are only for amd64.
+The [Helm chart](https://github.com/sartorproj/sartorproj-helm#quick-start) installs the UI together with the server, and gives it a key that can only read. The images run on amd64 and arm64.
 
 To run only the UI, for a server that you have already:
 
@@ -32,10 +32,10 @@ To run only the UI, for a server that you have already:
 docker run --read-only --tmpfs /tmp -p 5173:5173 \
   -e SARTOR_API_URL=http://sartor-server.example.com:8080 \
   -e SARTOR_API_KEY=change-me \
-  ghcr.io/sartorproj/sartor-ui:latest
+  ghcr.io/sartorproj/sartor-ui:main
 ```
 
-Then open <http://localhost:5173>. `latest` is the newest release and `main` the newest commit that changed the UI. Both need a server with the API v2 that is as new.
+Then open <http://localhost:5173>. `main` is the newest commit that changed the UI. Releases after v0.3.0 also have their version as a tag, and `latest` is the newest of them. The server has to be as new as the UI.
 
 **Everyone who can open the UI can use its key**, so never expose it publicly without sign-in.
 

@@ -229,43 +229,6 @@ var Tools = map[string]Permission{
 	"get_gpu_report": {Read, Everywhere},
 }
 
-// V1 has every route of the API v1. One that isn't here can't be served. None of them
-// knows scopes, so all need the right everywhere: to Write for methods that don't only
-// read, which are for sync and refresh of Argo CD, or else to Read.
-var V1 = []string{
-	"/api/v1/tailorings",
-	"/api/v1/tailorings/",
-	"/api/v1/atelier",
-	"/api/v1/dashboard/stats",
-	"/api/v1/recommendations/",
-	"/api/v1/analytics/savings",
-	"/api/v1/analytics/savings/workloads",
-	"/api/v1/analytics/top-gains",
-	"/api/v1/analytics/verified-savings",
-	"/api/v1/analytics/fleet",
-	"/api/v1/discovery/report",
-	"/api/v1/fitprofiles",
-	"/api/v1/fitprofiles/",
-	"/api/v1/argocd/apps",
-	"/api/v1/argocd/apps/",
-	"/api/v1/argocd/detect",
-	"/api/v1/strategies",
-	"/api/v1/strategies/",
-	"/api/v1/metrics/",
-	"/api/v1/prometheus/metrics",
-	"/api/v1/prometheus/forecast",
-	"/api/v1/opencost/allocations",
-	"/api/v1/opencost/summary",
-	"/api/v1/opencost/namespaces",
-	"/api/v1/opencost/controllers",
-	"/api/v1/opencost/health",
-	"/api/v1/opencost/analytics/resources",
-	"/api/v1/opencost/analytics/costs",
-	"/api/v1/opencost/analytics/cluster",
-	"/api/v1/opencost/namespace/",
-	"/api/v1/opencost/metrics",
-}
-
 // Reading tells whether requests with this method only read, for those whose operation
 // doesn't say it.
 func Reading(method string) bool {

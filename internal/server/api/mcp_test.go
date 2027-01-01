@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -32,15 +33,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -467,17 +471,6 @@ func TestMCP_GetSavingsSummary(t *testing.T) {
 	require.Len(t, got.ByNamespace, 1)
 	assert.Equal(t, "example-apps", got.ByNamespace[0].Namespace)
 
-	// The same data as GET /api/v1/analytics/savings.
-	mux := http.NewServeMux()
-	NewHandler(newFakeClient(mcpTestTailorings()...)).RegisterRoutes(mux)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/savings", nil))
-	var resp struct {
-		Data service.SavingsReport `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, resp.Data, got)
-
 	priced := decodeTool[service.SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, map[string]any{
 		"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005,
 	}))
@@ -541,4 +534,168 @@ func TestMCP_UnknownTool(t *testing.T) {
 	_, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "delete_tailoring"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "delete_tailoring")
+}
+
+// summariesOf returns what list_tailorings answers for each Tailoring, as a client sees it.
+func summariesOf(t *testing.T, objs ...client.Object) map[string]map[string]any {
+	t.Helper()
+	list := decodeTool[struct{ Tailorings []map[string]any }](t, callTool(t, connectMCP(t, NewHandler(newFakeClient(objs...))), toolListTailorings, nil))
+	out := map[string]map[string]any{}
+	for _, item := range list.Tailorings {
+		out[item["name"].(string)] = item
+	}
+	require.Len(t, out, len(objs))
+	return out
+}
+
+func statusOf(name string, status autoscalingv1alpha1.TailoringStatus) *autoscalingv1alpha1.Tailoring {
+	return &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"}, Status: status}
+}
+
+// TestMCP_ListTailorings_Signals checks the fields for a workload with too little cpu or memory.
+func TestMCP_ListTailorings_Signals(t *testing.T) {
+	list := summariesOf(t,
+		statusOf("example-api", autoscalingv1alpha1.TailoringStatus{
+			Provisioning: autoscalingv1alpha1.ProvisioningUnder,
+			LastAnalysis: &autoscalingv1alpha1.AnalysisResult{Signals: []autoscalingv1alpha1.ContainerSignals{
+				{Name: "app", CPUThrottledPercent: ptr.To[int32](41), OOMKills: ptr.To[int32](2)},
+			}},
+		}),
+		statusOf("pending", autoscalingv1alpha1.TailoringStatus{}),
+		statusOf("unlimited", autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{
+			Containers: []autoscalingv1alpha1.ContainerRecommendation{{Name: "app"}},
+			Signals:    []autoscalingv1alpha1.ContainerSignals{{Name: "app", CPUThrottledPercent: ptr.To[int32](0), NoCPULimit: true}},
+		}}),
+	)
+	app := list["example-api"]
+	assert.Equal(t, "underProvisioned", app["provisioning"])
+	assert.InDelta(t, 2, app["oomKills"], 0)
+	assert.InDelta(t, 41, app["maxCpuThrottledPercent"], 0)
+	for _, field := range []string{"provisioning", "oomKills", "oomKillsAtLeast", "maxCpuThrottledPercent", "noCPULimit", "signalsUnknown"} {
+		assert.NotContains(t, list["pending"], field, "unknown is absent")
+	}
+	assert.NotContains(t, app, "noCPULimit")
+	assert.NotContains(t, app, "signalsUnknown")
+	assert.NotContains(t, app, "oomKillsAtLeast")
+	assert.Equal(t, true, list["unlimited"]["noCPULimit"])
+	assert.Equal(t, true, list["unlimited"]["signalsUnknown"], "the OOM kills are unknown")
+}
+
+// TestMCP_ListTailorings_ZeroIsAValue has zero values that are known, and unknown ones.
+func TestMCP_ListTailorings_ZeroIsAValue(t *testing.T) {
+	list := summariesOf(t,
+		statusOf("known", autoscalingv1alpha1.TailoringStatus{
+			ProfileRecommendation: &autoscalingv1alpha1.ProfileRecommendation{Pattern: "unknown", Strategy: "percentile", Reason: "The usage pattern is not known yet."},
+			LastAnalysis:          &autoscalingv1alpha1.AnalysisResult{Confidence: &autoscalingv1alpha1.AnalysisConfidence{Score: 0, Level: autoscalingv1alpha1.ConfidenceLow}},
+		}),
+		statusOf("unknown", autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{}}),
+	)
+	for field, want := range map[string]any{
+		"confidenceScore": 0.0, "confidenceLevel": "low",
+		"workloadPattern": "unknown", "recommendedStrategy": "percentile", "profileConfidence": 0.0, "profileMatchesActive": false,
+	} {
+		assert.Equal(t, want, list["known"][field], field)
+		assert.NotContains(t, list["unknown"], field)
+	}
+}
+
+func TestMCP_GetTailoring_NoExplanation(t *testing.T) {
+	cs := connectMCP(t, NewHandler(newFakeClient(
+		statusOf("never-analyzed", autoscalingv1alpha1.TailoringStatus{}),
+		statusOf("old-status", autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{}}),
+		statusOf("no-samples", autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{
+			Explanation: &autoscalingv1alpha1.RecommendationExplanation{Strategy: "percentile"},
+		}}),
+	)))
+	for name, reason := range map[string]string{
+		"never-analyzed": "not been analyzed", "old-status": "did not record an explanation", "no-samples": "no usage samples",
+	} {
+		got := decodeTool[MCPTailoringDetail](t, callTool(t, cs, toolGetTailoring, map[string]any{"namespace": "apps", "name": name}))
+		assert.Contains(t, got.Explanation.Reason, reason, name)
+		assert.NotNil(t, got.Explanation.Containers, name)
+		assert.Empty(t, got.Explanation.Containers, name)
+	}
+}
+
+func TestMCP_GetSavingsSummary_OpenCostPricing(t *testing.T) {
+	var broken atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if broken.Load() || r.URL.Path != "/allocation" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":200,"data":[{"example-cluster":{"cpuCost":3,"cpuCoreHours":100,"ramCost":2,"ramByteHours":1073741824000}}]}`))
+	}))
+	defer server.Close()
+	pricingWith := func(pricing autoscalingv1alpha1.PricingConfig, openCost bool) service.SavingsPricing {
+		t.Helper()
+		atelier := atelierFor("http://prometheus.example:9090")
+		atelier.Spec.Pricing, atelier.Spec.OpenCost = &pricing, &autoscalingv1alpha1.OpenCostConfig{Enabled: openCost, URL: server.URL}
+		cs := connectMCP(t, NewHandler(newFakeClient(append(mcpTestTailorings(), atelier)...)))
+		report := decodeTool[service.SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, nil))
+		require.NotNil(t, report.Pricing)
+		assert.Equal(t, report.Pricing.Priced(), report.Totals.Cost != nil)
+		return *report.Pricing
+	}
+	fromOpenCost := autoscalingv1alpha1.PricingConfig{Source: "opencost", Provider: "aws"}
+
+	got := pricingWith(fromOpenCost, true)
+	assert.Equal(t, "opencost", got.Source)
+	assert.InDelta(t, 0.03, *got.CPUPricePerCoreHour, 1e-9)
+	assert.InDelta(t, 0.002, *got.MemPricePerGiBHour, 1e-9)
+	assert.Empty(t, got.Note)
+
+	broken.Store(true)
+	want := builtinPricing(mustLookup(t, "aws", ""))
+	want.Note = "OpenCost prices are not available: unexpected status code: 503"
+	assert.Equal(t, want, pricingWith(fromOpenCost, true))
+	want.Note = "OpenCost prices are not available: OpenCost integration is not enabled"
+	assert.Equal(t, want, pricingWith(fromOpenCost, false))
+
+	got = pricingWith(autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "mars-1"}, false)
+	assert.False(t, got.Priced())
+	assert.Contains(t, got.Note, `no built-in aws price for region "mars-1"`)
+
+	want = builtinPricing(mustLookup(t, "azure", "westeurope"))
+	want.MemPricePerGiBHour = ptrFloat(0.002)
+	assert.Equal(t, want, pricingWith(autoscalingv1alpha1.PricingConfig{Provider: "azure", Region: "westeurope", MemoryPerGiBHour: "0.002"}, false))
+}
+
+// TestMCP_GetWorkloadMetrics_ClickHouse also checks which Secrets are read for it.
+func TestMCP_GetWorkloadMetrics_ClickHouse(t *testing.T) {
+	var got *http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		got = r
+		_, _ = fmt.Fprintf(w, `{"ts":%d,"value":0.25,"pods":2}`, time.Now().Unix()/18*18)
+	}))
+	defer srv.Close()
+	secret := func(namespace, user string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: namespace}, Data: map[string][]byte{"username": []byte(user)}}
+	}
+	ask := func(ref *corev1.SecretReference, attribute, controllerNamespace, cluster string) *mcp.CallToolResult {
+		t.Helper()
+		h := NewHandler(readOnlyClient(t,
+			clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{URL: srv.URL, SecretRef: ref, ClusterAttribute: attribute}),
+			secret("sartor", "reader"), secret("monitoring", "other"),
+		))
+		h.SetControllerNamespace(controllerNamespace)
+		return callTool(t, connectMCP(t, h), toolGetWorkloadMetrics, map[string]any{
+			"namespace": "apps", "workload": "example-api", "container": "app", "resource": "cpu", "cluster": cluster, "include": []string{"podCount"},
+		})
+	}
+
+	series := decodeTool[MCPWorkloadMetrics](t, ask(&corev1.SecretReference{Name: "creds"}, "k8s.cluster.name", "sartor", "cluster-a"))
+	assert.True(t, slices.ContainsFunc(series.Points, func(p metrics.NullablePoint) bool { return p.Value != nil && *p.Value == 0.25 }))
+	user, _, _ := got.BasicAuth()
+	assert.Equal(t, "reader", user)
+	assert.Equal(t, "cluster-a", got.FormValue("param_cluster"))
+
+	got = nil
+	requireToolError(t, ask(&corev1.SecretReference{Name: "creds", Namespace: "monitoring"}, "", "sartor", ""),
+		"Failed to create ClickHouse client: refusing to read Secret monitoring/creds")
+	requireToolError(t, ask(&corev1.SecretReference{Name: "creds", Namespace: "sartor"}, "", "", ""), "controller namespace is unknown")
+	requireToolError(t, ask(nil, "k8s.cluster.name", "sartor", ""), "a target cluster is required when the Atelier sets metricsSource.clickhouse.clusterAttribute")
+	requireToolError(t, ask(nil, "", "sartor", "cluster-a"), "sets no metricsSource.clickhouse.clusterAttribute")
+	assert.Nil(t, got, "nothing was queried")
 }

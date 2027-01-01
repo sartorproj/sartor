@@ -241,7 +241,7 @@ Only the workloads are required. Without the others the scan goes on, and the re
 
 ## In the cluster
 
-The API server can run the same scan on an interval and serve the report on [`GET /api/v1/discovery/report`](api-reference.md#discovery-report). Turn it on with `--auto-discover`.
+The API server can run the same scan on an interval and serve the report at [`/api/v2/discovery`](api-reference.md#discovery-report) and below. Turn it on with `--auto-discover`.
 
 ## Large clusters
 

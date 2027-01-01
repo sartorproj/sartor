@@ -53,7 +53,7 @@ var FleetWindows = []FleetWindow{
 
 func Hours(d time.Duration) string { return fmt.Sprintf("%dh", int(d/time.Hour)) }
 
-// FleetReport is the data returned by GetFleet.
+// FleetReport is the answer to GetFleet of the API v2.
 type FleetReport struct {
 	// Coverage is only set for callers that don't see everything.
 	Coverage *Coverage `json:"coverage,omitempty"`
@@ -88,7 +88,7 @@ type FleetReport struct {
 	// Errors lists the series that could not be read for some of the window.
 	Errors []FleetError `json:"errors,omitempty"`
 	// NotCovered names the clusters that are left out, because only their agents
-	// have their metrics. The API v1 doesn't know such clusters.
+	// have their metrics.
 	NotCovered []string `json:"notCovered,omitempty"`
 }
 
@@ -129,7 +129,7 @@ type FleetError struct {
 	Message string `json:"message"`
 }
 
-// FleetQuery is the parsed query string of GetFleet.
+// FleetQuery is the parsed query of GetFleet.
 type FleetQuery struct {
 	Scope                string
 	Window               FleetWindow

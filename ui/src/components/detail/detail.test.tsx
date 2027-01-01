@@ -112,7 +112,7 @@ describe('CalculationCard', () => {
   });
 
   test('an analysis without a recorded explanation shows the server reason', () => {
-    const t = text(<CalculationCard {...props} explanation={normalizeExplanation(EXPLANATION_NOT_RECORDED_RESPONSE.data)} />);
+    const t = text(<CalculationCard {...props} explanation={normalizeExplanation(EXPLANATION_NOT_RECORDED_RESPONSE)} />);
     expect(t).toContain('The last analysis did not record an explanation; it is recorded from the next analysis on.');
   });
 
@@ -227,8 +227,8 @@ describe('UsageSection', () => {
   test('a newer server offers the three views', () => {
     const t = text(
       withClient(<UsageSection target={target} containers={containers} ctx={ctx} />, (c) => {
-        c.setQueryData(key('max'), normalizeUsageSeries({ ...USAGE_SERIES_RESPONSE.data, aggregation: 'max' }));
-        c.setQueryData(key('avg'), normalizeUsageSeries(USAGE_SERIES_RESPONSE.data));
+        c.setQueryData(key('max'), normalizeUsageSeries({ ...USAGE_SERIES_RESPONSE, aggregation: 'max' }));
+        c.setQueryData(key('avg'), normalizeUsageSeries(USAGE_SERIES_RESPONSE));
       }),
     );
     expect(t).not.toContain(LEGACY_USAGE_NOTE);
@@ -417,7 +417,7 @@ describe('Workload page', () => {
 
   test('an analysis without a recorded explanation shows the server reason on both tabs', () => {
     const withExplanation = tailoring(HPA_STATUS);
-    Object.assign(withExplanation.status.lastAnalysis!, { explanation: EXPLANATION_NOT_RECORDED_RESPONSE.data });
+    Object.assign(withExplanation.status.lastAnalysis!, { explanation: EXPLANATION_NOT_RECORDED_RESPONSE });
     for (const path of ['sizing', 'scaling']) expect(tab(path, withExplanation).match(/did not record an explanation/g)).toHaveLength(1);
   });
 

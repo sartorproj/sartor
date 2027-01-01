@@ -487,8 +487,6 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		_, _ = fmt.Fprint(w, "ok")
 	})
 
-	// Register API routes
-	apiHandler.RegisterRoutes(mux)
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,

@@ -120,10 +120,6 @@ func reads(s metrics.Source, w metrics.Workload) map[string]func(context.Context
 			got, err := s.GetContainerHistory(ctx, namespace, w, window, time.Hour)
 			return len(got) == 0, err
 		},
-		"GetTimeSeriesMetrics": func(ctx context.Context) (bool, error) {
-			got, err := s.GetTimeSeriesMetrics(ctx, namespace, w, "app", "cpu", window)
-			return len(got) == 0, err
-		},
 		"GetUsageSeries": func(ctx context.Context) (bool, error) {
 			got, err := s.GetUsageSeries(ctx, namespace, w, "app", "memory", metrics.AggregationMax, window, true)
 			return got == nil || len(got.Points)+len(got.PodCount) == 0, err

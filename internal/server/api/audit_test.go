@@ -25,17 +25,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
-	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -88,54 +83,4 @@ func TestAudit_Apply(t *testing.T) {
 	assert.Equal(t, service.ResultFailed, applied.Workloads[0].Result)
 	assert.Contains(t, applied.Workloads[0].Message, "nothing was written")
 	assert.Len(t, env.git.Calls, calls)
-}
-
-func TestAudit_ArgoCD(t *testing.T) {
-	proxy := databasetest.NewProxy(t, databasetest.URL(t))
-	log := audit.NewLog(databasetest.Connect(t, proxy.URL), "home", logr.Discard())
-	atelier := &autoscalingv1alpha1.Atelier{
-		ObjectMeta: metav1.ObjectMeta{Name: "default"},
-		Spec:       autoscalingv1alpha1.AtelierSpec{ArgoCD: &autoscalingv1alpha1.ArgoCDConfig{Enabled: true}},
-	}
-	app := &unstructured.Unstructured{Object: map[string]any{
-		"metadata": map[string]any{"name": "shop", "namespace": "argocd"}, "spec": map[string]any{},
-	}}
-	app.SetGroupVersionKind(schema.GroupVersionKind{Group: argocd.ApplicationGroup, Version: argocd.ApplicationVersion, Kind: argocd.ApplicationKind})
-	post := func(log *audit.Log, path string) (int, string) {
-		t.Helper()
-		mux := http.NewServeMux()
-		h := NewHandler(newFakeClient(atelier.DeepCopy(), app.DeepCopy()))
-		h.SetAudit(log)
-		h.RegisterRoutes(mux)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/argocd/apps/argocd/"+path, nil))
-		return rec.Code, rec.Body.String()
-	}
-	paths := []string{"shop/sync", "shop/refresh?hard=true", "none/sync"}
-	codes, bodies := make([]int, 0, len(paths)), make([]string, 0, len(paths))
-	for _, path := range paths {
-		code, body := post(nil, path)
-		codes, bodies = append(codes, code), append(bodies, body)
-	}
-	same := func() {
-		t.Helper()
-		for i, path := range paths {
-			code, body := post(log, path)
-			assert.Equal(t, codes[i], code, path)
-			assert.Equal(t, bodies[i], body, path)
-		}
-	}
-	same()
-	events, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, events, 3)
-	assert.Equal(t, audit.Failed, events[0].Result)
-	assert.NotEmpty(t, events[0].Reason)
-	assert.Equal(t, audit.ArgoCDRefresh, events[1].Action)
-	assert.Equal(t, true, events[1].Details["hard"])
-	assert.Equal(t, audit.Succeeded, events[2].Result)
-	assert.Equal(t, audit.Object{Type: audit.TypeArgoCDApplication, Cluster: "home", Namespace: "argocd", Name: "shop"}, events[2].Object)
-
-	proxy.Cut()
-	same()
 }

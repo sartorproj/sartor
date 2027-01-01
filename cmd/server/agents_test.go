@@ -108,7 +108,7 @@ func TestAgentServer(t *testing.T) {
 	require.Eventually(t, db.Ready, 10*time.Second, 10*time.Millisecond)
 
 	// There is no key at all, and still nobody gets in without one.
-	for _, path := range []string{"/api/v1/tailorings", "/api/v2/clusters", mcpPath} {
+	for _, path := range []string{"/api/v2/clusters", mcpPath} {
 		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodGet, path, nil, "").Code, path)
 	}
 	assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/healthz", nil, "").Code)

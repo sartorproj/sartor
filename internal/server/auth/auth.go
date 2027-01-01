@@ -233,9 +233,9 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		if refused != nil && refused.code == CodeForbidden && !access.Reading(r.Method) && keys.Refused != nil {
-			keys.Refused(WithCaller(r.Context(), c), r.Method+" "+operationV1(r.URL.Path))
+			keys.Refused(WithCaller(r.Context(), c), r.Method+" other")
 		}
-		if refused != nil && refused.status == http.StatusUnauthorized && !isV1(r) {
+		if refused != nil && refused.status == http.StatusUnauthorized {
 			keys.challenge(w, r, refused)
 		}
 		switch {
@@ -251,9 +251,9 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		default:
 			status := refused.status
 			if refused.code == CodeKeyInvalid {
-				status = http.StatusForbidden // v1 has always answered this
+				status = http.StatusForbidden // MCP has always answered this
 			}
-			writeV1Error(w, status, refused.message)
+			writeError(w, status, refused.message)
 		}
 	})
 }
@@ -265,21 +265,6 @@ func toReceiver(r *http.Request) bool {
 }
 
 var receiverRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-
-// operationV1 returns the path without the names in it, which anybody can choose.
-func operationV1(path string) string {
-	for _, route := range access.V1 {
-		if path == route || strings.HasSuffix(route, "/") && strings.HasPrefix(path, route) {
-			for _, verb := range []string{"/sync", "/refresh"} {
-				if strings.HasSuffix(path, verb) {
-					return route + verb[1:]
-				}
-			}
-			return route
-		}
-	}
-	return "other"
-}
 
 func originOf(r *http.Request) string {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -318,8 +303,6 @@ func Again(ctx context.Context) (Caller, error) {
 	return CallerOf(ctx), nil
 }
 
-func isV1(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r) }
-
 func isV2(r *http.Request) bool {
 	return r.URL.Path == PathV2 || strings.HasPrefix(r.URL.Path, PathV2+"/")
 }
@@ -340,7 +323,7 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 			}
 		}
 	}
-	if !isV2(r) && c.Role() == None {
+	if !isV2(r) && c.Scope(access.Read).Nowhere() {
 		return c, &refusal{http.StatusForbidden, CodeForbidden, "You have no rights yet. An admin of Sartor can give you some"}
 	}
 	// Other paths know nothing of clusters and namespaces.
@@ -352,27 +335,8 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 		}
 		return c, &refusal{http.StatusForbidden, CodeForbidden, "You have access only to some " + some + ", which can only be used with " + PathV2}
 	}
-	if isV2(r) {
-		// Its handler knows what each operation needs, and records who is refused.
-		return c, nil
-	}
-	needed := actionOf(r)
-	switch can := c.Scope(needed); {
-	case !can.Nowhere() && limited && !can.All():
-		return c, &refusal{http.StatusForbidden, CodeForbidden, "This needs the role " + string(access.For(needed)) + " for all clusters"}
-	case can.Nowhere():
-		return c, &refusal{http.StatusForbidden, CodeForbidden, "This needs the role " + string(access.For(needed)) + ", not only " + string(c.Role())}
-	}
+	// The handlers know what each operation needs. That of PathV2 records who is refused.
 	return c, nil
-}
-
-// actionOf is what a request does at least. Its handler knows the object. MCP
-// sends everything with POST and offers only the tools that the caller can use.
-func actionOf(r *http.Request) access.Action {
-	if access.Reading(r.Method) || !strings.HasPrefix(r.URL.Path, "/api/") {
-		return access.Read
-	}
-	return access.Write
 }
 
 // identify finds out who sent the request.
@@ -397,7 +361,7 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 	bearer := bearerToken(r.Header.Get("Authorization"))
 	if !isV2(r) && others == 0 {
 		// A browser sends cookies on its own, also for pages of others, and nothing in MCP
-		// protects against those. The API v1 doesn't know people.
+		// protects against those.
 		sessions = nil
 	}
 	switch {
@@ -410,19 +374,13 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 	case len(sessions) == 1:
 		i, err := k.SignIn.Session(r.Context(), sessions[0])
 		return identified(i, err, CodeSignInRequired)
-	case others == 0 && strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r):
-		return Caller{}, &refusal{http.StatusUnauthorized, CodeKeyRequired, "API key required"}
 	case others == 0:
 		return Caller{}, &refusal{http.StatusUnauthorized, CodeSignInRequired, "Sign in, or send a personal token or an API key"}
 	case signin.Issued(r.Header.Get("X-API-Key")), signin.Issued(r.URL.Query().Get(keyQueryParam)):
 		return Caller{}, &refusal{http.StatusUnauthorized, CodeTokenInvalid, "Send a personal token only as Authorization: Bearer"}
-	case signin.Issued(bearer) && strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r):
-		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden, "Personal tokens can only be used with " + PathV2 + " and MCP"}
 	case signin.Issued(bearer):
 		i, err := k.SignIn.PersonalToken(r.Context(), bearer)
 		return identified(i, err, CodeTokenInvalid)
-	case !k.Secret[bearer] && k.SignIn.TakesIDPToken(bearer) && strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r):
-		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden, "Tokens of an identity provider can only be used with " + PathV2 + " and MCP"}
 	case !k.Secret[bearer] && k.SignIn.TakesIDPToken(bearer):
 		i, err := k.SignIn.IDPToken(r.Context(), bearer)
 		return identified(i, err, CodeIDPTokenInvalid)
@@ -526,8 +484,8 @@ func (k Keys) withKey(r *http.Request) (Caller, *refusal) {
 var databaseAway = &refusal{http.StatusServiceUnavailable, CodeDatabaseUnavailable,
 	"Nobody can be recognized at the moment, because the database is not available"}
 
-// writeV1Error writes an error as the API v1 does.
-func writeV1Error(w http.ResponseWriter, status int, message string) {
+// writeError writes an error for everything but the API v2.
+func writeError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(struct {

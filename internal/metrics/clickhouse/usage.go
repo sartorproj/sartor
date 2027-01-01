@@ -244,23 +244,6 @@ func (c *Client) GetContainerHistory(
 	return out, nil
 }
 
-// GetTimeSeriesMetrics implements metrics.Source.
-func (c *Client) GetTimeSeriesMetrics(
-	ctx context.Context, namespace string, w metrics.Workload, container, resourceType string, window time.Duration,
-) ([]metrics.TimeSeriesPoint, error) {
-	series, err := c.GetUsageSeries(ctx, namespace, w, container, resourceType, metrics.AggregationMax, window, false)
-	if err != nil {
-		return nil, err
-	}
-	var points []metrics.TimeSeriesPoint
-	for _, p := range series.Points {
-		if p.Value != nil {
-			points = append(points, metrics.TimeSeriesPoint{Timestamp: p.Timestamp, Value: *p.Value})
-		}
-	}
-	return points, nil
-}
-
 // GetUsageSeries implements metrics.Source.
 func (c *Client) GetUsageSeries(
 	ctx context.Context, namespace string, w metrics.Workload,

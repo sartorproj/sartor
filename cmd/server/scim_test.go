@@ -46,7 +46,7 @@ import (
 
 const patchBody = `{"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [%s]}`
 
-// denied are the answers to a key that nobody knows. The API v1 and MCP have always answered with the second one.
+// denied are the answers to a key that nobody knows. MCP has always answered with the second one.
 var denied = []int{http.StatusUnauthorized, http.StatusForbidden}
 
 // provisioned is a server whose two identity providers send people and groups.

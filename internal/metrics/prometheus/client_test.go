@@ -209,88 +209,6 @@ func TestClient_GetContainerMetrics_ConnectionError(t *testing.T) {
 	assert.Nil(t, metrics)
 }
 
-func TestClient_GetTimeSeriesMetrics(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/query_range" {
-			// Return mock time series data
-			response := map[string]interface{}{
-				"status": "success",
-				"data": map[string]interface{}{
-					"resultType": "matrix",
-					"result": []map[string]interface{}{
-						{
-							"metric": map[string]string{
-								"container": "app",
-								"namespace": "default",
-								"pod":       "test-pod",
-							},
-							"values": [][]interface{}{
-								{1234567890.0, "0.5"},
-								{1234567900.0, "0.6"},
-								{1234567910.0, "0.55"},
-							},
-						},
-					},
-				},
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(response)
-		} else {
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-
-	t.Run("cpu metrics", func(t *testing.T) {
-		points, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "cpu", time.Hour)
-		require.NoError(t, err)
-		assert.NotEmpty(t, points)
-	})
-
-	t.Run("memory metrics", func(t *testing.T) {
-		points, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "memory", time.Hour)
-		require.NoError(t, err)
-		assert.NotEmpty(t, points)
-	})
-
-	t.Run("unsupported resource type", func(t *testing.T) {
-		_, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "unsupported", time.Hour)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "unsupported resource type")
-	})
-}
-
-func TestClient_GetTimeSeriesMetrics_ShortWindow(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/query_range" {
-			response := map[string]interface{}{
-				"status": "success",
-				"data": map[string]interface{}{
-					"resultType": "matrix",
-					"result":     []map[string]interface{}{},
-				},
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(response)
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	// Use very short window to test step calculation
-	points, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "cpu", time.Second*10)
-	require.NoError(t, err)
-	assert.Empty(t, points)
-}
-
 func TestClient_GetContainerHistory(t *testing.T) {
 	var queries, steps []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -426,28 +344,6 @@ func TestTimeSeriesPoint_Structure(t *testing.T) {
 	assert.Equal(t, point.Value, decoded.Value)
 }
 
-func TestTimeSeriesMetrics_Structure(t *testing.T) {
-	metrics := TimeSeriesMetrics{
-		ContainerName: "app",
-		ResourceType:  "cpu",
-		Data: []TimeSeriesPoint{
-			{Timestamp: 1234567890, Value: 0.5},
-			{Timestamp: 1234567900, Value: 0.6},
-		},
-	}
-
-	data, err := json.Marshal(metrics)
-	require.NoError(t, err)
-
-	var decoded TimeSeriesMetrics
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-
-	assert.Equal(t, metrics.ContainerName, decoded.ContainerName)
-	assert.Equal(t, metrics.ResourceType, decoded.ResourceType)
-	assert.Len(t, decoded.Data, 2)
-}
-
 func TestConfig_Structure(t *testing.T) {
 	config := Config{
 		URL:                "http://prometheus:9090",
@@ -538,34 +434,6 @@ func TestClient_QueryAndExtract_UnexpectedResultType(t *testing.T) {
 	// Should return error due to unexpected result type
 	assert.Error(t, err)
 	assert.Nil(t, metrics)
-}
-
-func TestClient_GetTimeSeriesMetrics_UnexpectedResultType(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/query_range" {
-			// Return vector result instead of matrix
-			response := map[string]interface{}{
-				"status": "success",
-				"data": map[string]interface{}{
-					"resultType": "vector",
-					"result":     []map[string]interface{}{},
-				},
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(response)
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	points, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "cpu", time.Hour)
-
-	// Should return error due to unexpected result type
-	assert.Error(t, err)
-	assert.Nil(t, points)
 }
 
 func TestClient_GetContainerMetrics_EmptyResults(t *testing.T) {
@@ -674,56 +542,6 @@ func TestClient_GetContainerMetrics_WithWarnings(t *testing.T) {
 	assert.NotEmpty(t, metrics)
 }
 
-func TestClient_GetTimeSeriesMetrics_MemoryConversion(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/query_range" {
-			response := map[string]interface{}{
-				"status": "success",
-				"data": map[string]interface{}{
-					"resultType": "matrix",
-					"result": []map[string]interface{}{
-						{
-							"metric": map[string]string{
-								"container": "app",
-							},
-							"values": [][]interface{}{
-								{1234567890.0, "1048576"}, // 1 MiB in bytes
-							},
-						},
-					},
-				},
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(response)
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{URL: server.URL})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	points, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "memory", time.Hour)
-
-	require.NoError(t, err)
-	assert.Len(t, points, 1)
-	// Value should be converted from bytes to MiB
-	assert.InDelta(t, 1.0, points[0].Value, 0.01)
-}
-
-func TestClient_GetTimeSeriesMetrics_ConnectionError(t *testing.T) {
-	client, err := NewClient(Config{URL: "http://invalid-prometheus:9090"})
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	points, err := client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "cpu", time.Hour)
-
-	assert.Error(t, err)
-	assert.Nil(t, points)
-}
-
 func TestClient_WithAllAuthMethods(t *testing.T) {
 	// Test client creation with all auth methods
 	t.Run("basic auth", func(t *testing.T) {
@@ -777,11 +595,5 @@ func TestClient_Integration(t *testing.T) {
 		metrics, err := client.GetContainerMetrics(ctx, "default", Workload{Kind: KindDeployment, Name: "test"}, 24*time.Hour)
 		require.NoError(t, err)
 		t.Logf("Found %d containers", len(metrics))
-	})
-
-	t.Run("GetTimeSeriesMetrics", func(t *testing.T) {
-		points, err := client.GetTimeSeriesMetrics(ctx, "default", Workload{Kind: KindDeployment, Name: "test"}, "app", "cpu", time.Hour)
-		require.NoError(t, err)
-		t.Logf("Found %d data points", len(points))
 	})
 }

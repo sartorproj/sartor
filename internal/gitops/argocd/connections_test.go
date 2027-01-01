@@ -74,20 +74,12 @@ func TestConnections_SharedByClients(t *testing.T) {
 	conns := newConnCounter(t)
 	for _, status = range []int{http.StatusOK, http.StatusUnauthorized, http.StatusOK} {
 		for _, token := range []string{"one", "two", "one"} {
-			c := NewClient(Config{ServerURL: srv.URL, Token: token}, nil)
-			for name, call := range map[string]func() error{
-				"list":    func() error { _, err := c.ListApplications(conns.ctx); return err },
-				"get":     func() error { _, err := c.GetApplication(conns.ctx, "app", ""); return err },
-				"refresh": func() error { _, err := c.Refresh(conns.ctx, "app", "", true); return err },
-				"sync":    func() error { _, err := c.Sync(conns.ctx, "app", "", SyncRequest{}); return err },
-			} {
-				err := call()
-				assert.Equal(t, "Bearer "+token, auth, name)
-				if status == http.StatusOK {
-					assert.NoError(t, err, name)
-				}
-				conns.waitIdle(t)
+			_, err := NewClient(Config{ServerURL: srv.URL, Token: token}, nil).ListApplications(conns.ctx)
+			assert.Equal(t, "Bearer "+token, auth)
+			if status == http.StatusOK {
+				assert.NoError(t, err)
 			}
+			conns.waitIdle(t)
 		}
 	}
 	assert.Equal(t, 1, conns.opened)

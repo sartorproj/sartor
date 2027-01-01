@@ -21,7 +21,7 @@ Without `SARTOR_SIGN_IN`, deploy the UI on a private network or behind an authen
 docker run --read-only --tmpfs /tmp -p 5173:5173 \
   -e SARTOR_API_URL=http://sartor-server.example.com:8080 \
   -e SARTOR_API_KEY=change-me \
-  ghcr.io/sartorproj/sartor-ui:latest
+  ghcr.io/sartorproj/sartor-ui:main
 ```
 
 The pages have a content security policy that only lets scripts of the UI run. The access log leaves out the query of the addresses used for signing in and for SCIM, because it can have a code or the email of somebody.

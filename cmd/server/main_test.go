@@ -137,7 +137,7 @@ func TestMCP_OpenWithoutAPIKeys(t *testing.T) {
 				require.NoError(t, err)
 				assert.False(t, res.IsError)
 			}
-			assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v1/tailorings", nil, "").Code)
+			assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v2/strategies", nil, "").Code)
 		})
 	}
 }
@@ -222,7 +222,7 @@ func TestMCP_CannotBeBypassed(t *testing.T) {
 	h := testHandler(handlerOptions{apiKeys: testKeys, enableMCP: true})
 	targets := []string{
 		"/mcp", "/mcp/", "/mcp/tools", "/mcp/../mcp", "//mcp", "/./mcp", "/MCP", "/%6dcp", "/mcp%2f", "/mcp;x",
-		"/healthz/../mcp", "/readyz/../mcp", "/healthz/mcp", "/healthz%2f..%2fmcp", "//healthz", "/api/v1/../../mcp",
+		"/healthz/../mcp", "/readyz/../mcp", "/healthz/mcp", "/healthz%2f..%2fmcp", "//healthz", "/api/v2/../../mcp", "/api/v1/atelier/../../../mcp",
 		"/mcp?api_key=", "/mcp?api_key=wrong", "/mcp?api_key=&api_key=" + testAPIKey, "/mcp?API_KEY=" + testAPIKey,
 		"http://healthz/mcp",
 	}
@@ -293,19 +293,19 @@ func TestMCP_Disabled(t *testing.T) {
 	h := testHandler(handlerOptions{apiKeys: testKeys})
 	assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodPost, mcpPath, nil, initializeBody).Code)
 	assert.Equal(t, http.StatusNotFound, do(h, http.MethodPost, mcpPath, bearer(testAPIKey), initializeBody).Code)
-	assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v1/tailorings", bearer(testAPIKey), "").Code)
+	assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v2/strategies", bearer(testAPIKey), "").Code)
 }
 
 func TestMCP_OtherRoutesUnaffected(t *testing.T) {
 	for _, enableMCP := range []bool{false, true} {
 		h := testHandler(handlerOptions{apiKeys: testKeys, enableMCP: enableMCP})
-		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodGet, "/api/v1/tailorings", nil, "").Code)
+		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodGet, "/api/v2/strategies", nil, "").Code)
 		key := map[string]string{"X-API-Key": testAPIKey}
 		assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/healthz", nil, "").Code)
 		assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/readyz", nil, "").Code)
-		assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v1/strategies", key, "").Code)
-		assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v1/analytics/savings", key, "").Code)
-		assert.Equal(t, http.StatusNotFound, do(h, http.MethodGet, "/api/v1/tailorings/example/missing", key, "").Code)
+		assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v2/strategies", key, "").Code)
+		assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v2/analytics/savings", key, "").Code)
+		assert.Equal(t, http.StatusNotFound, do(h, http.MethodGet, "/api/v2/clusters/home/namespaces/example/workloads/Deployment/missing", key, "").Code)
 		assert.Equal(t, http.StatusNotFound, do(h, http.MethodGet, "/unknown", key, "").Code)
 	}
 }
@@ -344,7 +344,12 @@ func TestMCP_OutlivesServerWriteTimeout(t *testing.T) {
 		Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: prom.URL}},
 	}
 
-	srv := httptest.NewUnstartedServer(testHandler(handlerOptions{enableMCP: true}, atelier))
+	web := &autoscalingv1alpha1.Tailoring{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "example-apps"},
+		Spec:       autoscalingv1alpha1.TailoringSpec{Target: autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}},
+	}
+
+	srv := httptest.NewUnstartedServer(testHandler(handlerOptions{clusterName: "home", enableMCP: true}, atelier, web))
 	srv.Config.WriteTimeout = writeTimeout
 	srv.Start()
 	defer srv.Close()
@@ -359,8 +364,7 @@ func TestMCP_OutlivesServerWriteTimeout(t *testing.T) {
 	require.False(t, res.IsError)
 	assert.Contains(t, res.Content[0].(*mcp.TextContent).Text, `"value":0.5`)
 
-	resp, err := http.Get(srv.URL + "/api/v1/prometheus/metrics?" +
-		"namespace=example-apps&name=web&containerName=app&resourceType=cpu&aggregation=max")
+	resp, err := http.Get(srv.URL + "/api/v2/clusters/home/namespaces/example-apps/workloads/Deployment/web/metrics?container=app&resource=cpu")
 	if err == nil {
 		_, err = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()

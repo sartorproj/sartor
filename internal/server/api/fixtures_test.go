@@ -32,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,7 +40,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -114,14 +116,6 @@ func discoveryDeployment(namespace, name string) *appsv1.Deployment {
 	}
 }
 
-// recommendationPoint asks for milli CPU and 1 GiB per pod.
-func recommendationPoint(at time.Time, replicas int32, milli int64) autoscalingv1alpha1.RecommendationPoint {
-	mib := int64(1024)
-	return autoscalingv1alpha1.RecommendationPoint{
-		Time: metav1.NewTime(at), Replicas: &replicas, CPURequestMilli: &milli, MemoryRequestMiB: &mib,
-	}
-}
-
 // mergedChange lowers a request from 2 to 0.5 cores and from 3 to 1 GiB in 4
 // replicas, created an hour before it was merged.
 func mergedChange(number int, at time.Time) autoscalingv1alpha1.ChangeRecord {
@@ -133,64 +127,6 @@ func mergedChange(number int, at time.Time) autoscalingv1alpha1.ChangeRecord {
 		Before:  []autoscalingv1alpha1.ContainerResourcesRecord{resourceRecord("app", "2", "3Gi", "")},
 		Written: []autoscalingv1alpha1.ContainerResourcesRecord{resourceRecord("app", "500m", "1Gi", "")},
 	}
-}
-
-func floats(values []*float64) []any {
-	out := make([]any, len(values))
-	for i, v := range values {
-		if v != nil {
-			out[i] = *v
-		}
-	}
-	return out
-}
-
-// fleetTailoring targets the Deployment name in namespace apps; without
-// containers it has not been analyzed.
-func fleetTailoring(name string, containers ...string) autoscalingv1alpha1.Tailoring {
-	t := autoscalingv1alpha1.Tailoring{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"},
-		Spec:       autoscalingv1alpha1.TailoringSpec{Target: autoscalingv1alpha1.TargetRef{Kind: metrics.KindDeployment, Name: name}},
-	}
-	if len(containers) > 0 {
-		t.Status.LastAnalysis = &autoscalingv1alpha1.AnalysisResult{}
-	}
-	for _, c := range containers {
-		t.Status.LastAnalysis.Containers = append(t.Status.LastAnalysis.Containers, autoscalingv1alpha1.ContainerRecommendation{Name: c})
-	}
-	return t
-}
-
-const delta = 1e-9
-
-func ctr(name, curCPU, curMem, recCPU, recMem string) autoscalingv1alpha1.ContainerRecommendation {
-	return autoscalingv1alpha1.ContainerRecommendation{
-		Name:        name,
-		Current:     requests(curCPU, curMem),
-		Recommended: requests(recCPU, recMem),
-	}
-}
-
-func replicas(n int32) *int32 { return &n }
-
-// analyzed returns a Tailoring of Deployment name in namespace with a last
-// analysis.
-func analyzed(namespace, name, cluster string, reps *int32, containers ...autoscalingv1alpha1.ContainerRecommendation) autoscalingv1alpha1.Tailoring {
-	return autoscalingv1alpha1.Tailoring{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec: autoscalingv1alpha1.TailoringSpec{
-			Target: autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name, Cluster: cluster},
-		},
-		Status: autoscalingv1alpha1.TailoringStatus{
-			LastAnalysis: &autoscalingv1alpha1.AnalysisResult{Replicas: reps, Containers: containers},
-		},
-	}
-}
-
-func notAnalyzed(namespace string) autoscalingv1alpha1.Tailoring {
-	t := analyzed(namespace, "pending", "", nil)
-	t.Status.LastAnalysis = nil
-	return t
 }
 
 func ptrFloat(v float64) *float64 { return &v }
@@ -251,21 +187,63 @@ func resourceRecord(container, cpu, memory, cpuLimit string) autoscalingv1alpha1
 	return r
 }
 
-// requests builds requests from CPU and memory strings; "" leaves a value
-// unset, and two empty strings leave the requests unset.
-func requests(cpu, memory string) autoscalingv1alpha1.ResourceRequirements {
-	if cpu == "" && memory == "" {
-		return autoscalingv1alpha1.ResourceRequirements{}
-	}
-	return autoscalingv1alpha1.ResourceRequirements{
-		Requests: &autoscalingv1alpha1.ResourceValues{CPU: quantity(cpu), Memory: quantity(memory)},
+func newFakeClient(objs ...client.Object) client.Client {
+	scheme := runtime.NewScheme()
+	_ = autoscalingv1alpha1.AddToScheme(scheme)
+	return fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objs...).
+		WithStatusSubresource(&autoscalingv1alpha1.Tailoring{}, &autoscalingv1alpha1.FitProfile{}, &autoscalingv1alpha1.Atelier{}).
+		Build()
+}
+
+func exampleExplanation() *autoscalingv1alpha1.RecommendationExplanation {
+	q := resource.MustParse("100m")
+	return &autoscalingv1alpha1.RecommendationExplanation{
+		Strategy: "percentile",
+		Containers: []autoscalingv1alpha1.ContainerExplanation{{
+			Name: "app",
+			CPU: autoscalingv1alpha1.ResourceExplanation{
+				Request: autoscalingv1alpha1.ValueDerivation{Value: &q, Steps: []autoscalingv1alpha1.CalculationStep{{
+					Key: "totalMedian", Label: "Median CPU usage of all pods together", Basis: autoscalingv1alpha1.StepBasisTotal,
+					Output: autoscalingv1alpha1.StepValue{Value: "780", Unit: autoscalingv1alpha1.StepUnitMillicores},
+				}}},
+				Limit: autoscalingv1alpha1.ValueDerivation{Reason: "No cpu usage was measured."},
+			},
+			Guards: []autoscalingv1alpha1.AppliedGuard{{
+				Guard: autoscalingv1alpha1.GuardRuntimeMemoryCap, Resource: "memory", Clamped: true,
+				Message: "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+			}},
+			Warnings: []string{"To lower the memory limit, lower --max-old-space-size=384 together with it."},
+		}},
+		AutoscalingFit: &autoscalingv1alpha1.AutoscalingFit{Rule: "noChange"},
+		Policy: &autoscalingv1alpha1.AppliedPolicy{
+			MemoryLimit: autoscalingv1alpha1.MemoryLimitEqualsRequest, CPULimit: autoscalingv1alpha1.CPUNoLimit,
+			MemoryRequestPercentile: 95, RuntimeMemoryCap: "enabled", Source: "default",
+		},
+		LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{Names: []string{"example-limits"}},
 	}
 }
 
-func quantity(s string) *resource.Quantity {
-	if s == "" {
-		return nil
+func mustLookup(t *testing.T, provider, region string) pricing.UnitPrice {
+	t.Helper()
+	p, err := pricing.Lookup(provider, region)
+	require.NoError(t, err)
+	return p
+}
+
+func builtinPricing(p pricing.UnitPrice) service.SavingsPricing {
+	return service.SavingsPricing{
+		CPUPricePerCoreHour: &p.CPUPerCoreHour, MemPricePerGiBHour: &p.MemoryPerGiBHour,
+		Source: "static", Provider: p.Provider, Region: p.Region, Currency: p.Currency, AsOf: p.AsOf,
 	}
-	q := resource.MustParse(s)
-	return &q
+}
+
+func clickHouseAtelier(ch autoscalingv1alpha1.ClickHouseConfig) *autoscalingv1alpha1.Atelier {
+	return &autoscalingv1alpha1.Atelier{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec: autoscalingv1alpha1.AtelierSpec{MetricsSource: &autoscalingv1alpha1.MetricsSourceConfig{
+			Type: autoscalingv1alpha1.MetricsSourceClickHouse, ClickHouse: &ch,
+		}},
+	}
 }

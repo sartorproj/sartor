@@ -18,9 +18,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -50,18 +47,20 @@ func gone(t *autoscalingv1alpha1.Tailoring) {
 	})
 }
 
-func getJSON[T any](t *testing.T, h *Handler, path string) T {
-	t.Helper()
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var out struct {
-		Data T `json:"data"`
+// savings returns the answer of get_savings_summary.
+func (s *recSession) savings() service.SavingsReport {
+	s.t.Helper()
+	return decodeTool[service.SavingsReport](s.t, callTool(s.t, s.session(), toolGetSavingsSummary, nil))
+}
+
+// tailorings returns the answer of list_tailorings by name.
+func (s *recSession) tailorings() map[string]MCPTailoringItem {
+	s.t.Helper()
+	out := map[string]MCPTailoringItem{}
+	for _, item := range decodeTool[MCPTailoringList](s.t, callTool(s.t, s.session(), toolListTailorings, nil)).Tailorings {
+		out[item.Name] = item
 	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
-	return out.Data
+	return out
 }
 
 func TestOtherTarget_IsNeverShownOrApplied(t *testing.T) {
@@ -95,19 +94,13 @@ func TestOtherTarget_IsNeverShownOrApplied(t *testing.T) {
 			assert.Nil(t, detail.Status.LastAnalysis)
 			assert.Empty(t, detail.Explanation.Containers)
 
-			path := recNamespace + "/" + tl.Name
-			stored := getJSON[autoscalingv1alpha1.Tailoring](t, env.h, "/api/v1/tailorings/"+path)
-			assert.Nil(t, stored.Status.LastAnalysis)
-			assert.Equal(t, "web", stored.Status.ObservedTarget.Name, "whose analysis was hidden")
-			assert.Empty(t, getJSON[service.ExplanationResponse](t, env.h, "/api/v1/tailorings/"+path+"/explanation").Containers)
-			assert.Nil(t, getJSON[*autoscalingv1alpha1.AnalysisResult](t, env.h, "/api/v1/recommendations/"+path))
-			assert.Empty(t, getJSON[[]service.TailoringSummary](t, env.h, "/api/v1/tailorings")[0].LastAnalysis)
-			assert.Zero(t, getJSON[DashboardStats](t, env.h, "/api/v1/dashboard/stats").UnderProvisioned)
+			assert.Equal(t, "web", detail.Status.ObservedTarget.Name, "whose analysis was hidden")
+			assert.Empty(t, s.tailorings()[tl.Name].LastAnalysis)
+			assert.Empty(t, s.tailorings()[tl.Name].Provisioning)
 
-			savings := getJSON[service.SavingsReport](t, env.h, "/api/v1/analytics/savings")
+			savings := s.savings()
 			assert.Zero(t, savings.Totals.CPU.NetCores)
 			assert.Equal(t, service.SavingsCounts{Total: 1, SkippedNoAnalysis: 1}, savings.Tailorings)
-			assert.Empty(t, getJSON[service.TopGainsReport](t, env.h, "/api/v1/analytics/top-gains").ByCPU)
 		})
 	}
 }
@@ -129,7 +122,7 @@ func TestTargetUnknown_BlocksOnlyApplying(t *testing.T) {
 		assert.Empty(t, r.EstimatedSaving.Unavailable, r.Target.Name)
 	}
 	assert.Equal(t, map[string]string{"as-analyzed": "", "edited": service.SkipTargetUnknown, "older": ""}, reasons)
-	assert.Equal(t, 3, getJSON[service.SavingsReport](t, env.h, "/api/v1/analytics/savings").Tailorings.Included, "an upgrade empties nothing")
+	assert.Equal(t, 3, s.savings().Tailorings.Included, "an upgrade empties nothing")
 
 	got := s.apply(map[string]any{"namespace": "*", "dryRun": false, "confirm": true})
 	assert.Equal(t, 2, got.Applied)
@@ -231,23 +224,12 @@ func TestDeletedTarget_DoesNotCount(t *testing.T) {
 			gone(t)
 		}),
 	)
-	assert.Equal(t, 1, getJSON[DashboardStats](t, env.h, "/api/v1/dashboard/stats").UnderProvisioned)
-	for _, summary := range getJSON[[]service.TailoringSummary](t, env.h, "/api/v1/tailorings") {
-		assert.Equal(t, summary.TargetName == "web", summary.Provisioning != "", summary.TargetName)
+	s := env.connect(t)
+	for name, item := range s.tailorings() {
+		assert.Equal(t, item.TargetName == "web", item.Provisioning != "", name)
 	}
 
-	want := service.SavingsCounts{Total: 3, Included: 1, SkippedNoAnalysis: 1, SkippedTargetNotFound: 1}
-	savings := getJSON[service.SavingsReport](t, env.h, "/api/v1/analytics/savings")
-	assert.Equal(t, want, savings.Tailorings)
+	savings := s.savings()
+	assert.Equal(t, service.SavingsCounts{Total: 3, Included: 1, SkippedNoAnalysis: 1, SkippedTargetNotFound: 1}, savings.Tailorings)
 	assert.InDelta(t, 0.6, savings.Totals.CPU.NetCores, 1e-9, "2 x (500m - 200m) of web")
-	assert.Equal(t, want, getJSON[service.TopGainsReport](t, env.h, "/api/v1/analytics/top-gains").Tailorings)
-
-	workloads := getJSON[service.WorkloadSavingsReport](t, env.h, "/api/v1/analytics/savings/workloads")
-	assert.Equal(t, want, workloads.Tailorings)
-	for _, w := range workloads.Workloads {
-		if w.WorkloadName == "deleted" {
-			assert.Equal(t, service.ExcludedTargetNotFound, *w.ExcludedReason)
-			assert.Nil(t, w.Replicas)
-		}
-	}
 }

@@ -236,7 +236,10 @@ func TestAPIKeySecret_Watch(t *testing.T) {
 				headers = bearer(key)
 			}
 			assert.Equal(t, want, do(h, http.MethodPost, mcpPath, headers, initializeBody).Code, "%s: /mcp with %q", step.name, key)
-			assert.Equal(t, want, do(h, http.MethodGet, "/api/v1/tailorings", headers, "").Code, "%s: API with %q", step.name, key)
+			if want == invalid {
+				want = http.StatusUnauthorized // Only MCP answers with the other one.
+			}
+			assert.Equal(t, want, do(h, http.MethodGet, "/api/v2/strategies", headers, "").Code, "%s: API with %q", step.name, key)
 		}
 	}
 }

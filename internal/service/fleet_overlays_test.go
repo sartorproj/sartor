@@ -34,6 +34,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/metricstest"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // recommendationPoint asks for milli CPU and 1 GiB per pod.
@@ -302,4 +303,47 @@ func TestFleetReport_RecommendedWithoutData(t *testing.T) {
 		total.addRecommendation(day.Steps(), r, scope)
 		assert.Equal(t, want, floats(total.cpu.recommended), scope)
 	}
+}
+
+// TestFleetSavings_Cost has the default prices of an Atelier, and a change that saves 6 cores
+// and 8 GiB.
+func TestFleetSavings_Cost(t *testing.T) {
+	cost := func(prices *autoscalingv1alpha1.PricingConfig) *FleetSavings {
+		atelier := atelierFor("http://prometheus.example:9090")
+		atelier.Spec.Pricing = prices
+		c := newFakeClient(atelier)
+		var p SavingsPricing
+		New(Options{Store: store.Kubernetes{Client: c}, Cluster: c}).AddDefaultPrices(t.Context(), &p)
+		s := &FleetSavings{CPUCores: []*float64{nil, ptrFloat(6)}, MemoryGiB: []*float64{nil, ptrFloat(8)}}
+		s.addCost(p)
+		return s
+	}
+	s := cost(&autoscalingv1alpha1.PricingConfig{CPUPerCoreHour: "0.03", MemoryPerGiBHour: "0.004"})
+	require.Len(t, s.CostPerMonth, 2)
+	assert.Nil(t, s.CostPerMonth[0], "unknown like the resources")
+	assert.InDelta(t, (6*0.03+8*0.004)*730, *s.CostPerMonth[1], 1e-6)
+	assert.Equal(t, "override", s.Pricing.Source)
+	assert.Empty(t, s.Pricing.Note)
+
+	s = cost(&autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "eu-west-1"})
+	assert.Positive(t, *s.CostPerMonth[1])
+	assert.Equal(t, []string{"static", "eu-west-1", "USD"}, []string{s.Pricing.Source, s.Pricing.Region, s.Pricing.Currency})
+
+	// OpenCost is not configured, so the price table replaces it.
+	s = cost(&autoscalingv1alpha1.PricingConfig{Source: "opencost", Provider: "aws"})
+	assert.Positive(t, *s.CostPerMonth[1])
+	assert.Equal(t, "static", s.Pricing.Source)
+	assert.Contains(t, s.Pricing.Note, "OpenCost prices are not available")
+
+	s = cost(&autoscalingv1alpha1.PricingConfig{CPUPerCoreHour: "0.03"})
+	assert.InDelta(t, 6*0.03*730, *s.CostPerMonth[1], 1e-6)
+	assert.Contains(t, s.Pricing.Note, "memory has no price")
+
+	s = cost(&autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "example-1"})
+	assert.Nil(t, s.CostPerMonth)
+	assert.Contains(t, s.Pricing.Note, "example-1")
+
+	s = cost(nil)
+	assert.Nil(t, s.CostPerMonth)
+	assert.Nil(t, s.Pricing)
 }

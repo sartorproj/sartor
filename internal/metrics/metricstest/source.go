@@ -35,7 +35,6 @@ type Source struct {
 	GetContainerMetricsFunc  func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) ([]metrics.ContainerMetrics, error)
 	GetPeakPodMemoryFunc     func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration, percentile int32) (map[string]*resource.Quantity, error)
 	GetContainerHistoryFunc  func(ctx context.Context, namespace string, w metrics.Workload, window, step time.Duration) (map[string]metrics.ContainerHistory, error)
-	GetTimeSeriesMetricsFunc func(ctx context.Context, namespace string, w metrics.Workload, container, resourceType string, window time.Duration) ([]metrics.TimeSeriesPoint, error)
 	GetUsageSeriesFunc       func(ctx context.Context, namespace string, w metrics.Workload, container, resourceType, agg string, window time.Duration, podCount bool) (*metrics.UsageSeries, error)
 	GetCPULoadFunc           func(ctx context.Context, namespace string, w metrics.Workload, container string, start, end time.Time) ([]metrics.TimeSeriesPoint, error)
 	GetScalingSignalsFunc    func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (*metrics.ScalingSignals, error)
@@ -142,17 +141,6 @@ func (s *Source) GetContainerHistory(ctx context.Context, namespace string, w me
 		return nil, metrics.ErrNotSupported
 	}
 	return s.GetContainerHistoryFunc(ctx, namespace, w, window, step)
-}
-
-// GetTimeSeriesMetrics implements metrics.Source.
-func (s *Source) GetTimeSeriesMetrics(
-	ctx context.Context, namespace string, w metrics.Workload, container, resourceType string, window time.Duration,
-) ([]metrics.TimeSeriesPoint, error) {
-	s.record("GetTimeSeriesMetrics", namespace, w)
-	if s.GetTimeSeriesMetricsFunc == nil {
-		return nil, metrics.ErrNotSupported
-	}
-	return s.GetTimeSeriesMetricsFunc(ctx, namespace, w, container, resourceType, window)
 }
 
 // GetUsageSeries implements metrics.Source.

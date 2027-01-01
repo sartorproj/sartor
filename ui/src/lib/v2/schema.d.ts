@@ -2127,7 +2127,7 @@ export interface components {
              *     `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
              *     `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`,
              *     `too_many_exports`, `integration_not_testable`, `fix_changed`,
-             *     `fix_not_possible`, `position_taken`, `too_many_routes`,
+             *     `fix_not_possible`, `position_taken`, `too_many_routes`, `gone`,
              *     `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
              *     `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`,
              *     `scim_not_configured`, `idp_token_invalid`, `identity_provider_unavailable`, `change_differs`,
@@ -2835,6 +2835,12 @@ export interface components {
             autoscalerConflicts: number;
             autoscaling?: components["schemas"]["Autoscaling"];
             pullRequest?: components["schemas"]["PullRequest"];
+            /**
+             * @description Which requests and limits Sartor leaves alone because Git has higher ones than what
+             *     is running, with each value in Git, the recommended and the running one. Absent
+             *     when there are none, and when `keepHigherGitValues` is off.
+             */
+            keptInGit?: string;
             gitOps?: components["schemas"]["GitOps"];
             signals?: components["schemas"]["Signals"];
             profileFit?: components["schemas"]["ProfileFit"];
@@ -3463,6 +3469,12 @@ export interface components {
             notApplicableReason?: string;
             notApplicableMessage?: string;
             pullRequest?: components["schemas"]["PullRequest"];
+            /**
+             * @description Which requests and limits Sartor leaves alone because Git has higher ones than what
+             *     is running, with each value in Git, the recommended and the running one. Absent
+             *     when there are none, and when `keepHigherGitValues` is off.
+             */
+            keptInGit?: string;
             /** @description How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring. */
             explanation?: {
                 [key: string]: unknown;
@@ -4272,6 +4284,12 @@ export interface components {
             recommendationPolicy?: components["schemas"]["RecommendationPolicy"];
             autoscaling?: components["schemas"]["AutoscalingSettings"];
             /**
+             * @description Whether a request or limit stays that is higher in Git than the one that is
+             *     running, for example because it isn't rolled out yet. On by default. Turn it
+             *     off where the cluster never follows Git.
+             */
+            keepHigherGitValues?: boolean;
+            /**
              * Format: int32
              * @description How much a value has to change, in percent, before there is a pull request.
              */
@@ -4894,7 +4912,7 @@ export interface components {
             /** @description Problems that affect the whole scan. */
             warnings?: string[];
             /**
-             * @description The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
+             * @description The use of GPUs, as in `gpu` of the report of `sartor scan`. The metrics can
              *     cover other clusters too, so it is absent for keys that are limited to
              *     clusters or namespaces.
              */
@@ -4957,6 +4975,8 @@ export interface components {
             podSecondsPerDay?: number;
             /** @description The current and recommended resources of one pod. */
             containers: components["schemas"]["ContainerRecommendation"][];
+            /** @description The usage of each container over the window of the scan. */
+            usage?: components["schemas"]["ContainerUsage"][];
             /** @description `ok`, `overProvisioned`, `underProvisioned` or `unknown`. */
             provisioning: string;
             /** @description Why the workload has too little. */
@@ -5429,6 +5449,11 @@ export interface components {
                 /** Format: int32 */
                 minChangePercent?: number;
                 /**
+                 * @description Whether a pull request leaves values alone that are higher in Git than what
+                 *     is running. Absent means true.
+                 */
+                keepHigherGitValues?: boolean;
+                /**
                  * Format: int32
                  * @description How far one pull request moves a value, up or down, where nobody chose
                  *     it for the workload. 100 is no limit, and 50 the default.
@@ -5657,7 +5682,8 @@ export interface components {
              *       `cluster_token.create`: what the command `server clusters` does.
              *     - `cluster.register`: An agent registered its cluster, or was refused,
              *       for example because its bootstrap token was used already.
-             *     - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this.
+             *     - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this. Only
+             *       the API v1 recorded these, which was removed.
              *     - `recommendation.apply`: A recommendation was written to Git with MCP.
              *     - `webhook.create`, `webhook.update`, `webhook.delete` and `webhook.test`
              *     - `policy.create`, `policy.update` and `policy.delete`
@@ -6129,6 +6155,11 @@ export interface components {
             missing: string[];
             /** @description The `id` of the one of `changes` that it is about. */
             change?: string;
+            /**
+             * @description The `id` of the one of `sartorChanges` that it is about, if Sartor made that without Git.
+             *     Agents don't record those, so they aren't in `changes`.
+             */
+            sartorChange?: string;
         };
         ChangeEvidence: components["schemas"]["EvidencePart"] & {
             /**
@@ -6147,8 +6178,9 @@ export interface components {
         };
         SartorChangeEvidence: components["schemas"]["EvidencePart"] & {
             /**
-             * @description The pull requests of Sartor that went live in the 24 hours before the alert,
-             *     the last first, and those that are open or wait. At most 5.
+             * @description The changes of Sartor that pods got in the 24 hours before the alert, the last
+             *     first, and those that are open or wait. At most 5. Those with `applyWith` `agent`
+             *     were made without Git, and have no pull request.
              */
             items: components["schemas"]["Change"][];
         };
