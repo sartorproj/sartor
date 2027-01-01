@@ -177,3 +177,16 @@ func inTerminal(t *testing.T, command string, promptsAndAnswers ...string) (stri
 	_ = cmd.Wait()
 	return out.String(), cmd.ProcessState.ExitCode()
 }
+
+func TestLook_MetricsAndAlertsServices(t *testing.T) {
+	fakeTools(t, map[string]string{
+		"kubectl": `case "$*" in *can-i*) echo no ;; *"config view"*) echo https://cluster.example.com ;; *"get services"*) printf '%s\n' 'prometheus-alertmanager http://prometheus-alertmanager.monitoring.svc:9093' 'prometheus-alertmanager http://prometheus-alertmanager.monitoring.svc:8080' 'prometheus http://prometheus.monitoring.svc:9090' 'prometheus http://prometheus.monitoring.svc:8080' ;; *) exit 0 ;; esac`,
+		"helm":    "",
+	})
+	out, err := exec.Command("bash", scriptPath("look.sh"), "--context", "test").CombinedOutput()
+	require.NoError(t, err, string(out))
+	text := string(out)
+	assert.Contains(t, text, "alerts:  http://prometheus-alertmanager.monitoring.svc:9093")
+	assert.Contains(t, text, "metrics: http://prometheus.monitoring.svc:9090")
+	assert.NotContains(t, text, ":8080", "the port of the config reloader is not a metrics or alerts port")
+}

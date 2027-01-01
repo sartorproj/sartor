@@ -42,6 +42,7 @@ Ask which context is the right one before the second command, also if there is o
 | A permission is `no` | Say which, and as whom the user is signed in. An admin can run the install, or grant the rights, which in practice are those of `cluster-admin`. Offer to prepare the values. Don't try anyway |
 | Sartor is already there | Never install a second one. Go to [an installation that exists](#an-installation-that-exists) |
 | The cluster can't be reached | Say so. Don't try another context instead |
+| Nothing is listed under `metrics` | Ask for the address of Prometheus, VictoriaMetrics or ClickHouse (step 2.1), or use Datadog as in [integrations](references/integrations.md#datadog). Don't install without this, or discovery has nothing to read |
 
 ## 2. Ask
 

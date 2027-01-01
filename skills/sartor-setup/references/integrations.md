@@ -72,12 +72,18 @@ receivers:
 amtool config routes test --config.file=FILE severity=critical namespace=NAMESPACE
 ```
 
-   Without `amtool` here, run it in the pod of Alertmanager. Say before you apply it:
+   Without `amtool` here, run it in the pod of Alertmanager. Its image has no shell, so nothing can be copied in; the program reads the file from standard input instead:
+
+```bash
+kubectl --context CONTEXT exec -i -n NAMESPACE POD -- amtool config routes test --config.file=/dev/stdin severity=critical namespace=NAMESPACE < FILE
+```
+
+Say before you apply it:
 
    - **Everything that fires is sent once more, to everybody,** because the existing routes are one level deeper now. PagerDuty and others can take that for something new, and incidents that are open there may have to be closed by hand. Best do it while little fires. Going back has the same effect.
    - A new mount restarts Alertmanager, and silences can get lost.
 
-5. It is `connected` after the first alert. `/api/v2/alerts` shows the alert, and under its id also whether a message was sent. **Don't send a test alert on your own:** it goes to everybody on call. Say who would get it, and let the user decide or wait for a real one.
+5. It is `connected` after the first alert. `/api/v2/alerts` shows the alert, and under its id also whether a message was sent. If it stays `notChecked`, Alertmanager can't deliver: read its log, and the counter `alertmanager_notifications_failed_total` in its metrics. What failed there — the address above all — is what is wrong in its configuration. **Don't send a test alert on your own:** it goes to everybody on call. Say who would get it, and let the user decide or wait for a real one.
 
 Way back: remove the receiver and its route from Alertmanager first, then the key, and restart the server.
 
