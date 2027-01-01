@@ -283,7 +283,7 @@ func TestARIMAStrategy_Fallback(t *testing.T) {
 		{name: "very short series", history: dailySeries[:10], reason: "history too short: 10 valid samples"},
 		{name: "constant series", history: usage(week5m, 0, func(int, *rand.Rand) float64 { return 0.25 }), reason: "constant"},
 		{name: "all-zero series", history: usage(week5m, 0, func(int, *rand.Rand) float64 { return 0 }), reason: "constant"},
-		{name: "history shorter than the horizon", history: dailySeries[:100], reason: "less than the 24h0m0s horizon"},
+		{name: "history shorter than the horizon", history: dailySeries[:100], reason: "less than the horizon of 24 hours"},
 		{name: "too many gaps", history: gappy, reason: "too many gaps"},
 		{name: "only NaN", history: nan, reason: "history too short: 0 valid samples"},
 		{name: "only negative values", history: negative, reason: "history too short: 0 valid samples"},

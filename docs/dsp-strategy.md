@@ -66,7 +66,7 @@ CPU and memory are handled separately. A resource falls back to the percentile c
 
 The reason is part of the first calculation step in `status.lastAnalysis.explanation`, for example:
 
-> P95 CPU usage of the busiest pod over the analysis window, because the dsp strategy cannot predict from the usage history: no pattern repeats at least 3 times in 168h0m0s of usage
+> P95 CPU usage of the busiest pod over the analysis window, because the dsp strategy cannot predict from the usage history: no pattern repeats at least 3 times in 7 days of usage
 
 A Go caller also finds it in the recommendation metadata (`cpu_fallback`, `memory_fallback`). When a prediction is used, the metadata contains `cpu_period`, `cpu_sample_interval` and `cpu_samples` (and the same keys for memory).
 

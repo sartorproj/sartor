@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/recommender/preprocessing"
 )
@@ -219,7 +220,7 @@ func (s *ARIMAStrategy) calculateForContainer(
 			q:   q(upper),
 			key: "forecastUpperBound",
 			label: fmt.Sprintf("Highest upper bound of the %s%% prediction interval of the %s forecast over the next %s, from the busiest pod's usage history",
-				formatDecimal(confidence*100), f.model, params.horizon),
+				formatDecimal(confidence*100), f.model, metricsapi.WindowText(params.horizon)),
 		}
 	}
 	if cpuErr == nil {
@@ -326,7 +327,7 @@ func (s *ARIMAStrategy) fit(ctx context.Context, history []prometheus.TimeSeries
 		return f, err
 	}
 	if span := time.Duration(len(values)) * interval; span < params.horizon {
-		return f, fmt.Errorf("history too short: %s covers less than the %s horizon", span, params.horizon)
+		return f, fmt.Errorf("history too short: %s covers less than the horizon of %s", metricsapi.WindowText(span), metricsapi.WindowText(params.horizon))
 	}
 	lo, hi := minMax(values)
 	if hi-lo <= 1e-9*math.Max(math.Abs(hi), 1e-12) {

@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/recommender/dsp"
 	"github.com/sartorproj/sartor/internal/recommender/preprocessing"
@@ -223,8 +224,8 @@ func (p dspParams) source(prediction dspPrediction, measured usageSource, key, s
 	return usageSource{
 		q:   predicted,
 		key: key,
-		label: fmt.Sprintf("%s of the next %s cycle predicted by the DSP method %s from the busiest pod's usage history",
-			statistic, prediction.period, p.method),
+		label: fmt.Sprintf("%s of the next cycle of %s predicted by the DSP method %s from the busiest pod's usage history",
+			statistic, metricsapi.WindowText(prediction.period), p.method),
 		margin: &margin,
 	}
 }
@@ -254,11 +255,11 @@ func (s *DSPStrategy) predict(history []prometheus.TimeSeriesPoint, params dspPa
 	if params.period > 0 {
 		p.period, p.confidence = params.period, 0.8
 		if span < dspMinCyclesOfPeriod*p.period {
-			return p, fmt.Errorf("history too short: %s covers less than %d cycles of the configured %s period",
-				span, dspMinCyclesOfPeriod, p.period)
+			return p, fmt.Errorf("history too short: %s covers less than %d cycles of the configured period of %s",
+				metricsapi.WindowText(span), dspMinCyclesOfPeriod, metricsapi.WindowText(p.period))
 		}
 	} else if p.period, p.confidence = dsp.DetectPeriod(values, interval); p.period == 0 {
-		return p, fmt.Errorf("no pattern repeats at least %d times in %s of usage", dsp.MinCycles, span)
+		return p, fmt.Errorf("no pattern repeats at least %d times in %s of usage", dsp.MinCycles, metricsapi.WindowText(span))
 	}
 
 	var cycle []float64
