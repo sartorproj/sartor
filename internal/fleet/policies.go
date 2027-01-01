@@ -67,7 +67,9 @@ func (f *Fleet) decide(
 		}
 	}
 	terms := policies.ApprovalFor(matching, resolved.Agent)
-	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), NeedsApproval: terms != nil}
+	d := &engine.Decided{
+		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(), NeedsApproval: terms != nil,
+	}
 	decided := resolved.Decided()
 	settle(d, decided)
 	if without {

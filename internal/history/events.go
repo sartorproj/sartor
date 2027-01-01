@@ -174,6 +174,9 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 		if r.Autoscaling != nil {
 			details["autoscaling"] = r.Autoscaling
 		}
+		if r.Trigger != nil {
+			details["trigger"] = r.Trigger
+		}
 		add(audit.ChangeOpened, &r.CreatedAt, details)
 	} else {
 		state = before.State

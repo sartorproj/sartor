@@ -18,11 +18,13 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -51,6 +53,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agent"
 	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agent/record"
@@ -75,20 +78,20 @@ func init() {
 
 // flags are the settings of the agent.
 type flags struct {
-	servers, caHash, caHashFile          string
-	tokenFile, serverCAFile              string
-	identitySecret, targetKinds          string
-	prometheusURL, prometheusCredentials string
-	clickhouseConfig, clickhouseCreds    string
-	prometheusInsecure, oomPatching      bool
-	collectNodes, measurePodStarts       bool
-	collectKargo                         bool
-	applyNamespaces                      string
-	applyFloor, applyCeiling             string
-	applyMaxDecrease                     int
-	recordChanges, recordConfig          bool
-	podLogs                              bool
-	podLogNamespaces                     string
+	servers, caHash, caHashFile                  string
+	tokenFile, serverCAFile                      string
+	identitySecret, targetKinds                  string
+	prometheusURL, prometheusCredentials         string
+	clickhouseConfig, clickhouseCreds            string
+	prometheusInsecure, oomPatching              bool
+	collectNodes, measurePodStarts, collectKargo bool
+	forecastAddr, forecastURL                    string
+	applyNamespaces                              string
+	applyFloor, applyCeiling                     string
+	applyMaxDecrease                             int
+	recordChanges, recordConfig                  bool
+	podLogs                                      bool
+	podLogNamespaces                             string
 	// logNamespaces are those of podLogNamespaces, once options has checked it.
 	logNamespaces          []string
 	metricsAddr, probeAddr string
@@ -135,6 +138,12 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
 		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
 			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
+	fs.StringVar(&f.forecastAddr, "forecast-bind-address", "0",
+		"The address where KEDA reads how many pods workloads need soon, such as :8082, or 0 to turn it off. "+
+			"Requires the permissions and the Service in forecast.yaml.")
+	fs.StringVar(&f.forecastURL, "forecast-address", "",
+		"The address of that Service, which pull requests put into ScaledObjects. "+
+			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
 	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
 			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
@@ -193,6 +202,9 @@ func (f *flags) options() (agent.Options, error) {
 		if !o.OuterCAs.AppendCertsFromPEM(data) {
 			return o, fmt.Errorf("--server-ca-file: %s has no certificates", f.serverCAFile)
 		}
+	}
+	if err := f.checkForecasts(); err != nil {
+		return o, err
 	}
 	if f.identitySecret == "" {
 		return o, errors.New("--identity-secret is empty")
@@ -266,6 +278,43 @@ func (f *flags) apply(ownNamespace string) (o apply.Options, enabled bool, err e
 		return o, false, fmt.Errorf("--apply-ceiling: %w", err)
 	}
 	return o, true, nil
+}
+
+func (f *flags) servesForecasts() bool { return f.forecastAddr != "0" && f.forecastAddr != "" }
+
+func (f *flags) checkForecasts() error {
+	if f.forecastURL == "" {
+		return nil
+	}
+	if !f.servesForecasts() {
+		return errors.New("--forecast-address needs --forecast-bind-address")
+	}
+	u, err := url.Parse(f.forecastURL)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(u.Path, "/") {
+		return errors.New("--forecast-address must look like http://host:port")
+	}
+	return nil
+}
+
+// addForecasts lets KEDA read forecasts from this pod.
+func addForecasts(mgr manager.Manager, cfg *rest.Config, namespace string, f flags, o *agent.Options) error {
+	o.Forecasts = forecast.New(forecast.Options{
+		Namespace: namespace, Collectors: o.Collectors, Elected: mgr.Elected(),
+		Log: ctrl.Log.WithName("forecast"),
+	})
+	cfg = rest.CopyConfig(cfg)
+	cfg.Wrap(o.Forecasts.ReadClock)
+	var err error
+	if o.Forecasts.Client, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		return err
+	}
+	o.ForecastAddress = cmp.Or(f.forecastURL, forecast.Address(namespace))
+	o.Collectors = append(slices.Clone(o.Collectors), o.Forecasts.Answers)
+	if err := mgr.Add(o.Forecasts); err != nil {
+		return err
+	}
+	return mgr.Add(forecast.Server{Store: o.Forecasts, Address: f.forecastAddr})
 }
 
 func main() {
@@ -347,6 +396,11 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
 	}
 
+	if f.servesForecasts() {
+		if err := addForecasts(mgr, cfg, namespace, f, &o); err != nil {
+			return err
+		}
+	}
 	if f.podLogs {
 		if o.Logs, err = podlogs.New(cfg, f.logNamespaces, ctrl.Log.WithName("logs")); err != nil {
 			return err
@@ -356,6 +410,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	collectors := o.Collectors
 	if f.recordChanges {
 		o.Recorder = record.New(dyn, o.Collectors, f.recordConfig, ctrl.Log.WithName("record"))
+		o.Recorder.IgnoreConfigMaps(namespace, forecast.ConfigMaps()...)
 		collectors = slices.Concat(o.Collectors, o.Recorder.Collectors())
 		err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 			o.Recorder.Run(ctx)

@@ -90,6 +90,8 @@ const (
 	// CapabilityApply is that of an agent that can change the cpu and memory of pods, and
 	// has everything it needs for it.
 	CapabilityApply = "apply/v1"
+	// CapabilityForecast is that of an agent that answers KEDA with forecasts.
+	CapabilityForecast = "forecast.serve/v1"
 )
 
 // PodLogsNotStarted is the message of an agent for a container that has no log, because

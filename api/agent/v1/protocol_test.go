@@ -34,7 +34,7 @@ func TestProtocol_WhatTheServerCanAsk(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{
 		"welcome", "refused", "ack", "heartbeat_reply", "resync_request", "settings", "certificate_issued",
-		"query", "cancel_query", "tailoring_status", "reconnect", "set_mark", "recorder_settings",
+		"query", "cancel_query", "tailoring_status", "reconnect", "set_mark", "recorder_settings", "forecasts",
 		"apply_change", "undo_change", "set_brake",
 	}, got)
 }

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -92,7 +93,7 @@ func (a *analysis) scaledObject(ctx context.Context, key client.ObjectKey) (*sca
 // report returns one with what a check found.
 func (j *forecastJob) report(r forecast.Result) forecast.Report {
 	return forecast.Report{
-		Mode: autoscalingv1alpha1.ForecastShow, State: r.State, Reasons: append([]forecast.Reason{}, r.Reasons...),
+		Mode: j.mode, State: r.State, Reasons: append([]forecast.Reason{}, r.Reasons...),
 		Method: r.Method, ErrorPercent: r.ErrorPercent, Limits: j.limits, Replay: r.Replay,
 	}
 }
@@ -104,11 +105,15 @@ func (j *forecastJob) notNow(ctx context.Context, r forecast.Result, starts []ag
 	report.Lead = lead
 	data := forecastData{}
 	if j.last != nil {
+		data = forecastData{ScaledObject: j.last.data.ScaledObject, Inputs: j.last.data.Inputs, InputsSince: j.last.data.InputsSince}
 		data.Basis, data.Check, data.Missing, data.Starts = j.last.data.Basis, j.last.data.Check, j.last.data.Missing, j.last.data.Starts
 		report.CheckedAt = j.last.report.CheckedAt
 	}
 	if starts != nil {
 		data.Starts = starts
+	}
+	if j.seen.ScaledObject != "" {
+		data.ScaledObject, data.Inputs, data.InputsSince = j.seen.ScaledObject, j.seen.Inputs, j.seen.InputsSince
 	}
 	return j.save(ctx, report, data, notCovered)
 }
@@ -147,6 +152,17 @@ func forecastArgs(w policies.Workload, more ...any) []any {
 }
 
 func (j *forecastJob) save(ctx context.Context, report forecast.Report, data forecastData, day dayCheck) error {
+	wasReady := j.last != nil && j.last.report.Mode == autoscalingv1alpha1.ForecastWrite &&
+		j.last.report.State == forecast.StateReady
+	served := j.serve(&report, &data)
+	var servedJSON *string
+	if served != nil {
+		content, err := json.Marshal(served)
+		if err != nil {
+			return err
+		}
+		servedJSON = new(string(content))
+	}
 	reportJSON, err := json.Marshal(report)
 	if err != nil {
 		return err
@@ -162,10 +178,10 @@ func (j *forecastJob) save(ctx context.Context, report forecast.Report, data for
 		return err
 	}
 	err = j.lease.InTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "INSERT INTO forecasts ("+forecastKey+`, cluster_id, job_key, report, data) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		_, err := tx.Exec(ctx, "INSERT INTO forecasts ("+forecastKey+`, cluster_id, job_key, report, data, served) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			ON CONFLICT (`+forecastKey+`) DO UPDATE SET cluster_id = excluded.cluster_id, job_key = excluded.job_key, report = excluded.report,
-				data = excluded.data, updated_at = now()`,
-			forecastArgs(j.workload, j.home.ID, j.lease.Key, string(reportJSON), string(dataJSON))...)
+				data = excluded.data, served = excluded.served, updated_at = now()`,
+			forecastArgs(j.workload, j.home.ID, j.lease.Key, string(reportJSON), string(dataJSON), servedJSON)...)
 		if err != nil || day == untested {
 			return err
 		}
@@ -178,7 +194,11 @@ func (j *forecastJob) save(ctx context.Context, report forecast.Report, data for
 		return err
 	})
 	if err == nil {
-		j.last = &madeForecast{report, data}
+		j.last = &madeForecast{report, data, served}
+	}
+	if err == nil && j.mode == autoscalingv1alpha1.ForecastWrite && report.State == forecast.StateReady && !wasReady {
+		// The trigger can go into Git now; don't wait for the next analysis.
+		_ = j.fleet.analyzeNow(ctx, j.lease.Key, j.now)
 	}
 	return err
 }
@@ -207,9 +227,12 @@ func scanForecast(rows pgx.Rows, more ...any) (*madeForecast, error) {
 
 func (f *Fleet) forecastOf(ctx context.Context, w policies.Workload) (made *madeForecast, err error) {
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
-		made, err = scanForecast(rows)
+		var served []byte
+		if made, err = scanForecast(rows, &served); err == nil && served != nil {
+			err = json.Unmarshal(served, &made.served)
+		}
 		return err
-	}, "SELECT report, data FROM forecasts WHERE "+isForecast, forecastArgs(w)...)
+	}, "SELECT served, report, data FROM forecasts WHERE "+isForecast, forecastArgs(w)...)
 	return made, err
 }
 
@@ -240,16 +263,81 @@ func (f *Fleet) Forecasts(ctx context.Context, workloads []policies.Workload) (m
 	if len(workloads) == 0 {
 		return out, nil
 	}
-	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
+	versions, err := f.kedaVersions(ctx, slices.Compact(slices.Sorted(slices.Values(columns[0]))))
+	if err != nil {
+		return nil, err
+	}
+	now := f.Now()
+	// rec is the status of the Tailoring the forecast is for, as the last analysis left
+	// it. so and ans are its ScaledObject and what its agent answers in the cluster of
+	// the workload, which can be another one.
+	scaledName := `COALESCE(NULLIF(f.served->>'scaledObject', ''), NULLIF(f.data->>'scaledObject', ''),
+		NULLIF(rec.status::jsonb->'forecastTrigger'->>'scaledObject', ''))`
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
 		var w policies.Workload
-		made, err := scanForecast(rows, &w.Cluster, &w.Namespace, &w.Kind, &w.Name, &w.Component, &w.Group)
-		if err == nil {
-			out[w] = made.current(f.Now())
+		var reportJSON, dataJSON, servedJSON, status, scaledContent, answerContent []byte
+		var address string
+		var scaledUpdatedAt *time.Time
+		err := rows.Scan(&w.Cluster, &w.Namespace, &w.Kind, &w.Name, &w.Component, &w.Group,
+			&reportJSON, &dataJSON, &servedJSON, &status, &address, &scaledContent, &scaledUpdatedAt, &answerContent)
+		if err != nil {
+			return err
 		}
-		return err
-	}, "SELECT "+forecastKey+", report, data FROM forecasts WHERE ("+forecastKey+`) IN
-		(SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))`,
-		columns[0], columns[1], columns[2], columns[3], columns[4], columns[5])
+		made := &madeForecast{}
+		if err := json.Unmarshal(reportJSON, &made.report); err != nil {
+			return fmt.Errorf("a forecast can't be read: %w", err)
+		}
+		if err := json.Unmarshal(dataJSON, &made.data); err != nil {
+			return fmt.Errorf("a forecast can't be read: %w", err)
+		}
+		if servedJSON != nil {
+			if err := json.Unmarshal(servedJSON, &made.served); err != nil {
+				return fmt.Errorf("a forecast can't be read: %w", err)
+			}
+		}
+		facts, err := triggerFactsOf(w, status, scaledContent, answerContent, address, versions[w.Cluster], scaledUpdatedAt)
+		if err != nil {
+			return err
+		}
+		report := made.current(now)
+		report.Trigger = made.trigger(w, report, facts, now)
+		out[w] = report
+		return nil
+	}, `SELECT f.cluster, f.namespace, f.kind, f.name, f.component, f.api_group, f.report, f.data, f.served,
+			rec.status,
+			CASE WHEN wa.capabilities @> ARRAY[$7::text] THEN COALESCE(wa.forecast_address, '') ELSE '' END,
+			so.content, so.updated_at, ans.content
+		FROM forecasts f
+		LEFT JOIN LATERAL (
+			SELECT s.status FROM tailorings o
+			JOIN clusters hc ON hc.id = o.cluster_id
+			LEFT JOIN tailoring_status s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
+				AND s.name = o.name AND s.uid = o.content->'metadata'->>'uid'
+			WHERE o.cluster_id = f.cluster_id
+				AND COALESCE(NULLIF(o.content->'spec'->'target'->>'cluster', ''), hc.name) = f.cluster
+				AND COALESCE(NULLIF(o.content->'spec'->'target'->>'namespace', ''), o.namespace) = f.namespace
+				AND o.content->'spec'->'target'->>'kind' = f.kind
+				AND o.content->'spec'->'target'->>'name' = f.name
+				AND COALESCE(o.content->'spec'->'target'->>'component', '') = f.component
+				AND CASE
+					WHEN COALESCE(o.content->'spec'->'target'->>'apiVersion', '') = '' THEN 'apps'
+					WHEN position('/' IN o.content->'spec'->'target'->>'apiVersion') > 0
+						THEN split_part(o.content->'spec'->'target'->>'apiVersion', '/', 1)
+					ELSE '' END = f.api_group
+			ORDER BY (s.status::jsonb->'forecastTrigger' IS NOT NULL) DESC, s.updated_at DESC NULLS LAST,
+				o.namespace, o.name
+			LIMIT 1
+		) rec ON true
+		LEFT JOIN clusters wc ON wc.name = f.cluster
+		LEFT JOIN agents wa ON wa.cluster_id = wc.id
+		LEFT JOIN cluster_objects so ON so.cluster_id = wc.id AND so.api_group = 'keda.sh'
+			AND so.kind = 'ScaledObject' AND so.namespace = f.namespace AND so.name = `+scaledName+`
+		LEFT JOIN cluster_objects ans ON ans.cluster_id = wc.id
+			AND ans.api_group = 'autoscaling.sartorproj.io' AND ans.kind = '`+agentlink.KindForecastAnswer+`'
+			AND ans.namespace = f.namespace AND ans.name = `+scaledName+`
+		WHERE (f.cluster, f.namespace, f.kind, f.name, f.component, f.api_group) IN
+			(SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))`,
+		columns[0], columns[1], columns[2], columns[3], columns[4], columns[5], agentlink.CapabilityForecast)
 	return out, err
 }
 

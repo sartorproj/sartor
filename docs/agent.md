@@ -10,7 +10,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 |---|---|
 | **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
 | **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
-| **Writes** | The status of Tailorings. The server can't make it change a workload. With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods |
+| **Writes** | The status of Tailorings, and with [`--forecast-bind-address`](#answering-keda-with-the-forecast) the forecasts, in ConfigMaps. The server can't make it change a workload. A forecast only has an effect where the ScaledObject has the trigger, which Sartor adds only over Git. KEDA then scales on it without Git, within the limits of that ScaledObject, and never to fewer pods than its other triggers ask for, unless somebody adds a formula (`scalingModifiers`). With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
 
@@ -111,6 +111,12 @@ If one of these is only added while a change is on its way, the change is held u
 
 With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 
+### Answering KEDA with the forecast
+
+With `--forecast-bind-address`, the agent answers KEDA with the [forecast of the load](configuration.md#scaling-on-the-forecast) for workloads with `forecast: write`. The server sends each forecast once; the agent keeps them in ConfigMaps, so a restart answers from the last ones, which are up to an hour old when only the numbers have changed since, and every replica of the agent answers, while only one writes. An answer is always `200`, with 1 pod when there is no usable forecast, so that the other triggers still scale down. It is never 0, because KEDA would stop all pods of a ScaledObject with a minimum of 0. If two ScaledObjects read the same forecast, for example in two namespaces with the same file, both get 1 pod (`ReadByAnother`). An agent whose clock is wrong by more than 15 minutes answers 1 pod too. After the API server of the cluster was away, the agent answers again within about 5 minutes, because Kubernetes restarts it only then. While the agent is away, KEDA 2.14 to 2.16 adds pods but removes none, because Sartor adds [no fallback](configuration.md#scaling-on-the-forecast) there. It is off by default.
+
+To turn it on, uncomment `forecast.yaml` in `config/agent/kustomization.yaml`, which holds the permissions for the ConfigMaps and the service that KEDA reads from, and add `--forecast-bind-address=:8082` to the arguments of the agent. If the service has another address than the agent's default, set `--forecast-address` to it as well. KEDA has to reach the service, so a NetworkPolicy between them must allow it from the pods of `keda-operator` in their namespace, `keda` by default. KEDA's other pods don't need it. The answers aren't secret but have no authentication, and use plain HTTP: in a service mesh with strict mTLS, port 8082 needs an exception, or KEDA has to be in the mesh.
+
 ### Kargo
 
 With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.io) also sends its stages and promotions, so that the server can show what was promoted next to its own changes, in `/promotion-stages` and `/promotions` of the [API v2](api-v2.md). It is off by default. Sartor never starts, approves or changes a promotion.
@@ -155,7 +161,7 @@ A filter for workloads only finds what is certain.
 
 **Who sees the files of a stage:** those who see everything, and those who see the whole cluster of Kargo and the whole clusters of all that the stage changes, if Sartor knows all of it. A role for some namespaces is never enough. **The message of a promotion** is free text of Kargo and its tools, which can name anything. Only those who see everything get it, and others get a text that says so.
 
-**When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if it is sure that a step replaces the file or sets the same `resources` in it. The warning is in `status.gitOps` of the Tailoring and in the pull request. It doesn't name the stage, because not everybody who reads it may see that. `/promotion-stages` has the names.
+**When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if it is sure that a step replaces the file or sets the same `resources` in it. The warning is in `status.gitOps` of the Tailoring and in the pull request. It doesn't name the stage, because not everybody who reads it may see that. `/promotion-stages` has the names. A step that replaces the file of the ScaledObject also takes out the trigger for the forecast. To Sartor, that looks as if somebody took it out by hand, so it doesn't add it again. Put the trigger where Kargo takes the file from.
 
 If Sartor can't tell, `status.gitOps.note` says that it is unknown. Examples are a step of your own, a step with a condition, `copy` or `helm-template` into a folder that isn't cleared before, a branch that only one side names, and a value below `resources` in a manifest or in a list, where only the file tells which container it is for. A setting is only compared if its name has `resources`, `limits` or `requests` in it.
 
@@ -172,7 +178,7 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 | Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. Of messages about probes, hooks, failed starts and mounts, only the known parts are sent: what failed, the exit code, the time limit, and common causes such as `connection refused`. They end with `(details left out)`. From all others, what looks like a credential, an email address or a card number is removed. They are cut to 512 bytes |
 | Memory that the agent raised after an OOM kill | Before and after |
 | Nodes | When one came, went, was cordoned, or has a problem |
-| ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
+| ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value. Those in which the agent keeps the [forecasts](#answering-keda-with-the-forecast) are left out |
 
 Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes. The exception is text that an admission policy or a webhook writes into a warning itself, such as why it refused something: the agent can't tell what of it is a value, so it can be sent unless it looks like a credential. The agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
@@ -422,7 +428,7 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 - **The branch** is `sartor/<cluster>_<namespace>_<kind>_<name>`, where `sartor/` is `prSettings.branchPrefix`. In a cluster that had a controller it [stays the old one](#changing-from-a-controller-to-the-server). If a name is too long or has other characters than lower case letters, digits, `-` and `.`, it ends with a hash. The title and the text name the cluster, so several clusters can share a repository.
 - **One pull request for each workload.** If several Tailorings select it, only one counts: the one in the cluster of the workload, or else the oldest. The others have the reason `Superseded` in their `Ready` condition.
 - **Who may stop it.** [Policies, overrides and annotations](policies.md#who-may-write-to-git), `spec.paused`, and the label `sartor-ignore` on a closed pull request.
-- **The state** of each one is in the API v2 under `/changes`: `proposed`, `opened`, `merged`, `rolledOut`, and then `verified`, `regressed` or `inconclusive`. A `proposed` one waits, and `waitingFor` says for what. The server judges a change by the pods in the cluster, not by the merge.
+- **The state** of each one is in the API v2 under `/changes`: `proposed`, `opened`, `merged`, `rolledOut`, and then `verified`, `regressed` or `inconclusive`. One of only the [trigger for the forecast](api-reference.md#the-trigger-of-the-forecast) has no sizes to verify and ends with `rolledOut`; `trigger.result` says whether KEDA reads it. A `proposed` one waits, and `waitingFor` says for what. The server judges a change by the pods in the cluster, not by the merge.
 - **While the agent is away**, nothing new is written for its cluster. Merged and closed pull requests are still noticed.
 - **While the database is away**, nothing is written at all.
 - **If a server is killed while it writes**, the next analysis asks Git what became of it, also when nothing may be written any more. A pull request that was opened keeps the id of the `proposed` change. Until Git answers, the change stays `proposed`.
@@ -502,7 +508,7 @@ The user needs the same [grants](configuration.md#clickhouse) as for an Atelier.
 | `tooOld` | The agent has to be updated |
 | `certificateRevoked`, `certificateExpired` | The agent needs a new token |
 
-**Updates.** Update the server first. Agents can be up to two minor versions older; the server refuses older ones, and says which version it needs. A newer agent works too.
+**Updates.** Update the server first. Agents can be up to two minor versions older; the server refuses older ones, and says which version it needs. A newer agent works too. To scale on the forecast, update [KEDA before both](configuration.md#scaling-on-the-forecast).
 
 **A new token** for a cluster that was registered before: `server clusters token shop`, then replace the token in the Secret. If the cluster was built again, or the agent runs in another cluster now, add `--replace`. That revokes the certificate of the old one.
 

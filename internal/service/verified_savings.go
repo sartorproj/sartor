@@ -268,7 +268,7 @@ func BuildVerifiedSavings(items []autoscalingv1alpha1.Tailoring, prices SavingsP
 		saved := verifiedSavings(t)
 		for j := range t.Status.Changes {
 			c := &t.Status.Changes[j]
-			if c.State != provider.StateMerged {
+			if c.State != provider.StateMerged || c.OnlyTrigger() {
 				continue
 			}
 			row := VerifiedChange{

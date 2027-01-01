@@ -37,5 +37,9 @@ func TestMessagesToAgents(t *testing.T) {
 		// Only a time, since which the agent looks for rollouts.
 		"recorder_settings",
 		"apply_change", "undo_change", "set_brake",
+		// Only numbers that the agent answers KEDA. They count once the ScaledObject has the trigger, which
+		// Sartor adds only over Git. KEDA then scales on them without Git, but within the limits of the
+		// ScaledObject, and without a formula never to fewer pods than its other triggers ask for.
+		"forecasts",
 	}, names)
 }

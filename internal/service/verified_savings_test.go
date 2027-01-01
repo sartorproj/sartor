@@ -104,3 +104,18 @@ func TestVerifiedSavings_Runs(t *testing.T) {
 	assert.InDelta(t, 1.5/4, *got[0].cores, 1e-9, "a quarter of the day")
 	assert.InDelta(t, 2.0/4, *got[0].gib, 1e-9)
 }
+
+// Nothing was saved or lost by a change of only the trigger for the forecast.
+func TestVerifiedSavings_OnlyTrigger(t *testing.T) {
+	tl := fleetTailoring("example-api", "app")
+	only := inPhase(autoscalingv1alpha1.VerificationAwaitingRollout, 2, time.Now())
+	only.Written, only.Verification = nil, nil
+	only.Trigger = &autoscalingv1alpha1.ChangeTrigger{ScaledObject: "example-api", Action: autoscalingv1alpha1.ChangeTriggerAdded}
+	old := inPhase(autoscalingv1alpha1.VerificationInconclusive, 1, time.Now())
+	old.Written = nil
+	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{only, old}
+	got := BuildVerifiedSavings([]autoscalingv1alpha1.Tailoring{tl}, SavingsPricing{})
+	assert.Equal(t, VerificationCounts{Inconclusive: 1}, got.Counts)
+	require.Len(t, got.Changes, 1)
+	assert.Equal(t, 1, got.Changes[0].PRNumber)
+}

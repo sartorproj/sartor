@@ -394,6 +394,32 @@ func (h *Hub) SendStatus(ctx context.Context, cluster string, result *agentv1.Ta
 	})
 }
 
+// Session returns a number for the connection of an agent with a capability, which is
+// another one after it was lost.
+func (h *Hub) Session(cluster, capability string) (int64, error) {
+	s, err := h.session(cluster, capability)
+	if err != nil {
+		return 0, err
+	}
+	return s.stored.Number, nil
+}
+
+// SendForecasts lets the agent of a cluster answer KEDA with these forecasts. It fails
+// with ErrNotConnected when the agent has another connection now. The id is set here.
+func (h *Hub) SendForecasts(ctx context.Context, cluster string, session int64, forecasts *agentv1.Forecasts) error {
+	s, err := h.session(cluster, agentlink.CapabilityForecast)
+	if err != nil {
+		return err
+	}
+	if s.stored.Number != session {
+		return fmt.Errorf("%w: %s", ErrNotConnected, cluster)
+	}
+	return s.command(ctx, func(id uint64) *agentv1.ConnectResponse {
+		forecasts.Id = id
+		return &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_Forecasts{Forecasts: forecasts}}
+	})
+}
+
 // command sends what message returns and waits until the agent has done it.
 func (s *session) command(ctx context.Context, message func(id uint64) *agentv1.ConnectResponse) error {
 	id, done, err := s.calls.addCommand()

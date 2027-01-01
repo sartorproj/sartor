@@ -91,7 +91,7 @@ func (r *Result) Limits() *Guardrails {
 	g.MaxChangePercent = r.changeGuardrail
 	policy := g.MaxChangePercent != nil
 	for _, v := range r.Guardrails {
-		if v.Name == railForecastError || v.Name == railForecastExtra {
+		if v.Name == railForecastError || v.Name == railForecastExtra || v.Name == railForecastAge {
 			continue // They don't limit the requests.
 		}
 		policy = policy || v.Name != railMaxChange && v.Source.Type == FromPolicy
@@ -134,14 +134,16 @@ func (r *Result) Forecast() autoscalingv1alpha1.ForecastMode {
 
 // ForecastLimits returns the guardrails for the forecast, or nil for those that no
 // policy sets.
-func (r *Result) ForecastLimits() (maxError, maxExtraPodHours *int32) {
+func (r *Result) ForecastLimits() (maxError, maxExtraPodHours, maxAgeHours *int32) {
 	for _, v := range r.Guardrails {
 		switch v.Name {
 		case railForecastError:
 			maxError = as[int32](v)
 		case railForecastExtra:
 			maxExtraPodHours = as[int32](v)
+		case railForecastAge:
+			maxAgeHours = as[int32](v)
 		}
 	}
-	return maxError, maxExtraPodHours
+	return maxError, maxExtraPodHours, maxAgeHours
 }

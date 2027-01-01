@@ -120,6 +120,8 @@ type Recorder struct {
 	relisting time.Time
 	// missed are the rollouts that were found that way. Backfill knows when they were.
 	missed map[string]missed
+	// ignored are the ConfigMaps of the agent.
+	ignored map[agentlink.Key]bool
 	// lookSince is since when to look for rollouts, or nil when there is no need.
 	lookSince  *time.Time
 	backfilled bool
@@ -135,7 +137,7 @@ func New(client dynamic.Interface, others []*collect.Collector, configs bool, lo
 		hasher: newHasher(), buffer: newBuffer(), repeats: map[string]*repeat{},
 		workloads: map[agentlink.Key]*workload{}, waiting: map[agentlink.Key]early{}, revisions: map[agentlink.Key]int64{}, autoscalers: map[agentlink.Key]*autoscaler{},
 		configMaps: map[agentlink.Key][]field{}, events: map[agentlink.Key]int64{}, nodes: map[string]nodeState{}, missed: map[string]missed{},
-		maxConfigFields: maxConfigFields,
+		maxConfigFields: maxConfigFields, ignored: map[agentlink.Key]bool{},
 	}
 	for _, c := range others {
 		switch {
@@ -169,6 +171,14 @@ func (r *Recorder) add(o targetkind.Object, selector string, pageSize int64, h h
 	c := collect.Observed(o, agentlink.CapabilityChanges, selector, pageSize, nil)
 	r.own = append(r.own, c)
 	return r.watch(c, h, kinds...)
+}
+
+// IgnoreConfigMaps leaves out those in which the agent keeps something, because they change
+// all the time. It goes by their names, because anybody who can edit a ConfigMap can label it.
+func (r *Recorder) IgnoreConfigMaps(namespace string, names ...string) {
+	for _, name := range names {
+		r.ignored[agentlink.Key{Kind: kindConfigMap, Namespace: namespace, Name: name}] = true
+	}
 }
 
 // Collectors returns those that only the recorder needs.

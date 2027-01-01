@@ -75,6 +75,10 @@ type Agents interface {
 	ApplyChange(ctx context.Context, cluster string, m *agentv1.ApplyChange) error
 	UndoChange(ctx context.Context, cluster string, m *agentv1.UndoChange) error
 	SetBrake(ctx context.Context, cluster string, m *agentv1.SetBrake) error
+	// Session tells one connection of an agent from the next, and SendForecasts fails
+	// when that is another one now.
+	Session(cluster, capability string) (int64, error)
+	SendForecasts(ctx context.Context, cluster string, session int64, forecasts *agentv1.Forecasts) error
 }
 
 // Options configure a Fleet.
@@ -137,6 +141,7 @@ type Fleet struct {
 	// gitNotes are what this server has said about Git a moment ago.
 	gitNotes gitNotes
 	loads    loadCache
+	sent     sentForecasts
 	// late is whether the last checkLate found something.
 	late bool
 	// renewed is what renewRequests knows.
@@ -201,6 +206,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	}
 	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
+	running.Go(func() { f.repeat(ctx, "send forecasts to the clusters", sendForecastsEvery, f.sendForecasts) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })
@@ -557,6 +563,16 @@ func (f *Fleet) prepare(
 		run.engine.NewGitProvider = f.watchedGit(func() string { return git.pause.check })
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
 		run.engine.SendToAgent = git.sendToAgent
+		run.engine.ForecastTrigger = func(
+			ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode,
+		) (*engine.TriggerWish, error) {
+			return f.forecastWish(ctx, home.Name, t, mode)
+		}
+		run.engine.TriggerSeen = func(
+			ctx context.Context, t *autoscalingv1alpha1.Tailoring, scaledObject string,
+		) (engine.TriggerSeen, error) {
+			return f.triggerSeen(ctx, workloadOf(t, home.Name), scaledObject)
+		}
 		if lease != nil {
 			if err := git.findUnfinished(ctx, t); err != nil {
 				return nil, nil, err

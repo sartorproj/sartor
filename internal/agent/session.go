@@ -33,6 +33,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/apply"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -89,6 +90,9 @@ type session struct {
 	changes chan func()
 	brakes  chan struct{}
 
+	// forecasts are those that the server has sent. Only receiveAll uses them.
+	forecasts forecast.Seen
+
 	mu      sync.Mutex
 	queries map[uint64]context.CancelFunc
 }
@@ -105,8 +109,8 @@ func (a *Agent) serve(
 		unacknowledged: make(chan struct{}, agentlink.MaxUnacknowledged),
 		resync:         make(chan struct{}, 1), settings: make(chan *agentv1.Settings, 1),
 		issued: make(chan *agentv1.CertificateIssued, 1), marks: make(chan *agentv1.SetMark, 1),
-		results:     make(chan *agentv1.TailoringStatus, maxResults),
-		queries:     map[uint64]context.CancelFunc{},
+		results: make(chan *agentv1.TailoringStatus, maxResults),
+		queries: map[uint64]context.CancelFunc{}, forecasts: forecast.Seen{},
 		withNodes:   a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
 		withChanges: slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityChanges),
 		changes:     make(chan func(), maxChanges),
@@ -196,6 +200,14 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 			cancel()
 		}
 		s.mu.Unlock()
+	case *agentv1.ConnectResponse_HeartbeatReply:
+		if t := m.HeartbeatReply.GetTime(); t != nil && s.options.Forecasts != nil {
+			s.options.Forecasts.SetServerTime(t.AsTime())
+		}
+	case *agentv1.ConnectResponse_Forecasts:
+		if s.options.Forecasts != nil {
+			s.answerCommand(m.Forecasts.GetId(), s.options.Forecasts.Take(s.ctx, m.Forecasts, s.forecasts))
+		}
 	case *agentv1.ConnectResponse_TailoringStatus:
 		select {
 		case s.results <- m.TailoringStatus:

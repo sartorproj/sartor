@@ -23,7 +23,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
-| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) and [changes without Git](policies.md#changes-without-git) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
+| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) and [changes without Git](policies.md#changes-without-git) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why. `trigger` is there when a change is about the [trigger of the forecast](configuration.md#scaling-on-the-forecast), and says whether KEDA reads it; with an empty `written` there is nothing else in the change |
 | `POST /changes/{change}/approve`, `…/reject` | Decides about a change that waits for an [approval](policies.md#approvals) |
 | `POST /changes/{change}/undo`, `…/pull-request` | For a change that an agent applied [without Git](policies.md#changes-without-git): undoes it, or opens a pull request with its values |
 | `/clusters/{cluster}/applying`, `/clusters/{cluster}/brake` | What the agent of a cluster applies. `PUT` to `brake` pauses or stops all of that, `DELETE` lets it go on |
