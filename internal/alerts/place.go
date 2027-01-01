@@ -139,8 +139,8 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	// First all that change, and then what goes to others: that depends on their keys. The
 	// ids are random, so nothing may depend on their order.
 	changes := &pgx.Batch{}
-	var split []string // the ids in the order in which they get other alerts
-	var moved []string // those that are about something else from now on
+	var others []string // those about another workload now, with logs and evidence of the one before
+	var split []string  // the ids in the order in which they get other alerts
 	room := maxOpen - u.opened
 	lookFor := func(id string) {
 		for _, s := range better[id] {
@@ -188,15 +188,10 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 				}
 			}
 		}
-		change := func() {
-			changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
-				id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
-		}
+		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
+			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
 		if (about{p.clusterID(), p.workload}) != u.about[id] {
-			alertlogs.Forget(changes, id, change)
-			moved = append(moved, id)
-		} else {
-			change()
+			others = append(others, id)
 		}
 		u.touched[id] = true
 		for _, s := range groups[id][first] {
@@ -209,11 +204,13 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 			split = append(split, id)
 		}
 	}
-	forgetEvidence(changes, moved)
+	forgetEvidence(changes, others)
 	if err := u.divide(ctx, split, order, groups, result, changes); err != nil {
 		return nil, err
 	}
-	return result, u.tx.SendBatch(ctx, changes).Close()
+	all := &pgx.Batch{}
+	alertlogs.Forget(all, others, func() { all.QueuedQueries = append(all.QueuedQueries, changes.QueuedQueries...) })
+	return result, u.tx.SendBatch(ctx, all).Close()
 }
 
 // EvidenceJob is the kind of the jobs that collect evidence for alerts, by the id of the alert.
