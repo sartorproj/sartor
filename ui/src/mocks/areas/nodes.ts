@@ -1,5 +1,6 @@
 import { PRICING } from '../fleet.ts';
 import type { MockContext, MockRoute, Schemas } from '../types.ts';
+import { LONG_CLUSTER } from '../trouble.ts';
 import { picked } from './fleet.ts';
 
 type Blocker = Schemas['ConsolidationBlocker'];
@@ -21,7 +22,7 @@ interface Thing extends Pick<Blocker, 'code' | 'autoscaler' | 'effect' | 'object
   gone?: number;
 }
 
-const THINGS: Thing[] = [
+const OWN_THINGS: Thing[] = [
   {
     cluster: 'prod-east',
     id: 'budget-checkout',
@@ -152,7 +153,7 @@ const OUTCOMES: Record<string, string> = {
 
 type Spec = [cluster: string, name: string, pool: string, machine: string, outcome: Node['outcome'], heldBy: string[], cpu: number, memory: number];
 
-const NODES: Spec[] = [
+const OF_THREE: Spec[] = [
   ['prod-east', 'node-a1', 'general', 'm6i.2xlarge', 'removable', ['budget-checkout'], 0.31, 0.44],
   ['prod-east', 'node-a2', 'general', 'm6i.2xlarge', 'removable', ['budget-checkout'], 0.27, 0.38],
   ['prod-east', 'node-a3', 'general', 'm6i.xlarge', 'removable', ['keep-transcoder', 'lonely-pod'], 0.42, 0.21],
@@ -168,6 +169,14 @@ const NODES: Spec[] = [
   ['prod-west', 'node-b4', 'workers', 'm6i.xlarge', 'noRoom', [], 0.88, 0.81],
 ];
 
+/** More clusters with the nodes of prod-east. Of the second nobody can say what could go, and the third has no autoscaler. */
+const [UNSURE, WITHOUT_AUTOSCALER] = ['example-cluster-2', 'example-cluster-7'];
+const ALIKE = ['example-cluster-1', UNSURE, WITHOUT_AUTOSCALER, LONG_CLUSTER];
+const idIn = (cluster: string, id: string) => `${cluster}-${id}`;
+const ofEast = <T,>(all: T[], cluster: (item: T) => string, copy: (item: T, name: string) => T) => [...all, ...ALIKE.flatMap((name) => all.filter((item) => cluster(item) === 'prod-east').map((item) => copy(item, name)))];
+const NODES = ofEast(OF_THREE, ([cluster]) => cluster, ([, name, pool, machine, outcome, heldBy, ...rest], cluster): Spec => [cluster, name, pool, machine, outcome === 'removable' && [UNSURE, WITHOUT_AUTOSCALER].includes(cluster) ? 'notSure' : outcome, heldBy.map((id) => idIn(cluster, id)), ...rest]);
+const THINGS = ofEast(OWN_THINGS, (t) => t.cluster, (t, cluster) => ({ ...t, cluster, id: idIn(cluster, t.id) }));
+
 const refOf = ({ id, code, effect, object }: Thing): Schemas['ConsolidationBlockerRef'] => ({ id, code, effect, object });
 
 function nodesOf({ scenario, ago }: MockContext): Node[] {
@@ -177,7 +186,7 @@ function nodesOf({ scenario, ago }: MockContext): Node[] {
     return {
       cluster,
       name,
-      autoscaler: cluster === 'prod-east' ? 'karpenter' : 'clusterAutoscaler',
+      autoscaler: cluster === 'prod-west' ? 'clusterAutoscaler' : 'karpenter',
       pool,
       instanceType: machine === 'spot' ? 'm6i.xlarge' : machine,
       region: 'us-east-1',
@@ -192,7 +201,7 @@ function nodesOf({ scenario, ago }: MockContext): Node[] {
       blockers: heldBy.map((id) => refOf(THINGS.find((t) => t.id === id)!)),
       ...(price === undefined ? { noPrice: 'spot' } : { price: { perMonth: price, basis: 'machineType', currency: 'USD', asOf: PRICING.asOf } }),
       savingPerMonth: outcome === 'removable' ? (price ?? 0) : 0,
-      ...(heldBy.includes('keep-transcoder') && { warnings: ['A video that is being converted starts again.'] }),
+      ...(heldBy.some((id) => id.endsWith('keep-transcoder')) && { warnings: ['A video that is being converted starts again.'] }),
     };
   });
 }
@@ -240,7 +249,7 @@ function consolidation(context: MockContext): Schemas['Consolidation'] {
           collectedAt: ago(away ? 5 : 0.1),
           partial: away,
           ...(away && { missing: ['PersistentVolume'], notes: ['These kinds couldn’t be read: PersistentVolume.'] }),
-          autoscalers: [away ? { name: 'clusterAutoscaler', managed: true, nodes: own.length } : { name: 'karpenter', version: '1.12.0', managed: false, nodes: own.length }],
+          autoscalers: cluster === WITHOUT_AUTOSCALER ? [] : [away ? { name: 'clusterAutoscaler', managed: true, nodes: own.length } : { name: 'karpenter', version: '1.12.0', managed: false, nodes: own.length }],
           pricing: { source: 'list', currency: 'USD', asOf: PRICING.asOf },
           totals: { nodes: own.length, blocked: own.filter((n) => n.blockers.some((b) => HOLDS.includes(b.effect))).length, removable: savingOf(own.filter((n) => n.outcome === 'removable')), outcomes },
         },

@@ -11,6 +11,7 @@ import { changeRequestLabel, formatDay, labelAlign, labelledMarkers, markerLabel
 import { formatCount, formatSignedAmount, TONE_TEXT, type Tone } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { tailoringName } from '@/lib/paths';
+import { Changes } from './Changes';
 import { PLOT_RIGHT, Y_AXIS_WIDTH } from './plot';
 import { TailoringLink } from '../TailoringLink';
 
@@ -42,10 +43,12 @@ function MarkerMenu({ marker }: { marker: FleetMarker }) {
               <span className="min-w-0 flex-1 truncate font-medium">
                 {tailoringName(e)}
               </span>
-              <span className={cn('ml-3 shrink-0 font-mono text-xs', TONE_TEXT[markerTone(e)])}>
-                {e.cpuCores === undefined && e.memoryGiB === undefined
-                  ? 'size unknown'
-                  : [e.cpuCores !== undefined && `${formatSignedAmount(e.cpuCores)} cores`, e.memoryGiB !== undefined && `${formatSignedAmount(e.memoryGiB)} GiB`].filter(Boolean).join(' · ')}
+              <span className="ml-3 shrink-0 font-mono text-xs text-muted-foreground">
+                {e.cpuCores === undefined && e.memoryGiB === undefined ? (
+                  'size unknown'
+                ) : (
+                  <Changes sizes={[{ change: e.cpuCores, unit: 'cores' }, { change: e.memoryGiB, unit: 'GiB' }].filter(({ change }) => change !== undefined)} format={formatSignedAmount} />
+                )}
               </span>
             </TailoringLink>
           </DropdownMenuItem>

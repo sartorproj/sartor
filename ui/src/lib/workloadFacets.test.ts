@@ -112,6 +112,11 @@ describe('savingsGroups', () => {
     expect(savingsGroups(one, EMPTY_FILTERS, 'cpu').groups.map((g) => g.label).sort()).toEqual(['example-namespace', 'example-other']);
   });
 
+  test('workloads with the same name are told apart', () => {
+    const same = [exampleRow({ tailoring: 'a', workloadName: 'x' }), exampleRow({ tailoring: 'b', workloadName: 'x', workloadKind: 'StatefulSet' }), exampleRow({ tailoring: 'c', workloadName: 'x', workloadKind: 'StatefulSet' }), exampleRow({ tailoring: 'd', workloadName: 'y' })];
+    expect(savingsGroups(same, EMPTY_FILTERS, 'cpu').groups.map((g) => g.label).sort()).toEqual(['x (Deployment)', 'x (StatefulSet) (b)', 'x (StatefulSet) (c)', 'y']);
+  });
+
   test('ignores garbage amounts and rows without a change', () => {
     const garbage = exampleRow({ cpu: { ...exampleRow().cpu!, netCores: null, totalRequestedCores: null } });
     expect(savingsGroups([garbage], EMPTY_FILTERS, 'cpu').groups).toEqual([]);

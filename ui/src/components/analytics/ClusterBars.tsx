@@ -47,7 +47,7 @@ export function ClusterBars({ clusters, selected, onToggle, canFilter, loading, 
       ) : clusters.length === 0 ? (
         <p className="text-xs text-muted-foreground">No included workloads.</p>
       ) : (
-        <ul className="max-h-[168px] space-y-1 overflow-y-auto pr-1">
+        <ul className="space-y-1">
           {clusters.map((c) => {
             const change = c.cpuChangePercent;
             const active = selected.includes(c.cluster);

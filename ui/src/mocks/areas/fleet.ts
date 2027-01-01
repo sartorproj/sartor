@@ -37,6 +37,7 @@ export function serverInfo({ scenario }: MockContext): Schemas['ServerInfo'] {
   const kept = scenario.previous ? [] : FEATURES.filter((f) => f !== 'integrations');
   const missing = scenario.database === 'none' ? ['policies', 'agents', 'auditEvents', 'consolidation', ...kept].map((feature) => ({ feature, reason })) : [];
   if (scenario.recommends) missing.push({ feature: 'gitWriteback', reason: 'The server only recommends for the clusters with an agent, because it was started without --enable-git-writeback' });
+  if (scenario.trouble) missing.push(...['signIn', 'messages', 'approvals', 'gitWriteback'].map((feature) => ({ feature, reason: 'It is not set up on this server' })));
   return {
     version: '0.5.0',
     cluster: scenario.clusters[0],
@@ -92,7 +93,7 @@ function recommendation(w: Schemas['Workload'], { ago }: MockContext): Schemas['
   return {
     workload: identity(w),
     tailoring: w.tailoring,
-    analyzedAt: ago(1),
+    analyzedAt: w.targetFound === false ? w.lastAnalysis : ago(1),
     analysisWindow: '168h0m0s',
     strategy: 'percentile',
     containers: [{ name: 'app', current: { requests: resources(cores, gib), limits: resources(cores * 2, gib) }, recommended: { requests: resources(newCores, newGib), limits: resources(newCores * 2, newGib) } }],

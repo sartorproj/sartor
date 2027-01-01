@@ -2,10 +2,13 @@ import { isFiniteNumber } from './format';
 import { sumSavings } from './workloadReport';
 import { normalizeAmounts, type SavingsAmounts, type WorkloadScan } from './api';
 import { agentState, type Agent } from './agent';
+import { workloadState } from './workloadState';
 import type { Schemas } from './v2/client';
 
 /** An analysis can be late because others run first. */
 const LATE_MS = 60 * 60_000;
+/** An analysis from before this says little about a cluster when no other is planned. */
+const SILENT_MS = 7 * 24 * 60 * 60_000;
 
 export interface ClusterView {
   name: string;
@@ -13,14 +16,18 @@ export interface ClusterView {
   own: boolean;
   workloads: number;
   openPRs: number;
-  /** Workloads whose last analysis failed. */
+  /** Workloads that can't be analyzed, as the list of workloads counts them. */
   failing: number;
+  /** Workloads that are no longer there. */
+  gone: number;
   totals?: SavingsAmounts;
   lastAnalysis?: Date;
   /** Since when no analysis happened although one was due. */
   lateSince?: Date;
   /** Unset for clusters without an agent. */
   agent?: Agent;
+  /** Nothing comes from it although nothing is known to be wrong: it never did, or stopped long ago. */
+  silent?: 'never' | 'stopped';
   /** Problems come first. */
   problem: boolean;
 }
@@ -56,22 +63,28 @@ export function clusterViews(
     .map((c): ClusterView => {
       const workloads = items.get(c.name) ?? [];
       const active = workloads.filter((w) => !w.paused);
-      const failing = active.filter((w) => (w.consecutiveFailures ?? 0) > 0).length;
+      const states = workloads.map((w) => workloadState(w).id);
+      const [failing, gone] = (['failing', 'gone'] as const).map((id) => states.filter((s) => s === id).length);
       // When even the last planned analysis is overdue, nothing gets analyzed anymore.
       const due = newest(active.map((w) => w.nextAnalysis));
       const late = due !== undefined && now - due > LATE_MS;
+      const last = Date.parse(c.lastAnalysis ?? '');
+      const expected = !c.own && !c.agent && !late && (workloads.length === 0 || active.length > 0);
+      const silent = !expected ? undefined : !isFiniteNumber(last) ? 'never' : now - last > SILENT_MS && !(due !== undefined && due > now) ? 'stopped' : undefined;
       return {
         name: c.name,
         own: c.own,
         workloads: c.workloads,
         openPRs: c.openPullRequests,
         failing,
+        gone,
         totals: savings ? savingsByCluster.get(c.name) : scan && sumSavings(rows.get(c.name) ?? []),
         lastAnalysis: c.lastAnalysis ? new Date(c.lastAnalysis) : undefined,
         lateSince: late ? new Date(due) : undefined,
         agent: c.agent,
-        problem: late || failing > 0 || (!!c.agent && (agentState(c.agent).rank < 2 || c.agent.problems.length > 0 || !!c.agent.metrics?.error)),
+        silent,
+        problem: late || failing > 0 || gone > 0 || (!!c.agent && (agentState(c.agent).rank < 2 || c.agent.problems.length > 0 || !!c.agent.metrics?.error)),
       };
     })
-    .sort((a, b) => severity(a) - severity(b) || Number(b.problem) - Number(a.problem) || a.name.localeCompare(b.name));
+    .sort((a, b) => severity(a) - severity(b) || Number(b.problem) - Number(a.problem) || Number(!!b.silent) - Number(!!a.silent) || a.name.localeCompare(b.name));
 }

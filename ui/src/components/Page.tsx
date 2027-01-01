@@ -104,7 +104,7 @@ export function Page({
                     ) : (
                       <span className="truncate">{label}</span>
                     )}
-                    <span aria-hidden>/</span>
+                    {i < crumbs.length - 1 && <span aria-hidden>/</span>}
                   </li>
                 ))}
               </ol>

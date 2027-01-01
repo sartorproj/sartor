@@ -173,10 +173,20 @@ export function savingsGroups(rows: WorkloadSavingsRow[], f: WorkloadFilters, re
     g.conflicts += row.autoscalerConflicts > 0 ? 1 : 0;
     g.workloads += 1;
   }
+  if (level === 'workload') distinguish([...groups.values()]);
   return {
     level,
     groups: [...groups.values()].filter((g) => g.net !== 0 && Number.isFinite(g.net)).sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || a.label.localeCompare(b.label)),
   };
+}
+
+/** Workloads of different kinds can have the same name, and two Tailorings can be for the same workload. */
+function distinguish(groups: SavingsGroupView[]) {
+  for (const more of [(g: SavingsGroupView) => g.row?.workloadKind, (g: SavingsGroupView) => g.row?.tailoring]) {
+    const counts = new Map<string, number>();
+    for (const { label } of groups) counts.set(label, (counts.get(label) ?? 0) + 1);
+    for (const g of groups) if (counts.get(g.label)! > 1 && more(g)) g.label = `${g.label} (${more(g)})`;
+  }
 }
 
 export interface ClusterBreakdown {

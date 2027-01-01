@@ -182,7 +182,7 @@ describe('FleetHeadline', () => {
     expect(html).toContain('−18.5%');
     expect(html).toContain('text-good');
     expect(html).toContain('35.3% used');
-    expect(html).toContain('−22.3 cores · −82.0 GiB');
+    expect(html.replace(/<[^>]+>/g, '')).toContain('−22.3 cores · −82.0 GiB');
     expectClean(html);
   });
 

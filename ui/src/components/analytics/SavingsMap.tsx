@@ -56,9 +56,6 @@ function groupTitle(g: SavingsGroupView, unit: string): string {
   return parts.join(' · ');
 }
 
-/** A narrow tile has no room for more than the namespace, and those side by side often have the same cluster. */
-const shortLabel = (g: SavingsGroupView) => (g.row ? g.label : g.namespace || g.label);
-
 function tileColor(g: SavingsGroupView, max: number): string {
   const strength = max > 0 ? Math.min(1, Math.abs(g.net) / max) : 0;
   // Not stronger, or the words on it can't be read.
@@ -66,16 +63,16 @@ function tileColor(g: SavingsGroupView, max: number): string {
   return `color-mix(in srgb, var(${g.net > 0 ? '--color-good' : '--color-warn'}) ${share}%, var(--color-panel))`;
 }
 
-function GroupLink({ group, onDrill, className, style, children }: { group: SavingsGroupView; onDrill: (g: SavingsGroupView) => void; className?: string; style?: React.CSSProperties; children: React.ReactNode }) {
+function GroupLink({ group, onDrill, className, style, title, children }: { title?: string; group: SavingsGroupView; onDrill: (g: SavingsGroupView) => void; className?: string; style?: React.CSSProperties; children: React.ReactNode }) {
   if (group.row) {
     return (
-      <TailoringLink of={group.row} className={className} style={style}>
+      <TailoringLink of={group.row} title={title} className={className} style={style}>
         {children}
       </TailoringLink>
     );
   }
   return (
-    <button type="button" onClick={() => onDrill(group)} className={className} style={style}>
+    <button type="button" onClick={() => onDrill(group)} title={title} className={className} style={style}>
       {children}
     </button>
   );
@@ -89,22 +86,32 @@ function Treemap({ groups, unit, onDrill }: { groups: SavingsGroupView[]; unit: 
       {rects.map(({ item: g, left, top, width, height }) => {
         const title = groupTitle(g, unit);
         const showLabel = width > 7 && height > 18;
-        const showValue = width > 5 && height > 34;
+        // A narrow tile has the cluster and the namespace below each other, so that neither hides the other.
+        const lines = !g.row && width < 26 && height > 30 ? g.label.split(' / ') : [g.label];
+        const showValue = width > 5 && height > (lines.length > 1 ? 44 : 34);
         return (
           <GroupLink
             key={g.key}
             group={g}
             onDrill={onDrill}
+            title={title}
             style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
             className="group absolute block p-px text-left focus:outline-none"
           >
             <span
-              title={title}
-              aria-label={title}
               className="flex h-full w-full flex-col justify-between overflow-hidden rounded-[3px] px-2 py-1.5 ring-inset ring-foreground/60 group-hover:ring-1 group-focus-visible:ring-2"
               style={{ background: tileColor(g, max) }}
             >
-              {showLabel && <span className="truncate text-xs font-medium text-foreground">{width < 20 ? shortLabel(g) : g.label}</span>}
+              {showLabel && (
+                <span className="flex min-w-0 flex-col text-xs font-medium text-foreground">
+                  {lines.map((line, i) => (
+                    <span key={i} className="truncate">
+                      {line}
+                    </span>
+                  ))}
+                </span>
+              )}
+              {!(showLabel && showValue) && <span className="sr-only">{title}</span>}
               {showValue && (
                 <span className="truncate whitespace-nowrap font-mono text-xs tabular-nums text-foreground">
                   {formatSignedAmount(-g.net)} {unit}

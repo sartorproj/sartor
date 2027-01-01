@@ -135,6 +135,12 @@ export function togetherText({ alone, together, currency }: Blocker): string | u
   return text && `With the other blockers of its nodes: ${[text.amount, text.nodes].filter(Boolean).join(', ')}`;
 }
 
+/** "3 of 12 nodes blocked", from the same totals that the page of the blockers shows. */
+export function blockedText({ totals: { blocked, nodes } }: Report): string {
+  if (nodes === 0) return 'No nodes';
+  return blocked === 0 ? `None of ${pluralCount(nodes, 'node')} blocked` : `${formatCount(blocked)} of ${pluralCount(nodes, 'node')} blocked`;
+}
+
 export const notSureNodes = ({ totals }: Report): number => totals.outcomes.notSure ?? 0;
 
 export interface CurrencyTotal extends Saving {

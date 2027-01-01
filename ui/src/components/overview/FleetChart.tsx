@@ -65,7 +65,7 @@ function FleetTooltip({ resource, row, visible, marker }: FleetTooltipProps) {
         </div>
       ))}
       {used !== undefined && <div className="mt-1 border-t border-border pt-1 text-muted-foreground">{formatPercent(used)} of requests used</div>}
-      {marker && <div className={cn('mt-1 border-t border-border pt-1', TONE_TEXT[markerTone(marker)])}>Merge: {markerLabel(marker, resource)}</div>}
+      {marker && <div className={cn('mt-1 border-t border-border pt-1', TONE_TEXT[markerTone(marker, resource)])}>Merge: {markerLabel(marker, resource)}</div>}
     </div>
   );
 }

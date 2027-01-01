@@ -317,7 +317,7 @@ describe('a workload', () => {
   test('the list of overrides', () => {
     const list = (...items: object[]) => text(<Overrides />, { data: [[['overrides', []], pages(...items)]] });
     expect(list()).toContain('No overrides');
-    expect(list(override({ paused: true, settings: { cooldownPeriod: '30d' } }))).toMatch(/apps\/example-api.*Paused Time between changes: 30d.*None given/);
+    expect(list(override({ paused: true, settings: { cooldownPeriod: '30d' } }))).toMatch(/apps\/example-api.*Paused Time between changes: 30 days.*None given/);
   });
 });
 

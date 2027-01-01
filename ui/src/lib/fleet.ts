@@ -388,8 +388,9 @@ export function markerLabel(marker: FleetMarker, first: FleetResourceName = 'cpu
   return [`${formatCount(events.length)} merged`, size].filter(Boolean).join(', ');
 }
 
-export function markerTone(marker: Pick<FleetMarker, 'cpuCores' | 'memoryGiB'>): Tone {
-  return changeTone(marker.cpuCores || marker.memoryGiB);
+/** The tone of the amount that `markerLabel` shows. */
+export function markerTone({ cpuCores, memoryGiB }: Pick<FleetMarker, 'cpuCores' | 'memoryGiB'>, first: FleetResourceName = 'cpu'): Tone {
+  return changeTone(first === 'cpu' ? cpuCores || memoryGiB : memoryGiB || cpuCores);
 }
 
 /** Share of the axis one character of a label takes on the narrowest chart that shows several labels. */
