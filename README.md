@@ -233,7 +233,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 
 ## Contributing
 
-Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) describes how to set up, test and send a change, and [TESTING.md](TESTING.md) the tests. Report bugs and ask questions in the [issues](https://github.com/sartorproj/sartor/issues). Don't describe a vulnerability there: open an issue that only asks for a private contact.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) describes how to set up, test and send a change, and [TESTING.md](TESTING.md) the tests. Report bugs and ask questions in the [issues](https://github.com/sartorproj/sartor/issues). Don't describe a vulnerability there: see [SECURITY.md](SECURITY.md).
 
 ## License
 
