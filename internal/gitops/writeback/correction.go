@@ -160,6 +160,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 		return nil, err
 	}
 	result.Outcome, result.PR, result.CommitSHA, result.Autoscalers = OutcomeUpdated, open, sha, r.autoscalers
+	result.Autoscaler = req.Autoscaler
 
 	plan, noop, small := pullRequestPlan(req.Change, short.Corrections, req.MinChangePercent)
 	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil && !req.hasFix()

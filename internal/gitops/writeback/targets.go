@@ -141,13 +141,14 @@ func (r Request) unknownPlace(content []byte) error {
 func readFiles(ctx context.Context, p provider.Provider, req Request, ref, name string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	paths := []string{req.Path}
-	if req.Autoscaler != nil {
+	inOpen := req.KeepHigher && req.Change != nil && req.Change.State == provider.StateOpen && req.Change.Autoscaling != nil
+	if req.Autoscaler != nil || inOpen {
 		paths = append(paths, req.AutoscalerPath())
 	}
 	for _, path := range slices.Compact(paths) {
 		content, err := p.GetFileContent(ctx, req.Repository, path, ref)
 		if errors.Is(err, provider.ErrNotFound) {
-			if path != req.Path && req.Autoscaler.Converted == nil {
+			if path != req.Path && (req.Autoscaler == nil || req.Autoscaler.Converted == nil) {
 				continue
 			}
 			return nil, fmt.Errorf("%s@%s: %w", path, name, provider.ErrNotFound)
