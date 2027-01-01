@@ -626,7 +626,7 @@ func autoscalersOf(f *yamlFile, target ManifestTarget, do func(kind, name string
 }
 
 func restorePercentages(f *yamlFile, triggers, had *yaml.Node, restored func(container, res string) bool) {
-	if triggers == nil || had == nil || len(triggers.Content) != len(had.Content) {
+	if triggers == nil || had == nil {
 		return
 	}
 	percentage := func(t *yaml.Node) (meta *yaml.Node, res, container string, value float64) {
@@ -640,8 +640,9 @@ func restorePercentages(f *yamlFile, triggers, had *yaml.Node, restored func(con
 		}
 		return meta, res, scalarValue(findKey(meta, "containerName")), value
 	}
-	for i, t := range triggers.Content {
-		meta, res, container, is := percentage(t)
+	// A trigger can have been added at the end since, for example for the forecast.
+	for i := range min(len(triggers.Content), len(had.Content)) {
+		meta, res, container, is := percentage(triggers.Content[i])
 		was, resBefore, containerBefore, want := percentage(had.Content[i])
 		if res == resBefore && container == containerBefore && want > 0 && is > want && restored(container, res) {
 			f.setScalar(meta, valueKey, scalarValue(findKey(was, valueKey)))

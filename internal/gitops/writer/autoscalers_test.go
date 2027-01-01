@@ -619,6 +619,10 @@ spec:
 	assert.Equal(t, "60", lookup(t, out, 1, "spec", "triggers", "0", "metadata", "value"))
 	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"))
 	assert.Equal(t, string(looser), restore(string(looser), base, func(string, string) bool { return false }))
+	more := strings.TrimRight(string(looser), "\n") + "\n    - type: metrics-api\n      name: sartor-forecast\n"
+	out = restore(more, base, any)
+	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"), "with a trigger for the forecast")
+	assert.Contains(t, out, "sartor-forecast")
 
 	for _, files := range [][2]string{{"a: [", base}, {base, "a: ["}} {
 		_, err := RestoreAutoscalers([]byte(files[0]), []byte(files[1]), target, any)

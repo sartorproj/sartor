@@ -361,3 +361,30 @@ func TestFix_OfAnotherPullRequest(t *testing.T) {
 	content, _ := p.File(req.Branch, "a.yaml")
 	assert.Contains(t, content, "cpu: 80m")
 }
+
+// TestFix_WithForecastTrigger has a trigger for the forecast that came into the pull request of a fix.
+func TestFix_WithForecastTrigger(t *testing.T) {
+	content := strings.Replace(scaled, `    - type: memory
+      metricType: Utilization
+      metadata: {value: "70", containerName: proxy}
+`, "", 1)
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+	p, req := openWith(t, content, req, writer.ResourceUpdate{ContainerName: "api", Requests: both("100m", "")})
+	trigger := req
+	trigger.Trigger = &TriggerEdit{
+		Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "api", Trigger: "sartor-forecast",
+		Change: writer.TriggerChange{URL: "http://sartor/forecast"}, New: true, CommitMessage: "trigger", Section: "The forecast.",
+	}
+	_, err := ApplyTrigger(t.Context(), p, trigger)
+	require.NoError(t, err)
+
+	req.Updates, req.Raise = []writer.ResourceUpdate{{ContainerName: "api", Limits: both("", "615Mi")}}, &Raise{Why: "An alert", Describe: describeAll}
+	_, err = Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	file, _ := p.File(req.Branch, "a.yaml")
+	assert.Contains(t, file, "cpu: 400m")
+	assert.Contains(t, file, "memory: 615Mi")
+	assert.Contains(t, file, `value: "60"`, "as in Git, like the request")
+	assert.Contains(t, file, "http://sartor/forecast")
+	assert.Equal(t, "The forecast.", forecastSection(p.Body(1)))
+}
