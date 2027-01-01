@@ -34,14 +34,14 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[GPUs](docs/gpu.md)**: how NVIDIA GPUs are used, and which nodes could go or be smaller. Report only.
 - **[Nodes that can't be removed](docs/consolidation.md)**: what keeps Karpenter or the Cluster Autoscaler from removing a node, and what the node costs. Report only.
 - **Careful by design**: workloads with OOM kills or CPU throttling are never made smaller, each recommendation has a [confidence](docs/configuration.md#confidence), and values respect runtime heap limits, LimitRanges and your own [limits](docs/policies.md#guardrails).
-- **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods.
+- **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods. The chart has no values for scaling ahead yet.
 
 **Changes**
 
 - **[Pull requests](docs/configuration.md#writebackconfig)** on GitHub and GitLab, for raw YAML, Helm values, Kustomize patches, and the HelmReleases and Kustomizations of Flux.
 - **Autoscalers** stay consistent: Sartor knows [HPAs, VPAs and KEDA](docs/controller.md#autoscalers), and can [convert percentage targets](docs/configuration.md#converting-targets) so that scaling doesn't shift.
 - **[Approvals](docs/policies.md#approvals)**: a person has to approve a change before it is written to Git.
-- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs Kubernetes 1.36 or newer and [sign-in](docs/sign-in.md). You can undo, pause and stop these changes.
+- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs Kubernetes 1.36 or newer and [sign-in](docs/sign-in.md). You can undo, pause and stop these changes. The chart has no values for this yet.
 - **Verified savings**: after a merge, Sartor watches the workload for 72 hours, and only counts the saving if it runs well.
 
 **One server for many clusters**
@@ -50,12 +50,13 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[Policies](docs/policies.md)** size many workloads at once, without a resource for each.
 - **[Sign-in](docs/sign-in.md)** with OpenID Connect or SAML, people and groups over SCIM, and [roles](docs/database.md#access-rules) for clusters and namespaces.
 - **[Audit events and webhooks](docs/webhooks.md)**: who changed what, kept in the database and sent to other systems.
-- **[Alerts](docs/alerts.md)** from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md): what changed before one and what probably caused it, and, if you allow it, the pod logs. Routes send a message to [Slack or Microsoft Teams](docs/messages.md). For memory and CPU alerts, Sartor proposes a [fix](docs/alerts.md#fixes), and opens a pull request with it when someone asks for it. Incidents come from incident.io and [PagerDuty](docs/pagerduty.md).
+- **[Alerts](docs/alerts.md)** from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md): what changed before one, what probably caused it and, if you allow it, the pod logs. Routes send a message to [Slack or Microsoft Teams](docs/messages.md). Incidents come from incident.io and [PagerDuty](docs/pagerduty.md).
+- **[Fixes for alerts](docs/alerts.md#fixes)** about memory and CPU: Sartor works out how much more a container needs, and opens a pull request when someone asks for it. This, and finding changes in the cluster, needs [recorded changes](docs/agent.md#recorded-changes). The chart has no values for these and for pod logs yet.
 - **[MCP server](docs/mcp.md)** for AI agents, read-only by default.
 
 ### What is released
 
-These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Changes without Git, scaling ahead with KEDA, causes, messages and fixes for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
+These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Changes without Git, scaling ahead with KEDA, causes, messages and fixes for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start. Chart 0.3.12 has no values for these, except for the [settings of integrations](https://github.com/sartorproj/sartorproj-helm/blob/main/docs/configuration.md#integrations) that receive alerts and send messages.
 
 ## Quick Start
 
