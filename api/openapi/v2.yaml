@@ -4596,11 +4596,19 @@ components:
         reason: {type: string, description: "A word for programs, which says why it is in this phase."}
         message: {type: string}
         since: {type: string, format: date-time}
-        wanted: {type: integer, format: int32, description: "How many pods should have the values. Absent when the agent hasn't said it, or has another change by now."}
-        live: {type: integer, format: int32, description: How many of them do.}
+        wanted:
+          type: integer
+          format: int32
+          description: |
+            How many pods should have the values. Absent in `Checking` and `Failed`, when the agent
+            hasn't said it, and when it has another change by now.
+
+            In `Done` and `Undone`, this, `live` and `notices` are from the time in `since`. The agent
+            doesn't count after that, so they don't change when the workload is scaled or pods are replaced.
+        live: {type: integer, format: int32, description: "How many of them do, or have the former values again in `Undoing` and `Undone`. From the same time as `wanted`."}
         notices:
           type: array
-          description: Why some pods don't have the values, and what else is unusual.
+          description: Why some pods don't have the values, and what else is unusual. From the same time as `wanted`.
           items: {$ref: "#/components/schemas/AppliedNotice"}
         undo: {$ref: "#/components/schemas/ChangeUndo"}
     AppliedNotice:

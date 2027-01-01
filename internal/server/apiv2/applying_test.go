@@ -192,6 +192,25 @@ func TestUndo_Unknown(t *testing.T) {
 	assert.Equal(t, 1, countOf(t, db, "audit_events WHERE action = 'change.undo'"), "asking twice is asking once")
 }
 
+// TestAddCounts has the phases in which the agent hasn't counted the pods.
+func TestAddCounts(t *testing.T) {
+	for _, phase := range []autoscalingv1alpha1.AppliedPhase{
+		autoscalingv1alpha1.AppliedChecking, autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWaiting,
+		autoscalingv1alpha1.AppliedWatching, autoscalingv1alpha1.AppliedDone, autoscalingv1alpha1.AppliedFailed, autoscalingv1alpha1.AppliedUndoing,
+		autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedSuperseded,
+	} {
+		var a ChangeApplied
+		addCounts(&a, &autoscalingv1alpha1.AppliedWorkload{Phase: phase, Wanted: 3, Live: 2})
+		if phase == autoscalingv1alpha1.AppliedChecking || phase == autoscalingv1alpha1.AppliedFailed {
+			assert.Nil(t, a.Wanted, phase)
+			assert.Nil(t, a.Live, phase)
+			continue
+		}
+		assert.Equal(t, int32(3), *a.Wanted, phase)
+		assert.Equal(t, int32(2), *a.Live, phase)
+	}
+}
+
 // TestApplying_DatabaseAway loses the database at every message. Each answer is right or an error.
 func TestApplying_DatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))

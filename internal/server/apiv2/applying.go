@@ -196,7 +196,12 @@ func (h *handler) addApplied(ctx context.Context, changes []*Change) error {
 }
 
 func addCounts(a *ChangeApplied, entry *autoscalingv1alpha1.AppliedWorkload) {
-	a.Wanted, a.Live = &entry.Wanted, &entry.Live
+	switch entry.Phase {
+	case autoscalingv1alpha1.AppliedChecking, autoscalingv1alpha1.AppliedFailed:
+		// The agent hasn't counted in these phases, and nobody knows how old the numbers are.
+	default:
+		a.Wanted, a.Live = &entry.Wanted, &entry.Live
+	}
 	if len(entry.Notices) > 0 {
 		a.Notices = new(noticesOf(entry.Notices))
 	}

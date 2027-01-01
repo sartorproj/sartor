@@ -2073,11 +2073,11 @@ type ChangeAutoscaling struct {
 // as `reason`. Running pods that have the values keep them, new pods still get them, and no other pod is
 // changed. `POST /changes/{change}/undo` gives them the values of the workload again.
 type ChangeApplied struct {
-	// Live How many of them do.
+	// Live How many of them do, or have the former values again in `Undoing` and `Undone`. From the same time as `wanted`.
 	Live    *int32  `json:"live,omitempty"`
 	Message *string `json:"message,omitempty"`
 
-	// Notices Why some pods don't have the values, and what else is unusual.
+	// Notices Why some pods don't have the values, and what else is unusual. From the same time as `wanted`.
 	Notices *[]AppliedNotice `json:"notices,omitempty"`
 
 	// Over Whether nothing can become of the change any more, because the agent doesn't have it. It can't be undone then.
@@ -2096,7 +2096,11 @@ type ChangeApplied struct {
 	// Undo That somebody wants to have the change undone, or Sartor itself.
 	Undo *ChangeUndo `json:"undo,omitempty"`
 
-	// Wanted How many pods should have the values. Absent when the agent hasn't said it, or has another change by now.
+	// Wanted How many pods should have the values. Absent in `Checking` and `Failed`, when the agent
+	// hasn't said it, and when it has another change by now.
+	//
+	// In `Done` and `Undone`, this, `live` and `notices` are from the time in `since`. The agent
+	// doesn't count after that, so they don't change when the workload is scaled or pods are replaced.
 	Wanted *int32 `json:"wanted,omitempty"`
 }
 
