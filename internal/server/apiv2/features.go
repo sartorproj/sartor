@@ -86,6 +86,7 @@ var features = []feature{
 		return ""
 	}},
 	{FeatureIntegrations, func(*handler) string { return "" }},
+	{FeatureAlerts, needsDatabaseFor("Alerts need a PostgreSQL database")},
 	{FeatureMessages, func(h *handler) string {
 		if h.Database == nil {
 			return "Messages need a PostgreSQL database"

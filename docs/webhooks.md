@@ -71,8 +71,9 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `change.failed`, `change.superseded` | The agent refused it or doesn't go on, or the workload got other values |
 | `change.undo`, `change.undone` | Somebody asked to undo a change, or Sartor did because the workload got worse, and it is done |
 | `changes.pause`, `changes.stop`, `changes.resume` | All changes of the agent in a cluster or a namespace were paused, stopped, or go on. Also when the agent paused them by itself after it had to undo several, and when somebody did it in the cluster. `details.inCluster` is true then |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
-These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose`, `alert.fired`, `alert.resolved` and `alert.logs_read`.
+These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose` and `alert.logs_read`.
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
 - **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.
