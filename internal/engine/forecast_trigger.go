@@ -197,15 +197,21 @@ func (e *Engine) leavesTriggerAlone(t *autoscalingv1alpha1.Tailoring) (reason, m
 }
 
 // holdsTrigger returns why a change of the trigger that Git needs isn't written now, or "".
-func (e *Engine) holdsTrigger(t *autoscalingv1alpha1.Tailoring) (reason, message string) {
+// With an urgent change, the message begins with what somebody has to do now.
+func (e *Engine) holdsTrigger(t *autoscalingv1alpha1.Tailoring, urgent bool) (reason, message string) {
+	danger := ""
+	if urgent {
+		danger = "Take the fallback of the ScaledObject out of Git by hand now, or update KEDA to 2.17 or newer: an older one is in use, " +
+			"and it scales to the fallback as soon as the agent doesn't answer once, however much load there is. "
+	}
 	switch {
 	case e.decided != nil && e.decided.NeedsApproval:
 		// A request for approval shows only requests, limits and scaling targets.
-		return ReasonNeedsApproval, "A policy requires an approval for changes of this workload, and Sartor can't ask for one " +
+		return ReasonNeedsApproval, danger + "A policy requires an approval for changes of this workload, and Sartor can't ask for one " +
 			"for the trigger yet. So it doesn't add, change or take out the trigger or its fallback. Do it in Git by hand, or " +
 			"leave the workload out of the policy"
 	case KillsUnread(t):
-		return ReasonSignalsUnavailable, "The OOM kills could not be read, so nothing new is written to Git until they can be read again"
+		return ReasonSignalsUnavailable, danger + "The OOM kills could not be read, so nothing new is written to Git until they can be read again"
 	}
 	return "", ""
 }
@@ -723,7 +729,12 @@ func (e *Engine) writeTrigger(
 	wish *TriggerWish, change writer.TriggerChange, state writer.TriggerState, onOpen bool,
 	setReason func(reason, message string), logger logr.Logger,
 ) (ok bool) {
-	if reason, message := e.holdsTrigger(t); reason != "" {
+	if reason, message := e.holdsTrigger(t, urgentRemoval(wish, change)); reason != "" {
+		rec := t.Status.ForecastTrigger
+		if state.Found && !onOpen && rec.State == autoscalingv1alpha1.ForecastTriggerProposed {
+			// Its pull request is merged. Without this, a trigger that somebody takes out by hand later comes back.
+			rec.State, rec.PRNumber, rec.PRUrl = autoscalingv1alpha1.ForecastTriggerInGit, 0, ""
+		}
 		setReason(reason, message)
 		return false
 	}

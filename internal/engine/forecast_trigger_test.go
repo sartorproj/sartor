@@ -1034,11 +1034,14 @@ func TestForecastTriggerStep_Held(t *testing.T) {
 		hold   func(*Engine, *autoscalingv1alpha1.Tailoring)
 		change func(*TriggerWish)
 		reason string
+		urgent bool
 	}{
-		"approval, take it out":      {approval, func(w *TriggerWish) { w.Want, w.LiveHas = TriggerRemove, true }, ReasonNeedsApproval},
-		"approval, old KEDA":         {approval, old, ReasonNeedsApproval},
-		"approval, nothing to write": {approval, func(*TriggerWish) {}, ""},
-		"unread OOM kills":           {unread, old, ReasonSignalsUnavailable},
+		"approval, take it out":                {approval, func(w *TriggerWish) { w.Want, w.LiveHas = TriggerRemove, true }, ReasonNeedsApproval, false},
+		"approval, old KEDA":                   {approval, old, ReasonNeedsApproval, true},
+		"approval, old KEDA, off":              {approval, func(w *TriggerWish) { old(w); w.Want, w.LiveHas = TriggerRemove, true }, ReasonNeedsApproval, true},
+		"approval, old KEDA, foreign fallback": {approval, old, ReasonNeedsApproval, true},
+		"approval, nothing to write":           {approval, func(*TriggerWish) {}, "", false},
+		"unread OOM kills":                     {unread, old, ReasonSignalsUnavailable, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			wish := addWish()
@@ -1047,13 +1050,39 @@ func TestForecastTriggerStep_Held(t *testing.T) {
 			e.GitLog = log
 			tt.change(wish)
 			tt.hold(e, tl)
+			if name == "approval, old KEDA, foreign fallback" {
+				tl.Status.ForecastTrigger.FallbackReplicas = new(int32(7)) // Git has another one.
+			}
 			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
 			assert.Zero(t, p.Commits())
 			assert.Zero(t, log.begins, "a request for other values stays as it is")
 			assert.Equal(t, tt.reason, tl.Status.ForecastTrigger.Reason)
+			assert.Equal(t, tt.urgent, strings.HasPrefix(tl.Status.ForecastTrigger.Message, "Take the fallback"), tl.Status.ForecastTrigger.Message)
 			assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
 		})
 	}
+	t.Run("approval, merged meanwhile, then taken out by hand", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		wish := addWish()
+		e, tl, c := triggerEngine(t, p, nil, wish)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		p.SetFile("main", triggerPath, content)
+		closePR(p, tl, e.Now(), true)
+		approval(e, tl)
+		wish.MinReplicas, wish.LiveHas = 5, true
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		rec := tl.Status.ForecastTrigger
+		assert.Equal(t, ReasonNeedsApproval, rec.Reason)
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, rec.State)
+		assert.Zero(t, rec.PRNumber)
+
+		p.SetFile("main", triggerPath, triggeredFile)
+		e.decided = nil
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerRemoved, tl.Status.ForecastTrigger.State)
+		assert.Len(t, p.PullRequests(), 1, "it doesn't come back")
+	})
 	t.Run("approval, add it", func(t *testing.T) {
 		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
 		e, tl, c := triggerEngine(t, p, nil, addWish())

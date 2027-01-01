@@ -3886,7 +3886,8 @@ components:
             `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
             `KedaTooOld`, `NotDeployed`, `NeverRead`, `NotReadAnyMore`, `RemovedByHand`,
             `RemovalProposed`, `OpenPullRequest`, `NeedsApproval`, `SignalsUnavailable`, `RecommendOnly`, `OptedOut`, `Paused` or
-            `Ignored`. `KedaTooOld` and `SharedFile` can also come with `starting` and `read`. There can be new ones.
+            `Ignored`. `KedaTooOld` and `SharedFile` can also come with `starting` and `read`,
+            and `KedaTooOld` with `notRead`, where it comes before `NeverRead` and `NotReadAnyMore`. There can be new ones.
         message: {type: string}
     ForecastReplay:
       type: object

@@ -331,8 +331,9 @@ func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, fact
 		return out
 	case liveHas:
 		out.State, out.Reason = liveTriggerState(facts, now)
-		if out.Reason == nil {
-			out.Reason = liveProblem(facts)
+		// An old KEDA scales to the fallback exactly when it can't read the trigger.
+		if problem := liveProblem(facts); problem != nil && (out.Reason == nil || problem.Code == forecast.KedaTooOld) {
+			out.Reason = problem
 		}
 		return out
 	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed:

@@ -3153,7 +3153,8 @@ type ForecastReason struct {
 	// `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
 	// `KedaTooOld`, `NotDeployed`, `NeverRead`, `NotReadAnyMore`, `RemovedByHand`,
 	// `RemovalProposed`, `OpenPullRequest`, `NeedsApproval`, `SignalsUnavailable`, `RecommendOnly`, `OptedOut`, `Paused` or
-	// `Ignored`. `KedaTooOld` and `SharedFile` can also come with `starting` and `read`. There can be new ones.
+	// `Ignored`. `KedaTooOld` and `SharedFile` can also come with `starting` and `read`,
+	// and `KedaTooOld` with `notRead`, where it comes before `NeverRead` and `NotReadAnyMore`. There can be new ones.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }

@@ -1163,12 +1163,17 @@ func TestTrigger_LiveReasons(t *testing.T) {
 		state    forecast.TriggerState
 		code     forecast.Code
 		msgHas   string
+		unread   bool
 	}{
 		"fine":                              {mode: "write", keda: "2.21.2", fallback: true, state: forecast.TriggerRead},
 		"old without a fallback":            {mode: "write", keda: "2.16.1", state: forecast.TriggerRead},
 		"old with a fallback":               {mode: "write", keda: "2.16.1", fallback: true, state: forecast.TriggerRead, code: forecast.KedaTooOld},
 		"old with fallback, needs approval": {mode: "write", record: record(engine.ReasonNeedsApproval), keda: "2.16.1", fallback: true, state: forecast.TriggerRead, code: forecast.KedaTooOld, msgHas: "doesn't take the fallback out itself"},
 		"old in another cluster":            {mode: "write", record: record("KedaTooOld"), keda: "2.21.2", state: forecast.TriggerRead, code: forecast.KedaTooOld},
+		"old, never read":                   {mode: "write", keda: "2.16.1", fallback: true, unread: true, state: forecast.TriggerNotRead, code: forecast.KedaTooOld},
+		"old, needs approval, never read":   {mode: "write", record: record(engine.ReasonNeedsApproval), keda: "2.16.1", fallback: true, unread: true, state: forecast.TriggerNotRead, code: forecast.KedaTooOld, msgHas: "by hand"},
+		"new, never read":                   {mode: "write", keda: "2.21.2", fallback: true, unread: true, state: forecast.TriggerNotRead, code: forecast.NeverRead},
+		"shared file, never read":           {mode: "write", record: record("SharedFile"), keda: "2.21.2", unread: true, state: forecast.TriggerNotRead, code: forecast.NeverRead},
 		"unknown with a fallback":           {mode: "write", fallback: true, state: forecast.TriggerRead},
 		"left over, not analyzed":           {mode: "show", state: forecast.TriggerLeftOver, code: forecast.NotAnalyzed},
 		"left over, proposed":               {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateOpen, state: forecast.TriggerLeftOver, code: forecast.RemovalProposed},
@@ -1178,9 +1183,13 @@ func TestTrigger_LiveReasons(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := &madeForecast{}
+			answer := &agentlink.ForecastAnswer{LastReadAt: &now}
+			if tt.unread {
+				answer.LastReadAt = nil
+			}
 			got := m.trigger(policies.Workload{Namespace: "shop"}, forecast.Report{Mode: tt.mode}, triggerFacts{
 				record: tt.record, prState: tt.pr, keda: tt.keda, scaled: &agentlink.Scaled{Reads: true, Fallback: tt.fallback},
-				answer: &agentlink.ForecastAnswer{LastReadAt: &now},
+				answer: answer,
 			}, now)
 			assert.Equal(t, tt.state, got.State)
 			if tt.code == "" {
