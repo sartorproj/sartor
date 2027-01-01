@@ -63,6 +63,8 @@ const (
 	// realWait is longer than the agent watches the first pod.
 	realWait = 15 * time.Minute
 	agentIn  = "sartor-agent"
+	// other is a namespace where the agent changes nothing, but records what others do.
+	other = "sartor-test-other"
 )
 
 // whole is a server and an agent as they are released, in processes of their own, and a cluster
@@ -167,7 +169,7 @@ func (r *whole) apply(file string) {
 
 func (r *whole) clean() {
 	r.Helper()
-	for _, name := range []string{"shop", agentIn} {
+	for _, name := range []string{"shop", other, agentIn} {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		require.NoError(r, client.IgnoreNotFound(r.kube.Delete(r.Context(), ns)))
 		require.Eventually(r, func() bool {
@@ -228,10 +230,10 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 	})
 
 	r.clean()
-	for _, name := range []string{"shop", agentIn} {
+	for _, name := range []string{"shop", other, agentIn} {
 		require.NoError(t, kube.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}))
 	}
-	for _, file := range []string{"rbac.yaml", "apply_policy.yaml", "apply_role.yaml", "nodes_role.yaml"} {
+	for _, file := range []string{"rbac.yaml", "apply_policy.yaml", "apply_role.yaml", "nodes_role.yaml", "recorder_role.yaml"} {
 		r.apply(file)
 	}
 	// There is no Git: the Secret doesn't exist.
@@ -283,7 +285,7 @@ func newWhole(t *testing.T) (r *whole, startServer, startAgent func()) {
 		r.agent = r.run("agent", []string{"KUBECONFIG=" + own, "POD_NAMESPACE=" + agentIn},
 			"--server=grpcs://"+agents, "--token-file="+filepath.Join(r.dir, "token"),
 			"--server-ca-hash-file="+filepath.Join(r.dir, "ca-hash"), "--prometheus-url="+prometheus,
-			"--apply-namespaces=shop", "--collect-nodes", "--health-probe-bind-address=0")
+			"--apply-namespaces=shop", "--collect-nodes", "--record-changes", "--health-probe-bind-address=0")
 	}
 	return r, startServer, startAgent
 }
@@ -430,6 +432,36 @@ func briefly(c apiv2.ChangeDetail) string {
 	return string(data)
 }
 
+// changed returns the workloads in a namespace of which the agent has recorded another spec.
+func (r *whole) changed(namespace string) (names []string) {
+	r.Helper()
+	rec := r.alice.Send(http.MethodGet, "/api/v2/cluster-changes?cluster=east&type=spec&type=rollout&namespace="+namespace, "")
+	require.Equal(r, http.StatusOK, rec.Code, rec.Body.String())
+	var list apiv2.ClusterChangeList
+	require.NoError(r, json.Unmarshal(rec.Body.Bytes(), &list))
+	for _, c := range list.Items {
+		if c.Type == apiv2.ClusterChangeSpec {
+			names = append(names, c.Object.Name)
+		}
+	}
+	return names
+}
+
+// records changes a workload that the agent doesn't apply anything to, and waits until it has
+// recorded that.
+func (r *whole) records(when string) {
+	r.Helper()
+	before := len(r.changed(other))
+	d := &appsv1.Deployment{}
+	require.NoError(r, r.kube.Get(r.Context(), client.ObjectKey{Namespace: other, Name: "queue"}, d))
+	scaled := d.DeepCopy()
+	*scaled.Spec.Replicas++
+	require.NoError(r, r.kube.Patch(r.Context(), scaled, client.MergeFrom(d)))
+	r.waits("another change isn't recorded "+when, func() bool { return len(r.changed(other)) > before })
+	assert.Len(r, r.changed(other), before+1, when)
+	r.say("another change was recorded %s", when)
+}
+
 func (r *whole) applying() (out apiv2.Applying) {
 	r.Helper()
 	rec := r.alice.Send(http.MethodGet, "/api/v2/clusters/east/applying", "")
@@ -442,7 +474,8 @@ func (r *whole) applying() (out apiv2.Applying) {
 }
 
 // TestReal_StartToEnd asks, approves, applies, undoes and stops with the released programs, their
-// usual times and the permissions in config/agent. Both are killed on the way.
+// usual times and the permissions in config/agent. Both are killed on the way. The agent also records
+// the changes of others all the time.
 func TestReal_StartToEnd(t *testing.T) {
 	r, startServer, startAgent := newWhole(t)
 	replicas, memory := int32(3), resource.MustParse("64Mi")
@@ -467,6 +500,9 @@ func TestReal_StartToEnd(t *testing.T) {
 			Type: corev1.LimitTypeContainer, Default: corev1.ResourceList{corev1.ResourceMemory: memory},
 		}}},
 	}))
+	queue := web.DeepCopy()
+	queue.Namespace, queue.Name, queue.Spec.Replicas = other, "queue", new(int32(1))
+	require.NoError(t, r.kube.Create(t.Context(), queue))
 	require.NoError(t, r.kube.Create(t.Context(), web))
 	const before = "100m 64Mi/64Mi"
 	r.reaches(3, before)
@@ -479,6 +515,7 @@ func TestReal_StartToEnd(t *testing.T) {
 	r.approver = r.member("shop", "approver", "shop")
 	r.waits("the agent can't apply changes", func() bool { return r.applying().CanApply })
 	r.say("the agent is connected and can apply changes")
+	r.records("before the first change")
 	const policy = `{"priority": 9, "scope": {"include": [{"clusters": ["east"], "namespaces": ["shop"]}]},
 		"settings": {"applyWith": "agent", "cooldownPeriod": "0s", "minChangePercent": 5}}`
 	rec := r.alice.Send(http.MethodPut, "/api/v2/policies/agent", policy)
@@ -510,6 +547,7 @@ func TestReal_StartToEnd(t *testing.T) {
 	r.active(c.ID)
 	assert.Equal(t, want, r.replace(before), "new pods get the values too")
 	r.waits("the server doesn't know", func() bool { return r.read(r.approver, c.ID).Phase == apiv2.PhaseApplying })
+	r.records("while a change is applied")
 	r.server.kill()
 	r.agent.kill()
 	r.say("both were killed")
@@ -517,6 +555,8 @@ func TestReal_StartToEnd(t *testing.T) {
 	startServer()
 	startAgent()
 	r.say("both were started again")
+	r.waits("the agent isn't back", func() bool { return r.applying().CanApply })
+	r.records("after both were killed")
 	r.reaches(3, want)
 	r.waits("the server doesn't know that all pods have it", func() bool {
 		return r.read(r.approver, c.ID).Phase == apiv2.PhaseRolledOut
@@ -559,6 +599,7 @@ func TestReal_StartToEnd(t *testing.T) {
 		return len(a.Namespaces) == 1 && a.Namespaces[0].Stopped
 	})
 	r.say("the changes are stopped")
+	r.records("while the changes are stopped")
 	have := count(r.pods(), want)
 	assert.Equal(t, before, r.replace(want), "new pods get the values of the workload")
 	assert.Equal(t, auth.CodeForbidden, codeOf(endBrake(t, r.approver, "shop")))
@@ -582,6 +623,7 @@ func TestReal_StartToEnd(t *testing.T) {
 
 	require.NoError(t, r.kube.Get(t.Context(), client.ObjectKeyFromObject(web), web))
 	assert.Equal(t, generation, web.Generation, "the workload is as it was")
+	assert.Empty(t, r.changed("shop"), "nothing but the pods was changed")
 	var actions []string
 	for _, e := range r.events(audit.Query{}) {
 		if a := string(e.Action); strings.HasPrefix(a, "change") || strings.HasPrefix(a, "approval") {
