@@ -106,7 +106,7 @@ metadata:
   name: default
 spec:
   prometheus:
-    url: http://prometheus.monitoring.svc.cluster.local:9090
+    url: http://prometheus.monitoring.svc:9090
   gitProvider:
     type: github
     secretRef:

@@ -34,7 +34,7 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[GPUs](docs/gpu.md)**: how NVIDIA GPUs are used, and which nodes could go or be smaller. Report only.
 - **[Nodes that can't be removed](docs/consolidation.md)**: what keeps Karpenter or the Cluster Autoscaler from removing a node, and what the node costs. Report only.
 - **Careful by design**: workloads with OOM kills or CPU throttling are never made smaller, each recommendation has a [confidence](docs/configuration.md#confidence), and values respect runtime heap limits, LimitRanges and your own [limits](docs/policies.md#guardrails).
-- **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. It doesn't scale anything.
+- **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods.
 
 **Changes through Git**
 
@@ -49,12 +49,12 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[Policies](docs/policies.md)** size many workloads at once, without a resource for each.
 - **[Sign-in](docs/sign-in.md)** with OpenID Connect or SAML, people and groups over SCIM, and [roles](docs/database.md#access-rules) for clusters and namespaces.
 - **[Audit events and webhooks](docs/webhooks.md)**: who changed what, kept in the database and sent to other systems.
-- **Integrations**: receives alerts from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md), and incidents from incident.io and [PagerDuty](docs/pagerduty.md). They are in the API, with the workload an alert is about. Connections to [Slack and Microsoft Teams](docs/messages.md) can be set up, but nothing sends messages yet.
+- **Integrations**: receives alerts from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md), and incidents from incident.io and [PagerDuty](docs/pagerduty.md). They are in the API, with the workload an alert is about and, if you allow it, its pod logs. Connections to [Slack and Microsoft Teams](docs/messages.md) can be set up, but nothing sends messages yet.
 - **[MCP server](docs/mcp.md)** for AI agents, read-only by default.
 
 ### What is released
 
-These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
+These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Scaling ahead with KEDA, pod logs for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
 
 ## Quick Start
 
