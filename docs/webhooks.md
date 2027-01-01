@@ -61,10 +61,13 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `policy.create`, `policy.update`, `policy.delete` | `details` has the policy, and `changed` names what is different |
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
 | `alert.logs_read` | Somebody read the [logs of an alert](agent.md#logs-for-alerts). `details` has the containers and how many lines, never the text |
+| `approval.requested` | A change waits for an [approval](policies.md#approvals). `details` has every value that would change in Git (`fileChanges`), who asked for it, and in `ruleChanges` who changed the policies and the override that can be the cause. `requesterUnknown` is true when one of them used a key whose person nobody knows. `operationId` is the id of the change. For a webhook with `clusters`, values of [other workloads in the same file](policies.md#approvals) are left out, and `hiddenFileChanges` is true |
+| `approval.approve`, `approval.reject` | Somebody decided about it |
+| `approval.ended` | A request or an approval ended without being used, for example because it expired. `details.message` says why |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
-| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later or changes, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
 These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete` and `fix.propose`.
 

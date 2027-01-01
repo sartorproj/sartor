@@ -1,0 +1,322 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package approval keeps what somebody has to approve before Sartor applies it.
+//
+// An approval is for one change with exactly the content that was shown, and it is used once.
+// Whether it still counts is checked in the transaction that uses it. Everything here that changes
+// a request needs the lock of the job of the change first, which history.LockJob and jobs.Lease
+// take, so that nobody waits for each other.
+package approval
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"math"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/policies"
+)
+
+// WithPullRequest is how the values get to the workload: Sartor writes them to Git and opens or
+// updates a pull request. It is a part of what is approved, and there is no other way.
+const WithPullRequest = "pullRequest"
+
+// Content is what somebody approves.
+type Content struct {
+	Place
+	Values
+	// FileChanges is every value that changes in Git, also those that follow from Values.
+	FileChanges []writeback.FileEdit `json:"fileChanges"`
+	// Rules are what was in force when the values were calculated.
+	Rules policies.Rules `json:"rules"`
+	// Edits are those of policies and of the override that can be the cause.
+	Edits []policies.Edit `json:"edits,omitempty"`
+	// RequesterUnknown is that of the request, so that nobody approves without having seen it.
+	RequesterUnknown bool  `json:"requesterUnknown,omitempty"`
+	Texts            Texts `json:"texts"`
+}
+
+// Place is where the values go, and how.
+type Place struct {
+	ApplyWith string           `json:"applyWith"`
+	Workload  history.Workload `json:"workload"`
+
+	Provider       string                                   `json:"provider"`
+	Repository     string                                   `json:"repository"`
+	BaseBranch     string                                   `json:"baseBranch"`
+	Branch         string                                   `json:"branch"`
+	Path           string                                   `json:"path"`
+	Type           autoscalingv1alpha1.WriteBackType        `json:"type"`
+	HelmValuePath  string                                   `json:"helmValuePath,omitempty"`
+	ContainerPaths map[string]string                        `json:"containerPaths,omitempty"`
+	Flux           *autoscalingv1alpha1.FluxWriteBack       `json:"flux,omitempty"`
+	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack `json:"autoscalerFile,omitempty"`
+	// PullRequest is the open one that gets the values, or nil for a new one.
+	PullRequest *PullRequest `json:"pullRequest,omitempty"`
+	// Live is what the containers had that get other values.
+	Live map[string]autoscalingv1alpha1.ResourceRequirements `json:"live"`
+}
+
+// PullRequest is one that is open.
+type PullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+// Values are what is written.
+type Values struct {
+	Updates          []writer.ResourceUpdate                `json:"updates"`
+	VPABounds        map[string]map[string]writer.VPABounds `json:"vpaBounds,omitempty"`
+	Autoscaler       *writeback.AutoscalerEdit              `json:"autoscaler,omitempty"`
+	AlignedResources []string                               `json:"alignedResources,omitempty"`
+}
+
+// Texts describe the values in Git. They aren't a part of the digest.
+type Texts struct {
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	CommitMessage string `json:"commitMessage"`
+}
+
+// ContentOf returns what req writes to w. Without intoOpen, its open pull request is closed first.
+func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules, intoOpen bool) (Content, error) {
+	c := Content{
+		Place: Place{
+			ApplyWith: WithPullRequest, Workload: w, Provider: req.Provider, Repository: req.Repository, BaseBranch: req.BaseBranch,
+			Branch: req.Branch, Path: req.Path, Type: req.Type, HelmValuePath: req.HelmValuePath, ContainerPaths: req.ContainerPaths,
+			Flux: req.Flux, AutoscalerFile: req.AutoscalerFile, Live: map[string]autoscalingv1alpha1.ResourceRequirements{},
+		},
+		Values: Values{
+			Updates: req.Updates, VPABounds: req.VPABounds, Autoscaler: req.Autoscaler, AlignedResources: slices.Sorted(slices.Values(req.AlignedResources)),
+		},
+		Rules: rules, Texts: Texts{Title: req.Title, Body: req.Body, CommitMessage: req.CommitMessage},
+	}
+	for _, u := range req.Updates {
+		c.Live[u.ContainerName] = req.Live[u.ContainerName]
+	}
+	if o := req.Change; o != nil && o.State == provider.StateOpen && intoOpen {
+		c.PullRequest = &PullRequest{Number: o.PRNumber, URL: o.PRUrl}
+	}
+	// As it is once it was in the database.
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		return c, err
+	}
+	var out Content
+	return out, json.Unmarshal(encoded, &out)
+}
+
+// Bounds are those of a container in the policy of a VerticalPodAutoscaler.
+type Bounds struct {
+	Name       string                              `json:"name"`
+	Container  string                              `json:"container"`
+	MinAllowed *autoscalingv1alpha1.ResourceValues `json:"minAllowed,omitempty"`
+	MaxAllowed *autoscalingv1alpha1.ResourceValues `json:"maxAllowed,omitempty"`
+}
+
+// Bounds returns those that are written to VerticalPodAutoscalers, by name and container.
+func (c Content) Bounds() (all []Bounds) {
+	values := func(v *writer.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+		if v == nil {
+			return nil
+		}
+		return &autoscalingv1alpha1.ResourceValues{CPU: v.CPU, Memory: v.Memory}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.VPABounds)) {
+		for _, container := range slices.Sorted(maps.Keys(c.VPABounds[name])) {
+			b := c.VPABounds[name][container]
+			all = append(all, Bounds{Name: name, Container: container, MinAllowed: values(b.MinAllowed), MaxAllowed: values(b.MaxAllowed)})
+		}
+	}
+	return all
+}
+
+// Target is a cpu or memory target of a HorizontalPodAutoscaler or ScaledObject that is replaced.
+type Target struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Resource  string `json:"resource"`
+	Container string `json:"container,omitempty"`
+	// From are the values that are replaced where they are found.
+	From []autoscalingv1alpha1.TargetValue `json:"from"`
+	To   autoscalingv1alpha1.TargetValue   `json:"to"`
+}
+
+// Targets returns the scaling targets that are written.
+func (c Content) Targets() (all []Target) {
+	if c.Autoscaler == nil {
+		return nil
+	}
+	value := func(t writer.ScalingTarget) (v autoscalingv1alpha1.TargetValue) {
+		if v.AverageValue = t.Value; t.Value == nil {
+			v.AverageUtilization = &t.Utilization
+		}
+		return v
+	}
+	for _, e := range c.Autoscaler.Edits {
+		t := Target{
+			Kind: string(c.Autoscaler.Kind), Name: c.Autoscaler.Name, Resource: e.To.Resource, Container: e.To.Container,
+			From: []autoscalingv1alpha1.TargetValue{}, To: value(e.To),
+		}
+		for _, from := range e.From {
+			t.From = append(t.From, value(from))
+		}
+		all = append(all, t)
+	}
+	return all
+}
+
+// OtherNamespaces returns where something else than the workload changes too, which its namespace
+// doesn't cover. An empty one stands for the whole cluster, because nobody can tell where it is.
+func (c Content) OtherNamespaces() (all []string) {
+	for _, e := range c.FileChanges {
+		if o := e.OtherObject; o != nil && o.Namespace != c.Workload.Namespace && !slices.Contains(all, o.Namespace) {
+			all = append(all, o.Namespace)
+		}
+	}
+	return all
+}
+
+// Digest stands for everything in c but the texts.
+func (c Content) Digest() (string, error) {
+	c.Texts = Texts{}
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// Fill puts the values of c into req, in place of its own. Nothing else is written then.
+func (c Content) Fill(req writeback.Request) writeback.Request {
+	req.Approved = append([]writeback.FileEdit{}, c.FileChanges...)
+	req.Updates, req.VPABounds, req.Autoscaler, req.AlignedResources = c.Updates, c.VPABounds, c.Autoscaler, c.AlignedResources
+	req.Title, req.Body, req.CommitMessage = c.Texts.Title, c.Texts.Body, c.Texts.CommitMessage
+	// Values that nobody has approved aren't corrected on the way.
+	req.NoShrink = nil
+	req.Current, req.Live = map[string]*writer.ResourceValues{}, maps.Clone(req.Live)
+	if req.Live == nil {
+		req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{}
+	}
+	for name, live := range c.Live {
+		req.Live[name] = live
+		current := &writer.ResourceValues{}
+		if r := live.Requests; r != nil {
+			current.CPU, current.Memory = r.CPU, r.Memory
+		}
+		req.Current[name] = current
+	}
+	return req
+}
+
+// SamePlace tells whether both write to the same place in the same way, for a workload that has
+// the same values now.
+func (c Content) SamePlace(o Content) bool { return equal(c.Place, o.Place, 0) }
+
+// Close tells whether the values differ by less than this percentage, or not at all.
+func (c Content) Close(o Content, percent int32) bool {
+	return equal(c.Values, o.Values, float64(percent))
+}
+
+func equal(a, b any, percent float64) bool {
+	var trees [2]any
+	for i, v := range []any{a, b} {
+		encoded, err := json.Marshal(v)
+		if err != nil || json.Unmarshal(encoded, &trees[i]) != nil {
+			return false
+		}
+	}
+	return near("", trees[0], trees[1], percent)
+}
+
+// near compares numbers and quantities by how much they differ, and everything else exactly.
+func near(field string, a, b any, percent float64) bool {
+	switch x := a.(type) {
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for key, v := range x {
+			w, ok := y[key]
+			if !ok || !near(key, v, w, percent) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		return ok && slices.EqualFunc(x, y, func(v, w any) bool { return near(field, v, w, percent) })
+	case float64:
+		y, ok := b.(float64)
+		return ok && within(x, y, percent)
+	case string:
+		y, ok := b.(string)
+		switch {
+		case !ok:
+			return false
+		case x == y:
+			return true
+		case field == "ContainerName" || field == "Name" || field == "Container" || field == "name" || field == "container":
+			return false // A name can look like a number.
+		}
+		p, errP := resource.ParseQuantity(x)
+		q, errQ := resource.ParseQuantity(y)
+		return cmp.Or(errP, errQ) == nil && within(p.AsApproximateFloat64(), q.AsApproximateFloat64(), percent)
+	}
+	return a == b
+}
+
+func within(a, b, percent float64) bool {
+	return a == b || a != 0 && 100*math.Abs(b-a)/math.Abs(a)+1e-9 < percent
+}
+
+// Unusable is why an approval or a request for one doesn't count any more.
+type Unusable struct {
+	State   State
+	Message string
+}
+
+func (u *Unusable) Error() string { return u.Message }
+
+var (
+	// ErrDiffers means that the digest is of something else, or that the policies changed.
+	ErrDiffers = errors.New("the change isn't what was shown any more")
+	// ErrDecided means that somebody else was faster.
+	ErrDecided = errors.New("somebody has already decided about this change")
+	// ErrEnded means that the change doesn't wait for a decision.
+	ErrEnded = errors.New("the change doesn't wait for a decision any more")
+	// ErrForbidden means that the person can't decide there.
+	ErrForbidden = errors.New("this needs the role approver for the workload")
+	// ErrForbiddenBeside means that the change also changes something else, where the person can't
+	// approve changes.
+	ErrForbiddenBeside = errors.New("this needs the role approver for everything that changes")
+	// ErrOwn means that somebody asked for the change who can't approve it therefore.
+	ErrOwn = errors.New("whoever asked for a change can't approve it")
+)

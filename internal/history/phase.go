@@ -36,6 +36,7 @@ const (
 	Closed       Phase = "closed"
 	Ignored      Phase = "ignored"
 	Withdrawn    Phase = "withdrawn"
+	Rejected     Phase = "rejected"
 )
 
 // PhaseOf returns the phase of a change with a pull request. A record doesn't

@@ -188,6 +188,8 @@ type metricsBackend struct {
 	cpuUsage  float64
 	memUsage  float64
 	noUsage   bool
+	// failing makes only the queries fail that contain it.
+	failing string
 	// safety answers the queries of the throttling and OOM signals.
 	safety []promSample
 	fail   bool
@@ -229,7 +231,7 @@ func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.FormValue("query")
 	b.mu.Lock()
 	b.queries = append(b.queries, q)
-	fail, snapshots := b.fail, b.snapshots
+	fail, snapshots := b.fail || b.failing != "" && strings.Contains(q, b.failing), b.snapshots
 	cpuUsage, memUsage, noUsage := b.cpuUsage, b.memUsage, b.noUsage
 	history, signals, safety, month := b.history, b.signals, b.safety, b.month
 	onQuery := b.onQuery
@@ -277,7 +279,8 @@ func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case strings.Contains(q, "sartor_signal"):
-		samples = safety
+		at, _ := strconv.ParseFloat(r.FormValue("time"), 64)
+		samples = askedSignals(safety, q, time.Since(time.Unix(int64(at), 0)) < 12*time.Hour)
 	case signals != nil && strings.Contains(q, "sartor_agg"):
 		samples = signals(q)
 	case noUsage:
@@ -299,6 +302,22 @@ func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"status": "success",
 		"data":   map[string]interface{}{"resultType": "vector", "result": result},
 	})
+}
+
+// askedSignals are those of the signals that a query asks for. The OOM kills are
+// asked for a day at a time, and all were on the last one.
+func askedSignals(all []promSample, query string, lastDay bool) []promSample {
+	var out []promSample
+	for _, s := range all {
+		signal := s.labels["sartor_signal"]
+		if signal == "oom_kills" && s.value > 0 && strings.Contains(query, `"oom_possible"`) {
+			out = append(out, promSample{labels: map[string]string{"container": s.labels["container"], "sartor_signal": "oom_possible"}, value: 1})
+		}
+		if strings.Contains(query, `"`+signal+`"`) && (lastDay || !strings.HasPrefix(signal, "oom_")) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (b *metricsBackend) count() int {
