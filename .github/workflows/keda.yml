@@ -5,22 +5,39 @@ name: KEDA Forecast Trigger
 # KEDA treats each answer, with a stand-in for the agent. test/keda runs Sartor's
 # server and agent: pods before the load, outages, a NetworkPolicy, older versions and
 # two clusters.
+#
+# This takes an hour, so "CI result" doesn't wait for it. Pull requests run every test with
+# the newest KEDA, and main and the weekly run also with the older ones.
 on:
   pull_request:
-    paths:
+    paths: &paths
+      - api/v1alpha1/forecasttrigger_types.go
       - internal/agent/forecast/**
       - internal/agentlink/forecast*.go
+      - internal/engine/forecast*.go
       - internal/fleet/forecast*.go
       - internal/forecast/**
-      - internal/gitops/writer/scalingtrigger.go
+      - internal/gitops/writeback/trigger*.go
+      - internal/gitops/writer/scalingtrigger*.go
+      - internal/server/apiv2/forecast*.go
+      - internal/service/forecast*.go
       - config/agent/**
       - test/keda/**
       - test/integration-env/tools.sh
       - test/integration-env/versions.env
       - .github/workflows/keda.yml
+      - .github/actions/go/**
+  push:
+    branches: [main]
+    paths: *paths
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
+
+# On main the running one finishes, and of those that wait only the newest stays.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -28,13 +45,13 @@ permissions:
 jobs:
   keda:
     name: KEDA ${{ matrix.keda }}, ${{ matrix.test }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         # The oldest version that Sartor's trigger can be used with, and the newest.
-        keda: ["2.14.0", "2.21.2"]
+        keda: ${{ fromJSON(github.event_name == 'pull_request' && '["2.21.2"]' || '["2.14.0", "2.21.2"]') }}
         test: [TestKEDAForecastTrigger, TestBeforeTheLoad, TestOutages, TestBlockedAndOff, TestVersions, TestTwoClusters]
         include:
           # The first version where Sartor adds a fallback.
@@ -49,13 +66,10 @@ jobs:
         options: --health-cmd pg_isready --health-interval 2s --health-retries 15
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
       - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+        uses: ./.github/actions/go
 
       - name: Install KEDA in a cluster
         run: |

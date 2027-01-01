@@ -37,6 +37,10 @@ const (
 	logPage = 100
 	// maxLogPages is enough for all lines, unless most are dropped.
 	maxLogPages = 5
+	// maxAgain is how much is cleaned more than once. Lines with colours take longer.
+	maxAgain = 1 << 20
+	// maxColouredLine is the longest message with control characters that is cleaned.
+	maxColouredLine = 64 << 10
 )
 
 var errLogsPartial = fmt.Errorf("failed to ask Datadog for logs: %w", errPartial)
@@ -196,6 +200,8 @@ type logResult struct {
 	query              integration.LogQuery
 	maxLines, maxBytes int
 	full               bool
+	// again is how much was cleaned more than once, because of colours.
+	again int
 }
 
 func newLogResult(q integration.LogQuery) *logResult {
@@ -235,7 +241,16 @@ func (r *logResult) add(got *logAnswer) {
 			r.Truncated, r.full = true, true
 			return
 		}
-		text, removed := redact.Log(line.Text)
+		if len(line.Text) > maxColouredLine && redact.MayHaveControls(line.Text) {
+			r.Truncated = true
+			continue
+		}
+		if r.again > maxAgain {
+			r.Truncated, r.full = true, true
+			return
+		}
+		text, removed, again := cleanMessage(line.Text)
+		r.again += again
 		line.Text = cut(text, integration.MaxLogLine)
 		if len(line.Text) > r.maxBytes {
 			// Half a line is better than none.
@@ -269,4 +284,36 @@ func cut(text string, most int) string {
 		most--
 	}
 	return text[:most]
+}
+
+// cleanMessage cleans a message line by line when it has more than one, so that one
+// unclear line or an unfinished sequence doesn't affect the rest, and then cleans the
+// joined lines for secrets that span them.
+func cleanMessage(raw string) (text string, removed, again int) {
+	if !strings.Contains(raw, "\n") {
+		text, removed, times := redact.Line(raw)
+		return text, removed, max(0, times-1) * len(raw)
+	}
+	inKey := false
+	parts := strings.Split(raw, "\n")
+	for i, part := range parts {
+		before := inKey
+		if redact.MayBeKeyEdge(part) || strings.IndexByte(part, 'P') >= 0 && redact.MayHaveControls(part) {
+			inKey = redact.InPrivateKey(redact.WithoutControls(part, ""), before)
+			if inKey == before {
+				inKey = redact.InPrivateKey(redact.WithoutControls(part, " "), before)
+			}
+		}
+		if before || inKey {
+			parts[i] = "REDACTED"
+			removed++
+			continue
+		}
+		clean, n, times := redact.Line(part)
+		parts[i] = clean
+		removed += n
+		again += max(0, times-1) * len(part)
+	}
+	text, n := redact.Log(strings.Join(parts, "\n"))
+	return text, removed + n, again
 }

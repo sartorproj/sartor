@@ -171,7 +171,7 @@ func fileNames(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	names := map[string]bool{}
 	require.NoError(t, filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.IsDir() && entry.Name() == ".git" {
+		if err == nil && entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "node_modules" || entry.Name() == "bin") {
 			return filepath.SkipDir
 		}
 		if err == nil && entry.Type().IsRegular() {

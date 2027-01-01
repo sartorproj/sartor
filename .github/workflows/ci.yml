@@ -1,78 +1,140 @@
 name: CI
 
+# Checks pull requests and main. The job "changes" decides what a change needs, and
+# "CI result" always reports, so it is the one check to require.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
+# A new push cancels the run of its pull request. On main the running one finishes, or a
+# busy main would never have a result; of those that wait, only the newest stays. It also
+# checks what the others would have, see .github/scripts/changed-files.sh.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'push' && github.ref_name == 'main') && format('-{0}', github.sha) || '' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # Stage 1: Validation (runs first, in parallel)
-  manifests:
-    name: Verify Manifests
-    runs-on: ubuntu-latest
+  changes:
+    name: Changes
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      docs: ${{ steps.changes.outputs.docs }}
+      go: ${{ steps.changes.outputs.go }}
+      product: ${{ steps.changes.outputs.product }}
+      real_cluster: ${{ steps.changes.outputs.real_cluster }}
+      ui: ${{ steps.changes.outputs.ui }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      with:
+        fetch-depth: 2
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+    - name: Decide what to check
+      id: changes
+      # With pipefail, or a failure would look like a change of nothing.
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/changed-files.sh | .github/scripts/changes.sh | tee -a "$GITHUB_OUTPUT"
 
-      - name: Generate manifests
-        run: make manifests generate generate-api generate-proto
+  # Only for changes without code; the unit tests have these too.
+  docs:
+    name: Documentation
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
-      - name: Check for changes
-        run: |
-          git diff --exit-code config/
-          git diff --exit-code api/
-          git diff --exit-code internal/server/apiv2/
+    - name: Setup Go
+      uses: ./.github/actions/go
 
-      # Agents and servers of different versions talk to each other.
-      - name: Check the protocol of the agent
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          make lint-proto
-          git fetch --depth=1 origin "$BASE"
-          if git cat-file -e "$BASE:buf.yaml" 2>/dev/null; then
-            make breaking-proto PROTO_AGAINST=".git#ref=$BASE"
-          else
-            echo "The base has no protocol to compare with."
-          fi
+    - name: Test what the documentation says
+      run: |
+        go test ./skills/ ./test/fixtures/ ./test/makefile/
+        go test ./cmd/server -run '^TestRecovery_Docs$'
+
+  build:
+    name: Build
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+
+    - name: Setup Go
+      uses: ./.github/actions/go
+      with:
+        save: "true"
+
+    - name: Generate manifests and code
+      run: make manifests generate generate-api generate-proto
+
+    - name: Check for changes
+      run: git diff --exit-code config/ api/ internal/server/apiv2/
+
+    # Agents and servers of different versions talk to each other.
+    - name: Check the protocol of the agent
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+      run: |
+        make lint-proto
+        git fetch --depth=1 origin "$BASE"
+        if git cat-file -e "$BASE:buf.yaml" 2>/dev/null; then
+          git branch --force protocol-base "$BASE"
+          make breaking-proto PROTO_AGAINST=".git#branch=protocol-base"
+        else
+          echo "The base has no protocol to compare with."
+        fi
+
+    - name: Build all binaries
+      run: go build -o bin/ ./cmd/...
 
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+    - name: Setup Go
+      uses: ./.github/actions/go
 
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
-        with:
-          version: latest
-          args: --timeout=5m
+    - name: golangci-lint
+      uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+      with:
+        # The same as in the Makefile.
+        version: v2.16.0
+        args: --timeout=10m
 
-  # Stage 2: Test (depends on manifests and lint)
+    - name: actionlint
+      run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+    - name: Check the scripts of the workflows
+      run: shellcheck .github/scripts/*.sh
+
   test:
     name: Test
-    needs: [manifests, lint]
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:18
@@ -80,162 +142,210 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    steps:
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+
+    - name: Setup Go
+      uses: ./.github/actions/go
+      with:
+        # Coverage of all packages needs its own build of them.
+        cache: coverage
+        save: "true"
+
+    - name: Setup envtest
+      run: |
+        # Match controller-runtime and k8s.io/api in go.mod; setup-envtest@latest may need a newer Go.
+        go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
+        setup-envtest use 1.37.x --bin-dir "$PWD/bin"
+
+    - name: Setup ClickHouse, promtool and kustomize
+      run: |
+        make clickhouse promtool kustomize
+        echo "$PWD/bin" >> "$GITHUB_PATH"
+
+    - name: Download the CRDs of the operators with a preset
+      run: make upstream-crds
+
+    - name: Start Keycloak
+      run: |
+        docker run -d --name keycloak -p 8180:8080 \
+          -v "$PWD/internal/signin/testdata/keycloak-realm.json:/opt/keycloak/data/import/sartor-realm.json:ro" \
+          quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165 \
+          start-dev --import-realm
+        curl --silent --show-error --fail --retry 60 --retry-delay 2 --retry-all-errors --output /dev/null \
+          http://localhost:8180/realms/sartor/.well-known/openid-configuration || { docker logs keycloak; exit 1; }
+
+    - name: Run tests with coverage
+      env:
+        SARTOR_TEST_KEYCLOAK_URL: http://localhost:8180
+        SARTOR_REQUIRE_UPSTREAM_CRDS: "1"
+        SARTOR_REQUIRE_CLICKHOUSE: "1"
+        SARTOR_REQUIRE_PROMTOOL: "1"
+        SARTOR_REQUIRE_KUSTOMIZE: "1"
+        SARTOR_REQUIRE_POSTGRES: "1"
+        SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+      run: |
+        KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
+        export KUBEBUILDER_ASSETS
+        # The tests of one package also run code of others, such as those of the
+        # controller, which run whole analyses. -coverpkg counts that code too.
+        go test -timeout 20m -v -coverpkg=./... -coverprofile="$RUNNER_TEMP/profile.out" -covermode=atomic ./...
+        # Every package reports every block, so add up the counts of each block.
+        awk 'NR == 1 { print; next } { hits[$1 " " $2] += $3 } END { for (block in hits) print block, hits[block] }' \
+          "$RUNNER_TEMP/profile.out" > coverage.out
+
+    - name: Check coverage threshold
+      run: |
+        echo "=== Coverage breakdown ==="
+        go tool cover -func=coverage.out | tail -20
+        echo ""
+        COVERAGE=$(go tool cover -func=coverage.out | grep total: | awk '{print $3}' | tr -d '%')
+        echo "Total coverage: ${COVERAGE}%"
+        THRESHOLD=50
+        if [ -z "$COVERAGE" ]; then
+          echo "❌ Failed to parse coverage"
+          exit 1
+        fi
+        if (( $(echo "$COVERAGE < $THRESHOLD" | bc -l) )); then
+          echo "❌ Coverage ${COVERAGE}% is below threshold ${THRESHOLD}%"
+          exit 1
+        fi
+        echo "✅ Coverage ${COVERAGE}% meets threshold ${THRESHOLD}%"
+
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      with:
+        files: coverage.out
+        flags: unittests
+        fail_ci_if_error: false
+        token: ${{ secrets.CODECOV_TOKEN }}
+        slug: ${{ github.repository }}
+
+  test-oldest-postgres:
+    name: Test (PostgreSQL 15)
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    services:
       # The oldest version that is supported.
-      postgres-15:
+      postgres:
         image: postgres:15
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ["5433:5432"]
+        ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+    - name: Setup Go
+      uses: ./.github/actions/go
+      with:
+        cache: postgres
+        save: "true"
 
-      - name: Setup envtest
-        run: |
-          # Match controller-runtime and k8s.io/api in go.mod; setup-envtest@latest may need a newer Go.
-          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
-          setup-envtest use 1.37.x --bin-dir "$PWD/bin"
+    - name: Test with PostgreSQL 15
+      env:
+        SARTOR_REQUIRE_POSTGRES: "1"
+        SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+      run: go test -timeout 20m ./internal/agent ./internal/apikey ./internal/audit ./internal/clusters ./internal/database/... ./internal/fleet ./internal/history ./internal/jobs ./internal/server/... ./internal/webhook ./cmd/server
 
-      - name: Setup ClickHouse, promtool and kustomize
-        run: |
-          make clickhouse promtool kustomize
-          echo "$PWD/bin" >> "$GITHUB_PATH"
-
-      - name: Download the CRDs of the operators with a preset
-        run: make upstream-crds
-
-      - name: Start Keycloak
-        run: |
-          docker run -d --name keycloak -p 8180:8080 \
-            -v "$PWD/internal/signin/testdata/keycloak-realm.json:/opt/keycloak/data/import/sartor-realm.json:ro" \
-            quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165 \
-            start-dev --import-realm
-          curl --silent --show-error --fail --retry 60 --retry-delay 2 --retry-all-errors --output /dev/null \
-            http://localhost:8180/realms/sartor/.well-known/openid-configuration || { docker logs keycloak; exit 1; }
-
-      - name: Run tests with coverage
-        env:
-          SARTOR_TEST_KEYCLOAK_URL: http://localhost:8180
-          SARTOR_REQUIRE_UPSTREAM_CRDS: "1"
-          SARTOR_REQUIRE_CLICKHOUSE: "1"
-          SARTOR_REQUIRE_PROMTOOL: "1"
-          SARTOR_REQUIRE_KUSTOMIZE: "1"
-          SARTOR_REQUIRE_POSTGRES: "1"
-          SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
-        run: |
-          export KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
-          # The tests of one package also run code of others, such as those of the
-          # controller, which run whole analyses. -coverpkg counts that code too.
-          go test -timeout 20m -v -coverpkg=./... -coverprofile="$RUNNER_TEMP/profile.out" -covermode=atomic ./...
-          # Every package reports every block, so add up the counts of each block.
-          awk 'NR == 1 { print; next } { hits[$1 " " $2] += $3 } END { for (block in hits) print block, hits[block] }' \
-            "$RUNNER_TEMP/profile.out" > coverage.out
-
-      - name: Test with PostgreSQL 15
-        env:
-          SARTOR_REQUIRE_POSTGRES: "1"
-          SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5433/postgres?sslmode=disable
-        run: go test -timeout 20m ./internal/agent ./internal/apikey ./internal/audit ./internal/clusters ./internal/database/... ./internal/fleet ./internal/history ./internal/jobs ./internal/server/... ./internal/webhook ./cmd/server
-
-      # A module of its own, because it needs k8s.io/kubernetes. -mod=mod takes over
-      # newer versions of what the main module needs too.
-      - name: Compare the node check with kube-scheduler
-        working-directory: test/scheduler
-        run: go test -mod=mod ./...
-
-      - name: Check coverage threshold
-        run: |
-          echo "=== Coverage breakdown ==="
-          go tool cover -func=coverage.out | tail -20
-          echo ""
-          COVERAGE=$(go tool cover -func=coverage.out | grep total: | awk '{print $3}' | tr -d '%')
-          echo "Total coverage: ${COVERAGE}%"
-          THRESHOLD=50
-          if [ -z "$COVERAGE" ]; then
-            echo "❌ Failed to parse coverage"
-            exit 1
-          fi
-          if (( $(echo "$COVERAGE < $THRESHOLD" | bc -l) )); then
-            echo "❌ Coverage ${COVERAGE}% is below threshold ${THRESHOLD}%"
-            exit 1
-          fi
-          echo "✅ Coverage ${COVERAGE}% meets threshold ${THRESHOLD}%"
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          files: coverage.out
-          flags: unittests
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
-          slug: ${{ github.repository }}
+    # A module of its own, because it needs k8s.io/kubernetes. -mod=mod takes over
+    # newer versions of what the main module needs too.
+    - name: Compare the node check with kube-scheduler
+      working-directory: test/scheduler
+      run: go test -mod=mod ./...
 
   # The agent changes running pods. Only a real kubelet shows what becomes of that.
   real-cluster:
     name: Real cluster (${{ matrix.kubernetes }})
-    needs: [manifests, lint]
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.real_cluster == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The oldest version in which the agent can change pods, and the newest that kind has.
-          - kubernetes: v1.36.4
-            digest: sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
-          - kubernetes: v1.37.0
-            digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        # The oldest version in which the agent can change pods, and the newest that kind has.
+        - kubernetes: v1.36.4
+          digest: sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+        - kubernetes: v1.37.0
+          digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+    - name: Setup Go
+      uses: ./.github/actions/go
 
-      - name: Create a cluster
-        env:
-          IMAGE: kindest/node:${{ matrix.kubernetes }}@${{ matrix.digest }}
-        run: |
-          go install sigs.k8s.io/kind@v0.33.0
-          kind create cluster --image "$IMAGE" --kubeconfig "$RUNNER_TEMP/kubeconfig" --wait 3m
+    - name: Create a cluster
+      env:
+        IMAGE: kindest/node:${{ matrix.kubernetes }}@${{ matrix.digest }}
+      run: |
+        go install sigs.k8s.io/kind@v0.33.0
+        kind create cluster --image "$IMAGE" --kubeconfig "$RUNNER_TEMP/kubeconfig" --wait 3m
 
-      - name: Change running pods
-        run: SARTOR_TEST_KUBECONFIG="$RUNNER_TEMP/kubeconfig" go test -v -count=1 -timeout 20m -run TestReal ./internal/agent/apply
+    - name: Change running pods
+      run: SARTOR_TEST_KUBECONFIG="$RUNNER_TEMP/kubeconfig" go test -v -count=1 -timeout 20m -run TestReal ./internal/agent/apply
 
-  # Stage 3: Build (depends on test passing)
-  build:
-    name: Build
-    needs: [test]
-    runs-on: ubuntu-latest
+  # main publishes its images with images.yml.
+  images:
+    name: Image (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.product == 'true' && github.event_name == 'pull_request'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: sartor
+          dockerfile: Dockerfile
+          description: Sartor controller
+        - name: sartor-server
+          dockerfile: Dockerfile.server
+          description: Sartor API server
+        - name: sartor-agent
+          dockerfile: Dockerfile.agent
+          description: Sartor agent, which connects a cluster to a server
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+    - name: Build
+      uses: ./.github/actions/image
+      with:
+        name: ${{ matrix.name }}
+        dockerfile: ${{ matrix.dockerfile }}
+        description: ${{ matrix.description }}
 
-      - name: Build controller
-        run: go build -v -o bin/controller ./cmd/controller
+  integrations:
+    name: Integrations
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
+    uses: ./.github/workflows/integrations.yml
 
-      - name: Build server
-        run: go build -v -o bin/server ./cmd/server
+  # main checks the UI with ui.yml, which also publishes it.
+  ui:
+    name: UI
+    needs: changes
+    if: needs.changes.outputs.ui == 'true' && github.event_name == 'pull_request'
+    uses: ./.github/workflows/ui-checks.yml
 
-      - name: Build agent
-        run: go build -v -o bin/agent ./cmd/agent
-
-      - name: Build CLI
-        run: go build -v -o bin/sartor ./cmd/sartor
+  result:
+    name: CI result
+    needs: [changes, docs, build, lint, test, test-oldest-postgres, real-cluster, images, integrations, ui]
+    if: always()
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+    - name: Check that nothing failed
+      env:
+        RESULTS: ${{ toJSON(needs) }}
+      run: |
+        jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+        jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS" >/dev/null
