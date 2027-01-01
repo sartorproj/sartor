@@ -290,6 +290,14 @@ type plannedWrite struct {
 	cluster string
 }
 
+// appliedWith is empty for a change that is written to Git.
+func (w plannedWrite) appliedWith() policies.ApplyWith {
+	if w.request.Agent == nil {
+		return ""
+	}
+	return policies.ApplyWithAgent
+}
+
 // skipError says why nothing can be written for a workload.
 type skipError struct{ code, message string }
 
@@ -493,9 +501,7 @@ func (s *Service) Apply(
 			continue
 		}
 		item.Changes, item.Confidence = planChanges(plan, liveFromAnalysis(w.Tailoring)), confidenceOf(t)
-		if w.request.Agent != nil {
-			item.ApplyWith = policies.ApplyWithAgent
-		}
+		item.ApplyWith = w.appliedWith()
 		edit := w.request.Autoscaler
 		if edit != nil {
 			item.Autoscaling = edit.Converted
@@ -530,11 +536,9 @@ func (s *Service) Apply(
 		return out, nil
 	}
 
-	var gitProvider provider.Provider
-	if slices.ContainsFunc(planned, func(w plannedWrite) bool { return w.request.Agent == nil }) {
-		if gitProvider, err = writes.engine(s, s.Store).GitProvider(ctx, atelier); err != nil {
-			return ApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
-		}
+	gitProvider, err := s.gitProvider(ctx, writes, atelier, planned)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
 	}
 	apply := func(ctx context.Context, w plannedWrite, item *ApplyItem) {
 		if w.store == nil {
@@ -559,6 +563,16 @@ func (s *Service) Apply(
 		}
 	}
 	return out, nil
+}
+
+// gitProvider returns nil when no change is written to Git.
+func (s *Service) gitProvider(
+	ctx context.Context, writes *ApplyOptions, atelier *autoscalingv1alpha1.Atelier, planned []plannedWrite,
+) (provider.Provider, error) {
+	if !slices.ContainsFunc(planned, func(w plannedWrite) bool { return w.request.Agent == nil }) {
+		return nil, nil
+	}
+	return writes.engine(s, s.Store).GitProvider(ctx, atelier)
 }
 
 // applyRecorded calls apply with an event before and after it. Without the first
