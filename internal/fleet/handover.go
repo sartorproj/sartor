@@ -117,13 +117,19 @@ func (f *Fleet) handOverTo(ctx context.Context, home *clusters.Place, h heir) er
 	}
 	key, moved := keyOf(home.ID, h.NamespacedName), false
 	err := jobs.Now(ctx, f.DB, analysisKind, key, handOverTimeout, func(ctx context.Context, lease *jobs.Lease) error {
-		results.inTx = lease.InTx
 		t, err := read(ctx)
 		if err != nil || t == nil {
 			return err
 		}
-		moved, err = f.moveFrom(ctx, results, home, &h.from, t)
-		return err
+		return lease.InTx(ctx, func(tx pgx.Tx) error {
+			if moved, err = f.move(ctx, tx, home, &h.from, t, h.of); err != nil || !moved {
+				return err
+			}
+			// Its own last analysis can be from when the other one counted. Once the result
+			// is moved, no later round would do this.
+			_, err = tx.Exec(ctx, "UPDATE jobs SET run_at = '-infinity' WHERE kind = $1 AND key = $2", analysisKind, key)
+			return err
+		})
 	})
 	if errors.Is(err, jobs.ErrBusy) || errors.Is(err, jobs.ErrMissing) {
 		return nil // The next round comes soon.
@@ -132,9 +138,7 @@ func (f *Fleet) handOverTo(ctx context.Context, home *clusters.Place, h heir) er
 		return err
 	}
 	f.Log.Info("A Tailoring took over from one for the same workload that was deleted", "cluster", home.Name, "namespace", h.Namespace, "name", h.Name, "from", h.from.Name)
-	// Its own last analysis can be from when the other one counted.
-	_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = '-infinity' WHERE kind = $1 AND key = $2 AND (leased_until IS NULL OR leased_until <= now())", analysisKind, key)
-	return err
+	return nil
 }
 
 // inherits tells whether t can go on with what another Tailoring has left. One that has

@@ -1,0 +1,24 @@
+# What --allow-pod-logs needs, and nothing else does. With it, the agent can read the logs
+# of all pods, but not the pods. For --pod-log-namespaces, use a Role in each namespace
+# instead, as docs/agent.md shows, and delete this if it was applied before.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent-logs
+rules:
+- apiGroups: [""]
+  resources: [pods/log]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sartor-agent-logs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent-logs
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent

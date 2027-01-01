@@ -92,6 +92,10 @@ const (
 	CapabilityApply = "apply/v1"
 )
 
+// PodLogsNotStarted is the message of an agent for a container that has no log, because
+// it hasn't started. The server doesn't show other messages of agents about logs.
+const PodLogsNotStarted = "the container hasn't started"
+
 const (
 	// MaxMessage is the largest message that is accepted.
 	MaxMessage = 1 << 20

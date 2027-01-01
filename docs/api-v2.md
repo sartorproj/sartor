@@ -41,6 +41,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
 | `/promotion-stages`, `/promotions` | What [Kargo](agent.md#kargo) promoted, for which workloads, and what is in each stage. Needs an agent with `--collect-kargo` |
 | `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows. `gitProvider` has the [reason](configuration.md#without-a-controller) why pull requests can't be opened |
+| `/alerts/{alert}/logs` | [Logs around the start of an alert](agent.md#logs-for-alerts). Needs the role `operator`, `approver` or `admin` |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
@@ -52,11 +53,12 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
 | `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
+| `/cluster-changes` | [What changed in the clusters](agent.md#recorded-changes), the newest first. Needs an agent with `--record-changes` |
 | `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first |
 | `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
 | `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
 
-The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/logs`, `/alerts/{alert}/fix`, `/alert-routes` and `/cluster-changes`. They answer `501` until they are in `features` of `/server-info`.
+The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/fix` and `/alert-routes`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
