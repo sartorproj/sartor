@@ -98,6 +98,8 @@ func (f *Fleet) decide(
 			return nil, rules, err
 		}
 		blocks = append(blocks, more...)
+	} else if d.Template, err = replacedTemplate(ctx, objects, in.Workload, object); err != nil {
+		return nil, rules, err
 	}
 	d.Blocked = blockedBy(blocks, without, resolved.Agent)
 	if d.Blocked == nil && f.WriteToGit && !known {

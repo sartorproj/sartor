@@ -130,6 +130,9 @@ type Request struct {
 	Describe func(Plan) string
 	// KeepHigher leaves values alone that are higher in the base branch than what is running.
 	KeepHigher bool
+	// Template is what the workload itself has, for containers whose pods have other values from an
+	// agent. Git is ahead when it is higher than that, not when the agent has lowered the pods.
+	Template map[string]autoscalingv1alpha1.ResourceRequirements
 	// kept says which ones stay and why, and trimmed that Updates has less than was asked for.
 	kept    []string
 	trimmed bool

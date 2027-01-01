@@ -249,6 +249,35 @@ func newPods(
 	return out
 }
 
+// replacedTemplate returns what the workload itself has for the containers that new pods get other
+// values for. Git is compared with that: it can't have what only the agent has changed.
+func replacedTemplate(
+	ctx context.Context, objects client.Reader, w policies.Workload, object metav1.Object,
+) (map[string]autoscalingv1alpha1.ResourceRequirements, error) {
+	if object == nil || w.Group != appsv1.GroupName {
+		return nil, nil
+	}
+	applied, err := appliedIn(ctx, objects, w.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := entryOf(applied, w.Kind, w.Name, object)
+	if !ok || !entry.Active {
+		return nil, nil
+	}
+	containers, err := containersOf(object)
+	if err != nil {
+		return nil, err
+	}
+	replaced, out := newPods(applied, entry, containers), map[string]autoscalingv1alpha1.ResourceRequirements{}
+	for i := range containers {
+		if c := &containers[i]; replaced[c.Name] != nil {
+			out[c.Name] = sizing.CurrentResources(c)
+		}
+	}
+	return out, nil
+}
+
 // stillTemplate tells whether the workload has the values that the change was made for. The
 // template also has those that a LimitRange adds.
 func stillTemplate(c *corev1.Container, template autoscalingv1alpha1.AppliedValues) bool {

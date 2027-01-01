@@ -297,6 +297,9 @@ func (e *Engine) prepareWriteBack(
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
 	req.KeepHigher = KeepHigherGitValues(atelier)
+	if e.decided != nil {
+		req.Template = e.decided.Template
+	}
 	fix := openFix(tailoring) != nil
 	req.Body = fixReason(tailoring, plan) + buildPRBody(tailoring, plan, req.TargetName(), req.Provider, fix)
 	target, git := req.TargetName(), req.Provider

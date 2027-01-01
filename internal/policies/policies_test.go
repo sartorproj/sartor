@@ -265,7 +265,7 @@ func TestResolve_Defaults(t *testing.T) {
 	assert.Equal(t, "maxChangePercent", r.Guardrails[0].Name)
 	assert.Equal(t, int32(50), r.Guardrails[0].Value.Value)
 	assert.Equal(t, FromDefault, r.Guardrails[0].Source.Type)
-	require.Len(t, r.Settings, 15)
+	require.Len(t, r.Settings, 16)
 	for i, s := range r.Settings {
 		assert.Equal(t, FromDefault, s.Source.Type, s.Name)
 		assert.Empty(t, s.Overrode)

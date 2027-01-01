@@ -95,10 +95,22 @@ func (b baseValues) at(p place) (*resource.Quantity, error) {
 	return p.in(file), file.Unreadable[field]
 }
 
-// runs returns what is running at p, and whether that is known.
+// runs returns what is running at p, and whether that is known. When an agent gives the pods other
+// values, it is what the workload itself has: Git's value was running before that.
 func (r Request) runs(p place) (*resource.Quantity, bool) {
 	live, ok := r.Live[p.container]
+	if own, replaced := r.Template[p.container]; replaced {
+		live, ok = own, true
+	}
 	return p.in(writer.ResourceUpdate{Requests: values(live.Requests), Limits: values(live.Limits)}), ok
+}
+
+// running names the value that runs returns.
+func (r Request) running(container string, live *resource.Quantity) string {
+	if _, replaced := r.Template[container]; replaced {
+		return fmt.Sprintf("the %s that the workload itself has", live)
+	}
+	return fmt.Sprintf("the %s that is running", live)
 }
 
 // ahead returns the value at p if it is higher than the running one, or nil.
@@ -128,7 +140,7 @@ func (b baseValues) stays(p place, wanted *resource.Quantity) (why string, silen
 	case live == nil:
 		why = "none is running"
 	default:
-		why = fmt.Sprintf("Git is ahead of the %s that is running", live)
+		why = "Git is ahead of " + b.r.running(p.container, live)
 	}
 	return keptText(p, has, wanted, why), !less(wanted, has)
 }
@@ -473,7 +485,7 @@ func (r Request) sharing(b baseValues, before, after []byte) (map[place]string, 
 				live, _ := r.runs(p)
 				why := fmt.Sprintf("container %s has the same value in Git, and none is running there", name)
 				if live != nil {
-					why = fmt.Sprintf("container %s has the same value in Git, which is ahead of the %s that is running there", name, live)
+					why = fmt.Sprintf("container %s has the same value in Git, which is ahead of %s there", name, r.running(name, live))
 				}
 				for _, u := range r.Updates {
 					at := place{container: u.ContainerName, res: res, limit: p.limit}

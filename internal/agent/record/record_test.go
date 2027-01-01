@@ -1443,8 +1443,11 @@ func TestRecorder_CompletedBecomesKnownWithItsRevision(t *testing.T) {
 			assert.True(t, changes[0].GetAt().AsTime().Equal(at), "at %v, not %v", changes[0].GetAt().AsTime(), at)
 			require.Len(t, r.missed, 1)
 			r.clock = r.clock.Add(72 * time.Hour)
-			r.of(tt.kind).Seen(object(3, 960, 3, tt.done))
+			r.of(tt.kind).Seen(object(3, 955, 3, tt.done))
 			assert.Empty(t, r.take(), "it isn't completed again")
+			for _, kind := range []string{tt.kind, "ControllerRevision"} {
+				r.of(kind).Watching(true)
+			}
 
 			// Revision 5 is finished before the one that it replaced arrives.
 			r.of(tt.kind).Seen(object(5, 960, 5, tt.done))
