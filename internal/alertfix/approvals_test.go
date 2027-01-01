@@ -463,7 +463,8 @@ func (m *meanwhile) GetFileContent(ctx context.Context, repository, path, ref st
 }
 
 // TestFix_LessWhileFollowed has a pull request that Sartor closes, when something else about it
-// is saved just before: the analysis fails then, and the next one closes it.
+// is saved just before. The analysis fails then, and the next one closes it, although the request
+// for the higher values is there by now.
 func TestFix_LessWhileFollowed(t *testing.T) {
 	git := &meanwhile{}
 	a := newApproving(t, func(w *world) { git.Provider = w.git; w.provider = git })
