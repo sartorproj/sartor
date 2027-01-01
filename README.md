@@ -84,6 +84,14 @@ Everyone who can open the UI can read what it shows, so don't expose it publicly
 
 **Next:** [pull requests](https://github.com/sartorproj/sartorproj-helm/blob/main/docs/server-and-agents.md#pull-requests), [more clusters](https://github.com/sartorproj/sartorproj-helm/blob/main/docs/server-and-agents.md#another-cluster), and [all other settings of the chart](https://github.com/sartorproj/sartorproj-helm#documentation).
 
+### With a Coding Agent
+
+Add the skill, and say "Set up Sartor" to your agent. It installs Sartor with you and asks before each change. You need no checkout, and there is [a way without Node.js](docs/getting-started.md#with-a-coding-agent):
+
+```bash
+npx skills add sartorproj/sartor --skill sartor-setup -g
+```
+
 ### Without Installing Anything
 
 [`sartor scan`](docs/scan.md) prints a savings report from your machine, with your kubeconfig. No release has it yet, so build it with `make build-cli`.
@@ -98,14 +106,6 @@ helm install sartor oci://ghcr.io/sartorproj/charts/sartor \
 ```
 
 This installs the CRDs and the controller, which only recommends and changes nothing. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) describes how to turn on pull requests, the API server and the UI, and how to upgrade. You can also [install from source](docs/getting-started.md#option-2-from-source).
-
-### With a Coding Agent
-
-Add the skill, and say "Set up Sartor" to your agent. It installs Sartor with you and asks before each change. You need no checkout, and there is [a way without Node.js](docs/getting-started.md#with-a-coding-agent):
-
-```bash
-npx skills add sartorproj/sartor --skill sartor-setup -g
-```
 
 ### Basic Configuration
 
@@ -192,6 +192,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 
 - [Getting Started Guide](docs/getting-started.md)
 - [Helm chart](https://github.com/sartorproj/sartorproj-helm#readme) - Install, upgrade and all values
+- [With a Coding Agent](docs/getting-started.md#with-a-coding-agent) - The setup skill, and how to update it
 - [Troubleshooting](docs/getting-started.md#troubleshooting)
 
 **Use**
