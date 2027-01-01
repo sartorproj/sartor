@@ -143,7 +143,11 @@ func (v *Visit) Deliver(ctx context.Context, h http.Header, body []byte) error {
 	case <-ctx.Done():
 		return ErrBusy
 	}
-	return v.alerts.store(ctx, v.id, delivery)
+	if err := v.alerts.store(ctx, v.id, delivery); err != nil {
+		return err
+	}
+	v.alerts.asking[v.id].later(delivery.Signals)
+	return nil
 }
 
 // leftOut says from time to time that the service doesn't send everything. What it leaves

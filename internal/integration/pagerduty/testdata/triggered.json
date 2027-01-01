@@ -1,0 +1,29 @@
+{
+  "event": {
+    "id": "01EXAMPLEEVENT000000000001",
+    "event_type": "incident.triggered",
+    "resource_type": "incident",
+    "occurred_at": "2026-03-04T04:30:00.123Z",
+    "agent": {"id": "PEXUSER", "type": "user_reference", "summary": "Somebody", "self": "https://api.pagerduty.com/users/PEXUSER", "html_url": "https://pagerduty.example.com/users/PEXUSER"},
+    "client": null,
+    "data": {
+      "id": "PEXINC1",
+      "type": "incident",
+      "self": "https://api.pagerduty.com/incidents/PEXINC1",
+      "html_url": "https://pagerduty.example.com/incidents/PEXINC1",
+      "number": 12,
+      "status": "triggered",
+      "incident_key": "shop/web",
+      "created_at": "2026-03-04T04:30:00Z",
+      "title": "Checkout is down",
+      "service": {"id": "PEXSVC1", "type": "service_reference", "summary": "Checkout", "self": "https://api.pagerduty.com/services/PEXSVC1", "html_url": "https://pagerduty.example.com/services/PEXSVC1"},
+      "assignees": [],
+      "escalation_policy": {"id": "PEXPOL1", "type": "escalation_policy_reference", "summary": "Example policy", "self": "https://api.pagerduty.com/escalation_policies/PEXPOL1", "html_url": "https://pagerduty.example.com/escalation_policies/PEXPOL1"},
+      "teams": [],
+      "priority": null,
+      "urgency": "high",
+      "conference_bridge": null,
+      "resolve_reason": null
+    }
+  }
+}
