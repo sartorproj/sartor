@@ -391,6 +391,29 @@ func TestUsage_Early(t *testing.T) {
 	assert.Nil(t, usage.Containers[0].OOMKills)
 }
 
+// TestCause_LateWarning has an alert that is faster than the warning of the same crash.
+func TestCause_LateWarning(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.change(clusterchanges.Spec, 10*time.Second, "", "", image)
+	w.change(clusterchanges.Rollout, 10*time.Second, "Started", "", "[]")
+	w.alert("a", 2*time.Second)
+	w.look()
+	w.collect()
+	w.look()
+	assert.Equal(t, Possible, w.evidence("a").Cause.Confidence)
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting())
+
+	w.change(clusterchanges.KubernetesEvent, 4*time.Second, "BackOff", "Back-off restarting failed container app in pod web-1", "[]")
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = $1 AND run_at <= now() + interval '20 seconds'", evidenceKind)
+	w.collect()
+	w.look()
+	assert.Equal(t, Likely, w.evidence("a").Cause.Confidence, "nobody has to wait for minutes")
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting(), "the same message says it")
+	assert.Contains(t, w.content(firstMessage).Text, "Likely cause: Deployment web was changed")
+}
+
 func TestSartorChanges(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
