@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -361,14 +362,18 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	case a.current():
 		shown = onlyIn(fix.After, a.row.proposal.Shown)
 	}
-	nothing := fix.Raising != nil && len(shown) == 0 && fix.PullRequest == nil
+	nothing := fix.Raising != nil && len(shown) == 0 && len(fix.Lowered) == 0 && fix.Refused == ""
 	if equality.Semantic.DeepEqual(shown, fix.After) {
 		shown = nil
 	}
 	if len(shown) > 0 {
 		changes.Before, changes.After = beforeOf(fix.Before, shown), shown
 	}
-	parts := explain(s, fix.Basis, &changes)
+	var back []autoscalingv1alpha1.ContainerResourcesRecord
+	if fix.Raising != nil {
+		back = without(fix.SetBack, *fix.Raising)
+	}
+	parts := explain(s, fix.Basis, &changes, back)
 	cost, text := f.costOf(ctx, fix, &changes)
 	// Git can have something else by the time that this is written, so only the alert says what it has now.
 	why := strings.Join(append(slices.Clone(parts), text), "\n- ")
@@ -467,6 +472,7 @@ func targetOf(r *writeback.Request) *Target {
 // The last part of a message starts with one of these.
 const (
 	costMore    = "The higher requests cost about"
+	costLess    = "All requests together cost about"
 	costNothing = "It costs nothing more, because the requests stay the same"
 	costUnknown = "What the higher requests cost isn't known, because there are no prices or no number of pods"
 )
@@ -511,7 +517,11 @@ func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix, changes *engine.Rais
 	if number == "1 pods" {
 		number = "1 pod"
 	}
-	return cost, strings.TrimSpace(fmt.Sprintf(costMore+" %.2f %s", cost.Difference, cost.Currency)) + " more in a month, with " + number
+	start, more := costMore, " more"
+	if cost.Difference < 0 {
+		start, more = costLess, " less"
+	}
+	return cost, strings.TrimSpace(fmt.Sprintf(start+" %.2f %s", math.Abs(cost.Difference), cost.Currency)) + more + " in a month, with " + number
 }
 
 // goOn tries a fix again that waits for Git. It returns when to look again while it waits.

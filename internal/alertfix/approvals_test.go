@@ -1111,6 +1111,8 @@ func TestFix_LowerThanGit(t *testing.T) {
 			assert.Contains(t, x.Message, "The open pull request would lower ")
 			assert.Contains(t, x.Message, "the memory limit of container app from 2Gi in Git to "+low)
 			assert.NotContains(t, x.Message, "memory limit of the container app is high enough")
+			assert.Contains(t, x.Message, "The fix sets the memory limit back to 2Gi, which Git has")
+			assert.NotContains(t, x.Message, "more than when it was killed")
 			return x
 		}
 		right := func(t *testing.T, w *world) {
@@ -1132,7 +1134,7 @@ func TestFix_LowerThanGit(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t)
+			w := newWorld(t, lowersGit)
 			opens(t, w)
 			c, err := w.propose(w.Fixer, "somebody", offered(t, w).Version)
 			require.NoError(t, err)
@@ -1145,7 +1147,7 @@ func TestFix_LowerThanGit(t *testing.T) {
 		})
 		t.Run(name+", fix first", func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t)
+			w := newWorld(t, lowersGit)
 			w.git.SetFile("main", "web.yaml", tt.file)
 			old := w.again()
 			opens(t, w)
@@ -1153,7 +1155,7 @@ func TestFix_LowerThanGit(t *testing.T) {
 		})
 		t.Run(name+", fires again", func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t)
+			w := newWorld(t, lowersGit)
 			w.git.SetFile("main", "web.yaml", tt.file)
 			w.again()
 			opens(t, w)
@@ -1162,7 +1164,7 @@ func TestFix_LowerThanGit(t *testing.T) {
 		})
 		t.Run(name+", approved", func(t *testing.T) {
 			t.Parallel()
-			a := newApproving(t)
+			a := newApproving(t, lowersGit)
 			a.exec("DELETE FROM policies")
 			opens(t, a.world)
 			a.policy(askFirst)
@@ -1195,7 +1197,7 @@ func TestFix_LowerThanGit(t *testing.T) {
 func TestFix_LowersSomethingElse(t *testing.T) {
 	t.Run("the CPU request", func(t *testing.T) {
 		t.Parallel()
-		w := newWorld(t)
+		w := newWorld(t, lowersGit)
 		w.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "cpu: 500m", "cpu: 1"))
 		w.analyze()
 		require.Contains(t, w.file(), "cpu: 250m")
@@ -1231,4 +1233,93 @@ func TestFix_LowersSomethingElse(t *testing.T) {
 		assert.Contains(t, limitOf(w.file()), "memory: 2Gi")
 		assert.Equal(t, AlreadyOpen, w.again().State)
 	})
+}
+
+// TestFix_GitKeepsItsValues has a normal pull request that lowers what Git has and isn't live. The
+// next analysis stops that, and the alert then has nothing to offer for it.
+func TestFix_GitKeepsItsValues(t *testing.T) {
+	requests, rest, _ := strings.Cut(manifest, "limits:")
+	limit := requests + "limits:" + strings.ReplaceAll(rest, "memory: 512Mi", "memory: 2Gi")
+	for name, tt := range map[string]struct {
+		file string
+		// left is set when the pull request still lowers the CPU request.
+		left bool
+	}{
+		"a limit":    {limit, true},
+		"everything": {strings.ReplaceAll(strings.ReplaceAll(limit, "memory: 512Mi", "memory: 1Gi"), "cpu: 500m", "cpu: 1"), false},
+	} {
+		for _, approved := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, " approved=", approved), func(t *testing.T) {
+				t.Parallel()
+				a := newApproving(t, lowersGit)
+				a.exec("DELETE FROM policies")
+				a.git.SetFile("main", "web.yaml", tt.file)
+				a.analyze()
+				require.Contains(t, limitOf(a.file()), "memory: 615Mi")
+				a.atelier.Spec.PRSettings.KeepHigherGitValues = nil
+				a.Fixer = a.server(a.db)
+				a.Fleet.People = a.people
+				if approved {
+					a.policy(askFirst)
+				}
+				commits := a.git.Commits()
+				a.analyze()
+				if approved {
+					assert.Equal(t, commits, a.git.Commits(), "nobody has approved it")
+					require.NoError(t, a.decide(bob, true))
+					a.apply()
+				}
+				assert.Equal(t, commits+1, a.git.Commits())
+				assert.Equal(t, limitOf(tt.file), limitOf(a.file()))
+				assert.Equal(t, tt.left, strings.Contains(a.file(), "cpu: 250m"), a.file())
+				for range 3 {
+					a.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+					a.analyze()
+				}
+				assert.Equal(t, commits+1, a.git.Commits(), "it has settled")
+				assert.Len(t, a.git.PullRequests(), 1)
+			})
+		}
+	}
+}
+
+// TestFix_AfterApproval has everything in Git, and an approved fix that only sets a pull request back.
+func TestFix_AfterApproval(t *testing.T) {
+	a := newApproving(t, lowersGit)
+	a.exec("DELETE FROM policies")
+	requests, rest, _ := strings.Cut(manifest, "limits:")
+	a.git.SetFile("main", "web.yaml", strings.ReplaceAll(requests, "memory: 512Mi", "memory: 1Gi")+"limits:"+strings.ReplaceAll(rest, "memory: 512Mi", "memory: 2Gi"))
+	a.analyze()
+	a.policy(askFirst)
+	a.signal(map[string]float64{"oom_kills": 1, "oom_events": 1})
+	_, err := a.propose(a.Fixer, "somebody", a.ready().Version)
+	require.NoError(t, err)
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	commits := a.git.Commits()
+	check := func() {
+		t.Helper()
+		for range 2 {
+			a.signal(map[string]float64{"oom_kills": 1, "oom_events": 1})
+			x := a.again()
+			assert.Equal(t, NotPossible, x.State, x.Message)
+			assert.Equal(t, alreadyInGit, x.Reason)
+		}
+	}
+	check()
+	a.refire()
+	check()
+	assert.Equal(t, commits, a.git.Commits())
+}
+
+// TestFix_CostsLess counts a normal pull request as the fix that saves more CPU than the memory costs.
+func TestFix_CostsLess(t *testing.T) {
+	w := newWorld(t)
+	w.analyze()
+	x := w.again()
+	require.Equal(t, AlreadyOpen, x.State, x.Message)
+	assert.Less(t, x.Cost.Difference, 0.0)
+	assert.Contains(t, x.Message, fmt.Sprintf("All requests together cost about %.2f USD less in a month, with 2 pods", -x.Cost.Difference))
+	assert.NotContains(t, x.Message, "about -")
+	assert.NotContains(t, x.Message, "higher requests cost")
 }
