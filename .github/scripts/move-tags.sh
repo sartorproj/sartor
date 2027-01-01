@@ -38,7 +38,10 @@ move_main() {
       return
     fi
     if [ -n "$current" ]; then
-      status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$current...$GITHUB_SHA" --jq .status)
+      # The image can come from a commit of another repository, which can't be newer.
+      if ! status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$current...$GITHUB_SHA" --jq .status 2>&1); then
+        [[ $status == *"HTTP 404"* ]] || { echo "$status" >&2; return 1; }
+      fi
       if [ "$status" = behind ]; then
         echo "$image:main stays at the newer $current"
         return
