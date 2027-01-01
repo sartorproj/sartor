@@ -26,12 +26,12 @@ jobs:
     name: ${{ matrix.name }}
     if: github.event_name != 'schedule' || github.repository == 'sartorproj/sartor'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout || 30 }}
     strategy:
       fail-fast: false
       matrix:
         include:
-        - {test: metrics, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager and ClickHouse"}
+        - {test: metrics, timeout: 45, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager and ClickHouse"}
         - {test: messages, install: integration-sartor, name: Messages to Slack and Teams}
         - {test: kargo, install: integration-kargo integration-sartor, name: Kargo with Argo CD}
     steps:

@@ -25,6 +25,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -114,13 +115,22 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		}
 		phases = append(phases, history.Phase(phase))
 	}
-	// One more tells whether there is another page.
 	var approvals []string
 	for _, state := range value(p.Approval, nil) {
 		approvals, pullRequests = append(approvals, string(state)), false
 	}
+	var ids []string
+	if value(p.MayApprove, false) {
+		if pullRequests = false; approvals == nil {
+			approvals = []string{string(approval.Pending)}
+		}
+		if ids, err = h.approvable(ctx, filter.Scope); err != nil {
+			return nil, err
+		}
+	}
+	// One more tells whether there is another page.
 	changes, counts, err := h.changes(ctx, history.ChangeQuery{
-		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests, Approval: approvals,
+		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests, Approval: approvals, IDs: ids,
 		Since: p.Since, Before: p.Before, After: last, Limit: size + 1,
 	})
 	if err != nil {

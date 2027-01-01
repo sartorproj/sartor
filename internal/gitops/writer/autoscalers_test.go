@@ -519,3 +519,174 @@ func TestUpdate_ScaledObjectKeepUtilizationTargets(t *testing.T) {
 	assert.True(t, note.KeepsScalingPoint)
 	assert.Contains(t, strings.Join(note.Details, "\n"), "sized for")
 }
+
+// A higher request would lower minAllowed.memory, and the percentages.
+func TestUpdate_OnlyRaise(t *testing.T) {
+	vpa := `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: web
+spec:
+  targetRef:
+    kind: Deployment
+    name: web
+  resourcePolicy:
+    containerPolicies:
+      - containerName: app
+        minAllowed:
+          memory: 1Gi
+        maxAllowed:
+          cpu: 600m
+`
+	policy := []string{"spec", "resourcePolicy", "containerPolicies", "0"}
+	res := updateWebWith(t, webDeployment+vpa, appUpdate("1", "512Mi"), RawOptions{OnlyRaise: true})
+	out := string(res.Content)
+	assert.Equal(t, "512Mi", lookup(t, out, 0, "spec", "template", "spec", "containers", "0", "resources", "requests", "memory"))
+	assert.Equal(t, "1Gi", lookup(t, out, 1, append(policy, "minAllowed", "memory")...))
+	assert.Equal(t, "1", lookup(t, out, 1, append(policy, "maxAllowed", "cpu")...))
+	res = updateWebWith(t, webDeployment+vpa, appUpdate("500m", "512Mi"), RawOptions{OnlyRaise: true})
+	assert.False(t, res.Autoscalers[0].Adjusted)
+	assert.Contains(t, res.Autoscalers[0].Details[0], "no maxAllowed is below")
+
+	res = updateWebWith(t, webDeployment+scaledObject, appUpdate("1", "256Mi"), RawOptions{OnlyRaise: true})
+	out = string(res.Content)
+	assert.Equal(t, "60", lookup(t, out, 1, "spec", "triggers", "0", "metadata", "value"))
+	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"))
+	note := res.Autoscalers[0]
+	assert.False(t, note.Adjusted)
+	assert.False(t, note.KeepsScalingPoint)
+	assert.Contains(t, strings.Join(note.Details, "\n"), "trigger 0 (cpu): Utilization stays at 60%")
+}
+
+// An earlier Update with lower requests lowered what the autoscalers keep at least. Only what belongs to
+// requests that are restored gets the values of base again.
+func TestRestoreAutoscalers(t *testing.T) {
+	const vpa = `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: web
+spec:
+  targetRef:
+    kind: Deployment
+    name: web
+  resourcePolicy:
+    containerPolicies:
+      - containerName: "*"
+        minAllowed:
+          cpu: 200m
+      - containerName: app
+        minAllowed:
+          cpu: 500m
+          memory: 1Gi # keep
+        maxAllowed:
+          memory: 2Gi
+`
+	target := ManifestTarget{Kind: "Deployment", Name: "web"}
+	any := func(string, string) bool { return true }
+	restore := func(content, base string, restored func(container, res string) bool) string {
+		t.Helper()
+		out, err := RestoreAutoscalers([]byte(content), []byte(base), target, restored, func(string, string) bool { return false })
+		require.NoError(t, err)
+		return string(out)
+	}
+	base := webDeployment + vpa + scaledObject
+	lower := strings.NewReplacer("cpu: 200m", "cpu: 20m", "memory: 1Gi #", "memory: 32Mi #", "cpu: 500m\n          memory", "cpu: 50m\n          memory", "memory: 2Gi", "memory: 1900Mi").Replace(vpa)
+	require.NotEqual(t, vpa, lower)
+	out := restore(webDeployment+lower+scaledObject, base, any)
+	policies := []string{"spec", "resourcePolicy", "containerPolicies"}
+	assert.Equal(t, "200m", lookup(t, out, 1, append(policies, "0", "minAllowed", "cpu")...))
+	assert.Equal(t, "500m", lookup(t, out, 1, append(policies, "1", "minAllowed", "cpu")...))
+	assert.Equal(t, "1Gi", lookup(t, out, 1, append(policies, "1", "minAllowed", "memory")...))
+	assert.Equal(t, "1900Mi", lookup(t, out, 1, append(policies, "1", "maxAllowed", "memory")...), "not a minimum")
+	assert.Contains(t, out, "# keep")
+
+	out = restore(webDeployment+lower+scaledObject, base, func(container, res string) bool { return container == "app" && res == "memory" })
+	assert.Equal(t, "20m", lookup(t, out, 1, append(policies, "0", "minAllowed", "cpu")...))
+	assert.Equal(t, "50m", lookup(t, out, 1, append(policies, "1", "minAllowed", "cpu")...))
+	assert.Equal(t, "1Gi", lookup(t, out, 1, append(policies, "1", "minAllowed", "memory")...))
+
+	higher := strings.Replace(vpa, "memory: 1Gi", "memory: 3Gi", 1)
+	assert.Equal(t, webDeployment+higher, restore(webDeployment+higher, base, any), "only what is lower")
+	elsewhere := strings.Replace(lower, "    name: web", "    name: other", 1)
+	assert.Equal(t, webDeployment+elsewhere, restore(webDeployment+elsewhere, base, any), "of another workload")
+	assert.Equal(t, webDeployment+lower, restore(webDeployment+lower, webDeployment, any), "base has none")
+
+	looser := updateWebWith(t, webDeployment+scaledObject, appUpdate("100m", "64Mi"), RawOptions{}).Content
+	require.NotEqual(t, "80", lookup(t, string(looser), 1, "spec", "triggers", "3", "metadata", "value"))
+	out = restore(string(looser), base, any)
+	assert.Equal(t, "60", lookup(t, out, 1, "spec", "triggers", "0", "metadata", "value"))
+	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"))
+	assert.Equal(t, string(looser), restore(string(looser), base, func(string, string) bool { return false }))
+	more := strings.TrimRight(string(looser), "\n") + "\n    - type: metrics-api\n      name: sartor-forecast\n"
+	out = restore(more, base, any)
+	assert.Equal(t, "80", lookup(t, out, 1, "spec", "triggers", "3", "metadata", "value"), "with a trigger for the forecast")
+	assert.Contains(t, out, "sartor-forecast")
+
+	for _, files := range [][2]string{{"a: [", base}, {base, "a: ["}} {
+		_, err := RestoreAutoscalers([]byte(files[0]), []byte(files[1]), target, any, any)
+		assert.Error(t, err)
+	}
+}
+
+// TestRestoreAutoscalers_Caps has caps in a VPA that the base branch doesn't have.
+func TestRestoreAutoscalers_Caps(t *testing.T) {
+	const (
+		head = `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: web
+spec:
+  targetRef:
+    kind: Deployment
+    name: web
+`
+		all = `      - containerName: "*"
+        minAllowed:
+          cpu: 200m
+`
+		app = `      - containerName: app
+        minAllowed:
+          cpu: 100m
+`
+		limited = `        maxAllowed:
+          cpu: 200m
+          memory: 2Gi
+`
+		memory = `        maxAllowed:
+          memory: 2Gi
+`
+		side = `      - containerName: side
+        maxAllowed:
+          cpu: 1
+`
+		list = "  resourcePolicy:\n    containerPolicies:\n"
+	)
+	no := func(string, string) bool { return false }
+	onlyApp := func(container, res string) bool { return container == "app" }
+	for name, tt := range map[string]struct {
+		content, base, want string
+		uncapped            func(container, res string) bool
+	}{
+		"new values":           {content: list + app + limited, base: list + app, want: list + app},
+		"one new value":        {content: list + app + limited, base: list + app + memory, want: list + app + memory},
+		"of one resource":      {content: list + app + limited, base: list + app, want: list + app + memory, uncapped: func(c, res string) bool { return c == "app" && res == "cpu" }},
+		"new policy":           {content: list + all + app + limited, base: list + all, want: list + all},
+		"no policies before":   {content: list + app + limited, base: "", want: ""},
+		"other fields beside":  {content: "  resourcePolicy:\n    other: 1\n    containerPolicies:\n" + app, base: "", want: "  resourcePolicy:\n    other: 1\n"},
+		"of another container": {content: list + app + limited + side, base: "", want: list + side},
+		"as before":            {content: list + app + limited, base: list + app + limited, want: list + app + limited},
+		"nothing asked":        {content: list + app + limited, base: list + app, want: list + app + limited, uncapped: no},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tt.uncapped == nil {
+				tt.uncapped = onlyApp
+			}
+			out, err := RestoreAutoscalers([]byte(webDeployment+head+tt.content), []byte(webDeployment+head+tt.base), ManifestTarget{Kind: "Deployment", Name: "web"}, no, tt.uncapped)
+			require.NoError(t, err)
+			assert.YAMLEq(t, strings.TrimPrefix(head, "---\n")+tt.want, strings.SplitAfter(string(out), "---\n")[1])
+		})
+	}
+}

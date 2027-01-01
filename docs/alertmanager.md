@@ -1,6 +1,6 @@
 # Alertmanager
 
-Alertmanager can send its alerts to Sartor. Sartor stores them, puts those that belong together into one, and finds out which workload they are about. You can read them in the [API v2](api-v2.md). Alertmanager goes on sending to all its other receivers. Only once, after the change to its routes, it notifies them [again](#setup) of what fires.
+Alertmanager can send its alerts to Sartor. Sartor stores them, puts those that belong together into one, and finds out which workload they are about. It then [says what happened around it](alerts.md) and can send that to a chat. You can read them in the [API v2](api-v2.md). Alertmanager goes on sending to all its other receivers. Only once, after the change to its routes, it notifies them [again](#setup) of what fires.
 
 You need Sartor's server with a [database](database.md), and Alertmanager has to reach the port of the API. Sartor never connects to Alertmanager.
 

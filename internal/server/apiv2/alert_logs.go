@@ -27,6 +27,7 @@ import (
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
 // The logs around an alert. They can have secrets in them, so access.V2 needs ReadLogs.
@@ -65,7 +66,7 @@ func (h *handler) GetAlertLogs(ctx context.Context, r GetAlertLogsRequestObject)
 	for _, i := range logs.Items {
 		item := ContainerLogs{
 			Pod: i.Pod, Container: i.Container, Previous: i.Previous, Source: i.Source, Lines: []ContainerLogLine{},
-			Truncated: i.Truncated, Redacted: i.Redacted, ReadAt: i.ReadAt.UTC(),
+			Truncated: i.Truncated, BeforeStart: optional(i.BeforeStart), Redacted: i.Redacted, ReadAt: i.ReadAt.UTC(),
 		}
 		if !i.ExpiresAt.IsZero() {
 			item.ExpiresAt = new(i.ExpiresAt.UTC())
@@ -97,4 +98,22 @@ func (h *handler) GetAlertLogs(ctx context.Context, r GetAlertLogsRequestObject)
 		return nil, err
 	}
 	return alertLogs{out}, nil
+}
+
+// logsOf says for the evidence whether there are logs of an alert, or returns nil.
+func logsOf(s *alertlogs.Store) func(context.Context, string) (troubleshoot.Logs, error) {
+	if s == nil {
+		return nil
+	}
+	return func(ctx context.Context, alert string) (troubleshoot.Logs, error) {
+		l, err := s.Summarize(ctx, alert)
+		out := troubleshoot.Logs{Part: troubleshoot.Part{Status: troubleshoot.Status(l.Status), Message: l.Message}, Lines: l.Lines}
+		if !l.ReadAt.IsZero() {
+			out.CollectedAt = &l.ReadAt
+		}
+		if l.Lines > 0 && !l.ExpiresAt.IsZero() {
+			out.ExpiresAt = &l.ExpiresAt
+		}
+		return out, err
+	}
 }

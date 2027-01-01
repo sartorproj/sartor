@@ -479,7 +479,7 @@ func (w revisions) seen(o *unstructured.Unstructured, live bool) {
 	w.rollout(owner, uid, of, strconv.FormatInt(revision, 10), images, w.now())
 	of.ruledBy, of.ruled = o.GetResourceVersion(), w.templateOf(data)
 	// The workload can already be finished, before this revision was seen.
-	if of.done && newer(of.version, of.ruledBy) && of.shows() && w.relisting.IsZero() {
+	if of.done && newer(of.version, of.ruledBy) && of.shows() {
 		w.endRollout(owner, uid, of, "Completed", "")
 		of.rolling = ""
 	}

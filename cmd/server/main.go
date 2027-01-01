@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alertfix"
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
@@ -53,6 +54,7 @@ import (
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/messages"
+	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/seal"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
@@ -62,6 +64,7 @@ import (
 	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -130,6 +133,10 @@ func main() {
 	flag.StringVar(&clusterName, "cluster-name", "local",
 		"The name of the cluster the server runs in, for the API v2. A Tailoring whose spec.target.cluster has this name "+
 			"is about a workload in this cluster, as one without a cluster.")
+	var publicURL string
+	flag.StringVar(&publicURL, "public-url", "",
+		"The address of the UI, such as https://sartor.example.com, for links in messages about alerts. "+
+			"Without it, that in the settings of the sign-in counts, or they have none.")
 	discover.bind(flag.CommandLine)
 	var webhooks webhookFlags
 	webhooks.bind(flag.CommandLine)
@@ -181,8 +188,8 @@ func main() {
 		setupLog.Error(err, "invalid discovery flags")
 		os.Exit(1)
 	}
-	if clusterName == "" {
-		setupLog.Error(errors.New("it is empty"), "invalid --cluster-name")
+	if publicURL, err = namesOf(clusterName, publicURL); err != nil {
+		setupLog.Error(err, "invalid settings of the server")
 		os.Exit(1)
 	}
 	webhookNetworks, webhookSealer, err := webhooks.options(os.Getenv(webhook.KeyVariable))
@@ -212,6 +219,9 @@ func main() {
 		setupLog.Error(err, "unable to let people sign in")
 		os.Exit(1)
 	}
+	if publicURL == "" && people.Configured() {
+		publicURL = people.PublicURL()
+	}
 	integrations := wireIntegrations(webhookNetworks, db, setupLog)
 	received := receivedAlerts(db, integrations.Set, targetKinds)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
@@ -224,6 +234,7 @@ func main() {
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
 	apiHandler.SetAudit(auditLog)
+	apiHandler.SetAlerts(db, received, clusterName)
 	ownStore := store.Kubernetes{Client: k8sClient}
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
@@ -244,7 +255,15 @@ func main() {
 				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(),
 				signin.Prune(), clusterchanges.Job(), alertlogs.Cleanup())
 			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, setupLog, atStart, kinds...)
+			watcher := troubleshoot.New(troubleshoot.Sources{
+				Service: apiHandler.Service(), Fleet: analyses, Cluster: clusterName,
+			}.Options(troubleshoot.Options{
+				DB: db, Integrations: integrations.Set, Alerts: received, PublicURL: publicURL, TargetKinds: targetKinds,
+				Log: setupLog.WithName("alerts"),
+			}))
+			fixer := newFixer(db, analyses, watcher, auditLog, apiHandler, setupLog)
+			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, watcher, fixer,
+				setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -516,6 +535,18 @@ func besideKeys(signIn *signin.Service, next http.Handler) http.Handler {
 	})
 }
 
+// namesOf checks the name of the cluster and the address of the UI, and returns the address.
+func namesOf(cluster, publicURL string) (string, error) {
+	if cluster == "" {
+		return "", errors.New("--cluster-name is empty")
+	}
+	address, err := troubleshoot.ParsePublicURL(publicURL)
+	if err != nil {
+		return "", fmt.Errorf("--public-url: %w", err)
+	}
+	return address, nil
+}
+
 // newAlertLogs returns what reads the logs of alerts. db and agents can be nil.
 func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log logr.Logger) *alertlogs.Store {
 	if db == nil {
@@ -528,11 +559,29 @@ func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log
 	return alertlogs.New(o)
 }
 
+// newFixer returns nil when this server analyzes nothing.
+func newFixer(
+	db *database.DB, analyses *fleet.Fleet, watcher *troubleshoot.Troubleshooter, auditLog *audit.Log,
+	handler *api.Handler, log logr.Logger,
+) *alertfix.Fixer {
+	if analyses == nil {
+		return nil
+	}
+	return alertfix.New(alertfix.Options{
+		DB: db, Fleet: analyses, Evidence: watcher.Evidence, Audit: auditLog, Log: log.WithName("fixes"),
+		Prices: func(ctx context.Context) (prices pricing.Prices) {
+			handler.Service().AddDefaultPrices(ctx, &prices)
+			return prices
+		},
+	})
+}
+
 // useDatabase waits until the database is ready, and then does the jobs until ctx
 // ends. None of them waits for another one. atStart goes first, and agents can connect after it.
 func useDatabase(
 	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet,
-	logs *alertlogs.Store, log logr.Logger, atStart func(context.Context) error, kinds ...jobs.Kind,
+	logs *alertlogs.Store, watcher *troubleshoot.Troubleshooter, fixer *alertfix.Fixer, log logr.Logger,
+	atStart func(context.Context) error, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
@@ -554,6 +603,14 @@ func useDatabase(
 		running.Go(func() { logs.Run(ctx) })
 	}
 	running.Go(func() { auditLog.Run(ctx) })
+	if watcher != nil {
+		running.Go(func() { watcher.Run(ctx) })
+		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, watcher.Pool()) })
+	}
+	if fixer != nil {
+		running.Go(func() { fixer.Run(ctx) })
+		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, fixer.Pool()) })
+	}
 	for _, kind := range kinds {
 		running.Go(func() { jobs.NewRunner(db, log).Run(ctx, kind) })
 	}

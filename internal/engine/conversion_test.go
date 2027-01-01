@@ -128,6 +128,36 @@ func TestAutoscalerEdit(t *testing.T) {
 		})
 	}
 
+	// No target gets a new value while the pull request has a fix, but it can go back.
+	for name, tt := range map[string]struct {
+		now, open targets
+		keeps, to string
+	}{
+		"a new one":    {now: targets{cpuTarget(converted, "350m")}, open: targets{}},
+		"a lower one":  {now: targets{cpuTarget(converted, "280m")}, open: targets{cpuTarget(converted, "350m")}, keeps: "350m"},
+		"it goes back": {now: targets{cpuTarget(refused, "")}, open: targets{cpuTarget(converted, "350m")}, to: "70%"},
+	} {
+		t.Run("with a fix, "+name, func(t *testing.T) {
+			tl := convertingTailoring(tt.now, cpuTarget(converted, "350m"))
+			tl.Status.Changes[0].Autoscaling.Targets = tt.open
+			tl.Status.Changes[0].Fix = &autoscalingv1alpha1.ChangeFix{Why: "An alert"}
+			edit := autoscalerEdit(tl, "hpa.yaml", cpuPlan("280m"))
+			if tt.keeps == "" && tt.to == "" {
+				assert.True(t, edit == nil || len(edit.Edits) == 0 && edit.Converted == nil)
+				return
+			}
+			require.NotNil(t, edit)
+			if tt.to != "" {
+				require.Len(t, edit.Edits, 1)
+				assert.Equal(t, tt.to, edit.Edits[0].To.String())
+				return
+			}
+			assert.Empty(t, edit.Edits)
+			require.Len(t, edit.Converted.Targets, 1)
+			assert.Equal(t, tt.keeps, edit.Converted.Targets[0].After.AverageValue.String())
+		})
+	}
+
 	turnedOff := convertingTailoring(nil, cpuTarget(converted, "350m"))
 	turnedOff.Status.Scaling = nil
 	assert.True(t, goesBack(turnedOff, openChange(&turnedOff.Status)))

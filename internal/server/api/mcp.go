@@ -61,6 +61,9 @@ const (
 	toolGetSavingsSummary  = "get_savings_summary"
 	toolGetGPUReport       = "get_gpu_report"
 	toolGetConsolidation   = "get_consolidation_blockers"
+	toolListAlerts         = "list_alerts"
+	toolGetAlert           = "get_alert"
+	toolListClusterChanges = "list_cluster_changes"
 )
 
 const mcpInstructions = `Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.
@@ -69,7 +72,8 @@ current and recommended requests/limits of each container and how they were calc
 Start with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),
 use get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured
 usage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used, and
-get_consolidation_blockers what keeps Karpenter or the Cluster Autoscaler from removing nodes.`
+get_consolidation_blockers what keeps Karpenter or the Cluster Autoscaler from removing nodes. When something is wrong, use list_alerts and get_alert for
+what probably caused an alert, and list_cluster_changes for what changed in a cluster.`
 
 const mcpReadOnlyInstructions = `
 All tools are read-only.`
@@ -233,6 +237,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 
 	h.addGPUReportTool(server)
 	h.addConsolidationTool(server)
+	h.addAlertTools(server)
 
 	if writes != nil {
 		addTool(server, &mcp.Tool{

@@ -276,8 +276,9 @@ func TestReader_PrivateKeys(t *testing.T) {
 		return string(b)
 	}
 	wrappings := map[string]func(string) string{
-		"nothing": func(s string) string { return s },
-		"JSON":    func(s string) string { return asJSON(map[string]string{"level": "info", "msg": s, "z": "end"}) },
+		"nothing":    func(s string) string { return s },
+		"JSON":       func(s string) string { return asJSON(map[string]string{"level": "info", "msg": s, "z": "end"}) },
+		"JSON alone": func(s string) string { return asJSON(map[string]string{"msg": s}) },
 		"JSON twice": func(s string) string {
 			return asJSON(map[string]string{"log": asJSON(map[string]string{"msg": s + "\n"})})
 		},
