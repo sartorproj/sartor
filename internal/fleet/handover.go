@@ -38,7 +38,8 @@ import (
 // handOverTimeout is for one result, which only needs the database.
 const handOverTimeout = 30 * time.Second
 
-// heir is a Tailoring for the workload of one in the same namespace that is deleted.
+// heir is a Tailoring for the workload of one in the same namespace that is deleted, or
+// what the server uses without one.
 type heir struct {
 	place
 	from former
@@ -49,6 +50,9 @@ type heir struct {
 // handOver gives the results of deleted Tailorings to others for the same workloads.
 // Their next analysis would do that too, but until then nobody follows the pull request.
 // It looks at what is there, so it doesn't matter how the server learns of a deletion.
+//
+// What the server uses without a Tailoring is among them. Its next analysis can be hours
+// away when a Tailoring took its result and was deleted before selectWorkloads saw it.
 //
 // Tailorings in other clusters wait for their analysis: those of a whole cluster can be
 // missing for a while.
@@ -88,10 +92,10 @@ func (f *Fleet) heirs(ctx context.Context) (list []heir, err error) {
 			COALESCE(NULLIF(i.cluster, ''), c.name), COALESCE(i."group", ''), i.kind, i.namespace, i.name, COALESCE(i.component, '')
 		FROM orphans s JOIN clusters c ON c.id = s.cluster_id
 			CROSS JOIN json_to_record(s.status->'observedTarget') i ("group" text, kind text, namespace text, name text, component text, cluster text)
-			JOIN cluster_objects o ON o.cluster_id = s.cluster_id AND o.api_group = $2 AND o.kind = 'Tailoring' AND o.namespace = s.namespace
+			JOIN tailorings o ON o.cluster_id = s.cluster_id AND o.namespace = s.namespace
 				AND o.content->'spec'->'target'->>'name' = i.name
 		WHERE i.kind <> '' AND i.namespace <> ''
-		ORDER BY s.updated_at DESC, o.name`, store.PolicyUID, tailoringResource.Group)
+		ORDER BY s.updated_at DESC, o.name`, store.PolicyUID)
 	return list, err
 }
 
@@ -113,13 +117,19 @@ func (f *Fleet) handOverTo(ctx context.Context, home *clusters.Place, h heir) er
 	}
 	key, moved := keyOf(home.ID, h.NamespacedName), false
 	err := jobs.Now(ctx, f.DB, analysisKind, key, handOverTimeout, func(ctx context.Context, lease *jobs.Lease) error {
-		results.inTx = lease.InTx
 		t, err := read(ctx)
 		if err != nil || t == nil {
 			return err
 		}
-		moved, err = f.moveFrom(ctx, results, home, &h.from, t)
-		return err
+		return lease.InTx(ctx, func(tx pgx.Tx) error {
+			if moved, err = f.move(ctx, tx, home, &h.from, t, h.of); err != nil || !moved {
+				return err
+			}
+			// Its own last analysis can be from when the other one counted. Once the result
+			// is moved, no later round would do this.
+			_, err = tx.Exec(ctx, "UPDATE jobs SET run_at = '-infinity' WHERE kind = $1 AND key = $2", analysisKind, key)
+			return err
+		})
 	})
 	if errors.Is(err, jobs.ErrBusy) || errors.Is(err, jobs.ErrMissing) {
 		return nil // The next round comes soon.
@@ -128,9 +138,7 @@ func (f *Fleet) handOverTo(ctx context.Context, home *clusters.Place, h heir) er
 		return err
 	}
 	f.Log.Info("A Tailoring took over from one for the same workload that was deleted", "cluster", home.Name, "namespace", h.Namespace, "name", h.Name, "from", h.from.Name)
-	// Its own last analysis can be from when the other one counted.
-	_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = '-infinity' WHERE kind = $1 AND key = $2 AND (leased_until IS NULL OR leased_until <= now())", analysisKind, key)
-	return err
+	return nil
 }
 
 // inherits tells whether t can go on with what another Tailoring has left. One that has

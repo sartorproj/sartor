@@ -211,8 +211,10 @@ func (r *Reader) read(ctx context.Context, q *agentv1.PodLogsQuery, now time.Tim
 	// Without lines after until, the last ones are enough.
 	lines := int64(maxLines + spare)
 	recent := now.Sub(until) < time.Minute
+	// What a line is part of depends on those before it.
+	asked := lines + maxItems
 	if recent {
-		options.TailLines = &lines
+		options.TailLines = &asked
 		until = now.Add(maxTime + time.Minute) // The clock of the node can be ahead.
 	}
 	t, err := r.tail(ctx, q, options, until, int(lines))
@@ -223,7 +225,7 @@ func (r *Reader) read(ctx context.Context, q *agentv1.PodLogsQuery, now time.Tim
 	if start := q.GetStart().AsTime(); q.GetStart() != nil && t.endsBefore(start) {
 		t, beforeStart = r.closer(ctx, q, options, t, start, until, int(lines))
 	}
-	if recent && t.parts >= int(lines) && len(t.lines) > 0 {
+	if recent && t.parts >= int(asked) && len(t.lines) > 0 {
 		// Kubernetes counts the parts of a long line, so the first one can be the end of one.
 		t.lines, t.more = t.lines[1:], true
 	}

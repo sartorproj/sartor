@@ -24,6 +24,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
 | `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
+| `POST /changes/{change}/approve`, `…/reject` | Decides about a change that waits for an [approval](policies.md#approvals) |
 | `/policies`, `/policies/{policy}` | [Policies](policies.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /policies:preview` | What a policy would change |
 | `/policy-presets` | The presets of policies |
@@ -44,13 +45,14 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
 | `/access-rules`, `/access-rules/{rule}` | [Access rules](database.md#access-rules), which give API keys, people and groups roles. `PUT` creates or changes one, `DELETE` removes it |
 | `/auth/…` | [Signing in](sign-in.md) and out, who is signed in, and personal tokens |
-| `/users`, `/users/{user}/sessions` | People who have signed in. `DELETE` ends their sessions and personal tokens |
+| `/groups`, `/scim-providers` | [Groups that an identity provider sent over SCIM](sign-in.md#people-and-groups-over-scim), and what of that doesn't count |
+| `/users`, `/users/{user}/sessions` | People who have signed in or were sent over SCIM. `DELETE` ends their sessions and personal tokens |
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
 | `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
 | `/cluster-changes` | [What changed in the clusters](agent.md#recorded-changes), the newest first. Needs an agent with `--record-changes` |
-| `/incidents`, `/incidents/{incident}` | Incidents that Sartor was told about |
+| `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first |
 | `/alerts/{alert}/evidence` | [What happened around the start of an alert](alerts.md#evidence), and its likely cause |
 | `/alert-routes` | [Which chat gets which alerts](alerts.md#routes). Needs a key for all clusters, and the role `admin` to change them |
 | `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
@@ -92,18 +94,18 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | Status | `code` |
 |--------|--------|
 | 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload`, `several_credentials` |
-| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked). With [sign-in](sign-in.md): `sign_in_required`, `personal_token_invalid` |
-| 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not. For a namespace that the key isn't for, it is `404`. `session_required`: only somebody signed in with a browser can do this. `cross_origin`: a page of another address sent the request. `recovery_key_invalid` |
+| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked). With [sign-in](sign-in.md): `sign_in_required`, `personal_token_invalid`, `idp_token_invalid` |
+| 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not. For a namespace that the key isn't for, it is `404`. `own_request`: whoever asked for a change can't approve it. `session_required`: only somebody signed in with a browser can do this. `cross_origin`: a page of another address sent the request. `recovery_key_invalid` |
 | 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`, `too_many_personal_tokens`. `last_admin`: nobody could manage access any more. `agents_required`: no agent can connect to this server |
+| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`, `too_many_personal_tokens`. `last_admin`: nobody could manage access any more. `change_differs`, `already_decided`, `approval_ended`, `approvals_unavailable`: see [approvals](policies.md#approvals). `agents_required`: no agent can connect to this server |
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
 | 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: too many wrong recovery keys within a minute |
 | 500 | `internal_error`, also when the metrics backend fails |
-| 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`: this server isn't set up for it |
-| 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
+| 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`, `scim_not_configured`: this server isn't set up for it |
+| 503 | `database_unavailable`. `identity_provider_unavailable`: its keys aren't known yet, so its tokens can't be checked. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
 | 504 | `timeout` |
 
 When the database is away, `/clusters` still answers, but without what the database knows about agents. `agentsUnavailable` is `true` then. This is for keys from the Kubernetes Secret, or a server without keys: a key from the database can't be checked then and gets `503`.

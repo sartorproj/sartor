@@ -25,11 +25,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/crewjam/saml/x/samlsp"
 	"golang.org/x/oauth2"
 )
 
@@ -72,22 +74,30 @@ var algorithms = []string{
 type provider struct {
 	ProviderConfig
 	callback string
-	client   *http.Client
-	now      func() time.Time
+	// samlEntityID and samlACS are the addresses of this server for a provider with type saml.
+	samlEntityID, samlACS string
+	client                *http.Client
+	now                   func() time.Time
 
 	// asking has room for the one that uses the fields below.
 	asking chan struct{}
 	found  *discovered
 	failed error
 	since  time.Time
+
+	keys keyCache
+
+	// samlCfg is the configuration for SAML, built once from the metadata. samlMu guards it.
+	samlMu  sync.Mutex
+	samlCfg *samlsp.Config
 }
 
 // discovered is what an identity provider says about itself.
 type discovered struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
-	// logout is where to end a session, or empty.
-	logout string
+	// logout is where to end a session, or empty, and keys where the keys are.
+	logout, keys string
 	// namesIssuer means that each of its answers says who it is from.
 	namesIssuer bool
 }
@@ -115,7 +125,9 @@ func newClient() *http.Client {
 }
 
 func newProvider(c ProviderConfig, publicURL string, client *http.Client, now func() time.Time) *provider {
-	return &provider{ProviderConfig: c, callback: publicURL + "/api/v2/auth/callback/" + c.ID, client: client, now: now, asking: make(chan struct{}, 1)}
+	return &provider{ProviderConfig: c, callback: publicURL + "/api/v2/auth/callback/" + c.ID,
+		samlEntityID: publicURL + "/api/v2/saml/" + c.ID + "/metadata",
+		samlACS:      publicURL + "/api/v2/saml/" + c.ID + "/acs", client: client, now: now, asking: make(chan struct{}, 1)}
 }
 
 // discover returns what the provider says about itself. While it doesn't answer, what it
@@ -176,7 +188,7 @@ func (p *provider) ask(ctx context.Context) (*discovered, error) {
 		// The times are checked below, because the library allows other differences.
 		verifier: about.VerifierContext(oidc.ClientContext(context.WithoutCancel(ctx), p.client),
 			&oidc.Config{ClientID: p.ClientID, SupportedSigningAlgs: algorithms, SkipExpiryCheck: true}),
-		logout: more.Logout, namesIssuer: more.NamesIssuer,
+		logout: more.Logout, keys: more.Keys, namesIssuer: more.NamesIssuer,
 	}, nil
 }
 
@@ -187,6 +199,8 @@ type profile struct {
 	groupsProblem                  string
 	// idToken is only for signing out at the provider.
 	idToken string
+	// sessionUntil is when the identity provider wants the session to end at the latest, or zero.
+	sessionUntil time.Time
 }
 
 // exchange gets the ID token for a code, and returns what it says.
@@ -294,6 +308,9 @@ func (p *provider) leftOut(claims map[string]any) bool {
 // logoutURL returns where to go to end the session at the provider too, or "". With idToken, which
 // can be empty or have expired, the provider doesn't ask the person first.
 func (p *provider) logoutURL(ctx context.Context, publicURL, idToken string) string {
+	if p.Type != providerOIDC {
+		return "" // SAML has no single logout here.
+	}
 	ctx, cancel := context.WithTimeout(ctx, logoutPeriod)
 	defer cancel()
 	// A server that has just started doesn't know the address yet.

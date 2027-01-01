@@ -54,11 +54,17 @@ const (
 // pending is a sign-in that isn't finished. It is only in a cookie of the browser, so
 // that nobody can fill the database without signing in.
 type pending struct {
-	State    string    `json:"s"`
-	Nonce    string    `json:"n"`
-	Verifier string    `json:"v"`
-	Return   string    `json:"r"`
-	Ends     time.Time `json:"e"`
+	State    string `json:"s"`
+	Nonce    string `json:"n"`
+	Verifier string `json:"v"`
+	// RequestID is the ID of a SAML AuthnRequest, for a provider with type saml.
+	RequestID string `json:"i,omitempty"`
+	// Session is the session that this browser had when the sign-in began, so that the new one
+	// replaces it. With SAML the answer comes by POST from another site, and browsers leave the
+	// session cookie out of it.
+	Session string    `json:"o,omitempty"`
+	Return  string    `json:"r"`
+	Ends    time.Time `json:"e"`
 }
 
 func (s *settings) secure() bool { return strings.HasPrefix(s.PublicURL, "https://") }
@@ -152,6 +158,19 @@ func (s *settings) find(r *http.Request, provider, state string, now time.Time) 
 		return pending{}, errNotPending
 	}
 	return begun, nil
+}
+
+// waits tells whether a browser has begun a sign-in with SAML at a provider that can still end.
+func (s *settings) waits(r *http.Request, provider string, now time.Time) bool {
+	for _, c := range r.Cookies() {
+		if !strings.HasPrefix(c.Name, s.cookieName(loginCookie+"-")) {
+			continue
+		}
+		if begun, err := s.open(provider, c.Value, now); err == nil && begun.RequestID != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // tooMany returns cookies that remove the oldest sign-ins of a browser, so that there is room for

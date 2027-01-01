@@ -317,7 +317,7 @@ func full() *autoscalingv1alpha1.Tailoring {
 		Type: autoscalingv1alpha1.WriteBackTypeRaw, Repository: "https://user:hunter2@git.example/apps", Branch: "main", Path: "web.yaml",
 	}
 	s.LastAnalysis.Signals = []autoscalingv1alpha1.ContainerSignals{{
-		Name: "app", CPUThrottledPercent: ptr.To[int32](3), OOMKills: ptr.To[int32](1), LastOOMKill: &at, Restarts: ptr.To[int32](1),
+		Name: "app", CPUThrottledPercent: ptr.To[int32](3), OOMKills: ptr.To[int32](1), OOMKillsAtLeast: true, LastOOMKill: &at, Restarts: ptr.To[int32](1),
 	}}
 	s.LastAnalysis.Explanation = &autoscalingv1alpha1.RecommendationExplanation{
 		Strategy: "Percentile",

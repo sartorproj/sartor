@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,18 +52,9 @@ type placed struct {
 // store saves a delivery completely or not at all. After an error the service has to send
 // it again.
 func (a *Alerts) store(ctx context.Context, receiver string, d integration.Delivery) error {
-	signals := a.clean(receiver, d.Signals, time.Now())
-	m := a.matcherFor(receiver)
-	list := make([]placed, 0, len(signals))
-	for _, s := range signals {
-		p := place{}
-		if s.Type == integration.AlertSignal {
-			var err error
-			if p, err = m.match(ctx, s); err != nil {
-				return err
-			}
-		}
-		list = append(list, placed{s, p})
+	list, err := a.placed(ctx, receiver, a.clean(receiver, d.Signals, time.Now()))
+	if err != nil {
+		return err
 	}
 	return a.DB.InTx(ctx, func(tx pgx.Tx) error {
 		u, err := a.begin(ctx, tx, receiver)
@@ -76,24 +68,49 @@ func (a *Alerts) store(ctx context.Context, receiver string, d integration.Deliv
 		if err != nil || again == sameAttempt {
 			return err
 		}
-		var alerts []placed
-		for _, s := range list {
-			switch {
-			case again == repetition && !s.At.IsZero():
-				// The time says that it is still the same news.
-			case s.Type == integration.IncidentSignal:
-				if err := u.incident(ctx, s.Signal); err != nil {
-					return err
-				}
-			case s.Type == integration.AlertSignal:
-				alerts = append(alerts, s)
+		if again == repetition {
+			// The time of the others says that it is still the same news.
+			list = slices.DeleteFunc(list, func(s placed) bool { return !s.At.IsZero() })
+		}
+		return u.take(ctx, list)
+	})
+}
+
+// placed finds out what the signals are about.
+func (a *Alerts) placed(ctx context.Context, receiver string, signals []integration.Signal) ([]placed, error) {
+	m := a.matcherFor(receiver)
+	list := make([]placed, 0, len(signals))
+	for _, s := range signals {
+		p := place{}
+		if s.Type == integration.AlertSignal {
+			var err error
+			if p, err = m.match(ctx, s); err != nil {
+				return nil, err
 			}
 		}
-		if alerts, err = u.heartbeats(ctx, alerts); err != nil {
-			return err
+		list = append(list, placed{s, p})
+	}
+	return list, nil
+}
+
+// take changes incidents and alerts by what the signals say.
+func (u *update) take(ctx context.Context, list []placed) error {
+	var alerts []placed
+	for _, s := range list {
+		switch s.Type {
+		case integration.IncidentSignal:
+			if err := u.incident(ctx, s.Signal); err != nil {
+				return err
+			}
+		case integration.AlertSignal:
+			alerts = append(alerts, s)
 		}
-		return u.apply(ctx, alerts)
-	})
+	}
+	alerts, err := u.heartbeats(ctx, alerts)
+	if err != nil {
+		return err
+	}
+	return u.apply(ctx, alerts)
 }
 
 // update changes what is known about one receiver, in one transaction. No other server
@@ -111,7 +128,8 @@ type update struct {
 	// so recently that they can fire again.
 	open, recent map[string]*alert
 	touched      map[string]bool
-	// moved are those that fire and are from a cluster now that they weren't from before.
+	// moved are those that fire and are from another cluster now than before, or from one
+	// that isn't known.
 	moved map[string]bool
 	// about is what those are about that relocate changes.
 	about map[string]about
@@ -209,10 +227,13 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 		if u.outdated(s.Signal, p) {
 			continue
 		}
+		keepText := false
 		if a, ok := relocated[s.Fingerprint]; ok {
 			p.alert = a
 		} else if p.moved(s) {
 			p.alert = nil
+		} else {
+			keepText = p.alert != nil && s.silent(p.about)
 		}
 		alert, err := u.alertOf(ctx, s, p, changes)
 		if err != nil {
@@ -223,7 +244,7 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 			continue
 		}
 		u.touched[alert.id] = true
-		if err := u.save(changes, alert, s.Signal); err != nil {
+		if err := u.save(changes, alert, s.Signal, keepText); err != nil {
 			return err
 		}
 	}
@@ -390,7 +411,9 @@ func (u *update) countOpen(ctx context.Context) error {
 	return u.tx.QueryRow(ctx, "SELECT count(*) FROM alerts WHERE receiver = $1 AND ended_at IS NULL", u.receiver).Scan(&u.opened)
 }
 
-func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal) error {
+// save changes a signal of an alert. With keepText, one that is there already keeps its
+// title, description and link.
+func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal, keepText bool) error {
 	labels := s.Labels
 	if labels == nil {
 		labels = map[string]string{}
@@ -416,9 +439,10 @@ func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal) error 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (alert_id, fingerprint) DO UPDATE SET
 			longest_gap = CASE WHEN s.state = 'firing' AND $3 = 'firing' THEN greatest(s.longest_gap, $12 - s.last_seen_at) ELSE s.longest_gap END,
-			state = $3, severity = $4, title = $5, description = $6, labels = $7, source_url = $8,
+			state = $3, severity = $4, labels = $7, title = CASE WHEN $13 THEN s.title ELSE $5 END,
+			description = CASE WHEN $13 THEN s.description ELSE $6 END, source_url = CASE WHEN $13 THEN s.source_url ELSE $8 END,
 			starts_at = coalesce($9, s.starts_at), ends_at = $10, state_at = $11, last_seen_at = $12, seen_count = s.seen_count + 1`,
-		a.id, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.Description, encoded, s.SourceURL, s.StartsAt, ends, at, u.now)
+		a.id, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.Description, encoded, s.SourceURL, s.StartsAt, ends, at, u.now, keepText)
 	return nil
 }
 
@@ -531,17 +555,22 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 	}
 	started := cmp.Or(s.StartsAt, at, &u.now)
 	var ended *time.Time
-	if s.State == integration.Resolved {
+	// The end of one whose state isn't known is that of what is known about it, so that it
+	// isn't open and is deleted like others. Incident.EndedAt doesn't have it.
+	if s.State != integration.Firing {
 		ended = cmp.Or(s.EndsAt, at, &u.now)
 	}
+	// Changing one that is over doesn't move its end. At the same time, private wins.
+	keep := s.State == integration.Resolved && s.EndsAt == nil
 	_, err := u.tx.Exec(ctx, `INSERT INTO incidents AS i (id, receiver, external_id, state, severity, title, source_url, restricted,
 			started_at, ended_at, state_at, last_seen_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (receiver, external_id) DO UPDATE SET
 			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
-			started_at = least(i.started_at, $9), ended_at = $10, state_at = $11, last_seen_at = $12
-		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 >= i.state_at`,
+			started_at = least(i.started_at, $9), state_at = $11, last_seen_at = $12,
+			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END
+		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted)`,
 		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
-		started, ended, at, u.now)
+		started, ended, at, u.now, keep)
 	return err
 }

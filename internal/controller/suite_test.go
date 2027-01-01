@@ -40,6 +40,10 @@ import (
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
+// refusingURL is for services that a test needs no answer from. It refuses a connection at once. The
+// name of a host that doesn't exist can take seconds to look up, and an Atelier waits for the ones before it.
+const refusingURL = "http://127.0.0.1:1"
+
 var (
 	cfg       *rest.Config
 	k8sClient client.Client

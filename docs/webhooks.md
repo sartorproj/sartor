@@ -49,6 +49,8 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `session.create`, `session.end`, `session.refused` | Somebody [signed in](sign-in.md) or out, or was refused. Refused attempts are counted for each address |
 | `session.recover`, `session.end_all` | Somebody used the recovery key, or all sessions and personal tokens were ended |
 | `personal_token.create`, `personal_token.revoke`, `user.end_sessions` | A personal token was made or revoked, or an admin ended the sessions of a person |
+| `user.create`, `user.update`, `user.disable`, `user.enable`, `user.delete`, `group.create`, `group.update`, `group.delete` | An identity provider sent this [over SCIM](sign-in.md#people-and-groups-over-scim) |
+| `scim.remove_members` | The database was [restored](sign-in.md#after-a-restore), so nobody is in a group that this identity provider sent, until it sends the members again. `details.members` counts them |
 | `access.refused` | Somebody with an API key tried to change something without the right to. `object.name` is the operation. The same again is recorded once a minute, and `details.attempts` counts what was left out |
 | `audit_log.export`, `audit_log.prune` | Events were downloaded, or deleted because of their age |
 | `settings.update` | The server was started with other options than the last time |
@@ -62,10 +64,13 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `policy.create`, `policy.update`, `policy.delete` | `details` has the policy, and `changed` names what is different |
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
 | `alert.logs_read` | Somebody read the [logs of an alert](agent.md#logs-for-alerts). `details` has the containers and how many lines, never the text |
+| `approval.requested` | A change waits for an [approval](policies.md#approvals). `details` has every value that would change in Git (`fileChanges`), who asked for it, and in `ruleChanges` who changed the policies and the override that can be the cause. `requesterUnknown` is true when one of them used a key whose person nobody knows. `operationId` is the id of the change. For a webhook with `clusters`, values of [other workloads in the same file](policies.md#approvals) are left out, and `hiddenFileChanges` is true |
+| `approval.approve`, `approval.reject` | Somebody decided about it |
+| `approval.ended` | A request or an approval ended without being used, for example because it expired. `details.message` says why |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
-| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later or changes, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
 `fix.propose` is reserved, and nothing records it yet.
 

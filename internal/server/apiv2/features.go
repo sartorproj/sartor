@@ -109,7 +109,13 @@ var features = []feature{
 	}},
 	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
 	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
-	{FeatureIncidents, func(*handler) string { return "This version has no integration that sends incidents" }},
+	{FeatureIncidents, needsDatabaseFor("Incidents need a PostgreSQL database")},
+	{"approvals", func(h *handler) string {
+		if !h.canApprove() {
+			return "Nobody can approve changes, because people can't sign in"
+		}
+		return ""
+	}},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

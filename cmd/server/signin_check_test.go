@@ -18,10 +18,17 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
@@ -62,7 +69,73 @@ func TestSignIn_Check(t *testing.T) {
 			"fewer than 32 characters"},
 		"short recovery key": {func(s signintest.Settings) { s.Write(t, "recovery-key", secret[:20]) }, 1,
 			"fewer than 32 characters"},
+		"SCIM": {func(s signintest.Settings) { s.UseSCIM(t, p) }, 0,
+			`Warning: the identity provider "main" has scim`},
+		"SCIM is off":          {replace("{id: main,", "{scim: {enabled: false}, id: main,"), 0, "The server can start"},
+		"SCIM without a token": {replace("{id: main,", "{scim: {enabled: true}, id: main,"), 1, "tokenFiles is empty"},
+		"SCIM with three tokens": {replace("{id: main,", "{scim: {enabled: true, tokenFiles: [a, b, c]}, id: main,"), 1,
+			"tokenFiles has more than two"},
+		"SCIM token from elsewhere": {replace("{id: main,", "{scim: {enabled: true, tokenFiles: [../a]}, id: main,"), 1,
+			"must have names of files"},
+		"no SCIM token": {func(s signintest.Settings) { s.UseSCIM(t, p); s.Remove(t, "main-scim-token") }, 1,
+			"main-scim-token"},
+		"short SCIM token": {func(s signintest.Settings) { s.UseSCIM(t, p); s.Write(t, "main-scim-token", secret[:20]) }, 1,
+			"fewer than 32 characters"},
+		"SCIM token is the cookie key": {func(s signintest.Settings) {
+			s.UseSCIM(t, p)
+			s.Write(t, "main-scim-token", signintest.CookieKey)
+		}, 1, "has the same content as cookie-key"},
+		"MCP":                 {replace("providers:", signintest.MCPConfig(p)+"providers:"), 0, "The server can start"},
+		"MCP without a scope": {replace("providers:", "mcp: {provider: main}\nproviders:"), 1, "mcp.scope must be one scope"},
+		"MCP with openid":     {replace("providers:", "mcp: {provider: main, scope: openid}\nproviders:"), 1, "mcp.scope"},
+		"MCP of nobody": {replace("providers:", "mcp: {provider: other, scope: sartor}\nproviders:"), 1,
+			`mcp.provider: there is no provider "other"`},
+		"MCP without HTTPS": {replace("providers:",
+			"mcp: {provider: main, scope: sartor, resource: 'http://sartor.example.com/mcp'}\nproviders:"), 1, "mcp.resource"},
 		"empty client secret": {func(s signintest.Settings) { s.Write(t, "main-client-secret", "\n") }, 1, "is empty"},
+		"SAML":                {samlChange(t, ""), 0, "The server can start"},
+		"SAML with SCIM": {func(s signintest.Settings) {
+			samlChange(t, ", scim: {enabled: true, tokenFiles: [main-scim-token]}")(s)
+			s.Write(t, "main-scim-token", signintest.SCIMToken("main"))
+		}, 0, `Warning: the identity provider "main" has scim`},
+		"SAML with metadata that has expired": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			s.Write(t, "main-saml-metadata.xml", strings.Replace(samlMetadataExample(t, "https://idp.example.com/metadata"),
+				" entityID=", ` validUntil="2020-01-02T03:04:05Z" entityID=`, 1))
+		}, 0, `Warning: the metadata of the identity provider "main" in main-saml-metadata.xml expired at 2020-01-02T03:04:05Z`},
+		"SAML with expired metadata from another issuer": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			s.Write(t, "main-saml-metadata.xml", strings.Replace(samlMetadataExample(t, "https://other.example.com/metadata"),
+				" entityID=", ` validUntil="2020-01-02T03:04:05Z" entityID=`, 1))
+		}, 1, "invalid identity provider metadata"},
+		"SAML from another issuer": {func(s signintest.Settings) {
+			s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, "https://other.example.com/metadata"))
+			s.WriteFile(t, "publicURL: "+signintest.PublicURL+"\n"+
+				"adminGroup: {provider: main, id: platform-admins}\nproviders:\n"+
+				"  - {id: main, name: \"Login with main\", type: saml, issuer: \"https://idp.example.com/metadata\", saml: {metadataFile: main-saml-metadata.xml}}\n")
+		}, 1, "invalid identity provider metadata"},
+		"SAML without the metadata file": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			s.Remove(t, "main-saml-metadata.xml")
+		}, 1, "main-saml-metadata.xml"},
+		"SAML with a client ID": {samlChange(t, ", clientID: sartor"), 1,
+			"clientID is only for oidc"},
+		"SAML without metadataFile": {samlChange(t, "", "{}"), 1,
+			"metadataFile must be"},
+		"SAML with a client secret": {samlChange(t, ", clientSecretFile: x"), 1, "clientSecretFile is only for oidc"},
+		"SAML with scopes":          {samlChange(t, ", scopes: [openid]"), 1, "scopes is only for oidc"},
+		"SAML with the cookie key": {samlChange(t, "", "{metadataFile: cookie-key}"), 1,
+			"metadataFile can't be cookie-key"},
+		"SAML with a wrong attribute": {samlChange(t, "", `{metadataFile: main-saml-metadata.xml, subjectAttribute: "a b"}`), 1,
+			"subjectAttribute has characters"},
+		"MCP with SAML": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			text, err := os.ReadFile(s.File)
+			require.NoError(t, err)
+			s.WriteFile(t, string(text)+signintest.MCPConfig(p))
+		}, 1, "mcp.provider must speak oidc"},
+		"saml of an OIDC provider": {replace("{id: main,", "{saml: {metadataFile: a.xml}, id: main,"), 1,
+			"saml is only for a provider with type saml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p.Set(func(p *signintest.Provider) { p.Down = false })
@@ -75,7 +148,8 @@ func TestSignIn_Check(t *testing.T) {
 			if code != 0 {
 				assert.NotContains(t, said.String(), "can start")
 			}
-			for _, hidden := range []string{secret[:20], signintest.CookieKey, "client-secret-for-tests"} {
+			for _, hidden := range []string{secret[:20], signintest.CookieKey, "client-secret-for-tests",
+				signintest.SCIMToken("main")} {
 				assert.NotContains(t, said.String(), hidden)
 			}
 		})
@@ -87,6 +161,42 @@ func TestSignIn_Check(t *testing.T) {
 	assert.Equal(t, 2, runSignIn(t.Context(), nil, &said))
 	assert.Equal(t, 2, runSignIn(t.Context(), []string{"check", "--other"}, &said))
 	assert.Equal(t, 0, runSignIn(t.Context(), []string{"help"}, &said))
+}
+
+// samlMetadataExample is metadata of a fake identity provider with this entity ID.
+func samlMetadataExample(t *testing.T, entityID string) string {
+	t.Helper()
+	key := signintest.NewKey(t)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fake idp"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sso := `<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-%s" Location="https://idp.example.com/sso"/>`
+	return `<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="` +
+		entityID + `"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">` +
+		`<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>` +
+		base64.StdEncoding.EncodeToString(der) + `</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>` +
+		fmt.Sprintf(sso, "Redirect") + fmt.Sprintf(sso, "POST") +
+		`</md:IDPSSODescriptor></md:EntityDescriptor>`
+}
+
+// samlChange writes settings with one SAML provider, with extra added to its line,
+// or a whole other saml setting in place of the usual one.
+func samlChange(t *testing.T, extra string, saml ...string) func(signintest.Settings) {
+	t.Helper()
+	setting := "{metadataFile: main-saml-metadata.xml}"
+	if len(saml) > 0 {
+		setting = saml[0]
+	}
+	return func(s signintest.Settings) {
+		s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, "https://idp.example.com/metadata"))
+		s.WriteFile(t, "publicURL: "+signintest.PublicURL+"\n"+
+			"adminGroup: {provider: main, id: platform-admins}\nproviders:\n"+
+			"  - {id: main, name: \"Login with main\", type: saml, issuer: \"https://idp.example.com/metadata\", saml: "+setting+extra+"}\n")
+	}
 }
 
 func TestSignInFlags_Start(t *testing.T) {
@@ -123,6 +233,10 @@ func TestSessions_Command(t *testing.T) {
 	assert.Equal(t, 2, runSessions(t.Context(), nil, "", &said))
 	assert.Equal(t, 2, runSessions(t.Context(), []string{"end-all", "--unknown"}, "", &said))
 	assert.Equal(t, 0, runSessions(t.Context(), []string{"help"}, "", &said))
+
+	said.Reset()
+	assert.Equal(t, 1, runSessions(t.Context(), []string{"end-all", "--force"}, "", &said))
+	assert.Contains(t, said.String(), "--force needs --restored")
 
 	said.Reset()
 	assert.Equal(t, 1, runSessions(t.Context(), []string{"end-all"}, "", &said))

@@ -37,8 +37,9 @@ type fakeGitHub struct {
 	*providertest.Repo
 	pulls []*fakePull
 	// trees and blobs of commits that are being made, by their SHA.
-	trees map[string]map[string][]byte
-	base  map[string]string
+	trees    map[string]map[string][]byte
+	base     map[string]string
+	comments map[int][]string
 }
 
 type fakeRef struct {
@@ -186,6 +187,13 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		read(r, f.pulls[n-1])
 		send(w, http.StatusOK, f.view(f.pulls[n-1]))
 	})
+	handle("POST issues/{number}/comments", func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("number"))
+		var in struct{ Body string }
+		read(r, &in)
+		f.comments[n] = append(f.comments[n], in.Body)
+		send(w, http.StatusCreated, map[string]any{"id": 1, "body": in.Body})
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("the fake GitHub does not know %s %s", r.Method, r.URL)
 		notFound(w)
@@ -229,7 +237,7 @@ func (f *fakeGitHub) merge(_ *testing.T, number int) string {
 // TestSuite runs the tests all providers share. Every request comes from this
 // test, one after the other.
 func TestSuite(t *testing.T) {
-	f := &fakeGitHub{Repo: providertest.NewRepo("main", providertest.Files()), trees: map[string]map[string][]byte{}, base: map[string]string{}}
+	f := &fakeGitHub{Repo: providertest.NewRepo("main", providertest.Files()), trees: map[string]map[string][]byte{}, base: map[string]string{}, comments: map[int][]string{}}
 	server := httptest.NewServer(f.handler(t))
 	defer server.Close()
 	p, err := New(Config{Token: "test-token", BaseURL: server.URL})
@@ -239,5 +247,6 @@ func TestSuite(t *testing.T) {
 		Branch: func(name string) string { return "sartor/" + name },
 		Push:   f.push, Close: f.close, Merge: f.merge,
 		DeleteBranch: func(_ *testing.T, branch string) { f.DeleteBranch(branch) },
+		Comments:     func(_ *testing.T, number int) []string { return f.comments[number] },
 	})
 }

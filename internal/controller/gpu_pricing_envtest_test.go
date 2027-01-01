@@ -34,7 +34,7 @@ var _ = Describe("GPU prices of an Atelier", func() {
 		return k8sClient.Create(ctx, &autoscalingv1alpha1.Atelier{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: autoscalingv1alpha1.AtelierSpec{
-				Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus:9090"},
+				Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: refusingURL},
 				GitProvider: autoscalingv1alpha1.GitProviderConfig{
 					Type:      autoscalingv1alpha1.GitProviderGitHub,
 					SecretRef: corev1.SecretReference{Name: "github-token", Namespace: "default"},

@@ -18,9 +18,11 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/forecast"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -223,6 +225,51 @@ func (e APIKeyState) Valid() bool {
 	}
 }
 
+// Defines values for ApplyWith.
+const (
+	ApplyWithPullRequest ApplyWith = "pullRequest"
+)
+
+// Valid indicates whether the value is a known member of the ApplyWith enum.
+func (e ApplyWith) Valid() bool {
+	switch e {
+	case ApplyWithPullRequest:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ApprovalState.
+const (
+	ApprovalApproved ApprovalState = "approved"
+	ApprovalEnded    ApprovalState = "ended"
+	ApprovalExpired  ApprovalState = "expired"
+	ApprovalPending  ApprovalState = "pending"
+	ApprovalRejected ApprovalState = "rejected"
+	ApprovalUsed     ApprovalState = "used"
+)
+
+// Valid indicates whether the value is a known member of the ApprovalState enum.
+func (e ApprovalState) Valid() bool {
+	switch e {
+	case ApprovalApproved:
+		return true
+	case ApprovalEnded:
+		return true
+	case ApprovalExpired:
+		return true
+	case ApprovalPending:
+		return true
+	case ApprovalRejected:
+		return true
+	case ApprovalUsed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditResult.
 const (
 	AuditFailed    AuditResult = "failed"
@@ -322,6 +369,7 @@ const (
 	PhaseOpened       ChangePhase = "opened"
 	PhaseProposed     ChangePhase = "proposed"
 	PhaseRegressed    ChangePhase = "regressed"
+	PhaseRejected     ChangePhase = "rejected"
 	PhaseRolledOut    ChangePhase = "rolledOut"
 	PhaseVerified     ChangePhase = "verified"
 	PhaseWithdrawn    ChangePhase = "withdrawn"
@@ -343,6 +391,8 @@ func (e ChangePhase) Valid() bool {
 	case PhaseProposed:
 		return true
 	case PhaseRegressed:
+		return true
+	case PhaseRejected:
 		return true
 	case PhaseRolledOut:
 		return true
@@ -829,6 +879,24 @@ func (e AuditExportFormat) Valid() bool {
 	}
 }
 
+// Defines values for ListChangesParamsApproval.
+const (
+	OnlyApproved        ListChangesParamsApproval = "approved"
+	OnlyPendingApproval ListChangesParamsApproval = "pending"
+)
+
+// Valid indicates whether the value is a known member of the ListChangesParamsApproval enum.
+func (e ListChangesParamsApproval) Valid() bool {
+	switch e {
+	case OnlyApproved:
+		return true
+	case OnlyPendingApproval:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListChangesParamsPhase.
 const (
 	AnyPhase         ListChangesParamsPhase = "all"
@@ -839,6 +907,7 @@ const (
 	OnlyOpened       ListChangesParamsPhase = "opened"
 	OnlyProposed     ListChangesParamsPhase = "proposed"
 	OnlyRegressed    ListChangesParamsPhase = "regressed"
+	OnlyRejected     ListChangesParamsPhase = "rejected"
 	OnlyRolledOut    ListChangesParamsPhase = "rolledOut"
 	OnlyVerified     ListChangesParamsPhase = "verified"
 	OnlyWithdrawn    ListChangesParamsPhase = "withdrawn"
@@ -862,6 +931,8 @@ func (e ListChangesParamsPhase) Valid() bool {
 	case OnlyProposed:
 		return true
 	case OnlyRegressed:
+		return true
+	case OnlyRejected:
 		return true
 	case OnlyRolledOut:
 		return true
@@ -1060,21 +1131,36 @@ type AccessRuleList struct {
 // AccessSubject defines model for AccessSubject.
 type AccessSubject struct {
 	// ID The id of the API key, from `GET /api-keys` or the command `server keys list`, or of the
-	// person, from `GET /users`. For a group it is exactly what the identity provider
+	// person, from `GET /users`, or of the `scimGroup`, from `GET /groups`. For a `group` it is exactly what the identity provider
 	// sends, as in `caller.groups`. Prefer providers that send ids: whoever can rename groups
 	// there could otherwise get the role.
 	ID string `json:"id"`
 
-	// Name What it is called now. Absent for a group, and when it isn't there any more.
+	// Name What it is called now. Absent for a `group`, and when it isn't there any more.
 	Name *string `json:"name,omitempty"`
 
 	// Provider The `id` of the identity provider of a group, which it needs. Not for an API key. For a
 	// person it can be left out.
 	Provider *string `json:"provider,omitempty"`
 
-	// Type `apiKey`, `person` or `group`. The last two are refused with `400` and
-	// `invalid_parameter` when this server has no sign-in. There can be others later.
+	// Type `apiKey`, `person`, `group` for a group from the sign-in, or `scimGroup` for one from
+	// SCIM. All but the first are refused with `400` and `invalid_parameter` when this
+	// server has no sign-in. So is a new `group` of an identity provider that uses SCIM, and a
+	// `scimGroup` that isn't in `GET /groups`. There can be others later.
 	Type string `json:"type"`
+}
+
+// AdminGroupProblem Why nobody has the role `admin` from the group in the settings of the server. Absent when
+// somebody has, and when that group is of another identity provider. Use the recovery key
+// or an API key with the role `admin` then.
+type AdminGroupProblem struct {
+	// Code `not_sent` when the identity provider hasn't sent the group yet, `deleted` when it has
+	// deleted it, `recreated` when it has deleted it and created another one with the same
+	// `externalId`, which doesn't count, or `empty` when nobody active is in it. There can be others.
+	Code string `json:"code"`
+
+	// Message What to do about it.
+	Message string `json:"message"`
 }
 
 // Agent The agent of a cluster that is registered with this server.
@@ -1554,6 +1640,49 @@ type APIKeyList struct {
 	NextPageToken *string `json:"nextPageToken,omitempty"`
 }
 
+// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
+//
+// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+//
+// There can be others. Show the name of one you don't know, and don't call it a pull request.
+type ApplyWith string
+
+// ApprovalDecision defines model for ApprovalDecision.
+type ApprovalDecision struct {
+	At time.Time `json:"at"`
+
+	// By Who did it, as they were called at that time.
+	By      AuditActor `json:"by"`
+	Comment *string    `json:"comment,omitempty"`
+}
+
+// ApprovalPolicy defines model for ApprovalPolicy.
+type ApprovalPolicy struct {
+	Name      string    `json:"name"`
+	UpdatedAt time.Time `json:"updatedAt"`
+
+	// UpdatedBy Who changed the policy last. When it does more than to require an approval, it is in `ruleChanges` too.
+	UpdatedBy AuditActor `json:"updatedBy"`
+}
+
+// ApprovalRule Whether somebody has to approve a change before Sartor applies it. It is
+// required if any matching policy says so, and then the strictest of these policies count
+// for the rest. It has no effect on workloads that a controller in their cluster analyzes.
+// A server where nobody can sign in refuses `required` with `409` and
+// `approvals_unavailable`.
+type ApprovalRule = policies.ApprovalRule
+
+// ApprovalState - `pending`: Somebody has to decide.
+//   - `approved`: Sartor applies it as soon as it can.
+//   - `used`: Sartor began to apply it.
+//   - `rejected`: Somebody decided against it.
+//   - `expired`: Nobody decided in time, or the approval wasn't used in time.
+//   - `ended`: Something else was in the way, and `message` says what: for example new
+//     values, or that the one who approved can't do it there any more.
+//
+// There can be others.
+type ApprovalState string
+
 // AuditActor Who did it, as they were called at that time.
 type AuditActor = actor.Actor
 
@@ -1732,8 +1861,8 @@ type Caller struct {
 	// them. In names, `*` stands for any characters.
 	Clusters *[]string `json:"clusters,omitempty"`
 
-	// Credential How the caller showed who they are: `apiKey`, `session`, `personalToken` or
-	// `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
+	// Credential How the caller showed who they are: `apiKey`, `session`, `personalToken`, `idpToken` for
+	// a token that an MCP client got from the identity provider, or `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
 	// `person` and the `credential` `session` can decide about changes that wait for an approval.
 	Credential *string `json:"credential,omitempty"`
 
@@ -1744,8 +1873,12 @@ type Caller struct {
 	// held anywhere.
 	Grants []Grant `json:"grants"`
 
+	// GroupDetails The same groups as in `groups`, in the same order, with their names.
+	GroupDetails *GroupDetails `json:"groupDetails,omitempty"`
+
 	// Groups The ids of the groups of a person that count at the moment. A rule is also about
-	// the caller when its `subject` has the type `group`, the same `provider`, and one of these as `id`.
+	// the caller when its `subject` has the same `provider`, one of these as `id`, and the
+	// type `scimGroup` if that provider has `scim`, or else `group`.
 	Groups *[]string `json:"groups,omitempty"`
 
 	// NoAccess Why somebody who signed in has no rights.
@@ -1760,6 +1893,13 @@ type Caller struct {
 	// Subject Who the caller is. Absent for a request without credentials. A rule is about the
 	// caller when its `subject` has the same `type` and `id`.
 	Subject *CallerSubject `json:"subject,omitempty"`
+
+	// SyncNeeded True for everybody of an identity provider that has `syncNeededSince` in
+	// `GET /scim-providers`: the database was restored, so groups give no rights until the
+	// provider sends their members again. `grants` can have less than usual then. It doesn't
+	// say whether the caller has lost anything. Absent otherwise, and as soon as the first member of
+	// any group has arrived, so the caller's own groups can still be missing.
+	SyncNeeded *bool `json:"syncNeeded,omitempty"`
 }
 
 // CallerSubject Who the caller is. Absent for a request without credentials. A rule is about the
@@ -1786,6 +1926,10 @@ type CallerSubject struct {
 // Change A change of the requests and limits of a workload in Git, usually a pull or
 // merge request. `number`, `url` and `state` are absent until that exists.
 type Change struct {
+	// Approval The approval that a policy requires, or the last one there was. Absent when none was
+	// ever required. New values make a new request, with another digest.
+	Approval *ChangeApproval `json:"approval,omitempty"`
+
 	// Autoscaling The scaling targets that the change converts, in the same commit as the
 	// resources. Absent when it changes none.
 	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
@@ -1803,7 +1947,7 @@ type Change struct {
 	MergeCommit *string          `json:"mergeCommit,omitempty"`
 	MergedAt    *time.Time       `json:"mergedAt,omitempty"`
 
-	// Message Why the change was withdrawn; absent otherwise.
+	// Message Why the change was withdrawn or rejected; absent otherwise.
 	Message *string `json:"message,omitempty"`
 	Number  *int    `json:"number,omitempty"`
 
@@ -1818,6 +1962,7 @@ type Change struct {
 	// - `closed`, `ignored`: The pull request was closed without merging it.
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
+	// - `rejected`: Somebody decided against it. `message` has their reason.
 	//
 	// There can be others, for example between `proposed` and `opened`.
 	Phase            ChangePhase `json:"phase"`
@@ -1862,8 +2007,145 @@ type ChangeAutoscaling struct {
 	Targets []AutoscalingTarget `json:"targets"`
 }
 
+// ChangeApproval The approval that a policy requires, or the last one there was. Absent when none was
+// ever required. New values make a new request, with another digest.
+type ChangeApproval struct {
+	// AlignedResources The resources, `cpu` or `memory`, whose requests were calculated for a percentage target of
+	// an autoscaler. The triggers of a ScaledObject for them stay as they are.
+	AlignedResources *[]string `json:"alignedResources,omitempty"`
+
+	// AllowSelf Whether those in `requesters` can approve.
+	AllowSelf bool `json:"allowSelf"`
+
+	// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
+	//
+	// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+	//
+	// There can be others. Show the name of one you don't know, and don't call it a pull request.
+	ApplyWith ApplyWith `json:"applyWith"`
+
+	// AutoscalerFile Where the HPA or ScaledObject is, as `autoscaler` of a `WriteBack`.
+	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack `json:"autoscalerFile,omitempty"`
+
+	// Branch The branch that the pull request is for. Absent for the default branch of the repository.
+	Branch *string `json:"branch,omitempty"`
+
+	// ContainerPaths Where the Helm values have the resources of single containers, by container.
+	ContainerPaths *map[string]string `json:"containerPaths,omitempty"`
+	Decision       *ApprovalDecision  `json:"decision,omitempty"`
+
+	// Digest Stands for the workload, all values, `applyWith`, the repository, the branch, the file,
+	// the policies, who changed them, and everything else below that is written. Send back the
+	// one of what was shown.
+	Digest string `json:"digest"`
+
+	// EndedAt When it was used, expired or ended.
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// ExpiresAt When a `pending` request ends without a decision, or an `approved` one without being
+	// used. This also goes on while the cluster is away. Absent in the other states.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// FileChanges Every value that changes in Git, in all files, also those that follow from the others,
+	// such as the bounds of a VerticalPodAutoscaler that would otherwise be in the way. Sartor
+	// writes nothing else. When the files change so that it would, it asks again. Comments
+	// and formatting aren't in it. Nobody is asked when Git has all values already, so this
+	// is only empty for a request of a version without it, or with `hiddenFileChanges`.
+	FileChanges []FileChange `json:"fileChanges"`
+
+	// Flux The HelmRelease or Kustomization of Flux in the file, as `flux` of a `WriteBack`.
+	Flux *autoscalingv1alpha1.FluxWriteBack `json:"flux,omitempty"`
+
+	// HeadBranch The branch that Sartor writes to.
+	HeadBranch *string `json:"headBranch,omitempty"`
+
+	// HelmValuePath Where the Helm values have the resources.
+	HelmValuePath *string `json:"helmValuePath,omitempty"`
+
+	// HiddenFileChanges True when `fileChanges` leaves out values of something else than the workload, which are
+	// in a namespace that the caller can't see. The `digest` stands for them too.
+	HiddenFileChanges bool `json:"hiddenFileChanges"`
+
+	// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
+	// showing the right buttons, and everything is checked again.
+	MayDecide *MayDecide `json:"mayDecide,omitempty"`
+
+	// Message Why it is `ended`.
+	Message *string `json:"message,omitempty"`
+
+	// Path The file with the resources. Always set for `pullRequest`.
+	Path *string `json:"path,omitempty"`
+
+	// Policies The policies that require it, the highest priority first.
+	Policies []ApprovalPolicy `json:"policies"`
+
+	// Provider `github` or `gitlab`.
+	Provider *string `json:"provider,omitempty"`
+
+	// PullRequest The open pull request that gets the new values. Absent for a new one.
+	PullRequest *ApprovalPullRequest `json:"pullRequest,omitempty"`
+
+	// Repository Where the values are written. Always set for `pullRequest`.
+	Repository  *string   `json:"repository,omitempty"`
+	RequestedAt time.Time `json:"requestedAt"`
+
+	// RequesterUnknown Whether somebody asked for the change, or changed its rules, with an API key or another
+	// credential of which Sartor doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
+	// approving it. Show this before the decision. It is in the audit log too.
+	RequesterUnknown bool `json:"requesterUnknown"`
+
+	// Requesters Who asked for the change, everybody in `ruleChanges`, and who created the API keys that
+	// they used. None of them can approve, unless `allowSelf` is true. Sartor itself isn't
+	// among them.
+	Requesters []AuditActor `json:"requesters"`
+
+	// RuleChanges Who changed what can be the cause of these values: the last change of each policy that
+	// applies and does more than to require an approval, that of the override, and those of the
+	// last 30 days that were replaced or removed since.
+	RuleChanges []RuleChange `json:"ruleChanges"`
+
+	// ScalingTargets The targets of an HPA or ScaledObject that are replaced together with the requests.
+	ScalingTargets *[]ScalingTargetEdit `json:"scalingTargets,omitempty"`
+
+	// State - `pending`: Somebody has to decide.
+	// - `approved`: Sartor applies it as soon as it can.
+	// - `used`: Sartor began to apply it.
+	// - `rejected`: Somebody decided against it.
+	// - `expired`: Nobody decided in time, or the approval wasn't used in time.
+	// - `ended`: Something else was in the way, and `message` says what: for example new
+	//   values, or that the one who approved can't do it there any more.
+	//
+	// There can be others.
+	State ApprovalState `json:"state"`
+
+	// VerticalPodAutoscalers The bounds that Sartor calculated for VerticalPodAutoscalers. `fileChanges` has those that
+	// are written, also of other resources.
+	VerticalPodAutoscalers *[]VerticalPodAutoscalerBounds `json:"verticalPodAutoscalers,omitempty"`
+
+	// WriteBackType What the file at `path` is, as `type` of a `WriteBack`.
+	WriteBackType *string `json:"writeBackType,omitempty"`
+}
+
+// ApprovalPullRequest The open pull request that gets the new values. Absent for a new one.
+type ApprovalPullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+// ChangeApprovalInput defines model for ChangeApprovalInput.
+type ChangeApprovalInput struct {
+	Comment *string `json:"comment,omitempty"`
+
+	// Digest The one of what was shown to the person who approves.
+	Digest string `json:"digest"`
+}
+
 // ChangeDetail defines model for ChangeDetail.
 type ChangeDetail struct {
+	// Approval The approval that a policy requires, or the last one there was. Absent when none was
+	// ever required. New values make a new request, with another digest.
+	Approval *ChangeApproval `json:"approval,omitempty"`
+
 	// Autoscaling The scaling targets that the change converts, in the same commit as the
 	// resources. Absent when it changes none.
 	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
@@ -1887,7 +2169,7 @@ type ChangeDetail struct {
 	MergeCommit *string       `json:"mergeCommit,omitempty"`
 	MergedAt    *time.Time    `json:"mergedAt,omitempty"`
 
-	// Message Why the change was withdrawn; absent otherwise.
+	// Message Why the change was withdrawn or rejected; absent otherwise.
 	Message *string `json:"message,omitempty"`
 	Number  *int    `json:"number,omitempty"`
 
@@ -1902,6 +2184,7 @@ type ChangeDetail struct {
 	// - `closed`, `ignored`: The pull request was closed without merging it.
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
+	// - `rejected`: Somebody decided against it. `message` has their reason.
 	//
 	// There can be others, for example between `proposed` and `opened`.
 	Phase            ChangePhase `json:"phase"`
@@ -1952,6 +2235,7 @@ type ChangeEvent struct {
 	// - `closed`, `ignored`: The pull request was closed without merging it.
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
+	// - `rejected`: Somebody decided against it. `message` has their reason.
 	//
 	// There can be others, for example between `proposed` and `opened`.
 	Phase ChangePhase `json:"phase"`
@@ -2007,18 +2291,29 @@ type ChangeList struct {
 //   - `closed`, `ignored`: The pull request was closed without merging it.
 //     `ignored` when it has the label `sartor-ignore`, so there won't be another.
 //   - `withdrawn`: The change was given up before there was a pull request.
+//   - `rejected`: Somebody decided against it. `message` has their reason.
 //
 // There can be others, for example between `proposed` and `opened`.
 type ChangePhase string
+
+// ChangeRejectionInput defines model for ChangeRejectionInput.
+type ChangeRejectionInput struct {
+	// Comment Why.
+	Comment string `json:"comment"`
+
+	// Digest The one of what was shown to the person who rejects.
+	Digest string `json:"digest"`
+}
 
 // ChangeState defines model for ChangeState.
 type ChangeState string
 
 // ChangeWait What the change waits for, if Sartor can't go on at the moment.
 type ChangeWait struct {
-	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`,
 	// `controllerPullRequest` while one that a controller opened is still
-	// open. There can be others.
+	// open, `approval` while somebody has to decide about it, or `signInRequired` when a
+	// policy requires an approval and nobody can sign in. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 
@@ -2727,6 +3022,9 @@ type EvidenceUsage struct {
 	ThrottledPercent *[]EvidencePoint `json:"throttledPercent,omitempty"`
 }
 
+// FileChange One value that changes in Git.
+type FileChange = writeback.FileEdit
+
 // FitProfile defines model for FitProfile.
 type FitProfile struct {
 	Cluster     string     `json:"cluster"`
@@ -2898,6 +3196,47 @@ type Grant struct {
 	Role AccessRole `json:"role"`
 }
 
+// Group defines model for Group.
+type Group struct {
+	// AdminGroup Whether it is the group in the settings of the server that always has the role `admin`.
+	AdminGroup bool      `json:"adminGroup"`
+	CreatedAt  time.Time `json:"createdAt"`
+
+	// ExternalID Its id at the identity provider. Absent when that sent none.
+	ExternalID *string `json:"externalId,omitempty"`
+
+	// ID The `id` in the subject of an access rule for a `scimGroup`. Sartor makes it, and
+	// no other group ever gets it, also not one with the same name or `externalId`.
+	ID string `json:"id"`
+
+	// Members How many people in it are active.
+	Members int `json:"members"`
+
+	// Name What it is called now. Two groups can have the same name. A new group is only
+	// refused when another one has its name and both have an `externalId`.
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+}
+
+// GroupDetail defines model for GroupDetail.
+type GroupDetail struct {
+	ID string `json:"id"`
+
+	// Name What it is called now. Absent for a group from the sign-in, of which only the id is known.
+	Name *string `json:"name,omitempty"`
+}
+
+// GroupDetails The same groups as in `groups`, in the same order, with their names.
+type GroupDetails = []GroupDetail
+
+// GroupList defines model for GroupList.
+type GroupList struct {
+	Items []Group `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
 // Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
 // apply, whatever their priority, and a Tailoring can't loosen them.
 type Guardrails = policies.Guardrails
@@ -2917,6 +3256,24 @@ type IdentityProvider struct {
 
 	// Name For the button.
 	Name string `json:"name"`
+
+	// Problem Why nobody can sign in with it at the moment, or what an admin should look at. Absent
+	// when nothing is known to be wrong or to need attention. There can be others.
+	//
+	// - `metadata_expired`: the SAML metadata of the provider is too old. An admin has to
+	//   replace the file.
+	// - `certificate_expired`: the certificate for signing in the metadata has expired. Sign-in
+	//   still works with it, but an admin should replace the file with new metadata.
+	// - `certificate_expiring`: that certificate expires within 30 days. An admin should replace
+	//   the file with new metadata before then.
+	Problem *string `json:"problem,omitempty"`
+
+	// Scim Whether it sends people and groups over SCIM. Then only those groups count, as
+	// `scimGroup`, and rules for a `group` of it have no effect.
+	Scim bool `json:"scim"`
+
+	// Type `oidc` or `saml`. Both are used by opening `/auth/login/{id}`.
+	Type string `json:"type"`
 }
 
 // Incident defines model for Incident.
@@ -3072,6 +3429,18 @@ type LogoutResult struct {
 	RedirectTo *string `json:"redirectTo,omitempty"`
 }
 
+// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
+// showing the right buttons, and everything is checked again.
+type MayDecide struct {
+	Approve bool `json:"approve"`
+
+	// Code Why `approve` is false: `session_required`, `forbidden` without the role, or
+	// `own_request`. There can be others.
+	Code    *string `json:"code,omitempty"`
+	Message *string `json:"message,omitempty"`
+	Reject  bool    `json:"reject"`
+}
+
 // Message defines model for Message.
 type Message struct {
 	// Alert The `id` of the alert it is about.
@@ -3122,8 +3491,8 @@ type MetricsSource string
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
 	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
-	// `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `gitWriteback`,
-	// `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
+	// `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals`,
+	// `gitWriteback`, `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
 	// `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
 	// be others.
 	Feature string `json:"feature"`
@@ -3182,7 +3551,8 @@ type NewPersonalToken struct {
 type NoAccess struct {
 	// Code `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
 	// and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
-	// many. There can be others.
+	// many. `sync_needed`: no rule is about them, and groups give no rights, as `syncNeeded` of the
+	// caller says. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -3598,6 +3968,9 @@ type ResourceAmounts struct {
 // ResourceValues Kubernetes quantities, such as `250m` or `512Mi`.
 type ResourceValues = autoscalingv1alpha1.ResourceValues
 
+// RuleChange defines model for RuleChange.
+type RuleChange = policies.Edit
+
 // Runs The runs that were analyzed, for workloads whose pods end by themselves.
 type Runs = autoscalingv1alpha1.RunSummary
 
@@ -3643,6 +4016,45 @@ type ScalingForecast = forecast.Report
 // ScalingForecastSeries defines model for ScalingForecastSeries.
 type ScalingForecastSeries = forecast.Series
 
+// ScalingTargetEdit defines model for ScalingTargetEdit.
+type ScalingTargetEdit = approval.Target
+
+// ScimProvider defines model for ScimProvider.
+type ScimProvider struct {
+	// AdminGroupProblem Why nobody has the role `admin` from the group in the settings of the server. Absent when
+	// somebody has, and when that group is of another identity provider. Use the recovery key
+	// or an API key with the role `admin` then.
+	AdminGroupProblem *AdminGroupProblem `json:"adminGroupProblem,omitempty"`
+
+	// BaseURL The address to enter at the identity provider.
+	BaseURL string `json:"baseUrl"`
+
+	// GroupRulesWithoutEffect How many access rules are for a `group` of it. They have no effect, because only a `scimGroup` counts.
+	GroupRulesWithoutEffect int `json:"groupRulesWithoutEffect"`
+
+	// Groups How many groups it has sent and not deleted.
+	Groups int    `json:"groups"`
+	ID     string `json:"id"`
+
+	// LastRequestAt When it last sent or asked for something, to about a minute. Absent when it never did.
+	LastRequestAt *time.Time `json:"lastRequestAt,omitempty"`
+	Name          string     `json:"name"`
+
+	// SyncNeededSince When the database was restored from a backup, if nobody is in any of its groups since. They
+	// lose their members then, because somebody can have left since the backup. Let the identity
+	// provider send everything again, not only changes. Absent as soon as one member has
+	// arrived, so the others can still be missing.
+	SyncNeededSince *time.Time `json:"syncNeededSince,omitempty"`
+
+	// Users How many people it has sent and not deleted.
+	Users int `json:"users"`
+}
+
+// ScimProviderList defines model for ScimProviderList.
+type ScimProviderList struct {
+	Items []ScimProvider `json:"items"`
+}
+
 // Series defines model for Series.
 type Series = []*float32
 
@@ -3682,7 +4094,7 @@ type ServerInfo struct {
 
 // ServerProblem defines model for ServerProblem.
 type ServerProblem struct {
-	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. There can be others.
+	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. `adminGroupMissing` when nobody has the role `admin` from the group in the settings of the sign-in, which only callers with that role everywhere see. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -3783,8 +4195,11 @@ type Signals struct {
 	// NoCPULimit True when no container has a cpu limit, so that none can be throttled.
 	NoCPULimit *bool `json:"noCpuLimit,omitempty"`
 
-	// OomKills Of all containers together. Absent when unknown.
+	// OomKills Of all containers together, or at least that many. Absent when unknown.
 	OomKills *int32 `json:"oomKills,omitempty"`
+
+	// OomKillsAtLeast True when there can be more than `oomKills`, because it is only a minimum for at least one container.
+	OomKillsAtLeast *bool `json:"oomKillsAtLeast,omitempty"`
 }
 
 // SizingEvidence defines model for SizingEvidence.
@@ -3893,20 +4308,31 @@ type UsageSeries = service.UsageSeriesResponse
 
 // User defines model for User.
 type User struct {
+	// Active False when the identity provider has disabled them. Then they can do nothing here.
+	Active    bool      `json:"active"`
 	CreatedAt time.Time `json:"createdAt"`
 	Email     *string   `json:"email,omitempty"`
 
-	// Groups The ids of their groups at the last sign-in.
+	// GroupDetails The same groups as in `groups`, in the same order, with their names.
+	GroupDetails GroupDetails `json:"groupDetails"`
+
+	// Groups The ids of their groups: the `id` of those in `GET /groups` if the identity provider uses
+	// SCIM, or else what it sent at the last sign-in.
 	Groups []string `json:"groups"`
 
 	// ID The `id` in the subject of an access rule for a person.
-	ID           string    `json:"id"`
-	LastSignInAt time.Time `json:"lastSignInAt"`
-	Name         string    `json:"name"`
+	ID string `json:"id"`
+
+	// LastSignInAt Absent for somebody who has never signed in.
+	LastSignInAt *time.Time `json:"lastSignInAt,omitempty"`
+	Name         string     `json:"name"`
 
 	// PersonalTokens How many haven't expired.
 	PersonalTokens int    `json:"personalTokens"`
 	Provider       string `json:"provider"`
+
+	// Scim Whether the identity provider has sent them over SCIM. If it uses SCIM, nobody else can sign in.
+	Scim bool `json:"scim"`
 
 	// Sessions How many haven't ended.
 	Sessions int     `json:"sessions"`
@@ -3932,6 +4358,9 @@ type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
 
 // VerifiedSavings defines model for VerifiedSavings.
 type VerifiedSavings = service.VerifiedSavingsReport
+
+// VerticalPodAutoscalerBounds defines model for VerticalPodAutoscalerBounds.
+type VerticalPodAutoscalerBounds = approval.Bounds
 
 // Webhook defines model for Webhook.
 type Webhook struct {
@@ -4319,6 +4748,9 @@ type AuditResultFilter = []AuditResult
 // AuditToFilter defines model for AuditToFilter.
 type AuditToFilter = time.Time
 
+// ChangePath defines model for ChangePath.
+type ChangePath = string
+
 // ClusterFilter defines model for ClusterFilter.
 type ClusterFilter = []string
 
@@ -4607,6 +5039,11 @@ type ListChangesParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 	State     *ChangeState    `form:"state,omitempty" json:"state,omitempty"`
 
+	// Approval Only changes without a pull request whose approval is in this state: those that
+	// wait for a decision, or those that were approved and aren't written yet. It needs no
+	// `phase`. Can be repeated.
+	Approval *[]ListChangesParamsApproval `form:"approval,omitempty" json:"approval,omitempty"`
+
 	// Phase How far the change is. Can be repeated. `all` is for every phase.
 	Phase *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
 
@@ -4621,6 +5058,9 @@ type ListChangesParams struct {
 	// have to be the same as there.
 	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
+
+// ListChangesParamsApproval defines parameters for ListChanges.
+type ListChangesParamsApproval string
 
 // ListChangesParamsPhase defines parameters for ListChanges.
 type ListChangesParamsPhase string
@@ -4921,6 +5361,20 @@ type ListFitProfilesParams struct {
 	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
+// ListGroupsParams defines parameters for ListGroups.
+type ListGroupsParams struct {
+	// Search Only those with this in the name or in `externalId`. Upper and lower case are the same.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Provider Only those of the identity provider with this `id`.
+	Provider *string   `form:"provider,omitempty" json:"provider,omitempty"`
+	PageSize *PageSize `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
 // ListIncidentsParams defines parameters for ListIncidents.
 type ListIncidentsParams struct {
 	// State Can be repeated.
@@ -5119,6 +5573,12 @@ type RecoverJSONRequestBody = RecoveryInput
 // CreatePersonalTokenJSONRequestBody defines body for CreatePersonalToken for application/json ContentType.
 type CreatePersonalTokenJSONRequestBody = PersonalTokenInput
 
+// ApproveChangeJSONRequestBody defines body for ApproveChange for application/json ContentType.
+type ApproveChangeJSONRequestBody = ChangeApprovalInput
+
+// RejectChangeJSONRequestBody defines body for RejectChange for application/json ContentType.
+type RejectChangeJSONRequestBody = ChangeRejectionInput
+
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
@@ -5234,7 +5694,13 @@ type ServerInterface interface {
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
 	// GetChange One change, with everything that happened to it
 	// (GET /changes/{change})
-	GetChange(w http.ResponseWriter, r *http.Request, change string)
+	GetChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// ApproveChange Approve a change that waits for it
+	// (POST /changes/{change}/approve)
+	ApproveChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// RejectChange Reject a change that waits for an approval
+	// (POST /changes/{change}/reject)
+	RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath)
 	// ListClusterChanges What changed in the clusters, whoever changed it
 	// (GET /cluster-changes)
 	ListClusterChanges(w http.ResponseWriter, r *http.Request, params ListClusterChangesParams)
@@ -5313,6 +5779,9 @@ type ServerInterface interface {
 	// ListFitProfiles The Fit Profiles
 	// (GET /fit-profiles)
 	ListFitProfiles(w http.ResponseWriter, r *http.Request, params ListFitProfilesParams)
+	// ListGroups The groups that identity providers have sent over SCIM
+	// (GET /groups)
+	ListGroups(w http.ResponseWriter, r *http.Request, params ListGroupsParams)
 	// ListIncidents The incidents of the services that send them
 	// (GET /incidents)
 	ListIncidents(w http.ResponseWriter, r *http.Request, params ListIncidentsParams)
@@ -5361,6 +5830,15 @@ type ServerInterface interface {
 	// ListPromotions The promotions of Kargo
 	// (GET /promotions)
 	ListPromotions(w http.ResponseWriter, r *http.Request, params ListPromotionsParams)
+	// FinishSAMLLogin Where a SAML identity provider sends people back to
+	// (POST /saml/{provider}/acs)
+	FinishSAMLLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath)
+	// GetSAMLMetadata The metadata of Sartor for a SAML identity provider
+	// (GET /saml/{provider}/metadata)
+	GetSAMLMetadata(w http.ResponseWriter, r *http.Request, provider ProviderPath)
+	// ListScimProviders The identity providers that send people and groups over SCIM
+	// (GET /scim-providers)
+	ListScimProviders(w http.ResponseWriter, r *http.Request)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
@@ -5373,7 +5851,7 @@ type ServerInterface interface {
 	// GetStrategy One strategy
 	// (GET /strategies/{name})
 	GetStrategy(w http.ResponseWriter, r *http.Request, name string)
-	// ListUsers The people who have signed in
+	// ListUsers The people who have signed in, or whom an identity provider has sent
 	// (GET /users)
 	ListUsers(w http.ResponseWriter, r *http.Request, params ListUsersParams)
 	// EndUserSessions End all sessions and personal tokens of somebody
@@ -6868,6 +7346,19 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// ------------- Optional query parameter "approval" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "approval", r.URL.Query(), &params.Approval, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "approval"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "approval", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "phase" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "phase", r.URL.Query(), &params.Phase, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
@@ -6951,7 +7442,7 @@ func (siw *ServerInterfaceWrapper) GetChange(w http.ResponseWriter, r *http.Requ
 	_ = err
 
 	// ------------- Path parameter "change" -------------
-	var change string
+	var change ChangePath
 
 	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
 	if err != nil {
@@ -6961,6 +7452,58 @@ func (siw *ServerInterfaceWrapper) GetChange(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetChange(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApproveChange operation middleware
+func (siw *ServerInterfaceWrapper) ApproveChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change ChangePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApproveChange(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RejectChange operation middleware
+func (siw *ServerInterfaceWrapper) RejectChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change ChangePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RejectChange(w, r, change)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8927,6 +9470,78 @@ func (siw *ServerInterfaceWrapper) ListFitProfiles(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListGroups operation middleware
+func (siw *ServerInterfaceWrapper) ListGroups(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListGroupsParams
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "provider" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "provider", r.URL.Query(), &params.Provider, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "provider"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListGroups(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListIncidents operation middleware
 func (siw *ServerInterfaceWrapper) ListIncidents(w http.ResponseWriter, r *http.Request) {
 
@@ -9684,6 +10299,72 @@ func (siw *ServerInterfaceWrapper) ListPromotions(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// FinishSAMLLogin operation middleware
+func (siw *ServerInterfaceWrapper) FinishSAMLLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider ProviderPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishSAMLLogin(w, r, provider)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSAMLMetadata operation middleware
+func (siw *ServerInterfaceWrapper) GetSAMLMetadata(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider ProviderPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSAMLMetadata(w, r, provider)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListScimProviders operation middleware
+func (siw *ServerInterfaceWrapper) ListScimProviders(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListScimProviders(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetServerInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetServerInfo(w http.ResponseWriter, r *http.Request) {
 
@@ -10389,6 +11070,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast", wrapper.GetScalingForecast)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes", wrapper.ListChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/approve", wrapper.ApproveChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/reject", wrapper.RejectChange)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies", wrapper.ListPolicies)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policies/{policy}", wrapper.DeletePolicy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies/{policy}", wrapper.GetPolicy)
@@ -10416,6 +11099,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/session", wrapper.GetSession)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/login/{provider}", wrapper.StartLogin)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/callback/{provider}", wrapper.FinishLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/saml/{provider}/acs", wrapper.FinishSAMLLogin)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/saml/{provider}/metadata", wrapper.GetSAMLMetadata)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/logout", wrapper.Logout)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/recovery", wrapper.Recover)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/tokens", wrapper.ListPersonalTokens)
@@ -10423,6 +11108,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/auth/tokens/{token}", wrapper.RevokePersonalToken)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users", wrapper.ListUsers)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/sessions", wrapper.EndUserSessions)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/groups", wrapper.ListGroups)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/scim-providers", wrapper.ListScimProviders)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api-keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access-rules", wrapper.ListAccessRules)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/access-rules/{rule}", wrapper.DeleteAccessRule)
@@ -11824,7 +12511,7 @@ func (response ListChangesdefaultApplicationProblemPlusJSONResponse) VisitListCh
 }
 
 type GetChangeRequestObject struct {
-	Change string `json:"change"`
+	Change ChangePath `json:"change"`
 }
 
 type GetChangeResponseObject interface {
@@ -11851,6 +12538,86 @@ type GetChangedefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetChangedefaultApplicationProblemPlusJSONResponse) VisitGetChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveChangeRequestObject struct {
+	Change ChangePath `json:"change"`
+	Body   *ApproveChangeJSONRequestBody
+}
+
+type ApproveChangeResponseObject interface {
+	VisitApproveChangeResponse(w http.ResponseWriter) error
+}
+
+type ApproveChange200JSONResponse Change
+
+func (response ApproveChange200JSONResponse) VisitApproveChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveChangedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ApproveChangedefaultApplicationProblemPlusJSONResponse) VisitApproveChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectChangeRequestObject struct {
+	Change ChangePath `json:"change"`
+	Body   *RejectChangeJSONRequestBody
+}
+
+type RejectChangeResponseObject interface {
+	VisitRejectChangeResponse(w http.ResponseWriter) error
+}
+
+type RejectChange200JSONResponse Change
+
+func (response RejectChange200JSONResponse) VisitRejectChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectChangedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RejectChangedefaultApplicationProblemPlusJSONResponse) VisitRejectChangeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -12979,6 +13746,45 @@ func (response ListFitProfilesdefaultApplicationProblemPlusJSONResponse) VisitLi
 	return err
 }
 
+type ListGroupsRequestObject struct {
+	Params ListGroupsParams
+}
+
+type ListGroupsResponseObject interface {
+	VisitListGroupsResponse(w http.ResponseWriter) error
+}
+
+type ListGroups200JSONResponse GroupList
+
+func (response ListGroups200JSONResponse) VisitListGroupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGroupsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListGroupsdefaultApplicationProblemPlusJSONResponse) VisitListGroupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListIncidentsRequestObject struct {
 	Params ListIncidentsParams
 }
@@ -13664,6 +14470,136 @@ func (response ListPromotionsdefaultApplicationProblemPlusJSONResponse) VisitLis
 	return err
 }
 
+type FinishSAMLLoginRequestObject struct {
+	Provider ProviderPath `json:"provider"`
+}
+
+type FinishSAMLLoginResponseObject interface {
+	VisitFinishSAMLLoginResponse(w http.ResponseWriter) error
+}
+
+type FinishSAMLLogin302ResponseHeaders struct {
+	Location *string
+}
+
+type FinishSAMLLogin302Response struct {
+	Headers FinishSAMLLogin302ResponseHeaders
+}
+
+func (response FinishSAMLLogin302Response) VisitFinishSAMLLoginResponse(w http.ResponseWriter) error {
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
+}
+
+type FinishSAMLLogindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response FinishSAMLLogindefaultApplicationProblemPlusJSONResponse) VisitFinishSAMLLoginResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSAMLMetadataRequestObject struct {
+	Provider ProviderPath `json:"provider"`
+}
+
+type GetSAMLMetadataResponseObject interface {
+	VisitGetSAMLMetadataResponse(w http.ResponseWriter) error
+}
+
+type GetSAMLMetadata200ApplicationSamlmetadataXMLResponse struct {
+	Body          io.Reader
+	ContentLength int64
+}
+
+func (response GetSAMLMetadata200ApplicationSamlmetadataXMLResponse) VisitGetSAMLMetadataResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/samlmetadata+xml")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type GetSAMLMetadatadefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSAMLMetadatadefaultApplicationProblemPlusJSONResponse) VisitGetSAMLMetadataResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListScimProvidersRequestObject struct {
+}
+
+type ListScimProvidersResponseObject interface {
+	VisitListScimProvidersResponse(w http.ResponseWriter) error
+}
+
+type ListScimProviders200JSONResponse ScimProviderList
+
+func (response ListScimProviders200JSONResponse) VisitListScimProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListScimProvidersdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListScimProvidersdefaultApplicationProblemPlusJSONResponse) VisitListScimProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetServerInfoRequestObject struct {
 }
 
@@ -14315,6 +15251,12 @@ type StrictServerInterface interface {
 	// GetChange One change, with everything that happened to it
 	// (GET /changes/{change})
 	GetChange(ctx context.Context, request GetChangeRequestObject) (GetChangeResponseObject, error)
+	// ApproveChange Approve a change that waits for it
+	// (POST /changes/{change}/approve)
+	ApproveChange(ctx context.Context, request ApproveChangeRequestObject) (ApproveChangeResponseObject, error)
+	// RejectChange Reject a change that waits for an approval
+	// (POST /changes/{change}/reject)
+	RejectChange(ctx context.Context, request RejectChangeRequestObject) (RejectChangeResponseObject, error)
 	// ListClusterChanges What changed in the clusters, whoever changed it
 	// (GET /cluster-changes)
 	ListClusterChanges(ctx context.Context, request ListClusterChangesRequestObject) (ListClusterChangesResponseObject, error)
@@ -14393,6 +15335,9 @@ type StrictServerInterface interface {
 	// ListFitProfiles The Fit Profiles
 	// (GET /fit-profiles)
 	ListFitProfiles(ctx context.Context, request ListFitProfilesRequestObject) (ListFitProfilesResponseObject, error)
+	// ListGroups The groups that identity providers have sent over SCIM
+	// (GET /groups)
+	ListGroups(ctx context.Context, request ListGroupsRequestObject) (ListGroupsResponseObject, error)
 	// ListIncidents The incidents of the services that send them
 	// (GET /incidents)
 	ListIncidents(ctx context.Context, request ListIncidentsRequestObject) (ListIncidentsResponseObject, error)
@@ -14441,6 +15386,15 @@ type StrictServerInterface interface {
 	// ListPromotions The promotions of Kargo
 	// (GET /promotions)
 	ListPromotions(ctx context.Context, request ListPromotionsRequestObject) (ListPromotionsResponseObject, error)
+	// FinishSAMLLogin Where a SAML identity provider sends people back to
+	// (POST /saml/{provider}/acs)
+	FinishSAMLLogin(ctx context.Context, request FinishSAMLLoginRequestObject) (FinishSAMLLoginResponseObject, error)
+	// GetSAMLMetadata The metadata of Sartor for a SAML identity provider
+	// (GET /saml/{provider}/metadata)
+	GetSAMLMetadata(ctx context.Context, request GetSAMLMetadataRequestObject) (GetSAMLMetadataResponseObject, error)
+	// ListScimProviders The identity providers that send people and groups over SCIM
+	// (GET /scim-providers)
+	ListScimProviders(ctx context.Context, request ListScimProvidersRequestObject) (ListScimProvidersResponseObject, error)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(ctx context.Context, request GetServerInfoRequestObject) (GetServerInfoResponseObject, error)
@@ -14453,7 +15407,7 @@ type StrictServerInterface interface {
 	// GetStrategy One strategy
 	// (GET /strategies/{name})
 	GetStrategy(ctx context.Context, request GetStrategyRequestObject) (GetStrategyResponseObject, error)
-	// ListUsers The people who have signed in
+	// ListUsers The people who have signed in, or whom an identity provider has sent
 	// (GET /users)
 	ListUsers(ctx context.Context, request ListUsersRequestObject) (ListUsersResponseObject, error)
 	// EndUserSessions End all sessions and personal tokens of somebody
@@ -15331,7 +16285,7 @@ func (sh *strictHandler) ListChanges(w http.ResponseWriter, r *http.Request, par
 }
 
 // GetChange operation middleware
-func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, change string) {
+func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
 	var request GetChangeRequestObject
 
 	request.Change = change
@@ -15349,6 +16303,72 @@ func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, chang
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetChangeResponseObject); ok {
 		if err := validResponse.VisitGetChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApproveChange operation middleware
+func (sh *strictHandler) ApproveChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
+	var request ApproveChangeRequestObject
+
+	request.Change = change
+
+	var body ApproveChangeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ApproveChange(ctx, request.(ApproveChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApproveChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApproveChangeResponseObject); ok {
+		if err := validResponse.VisitApproveChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RejectChange operation middleware
+func (sh *strictHandler) RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
+	var request RejectChangeRequestObject
+
+	request.Change = change
+
+	var body RejectChangeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RejectChange(ctx, request.(RejectChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RejectChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RejectChangeResponseObject); ok {
+		if err := validResponse.VisitRejectChangeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -16100,6 +17120,32 @@ func (sh *strictHandler) ListFitProfiles(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// ListGroups operation middleware
+func (sh *strictHandler) ListGroups(w http.ResponseWriter, r *http.Request, params ListGroupsParams) {
+	var request ListGroupsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListGroups(ctx, request.(ListGroupsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListGroups")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListGroupsResponseObject); ok {
+		if err := validResponse.VisitListGroupsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListIncidents operation middleware
 func (sh *strictHandler) ListIncidents(w http.ResponseWriter, r *http.Request, params ListIncidentsParams) {
 	var request ListIncidentsRequestObject
@@ -16515,6 +17561,82 @@ func (sh *strictHandler) ListPromotions(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListPromotionsResponseObject); ok {
 		if err := validResponse.VisitListPromotionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// FinishSAMLLogin operation middleware
+func (sh *strictHandler) FinishSAMLLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath) {
+	var request FinishSAMLLoginRequestObject
+
+	request.Provider = provider
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.FinishSAMLLogin(ctx, request.(FinishSAMLLoginRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "FinishSAMLLogin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(FinishSAMLLoginResponseObject); ok {
+		if err := validResponse.VisitFinishSAMLLoginResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSAMLMetadata operation middleware
+func (sh *strictHandler) GetSAMLMetadata(w http.ResponseWriter, r *http.Request, provider ProviderPath) {
+	var request GetSAMLMetadataRequestObject
+
+	request.Provider = provider
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSAMLMetadata(ctx, request.(GetSAMLMetadataRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSAMLMetadata")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSAMLMetadataResponseObject); ok {
+		if err := validResponse.VisitGetSAMLMetadataResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListScimProviders operation middleware
+func (sh *strictHandler) ListScimProviders(w http.ResponseWriter, r *http.Request) {
+	var request ListScimProvidersRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListScimProviders(ctx, request.(ListScimProvidersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListScimProviders")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListScimProvidersResponseObject); ok {
+		if err := validResponse.VisitListScimProvidersResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

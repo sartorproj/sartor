@@ -18,6 +18,7 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -239,10 +240,11 @@ func countRuns(n int) string {
 // readRunSafety is readSafety for the runs.
 func readRunSafety(ctx context.Context, src metricsapi.Source, in *Input, metrics []metricsapi.ContainerMetrics, logger logr.Logger) safetyState {
 	read, err := src.(metricsapi.RunReader).GetRunSignals(ctx, in.Namespace, in.Workload, in.Window)
-	if err != nil {
-		logger.Error(err, "Failed to get throttling and OOM signals of the runs, treating them as unknown")
+	failed := err != nil && !errors.Is(err, metricsapi.ErrNotSupported)
+	if failed {
+		logger.Error(err, "Failed to get all throttling and OOM signals of the runs, not lowering the memory of containers whose OOM kills are unknown")
 	}
-	return settleSafety(read, in, metrics)
+	return settleSafety(read, in, metrics, failed)
 }
 
 // averagePodSeconds returns how long pods of the workload run per day.

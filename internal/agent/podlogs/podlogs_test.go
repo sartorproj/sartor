@@ -31,6 +31,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -161,7 +162,7 @@ func TestReader(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), logs.GetLines()[3].GetTime().AsTime(), time.Minute)
 	assert.Equal(t, "/api/v1/namespaces/shop/pods/web-1/log", k.paths[0])
 	asked := k.asked[0]
-	assert.Equal(t, []string{"app", "true", "true", "202"},
+	assert.Equal(t, []string{"app", "true", "true", "302"},
 		[]string{asked.Get("container"), asked.Get("previous"), asked.Get("timestamps"), asked.Get("tailLines")})
 	assert.NotEmpty(t, asked.Get("sinceTime"))
 	assert.Contains(t, k.logs.String(), `"lines"=4`)
@@ -182,7 +183,7 @@ func TestReader_Limits(t *testing.T) {
 	assert.Len(t, logs.GetLines(), integration.MaxLogLines)
 	assert.True(t, logs.GetTruncated())
 	assert.Equal(t, "line 201", texts(logs)[199])
-	assert.Equal(t, "202", k.asked[0].Get("tailLines"), "it asks for no more than it may return")
+	assert.Equal(t, "302", k.asked[0].Get("tailLines"), "it asks for a few more than it may return")
 
 	logs = k.read(func(q *agentv1.PodLogsQuery) { q.MaxLines = 2 })
 	assert.Equal(t, []string{"line 200", "line 201"}, texts(logs))
@@ -212,13 +213,13 @@ func TestReader_WholeLines(t *testing.T) {
 
 	// The runtime writes long lines in parts, and Kubernetes counts those. The first line
 	// is only the end of one.
-	lines := append(make([]string, 0, 14), "S3cretS3cret")
-	for range 13 {
-		lines = append(lines, strings.Repeat("b ", 8<<10))
+	lines := append(make([]string, 0, 13), "S3cretS3cret")
+	for range 12 {
+		lines = append(lines, strings.Repeat("b ", maxWhole))
 	}
 	k.says(logOf(lines...))
 	logs := k.read(func(q *agentv1.PodLogsQuery) { q.MaxLines = 40 })
-	assert.Len(t, logs.GetLines(), 13)
+	assert.Len(t, logs.GetLines(), 12)
 	assert.True(t, logs.GetTruncated())
 
 	// A line that began before the time has no timestamp for its rest.
@@ -323,6 +324,37 @@ func TestReader_PrivateKeys(t *testing.T) {
 	// What only looks like it is a sentence about one.
 	k.says(logOf("starting", "listening on 8080", "tls: failed to find -----END CERTIFICATE-----", "exit 1"))
 	assert.Equal(t, []string{"starting", "listening on 8080", "tls: failed to find -----END CERTIFICATE-----", "exit 1"}, texts(k.read()))
+}
+
+// A block can begin before the lines that are returned.
+func TestReader_BlockBefore(t *testing.T) {
+	k := newKube(t)
+	for name, c := range map[string]struct {
+		begin         string
+		maxLines, has int
+	}{
+		"a block": {"token: |", 200, 6}, "a list": {"passwords: [", 200, 6}, "few lines": {"token: |", 20, 6}, "a long block": {"token: |", 200, 95},
+	} {
+		lines := append(make([]string, 0, c.maxLines+c.has), "started", c.begin)
+		for n := range c.has {
+			lines = append(lines, fmt.Sprintf("  invented%d,", n))
+		}
+		for n := range c.maxLines - 2 {
+			lines = append(lines, fmt.Sprintf("request %d done", n))
+		}
+		all := strings.SplitAfter(strings.TrimSuffix(logOf(lines...), "\n"), "\n")
+		k.answer = func(w http.ResponseWriter, r *http.Request) {
+			n, err := strconv.Atoi(r.URL.Query().Get("tailLines"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(strings.Join(all[max(0, len(all)-n):], "") + "\n"))
+		}
+		got := texts(k.read(func(q *agentv1.PodLogsQuery) { q.MaxLines = int32(c.maxLines) }))
+		assert.Len(t, got, c.maxLines, name)
+		assert.NotContains(t, strings.Join(got, "\n"), "invented", name)
+	}
 }
 
 // The name of a secret can be on another line than the secret.

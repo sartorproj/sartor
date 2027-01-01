@@ -119,7 +119,7 @@ Sartor doesn't guess. When no workload or more than one fits, the alert has none
 
 Sartor fills in the cluster and the workload later when they become known: within about a minute after the agent of a cluster has sent its workloads, or after a restart with a corrected `SARTOR_ALERTMANAGER_CLUSTER`. The alert keeps its id and goes on firing. If it turns out to be about several workloads, each of the others gets an alert of its own.
 
-If the corrected setting names another cluster that Sartor knows, alerts that fire move there as well. Those that ended stay as they are. An alert also moves when its labels change to those of something else while it fires. If there are too many open alerts to divide one, it has no workload until there is room.
+If the corrected setting names another cluster that Sartor knows, alerts that fire move there as well. Those that ended stay as they are. An alert also moves when its labels change to those of something else while it fires. If they name a cluster that Sartor doesn't know, the alert has no cluster and no workload until it does, and API keys for the old cluster don't see it any more. If only the cluster or the namespace is missing now, the alert stays where it is and keeps its old title, description and link, because the new ones can be about something else. An alert without its cluster label also keeps them when a changed default cluster moves it later, so API keys and webhooks for that cluster get the old text. If there are too many open alerts to divide one, it has no workload until there is room.
 
 A cluster [with an agent](agent.md) has all its workloads. In others, Sartor only knows those with a history, and doesn't know their containers. An alert that came before its workload had a history gets it later too.
 
@@ -134,7 +134,7 @@ A cluster [with an agent](agent.md) has all its workloads. In others, Sartor onl
 - **Without the receiver.** When it isn't set up any more, its alerts stay. API keys for some clusters or namespaces see no signals in them and `signalCount` is 0, because the settings say which cluster a signal is from.
 - **Kept** are ended alerts for 90 days. There can be 5000 open alerts. More are left out, also those that would fire again.
 
-`alert.fired` and `alert.resolved` are [audit events](webhooks.md#audit-events), which webhooks can send. When the cluster of an alert that fires becomes known later, there is another `alert.fired` with it, so that webhooks for that cluster get the beginning too. Those for all clusters get both, with the same `id` and `generation`. When an alert moves away from a cluster, that one first gets `alert.resolved` with the `state` `lost`.
+`alert.fired` and `alert.resolved` are [audit events](webhooks.md#audit-events), which webhooks can send. When the cluster of an alert that fires becomes known later, there is another `alert.fired` with it, so that webhooks for that cluster get the beginning too. Those for all clusters get both, with the same `id` and `generation`. When an alert moves away from a cluster, that one first gets `alert.resolved` with the `state` `lost`. If the alert still fires, `alert.fired` follows for where it is now. When that cluster isn't known, only webhooks for all clusters get it.
 
 ## What the receiver accepts
 

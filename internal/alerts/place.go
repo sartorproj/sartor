@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -40,12 +41,16 @@ const placeAtOnce = 100
 // can change when that becomes known.
 const halfKey = sha256.Size / 2
 
-func placeKey(p place) string {
-	cluster := int64(0)
-	if p.cluster != nil {
-		cluster = *p.cluster
+// clusterID returns 0 if the cluster isn't known.
+func (p place) clusterID() int64 {
+	if p.cluster == nil {
+		return 0
 	}
-	hash := sha256.Sum256(fmt.Appendf(nil, "%d %q %q %q %q", cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name))
+	return *p.cluster
+}
+
+func placeKey(p place) string {
+	hash := sha256.Sum256(fmt.Appendf(nil, "%d %q %q %q %q", p.clusterID(), p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name))
 	return string(hash[:halfKey])
 }
 
@@ -58,18 +63,29 @@ type about struct {
 // better tells whether an alert should be about what this signal of it is about. It never
 // is because less is known, so that nothing goes back and forth when an agent is away. While
 // the signal fires, it can also turn out to be about something else: settings are
-// corrected, and some services change the labels of an alert.
+// corrected, and some services change the labels of an alert. If it names a cluster that
+// isn't known, it isn't about the one of its alert either.
 func (p placed) better(than about, fires bool) bool {
 	known := p.workload.Name != ""
 	if p.cluster != nil && than.cluster == 0 || known && than.workload.Name == "" && p.cluster != nil && *p.cluster == than.cluster {
 		return true
 	}
-	if !fires || p.cluster == nil {
+	if !fires {
 		return false
+	}
+	if p.cluster == nil {
+		return than.cluster != 0 && p.Cluster != ""
 	}
 	namespace := subjectOf(p.Labels).namespace
 	return *p.cluster != than.cluster || than.workload.Name != "" &&
 		(known && p.workload != than.workload || !known && namespace != "" && namespace != than.workload.Namespace)
+}
+
+// silent tells whether a signal doesn't say any more that it is about the same as its alert,
+// or about something else. It stays there, but its text can be about anything now, and who
+// may see the alert may not see that.
+func (p placed) silent(is about) bool {
+	return !p.Restricted && is.cluster != 0 && (p.Cluster == "" || is.workload.Name != "" && subjectOf(p.Labels).namespace == "")
 }
 
 // relocate writes down what alerts are about, now that it is known: the cluster was added
@@ -123,7 +139,8 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	// First all that change, and then what goes to others: that depends on their keys. The
 	// ids are random, so nothing may depend on their order.
 	changes := &pgx.Batch{}
-	var split []string // the ids in the order in which they get other alerts
+	var others []string // those about another workload now, with logs of the one before
+	var split []string  // the ids in the order in which they get other alerts
 	room := maxOpen - u.opened
 	lookFor := func(id string) {
 		for _, s := range better[id] {
@@ -163,7 +180,7 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		split = append(split, id)
 		u.rename(a, key)
 		p := groups[id][first][0].place
-		if was := u.about[id].cluster; a.ended == nil && p.cluster != nil && *p.cluster != was {
+		if was := u.about[id].cluster; a.ended == nil && p.clusterID() != was {
 			u.moved[id] = true
 			if was != 0 {
 				if err := u.left(ctx, id); err != nil {
@@ -173,6 +190,9 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		}
 		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
 			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
+		if (about{p.clusterID(), p.workload}) != u.about[id] {
+			others = append(others, id)
+		}
 		u.touched[id] = true
 		for _, s := range groups[id][first] {
 			result[s.Fingerprint] = a
@@ -187,7 +207,9 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	if err := u.divide(ctx, split, order, groups, result, changes); err != nil {
 		return nil, err
 	}
-	return result, u.tx.SendBatch(ctx, changes).Close()
+	all := &pgx.Batch{}
+	alertlogs.Forget(all, others, func() { all.QueuedQueries = append(all.QueuedQueries, changes.QueuedQueries...) })
+	return result, u.tx.SendBatch(ctx, all).Close()
 }
 
 // staying returns the alerts with signals that fire and that nothing better is known of.
@@ -218,7 +240,7 @@ func (u *update) divide(ctx context.Context, ids []string, order map[string][]st
 			}
 			// There can be too many alerts for another one. Then a signal only stays in this one
 			// if that doesn't say what it is about.
-			if is := u.about[id]; target == nil && is.workload.Name == "" && (is.cluster == 0 || is.cluster == *groups[id][key][0].cluster) {
+			if is := u.about[id]; target == nil && is.workload.Name == "" && (is.cluster == 0 || is.cluster == groups[id][key][0].clusterID()) {
 				target = a
 			}
 			for _, s := range groups[id][key] {
@@ -295,13 +317,14 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 			}
 			after = ids[len(ids)-1]
 			// This takes a while, so it is done before others have to wait.
-			for i, s := range signals {
+			for i := range signals {
+				s := &signals[i]
 				cluster, sure := clusterOf(locator, s.Labels)
 				if !sure {
 					continue
 				}
 				s.Cluster = cluster
-				if signals[i].place, err = m.match(ctx, s.Signal); err != nil {
+				if s.place, err = m.match(ctx, s.Signal); err != nil {
 					return err
 				}
 			}

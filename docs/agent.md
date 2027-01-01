@@ -222,7 +222,7 @@ To turn it off, remove both flags and delete what you applied: `logs_role.yaml`,
 
 **Who can read them.** Only those with the role `operator`, `approver` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
 
-**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again.
+**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again. When an alert turns out to be about another workload, its logs are deleted at once, and those of the other workload are read if the alert began less than 6 hours ago.
 
 When something is missing, `status` and `message` in the answer say why:
 
@@ -233,11 +233,11 @@ When something is missing, `status` and `message` in the answer say why:
 | `pending` | The server hasn't asked yet |
 | `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
 | `notAllowed` | The agent lacks the permission |
-| `gone` | The pod was deleted before its log could be read, or the logs are older than 7 days |
+| `gone` | The pod was deleted before its log could be read, or the logs are older than 7 days. If the alert doesn't name the pod, the server looks for one that came after it: every minute at first, and every 10 minutes from 10 minutes to an hour after the alert began |
 | `unavailable` | The agent isn't connected, or Kubernetes didn't answer. The server tries again for an hour |
 | `agentTooOld` | The agent needs a newer version |
 | `notRecorded` | The alert ended before its logs were read, or began more than 6 hours before |
-| `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about |
+| `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about. For a pod, the server looks again every minute until an hour after the alert began, because that of a new workload isn't known at once. What was read before stays |
 
 After `off` or `notAllowed` is fixed, the server tries again within 10 minutes for alerts that began less than 6 hours ago.
 
