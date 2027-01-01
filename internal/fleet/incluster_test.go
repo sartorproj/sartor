@@ -309,7 +309,8 @@ func (a *applying) brake(level incluster.Level, namespace string) error {
 		if i := slices.IndexFunc(all, func(b incluster.Brake) bool { return b.Namespace == namespace }); i >= 0 {
 			id = all[i].ID
 		}
-		return incluster.End(a.t.Context(), a.db, "east", namespace, id, person(bob))
+		_, err = incluster.End(a.t.Context(), a.db, "east", namespace, id, person(bob))
+		return err
 	}
 	return incluster.Set(a.t.Context(), a.db, incluster.Brake{Cluster: "east", Namespace: namespace, Level: level, Reason: "a test", By: person(bob)})
 }

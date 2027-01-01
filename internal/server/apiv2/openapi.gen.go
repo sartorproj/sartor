@@ -1627,6 +1627,10 @@ type ApplyWith string
 
 // Applying defines model for Applying.
 type Applying struct {
+	// AgentPausesEnded Only in the answer to the end of a pause or stop: the namespaces in which the agent had
+	// also paused the changes by itself, because it had to undo several. That ended too.
+	AgentPausesEnded *[]string `json:"agentPausesEnded,omitempty"`
+
 	// Brakes The pauses and stops from this server.
 	Brakes []Brake `json:"brakes"`
 

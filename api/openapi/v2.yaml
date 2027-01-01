@@ -209,8 +209,10 @@ paths:
       description: |
         Needs the role `admin` there. When there is another pause or stop by now than the one with
         this `id`, nothing is ended, and the answer is `409` and `brake_differs` with that one as
-        `brake`. When there is none any more, nothing happens. It also ends the pauses that the
-        agent began by itself, but not a stop that somebody made in the cluster.
+        `brake`. When there is none any more, nothing happens. An `id` that is for another
+        namespace, or for the whole cluster, is answered with `400`. It also ends the pauses that the
+        agent began by itself, which the answer has in `agentPausesEnded`, but not a stop that
+        somebody made in the cluster.
       parameters:
         - name: id
           in: query
@@ -4906,6 +4908,12 @@ components:
             Those in which the agent can apply changes, as it reported them last. They stay when it
             can't do that any more, because new pods may still get the values.
           items: {$ref: "#/components/schemas/ApplyingNamespace"}
+        agentPausesEnded:
+          type: array
+          description: |
+            Only in the answer to the end of a pause or stop: the namespaces in which the agent had
+            also paused the changes by itself, because it had to undo several. That ended too.
+          items: {type: string}
     ApplyingNamespace:
       type: object
       required: [name, stopped, stoppedInCluster, paused, pausedByAgent, notices, changes]

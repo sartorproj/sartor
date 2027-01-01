@@ -411,11 +411,26 @@ func (h *handler) SetBrake(ctx context.Context, r SetBrakeRequestObject) (SetBra
 }
 
 func (h *handler) EndBrake(ctx context.Context, r EndBrakeRequestObject) (EndBrakeResponseObject, error) {
+	var byAgent []string
 	a, err := h.brake(ctx, r.Cluster, r.Params.Namespace, "admin", func(namespace string) error {
-		return incluster.End(ctx, h.Database, r.Cluster, namespace, r.Params.ID, actor.From(ctx))
+		list, err := incluster.PausedByAgent(ctx, h.Database, r.Cluster)
+		if err != nil {
+			return err
+		}
+		ended, err := incluster.End(ctx, h.Database, r.Cluster, namespace, r.Params.ID, actor.From(ctx))
+		if ended && r.Params.ID != incluster.ByAgent {
+			byAgent = slices.DeleteFunc(list, func(n string) bool { return namespace != "" && n != namespace })
+		}
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	byAgent = slices.DeleteFunc(byAgent, func(n string) bool { // The agent goes on with its pause there.
+		return slices.ContainsFunc(a.Brakes, func(b Brake) bool { return b.Namespace == nil || *b.Namespace == n })
+	})
+	if len(byAgent) > 0 {
+		a.AgentPausesEnded = &byAgent
 	}
 	return EndBrake200JSONResponse(*a), nil
 }
@@ -441,10 +456,17 @@ func (h *handler) brake(ctx context.Context, cluster string, namespace *string, 
 	}
 	err := do(in)
 	var differs *incluster.DiffersError
+	var elsewhere *incluster.ElsewhereError
 	switch {
 	case errors.As(err, &differs):
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeBrakeDiffers, Brake: brakeOf(&differs.Now),
 			Detail: "This isn't the pause or stop that was meant, so it goes on: " + differs.Error()}
+	case errors.As(err, &elsewhere) && elsewhere.Namespace == "":
+		return nil, invalid("id: this pause or stop is for the whole cluster, so leave out namespace")
+	case errors.As(err, &elsewhere) && in == "":
+		return nil, invalid("id: " + elsewhere.Error() + ", so set namespace")
+	case errors.As(err, &elsewhere):
+		return nil, invalid("id: this pause or stop is for another namespace")
 	case errors.Is(err, incluster.ErrStopped):
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeChangesStopped, Detail: "The changes are stopped, which is more than a pause. Only an admin can end that"}
 	case errors.Is(err, incluster.ErrNoCluster):

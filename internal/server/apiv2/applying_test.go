@@ -146,6 +146,51 @@ func TestBrake(t *testing.T) {
 	c.answer(http.MethodDelete, shop, c.send(http.MethodDelete, shop+"&id=agent", admin...), http.StatusOK, &after)
 }
 
+// TestBrake_Ended has an end that is for another place, and pauses of the agent that end too.
+func TestBrake_Ended(t *testing.T) {
+	c, db := newHidingTester(t)
+	admin := keyFor(t, db, apikey.Key{Role: access.Admin, Clusters: []string{"east"}})
+	const all = "/clusters/east/brake"
+	in := func(namespace string) string { return all + "?namespace=" + namespace + "&" }
+	set := func(path, level string) string {
+		t.Helper()
+		var a Applying
+		c.answer(http.MethodPut, path, c.sendBody(http.MethodPut, path, `{"level": "`+level+`"}`, admin...), http.StatusOK, &a)
+		i := slices.IndexFunc(a.Brakes, func(b Brake) bool { return strings.Contains(path, "namespace=") == (b.Namespace != nil) })
+		return a.Brakes[i].ID
+	}
+	end := func(path, id string) (a Applying) {
+		t.Helper()
+		c.answer(http.MethodDelete, path, c.send(http.MethodDelete, path+"id="+id, admin...), http.StatusOK, &a)
+		return a
+	}
+	wrong := func(path, id, why string) {
+		t.Helper()
+		rec := c.send(http.MethodDelete, path+"id="+id, admin...)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body)
+		assert.Contains(t, rec.Body.String(), why)
+		assert.NotContains(t, rec.Body.String(), hidden)
+	}
+
+	whole := set(all, "pause")
+	wrong(in("shop"), whole, "for the whole cluster, so leave out namespace")
+	end(all+"?", whole)
+	secret := set(in(hidden), "pause")
+	wrong(in("shop"), secret, "for another namespace")
+	assert.Equal(t, http.StatusBadRequest, c.send(http.MethodDelete, all+"?id="+secret, admin...).Code)
+	assert.Len(t, end(in("shop"), "agent").Brakes, 1, "the other one goes on")
+	end(in(hidden), secret)
+
+	_, err := db.Exec(t.Context(), `UPDATE cluster_objects SET content = content || '{"paused": true, "pausedBy": "agent"}' WHERE kind = 'AppliedResources'`)
+	require.NoError(t, err)
+	assert.Nil(t, end(in("shop"), "agent").AgentPausesEnded, "nothing else ended")
+	assert.Equal(t, []string{"shop"}, *end(in("shop"), set(in("shop"), "stop")).AgentPausesEnded)
+	whole = set(all, "stop")
+	assert.Nil(t, end(in("shop"), set(in("shop"), "stop")).AgentPausesEnded, "the whole cluster is still stopped")
+	assert.Equal(t, []string{"shop", hidden}, *end(all+"?", whole).AgentPausesEnded)
+	assert.Nil(t, end(all+"?", whole).AgentPausesEnded, "it was over")
+}
+
 // withBrake puts the id of the first pause or stop of cluster east into path.
 func withBrake(t *testing.T, db *database.DB, path string) string {
 	t.Helper()

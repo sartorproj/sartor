@@ -243,18 +243,38 @@ func (e *DiffersError) Error() string {
 	return text
 }
 
+// ElsewhereError means that the pause or stop that somebody wanted to end is for another place in the
+// cluster, and that there is none in the one they named.
+type ElsewhereError struct{ Namespace string }
+
+func (e *ElsewhereError) Error() string {
+	if e.Namespace == "" {
+		return "this pause or stop is for the whole cluster"
+	}
+	return "this pause or stop is for the namespace " + e.Namespace
+}
+
 // Set puts b, a pause or stop, in place of the former one for the same cluster and namespace.
 func Set(ctx context.Context, db *database.DB, b Brake) error {
-	return replace(ctx, db, b, func(Brake) (bool, error) { return true, nil })
+	_, err := replace(ctx, db, b, func(pgx.Tx, Brake) (bool, error) { return true, nil })
+	return err
 }
 
 // End ends the pause or stop with this id, or with ByAgent the one of the agent itself. It returns a
-// *DiffersError if there is another one by now, and does nothing if there is none any more.
-func End(ctx context.Context, db *database.DB, cluster, namespace, id string, by actor.Actor) error {
-	return replace(ctx, db, Brake{Cluster: cluster, Namespace: namespace, Level: None, By: by}, func(now Brake) (bool, error) {
+// *DiffersError if there is another one by now, and an *ElsewhereError if this one is for another
+// place. ended is false if there is none any more.
+func End(ctx context.Context, db *database.DB, cluster, namespace, id string, by actor.Actor) (ended bool, err error) {
+	return replace(ctx, db, Brake{Cluster: cluster, Namespace: namespace, Level: None, By: by}, func(tx pgx.Tx, now Brake) (bool, error) {
 		switch {
 		case now.Level == None || now.Level == "":
-			return id == ByAgent, nil
+			if id == ByAgent {
+				return true, nil
+			}
+			other, err := scanBrake(tx.QueryRow(ctx, selectBrakes+"c.name = $1 AND b.id = $2 AND b.brake <> 'none'", cluster, id))
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return false, cmp.Or(err, error(&ElsewhereError{Namespace: other.Namespace}))
 		case now.ID != id:
 			return false, &DiffersError{Now: now}
 		}
@@ -263,12 +283,13 @@ func End(ctx context.Context, db *database.DB, cluster, namespace, id string, by
 }
 
 // replace puts b in place of now, if may agrees. now is empty when there was never one.
-func replace(ctx context.Context, db *database.DB, b Brake, may func(now Brake) (bool, error)) error {
+func replace(ctx context.Context, db *database.DB, b Brake, may func(tx pgx.Tx, now Brake) (bool, error)) (replaced bool, err error) {
 	by, err := json.Marshal(b.By)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return db.InTx(ctx, func(tx pgx.Tx) error {
+	err = db.InTx(ctx, func(tx pgx.Tx) error {
+		replaced = false
 		// One after the other for each cluster, so that a later one also has a later time.
 		var cluster int64
 		err := tx.QueryRow(ctx, "SELECT id FROM clusters WHERE name = $1 FOR NO KEY UPDATE", b.Cluster).Scan(&cluster)
@@ -282,7 +303,7 @@ func replace(ctx context.Context, db *database.DB, b Brake, may func(now Brake) 
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if ok, err := may(now); err != nil || !ok {
+		if ok, err := may(tx, now); err != nil || !ok {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO change_brakes AS old (cluster_id, namespace, id, brake, reason, set_by, set_at)
@@ -297,11 +318,13 @@ func replace(ctx context.Context, db *database.DB, b Brake, may func(now Brake) 
 		case tag.RowsAffected() == 0:
 			return ErrStopped
 		}
+		replaced = true
 		action := map[Level]audit.Action{None: audit.ChangesResume, Pause: audit.ChangesPause, Stop: audit.ChangesStop}[b.Level]
 		return audit.Record(ctx, tx, audit.Event{Actor: b.By, Action: action,
 			Object:  audit.Object{Type: audit.TypeCluster, Cluster: b.Cluster, Namespace: b.Namespace, Name: b.Cluster},
 			Details: map[string]any{"reason": b.Reason}})
 	})
+	return replaced && err == nil, err
 }
 
 // Sent keeps the answer of the agent to b, "" for yes.

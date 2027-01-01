@@ -122,7 +122,21 @@ func recordSeen(ctx context.Context, tx pgx.Tx, n namespaceOf) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "UPDATE seen_brakes SET hash = $3, paused = $4, stopped = $5, revision = $6 WHERE cluster_id = $1 AND namespace = $2",
-		n.cluster, n.namespace, hash, pausedNow, stoppedNow, now.BrakeRevision)
+	_, err = tx.Exec(ctx, "UPDATE seen_brakes SET hash = $3, paused = $4, stopped = $5, revision = $6, by_agent = $4 OR by_agent AND $7 WHERE cluster_id = $1 AND namespace = $2",
+		n.cluster, n.namespace, hash, pausedNow, stoppedNow, now.BrakeRevision, now.Paused)
 	return err
+}
+
+// PausedByAgent returns in which namespaces of the cluster a pause goes on that the agent began by
+// itself, also when somebody has paused or stopped the changes there since.
+func PausedByAgent(ctx context.Context, db *database.DB, cluster string) (namespaces []string, err error) {
+	err = db.Query(ctx, func(rows pgx.Rows) error {
+		var name string
+		err := rows.Scan(&name)
+		namespaces = append(namespaces, name)
+		return err
+	}, `SELECT o.namespace FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id LEFT JOIN seen_brakes s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
+		WHERE c.name = $1 AND o.kind = 'AppliedResources' AND o.api_group = $2 AND o.name = $3 AND o.content @> '{"paused": true}' AND (s.by_agent OR o.content->>'pausedBy' = $4)
+		ORDER BY o.namespace`, cluster, autoscalingv1alpha1.GroupVersion.Group, autoscalingv1alpha1.AppliedResourcesName, autoscalingv1alpha1.PausedByAgent)
+	return namespaces, err
 }

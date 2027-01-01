@@ -53,6 +53,9 @@ CREATE TABLE seen_brakes (
     paused     boolean NOT NULL DEFAULT false,
     stopped    boolean NOT NULL DEFAULT false,
     revision   bigint NOT NULL DEFAULT 0,
+    -- Whether a pause of the agent goes on, also when somebody has paused everything since. Then only
+    -- that pause is in the object, and ending it ends both.
+    by_agent   boolean NOT NULL DEFAULT false,
     PRIMARY KEY (cluster_id, namespace)
 );
 CREATE INDEX cluster_objects_applied ON cluster_objects (cluster_id, namespace) WHERE kind = 'AppliedResources';

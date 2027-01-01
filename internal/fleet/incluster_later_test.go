@@ -420,6 +420,33 @@ func TestInCluster_SeenBrakes(t *testing.T) {
 	step(func(*autoscalingv1alpha1.AppliedResources) {})
 	want = append(want, "changes.stop person")
 	assert.Equal(t, want, events())
+
+	// The pause of the agent goes on beneath that of a person, and ends with it.
+	byAgent := func() []string {
+		t.Helper()
+		list, err := incluster.PausedByAgent(t.Context(), a.db, "east")
+		require.NoError(t, err)
+		return list
+	}
+	require.NoError(t, a.brake(incluster.None, appNamespace))
+	a.orders()
+	step(func(*autoscalingv1alpha1.AppliedResources) {})
+	assert.Empty(t, byAgent())
+	for _, first := range []string{"agent", "person"} {
+		if first == "agent" {
+			step(pause)
+			assert.Equal(t, []string{appNamespace}, byAgent())
+		}
+		require.NoError(t, a.brake(incluster.Pause, appNamespace))
+		a.orders()
+		step(func(*autoscalingv1alpha1.AppliedResources) {})
+		require.NotEqual(t, autoscalingv1alpha1.PausedByAgent, a.agent.Record(t, appNamespace).PausedBy)
+		assert.Equal(t, first == "agent", len(byAgent()) == 1, first)
+		require.NoError(t, a.brake(incluster.None, appNamespace))
+		a.orders()
+		step(func(*autoscalingv1alpha1.AppliedResources) {})
+		assert.Empty(t, byAgent())
+	}
 }
 
 // TestInCluster_NewLimit has a workload that would need a limit it doesn't have. An agent refuses
