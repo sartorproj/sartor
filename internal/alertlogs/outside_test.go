@@ -262,6 +262,15 @@ func TestOutside_Order(t *testing.T) {
 	f.work()
 	assert.Equal(t, []string{"clickhouse " + pod + "/app"}, sourcesOf(f.get("b").Items))
 	assert.Empty(t, two[1].asked())
+
+	// Nobody has to know that one doesn't have what the other has.
+	f.alert("c", 10*time.Minute, labels(other, "app"))
+	f.work()
+	logs = f.get("c")
+	assert.Equal(t, []string{"loki " + other + "/app"}, sourcesOf(logs.Items))
+	assert.Equal(t, []string{pod + "/app", other + "/app"}, two[0].asked())
+	assert.Equal(t, Ready, logs.Status)
+	assert.Empty(t, logs.Message)
 }
 
 // A service that is down is asked again a minute later, and one that refuses the login

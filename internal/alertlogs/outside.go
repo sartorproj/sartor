@@ -160,7 +160,7 @@ type outsiders struct {
 	sources []source
 	// down are the services that aren't asked for anything else.
 	down map[string]bool
-	// lacks are the logs that a service doesn't have, by its name.
+	// lacks are the logs that a service doesn't have, and no other one either, by its name.
 	lacks map[string][]string
 	notes []string
 }
@@ -216,8 +216,17 @@ func (o *outsiders) again(ctx context.Context) {
 
 // ask asks one service after the other for a log, with a part of the room, and reports
 // whether one has it.
-func (o *outsiders) ask(ctx context.Context, n name, parts int) bool {
+func (o *outsiders) ask(ctx context.Context, n name, parts int) (has bool) {
 	n.previous = false
+	var lack []string
+	defer func() {
+		if has {
+			return
+		}
+		for _, s := range lack {
+			o.lacks[s] = append(o.lacks[s], n.String())
+		}
+	}()
 	for at, s := range o.sources {
 		if o.down[s.id] {
 			continue
@@ -236,7 +245,7 @@ func (o *outsiders) ask(ctx context.Context, n name, parts int) bool {
 			o.failed(ctx, s, err)
 			continue
 		case len(items) == 0:
-			o.lacks[s.name] = append(o.lacks[s.name], n.String())
+			lack = append(lack, s.name)
 			continue
 		}
 		for _, i := range items {

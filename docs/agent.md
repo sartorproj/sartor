@@ -326,7 +326,7 @@ The rest is as for logs from the agent: the same time, 3 pods, 200 lines and 64 
 - Services don't tell which lines are from before a restart, so `previous` is always false.
 - If neither the alert nor the agent names the containers, those with lines are shown, up to 5 in a pod. Lines that don't say their container have `(unknown)` there.
 - Lines arrive there with a delay. Logs that were read in the first 2 minutes after the start of an alert are read once more after that.
-- If a service is down, `message` says it, and the server asks again every minute for an hour. If it has no lines of a pod, the server asks again every 10 minutes in the first hour.
+- If a service is down, `message` says it, and the server asks again every minute for an hour. If no service has lines of a pod, the server asks again every 10 minutes in the first hour.
 
 ## Prepare the server
 
