@@ -182,10 +182,15 @@ func (a *analysis) liveValues(
 	for i := range containers {
 		template[containers[i].Name] = sizing.CurrentResources(&containers[i])
 	}
+	stopped := false
 	if entry, ok := entryOf(applied, id.Kind, id.Name, object); ok && (change == "" || change == cmp.Or(entry.EarlierChange, entry.Change)) {
+		stopped = applied.Stopped && entry.Active
 		for name, c := range newPods(applied, entry, containers) {
 			live[name] = sizing.CurrentResources(c)
 		}
+	}
+	if len(live) == 0 && stopped {
+		return nil, nil, &NotLiveError{Message: "Everything that the agent changes is stopped, so new pods don't get the values now"}
 	}
 	if len(live) == 0 {
 		return nil, nil, &NotLiveError{Message: "New pods don't get the values of this change, so there is nothing to put into a pull request", Final: true}

@@ -81,7 +81,7 @@ const IN_GIT: Record<string, string> = {
   Waiting: 'Sartor opens a pull request with the values, but that did not work yet.',
   WaitingForApproval: 'The pull request with the values waits for an approval. Until it is merged, Git has the old ones. A sync from Git changes nothing about the pods.',
   Opened: 'Sartor opened a pull request with the values. Until it is merged, Git has the old ones. A sync from Git changes nothing about the pods.',
-  NotNeeded: 'There is no pull request.',
+  NotNeeded: 'Sartor leaves it as it is.',
   Closed: 'Sartor closed the pull request with the values, because the change was undone.',
 };
 

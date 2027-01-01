@@ -17,6 +17,7 @@ limitations under the License.
 package apply
 
 import (
+	"context"
 	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,7 +29,7 @@ import (
 // Discovery says what the API of the cluster has. Everybody who is signed in to a cluster may ask
 // for it.
 type Discovery interface {
-	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
+	ServerResourcesForGroupVersionWithContext(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
 }
 
 // Support is what the API of a cluster has for a change of pods without their workload.
@@ -41,9 +42,9 @@ type Support struct {
 
 // Discover asks the API what it has. Versions say little about that, because both can be turned off
 // and a distribution can have its own.
-func Discover(d Discovery) (s Support, err error) {
+func Discover(ctx context.Context, d Discovery) (s Support, err error) {
 	has := func(groupVersion, name string) (bool, error) {
-		list, err := d.ServerResourcesForGroupVersion(groupVersion)
+		list, err := d.ServerResourcesForGroupVersionWithContext(ctx, groupVersion)
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}

@@ -51,6 +51,9 @@ type policyProm struct {
 }
 
 func (p *policyProm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if noHistory(w, r) {
+		return
+	}
 	_ = r.ParseForm()
 	q := r.Form.Get("query")
 	p.mu.Lock()

@@ -6,7 +6,7 @@ import { policyClusters } from '@/lib/access';
 import { someCanApply } from '@/lib/applying';
 import { useServer } from '@/lib/server';
 import { keepsApprovals } from '@/lib/approval';
-import { APPLY_WITH, GUARDRAIL_FIELDS, isApprovalField, SETTING_FIELDS, usedFields } from '@/lib/sizing';
+import { APPLY_WITH, GUARDRAIL_FIELDS, isApprovalField, SETTING_FIELDS, usedFields, withApplyWith } from '@/lib/sizing';
 import { apiV2 } from '@/lib/v2/api';
 import { isMissing, isOutdated, isProblem, ProblemError } from '@/lib/v2/client';
 import { policiesQuery, policyPresetsQuery } from '@/lib/v2/queries';
@@ -162,7 +162,7 @@ export function PolicyForm({ policy }: { policy?: Policy }) {
                   label="Apply changes with"
                   value={draft.settings.applyWith ?? ''}
                   error={shown.settings.applyWith}
-                  onChange={(applyWith) => set({ settings: { ...draft.settings, applyWith, ...(applyWith !== 'agent' && { applyAutomatically: '' }) } })}
+                  onChange={(applyWith) => set({ settings: withApplyWith(draft.settings, applyWith) })}
                   options={APPLY_WITH}
                   none="Left to other policies"
                   hint="The agent gives the values to running pods. It needs that right, and a cluster that can change running pods, which its page shows."

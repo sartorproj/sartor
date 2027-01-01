@@ -656,7 +656,8 @@ func (s *stepper) first(p *progress) {
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
 		s.pods = p.can[:1]
-	case s.onlyRunning:
+	case s.onlyRunning, e.Automatic && p.notes.stuck():
+		// Nobody has looked at an automatic change, so a pod has to show first that the values are good.
 		if s.now.Sub(e.StartedAt.Time) >= s.firstMost {
 			s.fail(reasonIncomplete, "No pod could get the values. "+p.notes.first())
 		}

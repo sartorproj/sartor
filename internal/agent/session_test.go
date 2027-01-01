@@ -292,7 +292,7 @@ func TestSession_ClusterCapabilities(t *testing.T) {
 	a := server.agent(t, authority, newCluster(t, "uid-1"))
 	var asked atomic.Int32
 	a.timing.cluster = 10 * time.Millisecond
-	a.options.ClusterCapabilities = func() ([]string, error) {
+	a.options.ClusterCapabilities = func(context.Context) ([]string, error) {
 		switch asked.Add(1) {
 		case 1:
 			return []string{agentlink.CapabilityNoResize}, nil
@@ -309,7 +309,21 @@ func TestSession_ClusterCapabilities(t *testing.T) {
 	assert.Contains(t, server.hello.Load().GetAgent().GetCapabilities(), agentlink.CapabilityNoResize)
 	pause, _ := a.pause(err, time.Hour)
 	assert.Zero(t, pause)
-	assert.Contains(t, a.describe().GetCapabilities(), agentlink.CapabilityResize)
+	assert.Contains(t, a.describe(t.Context()).GetCapabilities(), agentlink.CapabilityResize)
+}
+
+// An API that doesn't answer must not take the time that the server waits for the agent.
+func TestSession_ClusterAway(t *testing.T) {
+	authority, _ := newAuthority(t)
+	server := &script{connect: func(s serverStream) error { return s.Send(welcome(nil, time.Hour)) }}
+	a := server.agent(t, authority, newCluster(t, "uid-1"))
+	a.timing.discover = 10 * time.Millisecond
+	a.options.ClusterCapabilities = func(ctx context.Context) ([]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	require.ErrorContains(t, a.attempt(t.Context()), "the server closed the connection")
+	assert.NotContains(t, server.hello.Load().GetAgent().GetCapabilities(), agentlink.CapabilityNoResize, "nobody knows yet")
 }
 
 func TestSession_StoresAuthoritiesLater(t *testing.T) {
@@ -517,7 +531,7 @@ func TestSession_Forecasts(t *testing.T) {
 	store := forecast.New(forecast.Options{Client: c.client, Namespace: "sartor", Elected: elected, Log: logr.Discard(), Now: func() time.Time { return now }})
 	go func() { _ = store.Start(t.Context()) }()
 	a.options.Forecasts, a.options.ForecastAddress = store, "http://forecast:8082"
-	d := a.describe()
+	d := a.describe(t.Context())
 	assert.Contains(t, d.GetCapabilities(), agentlink.CapabilityForecast)
 	assert.Equal(t, "http://forecast:8082", d.GetForecastAddress())
 	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")

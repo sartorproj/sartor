@@ -19,6 +19,7 @@ package fleet
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -654,6 +655,17 @@ func TestAutomatic_NeedsApproval(t *testing.T) {
 		assert.Equal(t, autoscalingv1alpha1.InGitNotNeeded, a.applied().InGit.State)
 		assert.Empty(t, a.git.PullRequests())
 	})
+	t.Run("nobody has decided", func(t *testing.T) {
+		a, r := waiting(t)
+		before := a.applied().InGit.TryAt
+		a.later.Add(int64(time.Hour))
+		a.keep()
+		in := a.applied().InGit
+		assert.Equal(t, autoscalingv1alpha1.InGitWaitingForApproval, in.State)
+		assert.Equal(t, r.ChangeID, in.Change)
+		assert.True(t, in.TryAt.After(before.Time))
+		assert.Equal(t, approval.Pending, a.request().State)
+	})
 	t.Run("rejected", func(t *testing.T) {
 		a, r := waiting(t)
 		require.NoError(t, a.decide(bob, r, false))
@@ -774,4 +786,99 @@ func TestAttack_AutomaticHeldBack(t *testing.T) {
 	a.apply()
 	require.Len(t, a.sent(), 1)
 	assert.Equal(t, "125m", a.sent()[0].GetContainers()[0].GetTo().GetCpuRequest())
+}
+
+// TestAutomatic_ClassOfARule has pods that are only Guaranteed because of a LimitRange. Running ones
+// can't get another class.
+func TestAutomatic_ClassOfARule(t *testing.T) {
+	list := func(cpu, memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+	a := newAutomatic(t)
+	a.east.Send(t, written("api", "east.yaml"), deployment("api"), namespaceObject(), &corev1.LimitRange{
+		ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: "rules"},
+		Spec:       corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{Type: corev1.LimitTypeContainer, Default: list("200m", "1Gi")}}},
+	})
+	s := a.analyzeNow()
+	require.Len(t, a.sent(), 1, readyCondition(t, s).Message)
+	to := a.sent()[0].GetContainers()[0].GetTo()
+	assert.Equal(t, []string{"512Mi", "512Mi"}, []string{to.GetMemoryRequest(), to.GetMemoryLimit()}, "it stays Guaranteed")
+}
+
+// TestAutomatic_StoppedMeanwhile stops the agent before the change has its pull request.
+func TestAutomatic_StoppedMeanwhile(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	stop := func(stopped bool) {
+		a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) { r.Stopped = stopped })
+		a.agent.Report(t)
+	}
+	stop(true)
+	a.keep()
+	assert.Empty(t, a.git.PullRequests())
+	in := a.applied().InGit
+	assert.Equal(t, autoscalingv1alpha1.InGitWaiting, in.State, in.Message)
+	assert.Contains(t, in.Message, "is stopped")
+
+	stop(false)
+	a.later.Add(int64(time.Hour))
+	a.keep()
+	assert.Len(t, a.git.PullRequests(), 1)
+	assert.Equal(t, autoscalingv1alpha1.InGitOpened, a.applied().InGit.State)
+}
+
+// TestAutomatic_UndoneAfterEdit has a person who changes the pull request before the change is undone.
+func TestAutomatic_UndoneAfterEdit(t *testing.T) {
+	for name, tt := range map[string]struct {
+		from, to string
+		state    autoscalingv1alpha1.InGitState
+	}{
+		"a value":       {"120m", "180m", autoscalingv1alpha1.InGitNotNeeded},
+		"nothing of it": {"kind: Deployment", "kind: Deployment # the api", autoscalingv1alpha1.InGitClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := opened(t)
+			file := a.inBranch()
+			edited := strings.Replace(file, tt.from, tt.to, 1)
+			require.NotEqual(t, file, edited)
+			a.git.SetFile(a.status(a.east, "api").BranchName, "east.yaml", edited)
+			a.reach(autoscalingv1alpha1.AppliedUndone)
+			a.keep()
+			in := a.applied().InGit
+			assert.Equal(t, tt.state, in.State, in.Message)
+			assert.Equal(t, tt.state == autoscalingv1alpha1.InGitClosed, a.git.PullRequests()[0].State == provider.StateClosed)
+			a.keep()
+			assert.Equal(t, tt.state, a.applied().InGit.State)
+		})
+	}
+}
+
+// TestAutomatic_UndoneMeanwhile has a pull request that isn't what Sartor knows when the change is undone.
+func TestAutomatic_UndoneMeanwhile(t *testing.T) {
+	t.Run("merged", func(t *testing.T) {
+		a := opened(t)
+		a.git.MergePR(a.git.PullRequests()[0].Number, time.Now(), "abc")
+		g := a.through(&gitOf{})
+		a.reach(autoscalingv1alpha1.AppliedUndone)
+		a.keep()
+		assert.Zero(t, g.closes)
+		in := a.applied().InGit
+		assert.Equal(t, autoscalingv1alpha1.InGitOpened, in.State)
+		assert.Equal(t, "It was merged before the change was undone", in.Message)
+		assert.Equal(t, provider.StateMerged, a.status(a.east, "api").Changes[0].State)
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		a := opened(t)
+		a.git.FailGetPullRequest(assert.AnError)
+		a.reach(autoscalingv1alpha1.AppliedUndone)
+		require.ErrorIs(t, inLanes(context.WithoutCancel(t.Context()), a.server, a.server.keepInGit), assert.AnError)
+		assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State)
+		assert.Contains(t, a.applied().InGit.Message, "It couldn't be closed yet: ")
+		a.git.FailGetPullRequest(nil)
+		a.later.Add(int64(time.Hour))
+		a.keep()
+		assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+	})
 }

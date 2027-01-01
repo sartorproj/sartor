@@ -136,6 +136,13 @@ export const GUARDRAIL_FIELDS: readonly SizingField[] = [
   { path: 'pullRequestOnly', label: 'Only pull requests', kind: 'select', options: YES_NO, hint: 'Yes keeps agents from applying changes, whatever other policies say' },
 ];
 
+/** Only the agent can apply changes without an approval, while that somebody has to approve them holds for other policies too. */
+export const withApplyWith = (drafts: Record<string, string>, applyWith: string): Record<string, string> => ({
+  ...drafts,
+  applyWith,
+  ...(applyWith !== 'agent' && drafts.applyAutomatically === 'true' && { applyAutomatically: '' }),
+});
+
 const APPLYING_FIELDS: ReadonlySet<string> = new Set(['applyWith', 'applyAutomatically', 'pullRequestOnly']);
 
 /** Leaves out what only matters with agents that apply changes, unless there is one or it is set already. */

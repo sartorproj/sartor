@@ -89,7 +89,7 @@ type Options struct {
 	Status StatusWriter
 	// ClusterCapabilities says what the API of the cluster can do. It is asked again from time to
 	// time, because a cluster can be upgraded. Nil means that the server isn't told.
-	ClusterCapabilities func() ([]string, error)
+	ClusterCapabilities func(context.Context) ([]string, error)
 	// Changes is nil unless the agent may change pods.
 	Changes Changes
 	// ApplyLimits are those of Changes, for the server.
@@ -147,10 +147,12 @@ type timing struct {
 	// controller is how often the agent looks for a controller, and cluster how often for what
 	// the API of the cluster can do.
 	controller, cluster time.Duration
+	// discover is how long the API of the cluster has to say that.
+	discover time.Duration
 }
 
 var defaultTiming = timing{
-	dial: 10 * time.Second, start: 15 * time.Second, retry: time.Second, retryMax: 5 * time.Minute,
+	dial: 10 * time.Second, start: 15 * time.Second, discover: 5 * time.Second, retry: time.Second, retryMax: 5 * time.Minute,
 	files: 5 * time.Second, refused: time.Minute, superseded: 5 * time.Minute, tooOld: 10 * time.Minute, sync: 10 * time.Second, volatile: 5 * time.Minute,
 	renew: time.Hour, renewAgain: 2 * time.Minute, away: 15 * time.Minute, controller: controllerCheck, cluster: 10 * time.Minute,
 }
@@ -421,7 +423,7 @@ func (a *Agent) register(ctx context.Context) error {
 	err = a.eachServer(ctx, pki.PinnedConfig(pin), func(ctx context.Context, c agentv1.AgentServiceClient, _ *url.URL) error {
 		ctx, cancel := context.WithTimeout(ctx, a.timing.dial+a.timing.start)
 		defer cancel()
-		registered, err = c.Register(ctx, &agentv1.RegisterRequest{Token: token, CertificateRequest: request, Agent: a.describe()})
+		registered, err = c.Register(ctx, &agentv1.RegisterRequest{Token: token, CertificateRequest: request, Agent: a.describe(ctx)})
 		return err
 	})
 	if err != nil {
@@ -451,7 +453,7 @@ func (a *Agent) register(ctx context.Context) error {
 	return nil
 }
 
-func (a *Agent) describe() *agentv1.Agent {
+func (a *Agent) describe(ctx context.Context) *agentv1.Agent {
 	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate, agentlink.CapabilityMark,
 		agentlink.CapabilityNodes, agentlink.CapabilityChanges, agentlink.CapabilityPodLogs}, collect.Capabilities()...)
 	if a.options.Queries != nil {
@@ -469,7 +471,7 @@ func (a *Agent) describe() *agentv1.Agent {
 	a.cluster = nil
 	if a.options.ClusterCapabilities != nil {
 		var err error
-		if a.cluster, err = a.options.ClusterCapabilities(); err != nil {
+		if a.cluster, err = a.clusterCapabilities(ctx); err != nil {
 			a.options.Log.Info("Can't find out what the API of the cluster can do", "error", err.Error())
 		}
 		capabilities = append(capabilities, a.cluster...)
@@ -482,6 +484,14 @@ func (a *Agent) describe() *agentv1.Agent {
 		Version: a.options.Version, ClusterUid: a.options.ClusterUID, Instance: a.options.Instance,
 		KubernetesVersion: a.options.KubernetesVersion, Capabilities: capabilities, ForecastAddress: address,
 	}
+}
+
+// clusterCapabilities gives the API of the cluster only a part of the time that the server waits for
+// the agent.
+func (a *Agent) clusterCapabilities(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.timing.discover)
+	defer cancel()
+	return a.options.ClusterCapabilities(ctx)
 }
 
 // answer turns the error of a call into a refusal, if it is one.

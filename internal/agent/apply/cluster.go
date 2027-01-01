@@ -79,7 +79,7 @@ func (a *Applier) checkAPI(ctx context.Context) (*Support, *autoscalingv1alpha1.
 	a.mu.Unlock()
 	if a.Discovery == nil {
 		support = &Support{Resize: true, NewPods: true}
-	} else if s, err := Discover(a.Discovery); err == nil {
+	} else if s, err := Discover(ctx, a.Discovery); err == nil {
 		support = &s
 	} else if support == nil {
 		return nil, notice(reasonUnknown, "The agent can't find out if the cluster can change running pods: "+err.Error())

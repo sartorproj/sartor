@@ -77,7 +77,7 @@ import (
 var testTiming = timing{
 	dial: 2 * time.Second, start: 2 * time.Second, retry: 20 * time.Millisecond, retryMax: 100 * time.Millisecond,
 	files: 50 * time.Millisecond, refused: 50 * time.Millisecond, superseded: time.Hour, tooOld: time.Hour, sync: 20 * time.Millisecond, volatile: time.Hour,
-	renew: time.Hour, renewAgain: 0, away: time.Hour, controller: 20 * time.Millisecond,
+	renew: time.Hour, renewAgain: 0, away: time.Hour, controller: 20 * time.Millisecond, discover: time.Second,
 }
 
 var by = actor.Actor{Kind: actor.System, Name: "test"}

@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -157,5 +158,54 @@ func TestAutomaticFailed(t *testing.T) {
 		"a trigger for KEDA next": {[]autoscalingv1alpha1.ChangeRecord{{Trigger: &autoscalingv1alpha1.ChangeTrigger{}}, failed}, true},
 	} {
 		assert.Equal(t, tt.want, AutomaticFailed(&autoscalingv1alpha1.TailoringStatus{Changes: tt.changes}), name)
+	}
+}
+
+// TestOnlyInPlace_Together has containers that each keep the class of the pod, and not all of them together.
+func TestOnlyInPlace_Together(t *testing.T) {
+	live := map[string]autoscalingv1alpha1.ResourceRequirements{}
+	pod := &corev1.PodSpec{}
+	updates := make([]writer.ResourceUpdate, 0, 2)
+	for _, name := range []string{"app", "proxy"} {
+		has, to := inPlaceValues("50m/100m/64Mi/64Mi"), inPlaceValues("100m/100m//")
+		live[name] = has
+		pod.Containers = append(pod.Containers, corev1.Container{
+			Name: name, Resources: corev1.ResourceRequirements{Requests: asList(has.Requests), Limits: asList(has.Limits)},
+		})
+		updates = append(updates, writer.ResourceUpdate{ContainerName: name, Requests: writerValues(to.Requests), Limits: writerValues(to.Limits)})
+	}
+	target := &writeback.AgentTarget{Live: live, Pod: pod, RunningOnly: true}
+	kept, why := onlyInPlace(updates[:1], target, nil, nil)
+	assert.Len(t, kept, 1)
+	assert.Empty(t, why)
+	kept, why = onlyInPlace(updates, target, nil, nil)
+	assert.Empty(t, kept)
+	require.Len(t, why, 1)
+	assert.Contains(t, why[0], "all containers together")
+}
+
+func TestDecideForGit(t *testing.T) {
+	decides := func(d *Decided, err error) func(context.Context) (*Decided, error) {
+		return func(context.Context) (*Decided, error) { return d, err }
+	}
+	automatic := &Decided{Agent: &writeback.AgentTarget{Automatic: true}}
+	for name, tt := range map[string]struct {
+		has   *Decided
+		toGit func(context.Context) (*Decided, error)
+		err   error
+	}{
+		"Git already":               {has: &Decided{}, toGit: decides(&Decided{}, nil)},
+		"somebody approves it":      {has: &Decided{Agent: &writeback.AgentTarget{}}, toGit: decides(&Decided{}, nil)},
+		"no other way":              {has: automatic},
+		"still the agent":           {has: automatic, toGit: decides(automatic, nil)},
+		"the decision can't be had": {has: automatic, toGit: decides(nil, assert.AnError), err: assert.AnError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := &Engine{ToGit: tt.toGit, decided: tt.has}
+			ok, err := e.decideForGit(t.Context(), &autoscalingv1alpha1.Tailoring{})
+			assert.ErrorIs(t, err, tt.err)
+			assert.False(t, ok)
+			assert.Same(t, tt.has, e.decided)
+		})
 	}
 }

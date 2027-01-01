@@ -387,8 +387,8 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		Client: direct, Name: types.NamespacedName{Namespace: namespace, Name: f.identitySecret},
 	}
 	o.Status, o.Leases = agent.Tailorings{Client: direct}, direct
-	o.ClusterCapabilities = func() ([]string, error) {
-		s, err := apply.Discover(disco)
+	o.ClusterCapabilities = func(ctx context.Context) ([]string, error) {
+		s, err := apply.Discover(ctx, disco)
 		if err != nil {
 			return nil, err
 		}

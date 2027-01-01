@@ -169,7 +169,7 @@ func (f *Fleet) forAgent(
 	if err != nil {
 		return nil, err
 	}
-	d.Agent.Pod, d.Agent.RunningOnly = pod, place.Resize == clusters.ResizeRunningPods
+	d.Agent.RunningOnly = place.Resize == clusters.ResizeRunningPods
 	d.Agent.Limits, d.Agent.UID, d.Agent.Template = place.ApplyLimits, string(object.GetUID()), map[string]autoscalingv1alpha1.ResourceRequirements{}
 	for i := range containers {
 		d.Agent.Template[containers[i].Name] = sizing.CurrentResources(&containers[i])
@@ -180,6 +180,7 @@ func (f *Fleet) forAgent(
 			return nil, fmt.Errorf("listing the LimitRanges: %w", err)
 		}
 	}
+	d.Agent.Pod = podvalues.WithDefaults(pod, ranges.Items)
 	d.Agent.Live = map[string]autoscalingv1alpha1.ResourceRequirements{}
 	for name, v := range d.Agent.Template {
 		d.Agent.Live[name] = resourcesOf(podvalues.Defaulted(engine.AppliedValuesOf(v), ranges.Items))

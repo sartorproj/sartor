@@ -38,6 +38,9 @@ import (
 func replicaPrometheus(t *testing.T, replicas string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if noHistory(w, r) {
+			return
+		}
 		result := []map[string]interface{}{}
 		switch {
 		case strings.Contains(r.FormValue("query"), "kube_deployment_spec_replicas"):

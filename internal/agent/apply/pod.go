@@ -171,7 +171,7 @@ func resizing(p *corev1.Pod) (resize, time.Time) {
 
 // settled reports whether the containers have what the pod asks for, as far as the kubelet says it.
 // Until it has looked at a change, no condition tells that there is one, and before Kubernetes 1.34
-// no generation does either.
+// no generation does either. What it has reserved is exactly that, and only what runs is rounded.
 func settled(p *corev1.Pod) bool {
 	want := podValues(p)
 	for _, s := range p.Status.ContainerStatuses {
@@ -181,7 +181,7 @@ func settled(p *corev1.Pod) bool {
 		}
 		given := valuesOf(corev1.ResourceRequirements{Requests: s.AllocatedResources})
 		has := valuesOf(*s.Resources)
-		if !about(given.CPURequest, w.CPURequest, cpuSlack) || !about(given.MemoryRequest, w.MemoryRequest, memorySlack) ||
+		if !reserved(given.CPURequest, w.CPURequest) || !reserved(given.MemoryRequest, w.MemoryRequest) ||
 			!about(has.CPURequest, w.CPURequest, cpuSlack) || !about(has.CPULimit, w.CPULimit, cpuSlack) ||
 			!about(has.MemoryRequest, w.MemoryRequest, memorySlack) || !about(has.MemoryLimit, w.MemoryLimit, memorySlack) {
 			return false
@@ -197,6 +197,11 @@ const (
 	// memorySlack is a page, which can have up to 64 KiB. It is in thousandths of a byte.
 	memorySlack = 64 << 10 * 1000
 )
+
+// reserved is about without a tolerance.
+func reserved(has, want *resource.Quantity) bool {
+	return has == nil || want == nil || has.Cmp(*want) == 0
+}
 
 // about reports whether a container has what it should, in thousandths. What the kubelet doesn't
 // say counts as right. Below the slack, only values that are as small are the same.

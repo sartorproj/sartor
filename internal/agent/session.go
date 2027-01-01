@@ -157,7 +157,7 @@ func (s *session) watchCluster() error {
 			return nil
 		case <-time.After(s.timing.cluster):
 		}
-		if now, err := s.options.ClusterCapabilities(); err == nil && !slices.Equal(now, s.cluster) {
+		if now, err := s.clusterCapabilities(s.ctx); err == nil && !slices.Equal(now, s.cluster) {
 			return errClusterChanged
 		}
 	}

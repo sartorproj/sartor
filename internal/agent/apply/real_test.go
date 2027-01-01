@@ -91,7 +91,7 @@ func realCluster(t *testing.T) *real {
 	version, err := disc.ServerVersion()
 	require.NoError(t, err)
 	r.version, r.disc = version.GitVersion, disc
-	r.api, err = Discover(disc)
+	r.api, err = Discover(t.Context(), disc)
 	require.NoError(t, err)
 	t.Logf("Kubernetes %s: %+v", r.version, r.api)
 

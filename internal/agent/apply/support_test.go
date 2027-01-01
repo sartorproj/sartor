@@ -17,6 +17,8 @@ limitations under the License.
 package apply
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -38,7 +40,7 @@ import (
 // served is what an API says it has. A group that isn't there doesn't exist.
 type served map[string][]string
 
-func (s served) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+func (s served) ServerResourcesForGroupVersionWithContext(_ context.Context, groupVersion string) (*metav1.APIResourceList, error) {
 	names, ok := s[groupVersion]
 	if !ok {
 		return nil, apierrors.NewNotFound(schema.GroupResource{}, groupVersion)
@@ -76,7 +78,7 @@ func TestDiscover(t *testing.T) {
 		"half of an answer": {api: served{"v1": {"pods/resize"}, admissionGroup: nil}, err: errAway},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := Discover(tt.api)
+			got, err := Discover(t.Context(), tt.api)
 			require.ErrorIs(t, err, tt.err)
 			assert.Equal(t, tt.want, got)
 			if err == nil {
@@ -216,6 +218,15 @@ func TestStep_Stuck(t *testing.T) {
 		assert.False(t, s.e.Active, "nobody has seen a pod with the values")
 		assert.Equal(t, 3, s.count(git))
 	})
+	t.Run("no pod, automatic", func(t *testing.T) {
+		s := newSim(t, 3, git, to)
+		s.e.Automatic, s.full, s.every = true, true, time.Minute
+		s.run(2 * time.Hour)
+		assert.Equal(t, failed, s.e.Phase)
+		assert.Equal(t, reasonIncomplete, s.e.Reason)
+		assert.False(t, s.e.Active, "new pods don't get what no pod has shown to be good")
+		assert.Equal(t, git, s.fresh())
+	})
 	for name, set := range map[string]func(*sim){
 		"only running": func(s *sim) { s.onlyRunning = true },
 		"automatic":    func(s *sim) { s.e.Automatic = true },
@@ -340,32 +351,36 @@ func TestStep_OldNode(t *testing.T) {
 
 // What the kubelet says right after a change, in Kubernetes 1.33.
 func TestResizing_Status(t *testing.T) {
-	pod := func(spec, status string) *corev1.Pod {
+	pod := func(spec, reserved, status string) *corev1.Pod {
 		r := resourcesOf(status)
 		return &corev1.Pod{
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: resourcesOf(spec)}}},
 			Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{
-				{Name: "other"}, {Name: "app", Resources: &r, AllocatedResources: r.Requests}}},
+				{Name: "other"}, {Name: "app", Resources: &r, AllocatedResources: resourcesOf(reserved).Requests}}},
 		}
 	}
 	for name, tt := range map[string]struct {
 		spec, status string
 		want         resize
+		// reserved is spec when it is empty.
+		reserved string
 	}{
-		"same":              {"200m/400m/256Mi/256Mi", "200m/400m/256Mi/256Mi", resizeDone},
-		"cpu request":       {"150m//256Mi/256Mi", "200m//256Mi/256Mi", resizeGoing},
-		"cpu limit":         {"200m/300m/256Mi/256Mi", "200m/400m/256Mi/256Mi", resizeGoing},
-		"memory limit":      {"200m//512Mi/512Mi", "200m//512Mi/256Mi", resizeGoing},
-		"memory request":    {"200m//512Mi/512Mi", "200m//256Mi/512Mi", resizeGoing},
-		"shares are coarse": {"151m//256Mi/256Mi", "150m//256Mi/256Mi", resizeDone},
-		"very little":       {"2m/5m/256Mi/256Mi", "3m/10m/256Mi/256Mi", resizeDone},
-		"from very little":  {"50m/5m/256Mi/256Mi", "3m/10m/256Mi/256Mi", resizeGoing},
-		"a page":            {"200m//256Mi/268435457", "200m//256Mi/256Mi", resizeDone},
-		"limits only":       {"200m/200m/256Mi/256Mi", "200m/200m/256Mi/256Mi", resizeDone},
-		"limit isn't named": {"200m/200m/256Mi/256Mi", "200m//256Mi/256Mi", resizeDone},
+		"same":              {"200m/400m/256Mi/256Mi", "200m/400m/256Mi/256Mi", resizeDone, ""},
+		"cpu request":       {"150m//256Mi/256Mi", "200m//256Mi/256Mi", resizeGoing, ""},
+		"cpu limit":         {"200m/300m/256Mi/256Mi", "200m/400m/256Mi/256Mi", resizeGoing, ""},
+		"memory limit":      {"200m//512Mi/512Mi", "200m//512Mi/256Mi", resizeGoing, ""},
+		"memory request":    {"200m//512Mi/512Mi", "200m//256Mi/512Mi", resizeGoing, ""},
+		"shares are coarse": {"151m//256Mi/256Mi", "150m//256Mi/256Mi", resizeDone, ""},
+		"very little":       {"2m/5m/256Mi/256Mi", "3m/10m/256Mi/256Mi", resizeDone, ""},
+		"from very little":  {"50m/5m/256Mi/256Mi", "3m/10m/256Mi/256Mi", resizeGoing, ""},
+		"a page":            {"200m//256Mi/268435457", "200m//256Mi/256Mi", resizeDone, ""},
+		"limits only":       {"200m/200m/256Mi/256Mi", "200m/200m/256Mi/256Mi", resizeDone, ""},
+		"limit isn't named": {"200m/200m/256Mi/256Mi", "200m//256Mi/256Mi", resizeDone, ""},
+		"not reserved yet":  {"5m//256Mi/256Mi", "5m//256Mi/256Mi", resizeGoing, "8m//256Mi/256Mi"},
+		"nearly reserved":   {"200m//256Mi/256Mi", "200m//256Mi/256Mi", resizeGoing, "200m//268435455/256Mi"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			is, _ := resizing(pod(tt.spec, tt.status))
+			is, _ := resizing(pod(tt.spec, cmp.Or(tt.reserved, tt.spec), tt.status))
 			assert.Equal(t, tt.want, is)
 		})
 	}

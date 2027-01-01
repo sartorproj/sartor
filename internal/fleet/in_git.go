@@ -33,6 +33,7 @@ import (
 	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -249,13 +250,17 @@ func (f *Fleet) closeInGit(ctx context.Context, r inGitRow) error {
 			out.State, out.Message = autoscalingv1alpha1.InGitNotNeeded, "The "+name+" has other values by now, so it stays open"
 			return nil
 		}
+		req, err := w.Prepare(ctx, f.Log)
+		if err != nil {
+			return err
+		}
 		gp := w.Atelier.Spec.GitProvider
 		repository, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, w.Tailoring.Spec.WriteBack.Repository)
 		if err != nil {
 			return err
 		}
 		var pr *provider.PullRequest
-		same := true
+		same, edited := true, false
 		err = run.git.Read(ctx, func() error {
 			p, err := w.Engine.GitProvider(ctx, w.Atelier)
 			if err != nil {
@@ -265,6 +270,9 @@ func (f *Fleet) closeInGit(ctx context.Context, r inGitRow) error {
 				return err
 			}
 			if same, err = provider.SamePullRequest(ctx, p, open.PRUrl, pr); err != nil || !same {
+				return err
+			}
+			if edited, err = writeback.Edited(ctx, p, req, pr, open.Written); err != nil || edited {
 				return err
 			}
 			url := pr.URL
@@ -280,6 +288,10 @@ func (f *Fleet) closeInGit(ctx context.Context, r inGitRow) error {
 		}
 		if !same {
 			out.State, out.Message = autoscalingv1alpha1.InGitNotNeeded, "The "+name+" is in another repository by now, so it stays open"
+			return nil
+		}
+		if edited {
+			out.State, out.Message = autoscalingv1alpha1.InGitNotNeeded, "Somebody has changed the values in the "+name+", so it stays open"
 			return nil
 		}
 		if pr.State == provider.StateMerged {

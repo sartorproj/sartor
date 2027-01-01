@@ -164,7 +164,7 @@ type AgentTarget struct {
 	Changed []string
 	// Limits are what the agent allows, or nil if it hasn't said. It checks them itself too.
 	Limits *podvalues.Limits
-	// Pod is what the pod template says.
+	// Pod is what the pod template says, with what a LimitRange adds.
 	Pod *corev1.PodSpec
 	// RunningOnly is true when new pods come with Template, until the agent changes them too.
 	RunningOnly bool

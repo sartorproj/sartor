@@ -4066,8 +4066,8 @@ export interface components {
         AppliedInGit: {
             /**
              * @description `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
-             *     the values, Sartor doesn't know the file or somebody rejected it, or `Closed` when Sartor closed it because the change was undone before
-             *     the merge. There can be others.
+             *     the values, Sartor doesn't know the file, somebody rejected it, or somebody has changed it before the change was undone, or `Closed` when
+             *     Sartor closed it because the change was undone before the merge. There can be others.
              */
             state: string;
             /** @description Why. */
@@ -4346,8 +4346,8 @@ export interface components {
             /**
              * @description How changes get to the workload; `pullRequest` without any. Only a policy can say `agent`, and an override only `pullRequest`.
              *     Somebody has to approve each change of an agent, unless `applyAutomatically` is true, and a policy with
-             *     `agent` can't have `approval.required: false` without that. A server where nobody can sign in, or nobody in the scope of the policy can
-             *     approve, refuses `agent` with `409` and `approvals_unavailable`.
+             *     `agent` can't have `approval.required: false` without that. Without `applyAutomatically`, a server where nobody can
+             *     sign in, or nobody in the scope of the policy can approve, refuses `agent` with `409` and `approvals_unavailable`.
              */
             applyWith?: components["schemas"]["ApplyWith"];
             /**

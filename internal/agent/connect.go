@@ -138,7 +138,7 @@ func (a *Agent) connect(ctx context.Context) error {
 		stream, err := c.Connect(ctx)
 		if err == nil {
 			err = stream.Send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_Hello{Hello: &agentv1.Hello{
-				Agent: a.describe(), Mark: a.identity.mark, ApplyLimits: a.options.ApplyLimits,
+				Agent: a.describe(ctx), Mark: a.identity.mark, ApplyLimits: a.options.ApplyLimits,
 			}}})
 		}
 		if err != nil && stream == nil {

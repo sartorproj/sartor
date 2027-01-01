@@ -334,3 +334,20 @@ func TestApplier_RefusedResize(t *testing.T) {
 		})
 	}
 }
+
+func TestApplier_CheckPolicyUnread(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"the API has none": {&meta.NoKindMatchError{GroupKind: schema.GroupKind{Kind: "MutatingAdmissionPolicy"}}, reasonPolicyMissing},
+		"not installed":    {apierrors.NewNotFound(schema.GroupResource{}, PolicyName), reasonPolicyMissing},
+		"no answer":        {errAway, reasonUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := reading(t, func(any) error { return tt.err }).checkPolicy(t.Context())
+			require.NotNil(t, n)
+			assert.Equal(t, tt.reason, n.Reason)
+		})
+	}
+}

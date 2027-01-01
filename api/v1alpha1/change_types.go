@@ -166,8 +166,8 @@ type ChangeApplied struct {
 // AppliedInGit is the PR or MR for a change that an agent has applied automatically.
 type AppliedInGit struct {
 	// State is Waiting until Git can be asked again, WaitingForApproval until somebody has approved
-	// it, Opened, NotNeeded when there is nothing to write or nowhere to write it, or Closed when
-	// Sartor closed it after the change was undone.
+	// it, Opened, NotNeeded when there is nothing to write, nowhere to write it, or Sartor leaves an open
+	// one as it is, or Closed when Sartor closed it after the change was undone.
 	// +kubebuilder:validation:Enum=Waiting;WaitingForApproval;Opened;NotNeeded;Closed
 	State InGitState `json:"state"`
 	// Message says why.

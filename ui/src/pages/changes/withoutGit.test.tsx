@@ -135,7 +135,7 @@ describe('the page of one change', () => {
     expect(asked).not.toContain('It tries again');
     expect(asked).not.toContain('The cluster differs from Git');
     expect(await page({ state: 'Opened', change: 'chg_1', message: "It couldn't be closed yet: the Git provider is busy", tryAt })).toContain(`It couldn't be closed yet: the Git provider is busy. It tries again after ${when(tryAt)}.`);
-    expect(await page({ state: 'NotNeeded', message: 'Git has these values already' })).toContain('There is no pull request. Git has these values already.');
+    expect(await page({ state: 'NotNeeded', message: 'Git has these values already' })).toContain('Sartor leaves it as it is. Git has these values already.');
     expect(await page({ state: 'SomethingNew' })).toContain('In Git: SomethingNew');
     expect(await page()).not.toContain('In Git:');
     const undone = await show(<ChangeDetail />, 'applying', {

@@ -1887,8 +1887,8 @@ type AppliedInGit struct {
 	Message *string `json:"message,omitempty"`
 
 	// State `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
-	// the values, Sartor doesn't know the file or somebody rejected it, or `Closed` when Sartor closed it because the change was undone before
-	// the merge. There can be others.
+	// the values, Sartor doesn't know the file, somebody rejected it, or somebody has changed it before the change was undone, or `Closed` when
+	// Sartor closed it because the change was undone before the merge. There can be others.
 	State string `json:"state"`
 
 	// TryAt When Sartor looks at it again, to open the pull request or to close it.
