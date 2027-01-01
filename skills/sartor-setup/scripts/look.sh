@@ -149,8 +149,8 @@ echo "## Possible sources of metrics and alerts"
 k get services -A -o go-template='{{range .items}}{{$n := .metadata}}{{range .spec.ports}}{{$n.name}} http://{{$n.name}}.{{$n.namespace}}.svc:{{.port}}{{"\n"}}{{end}}{{end}}' 2>/dev/null |
   awk '
     $1 ~ /(node-exporter|operator|kube-state|pushgateway|headless|operated)/ { next }
-    $1 ~ /alertmanager/ && $2 ~ /:(9093|80)$/ { print "alerts:  " $2; next }
-    $1 ~ /(prometheus|victoria|vmsingle|vmselect|thanos-query|mimir|clickhouse)/ && $2 ~ /:(9090|9009|8428|8481|8123|8080|80)$/ { print "metrics: " $2 }
+    $1 ~ /alertmanager/ { if ($2 ~ /:(9093|80)$/) print "alerts:  " $2; next }
+    $1 ~ /(prometheus|victoria|vmsingle|vmselect|thanos-query|mimir|clickhouse)/ && $2 ~ /:(9090|9009|8428|8481|8123|80)$/ { print "metrics: " $2 }
     END { if (NR == 0) print "No services, or no right to list them." }'
 
 echo

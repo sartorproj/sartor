@@ -42,7 +42,7 @@ bash scripts/set-secret.sh --context CONTEXT -n sartor-system --random --copy-to
 bash scripts/set-secret.sh --context CONTEXT -n sartor-system sartor-integrations SARTOR_ALERTMANAGER_CLUSTER
 ```
 
-3. Apply it in Sartor first, then change Alertmanager. Find out who manages its configuration (a Helm chart, an operator, Git, or a ConfigMap that somebody applied by hand). The [receiver and the route](https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md#setup) are in the documentation. In the cluster, the address is `http://sartor-server.sartor-system.svc.cluster.local:8080/api/v2/alert-receivers/alertmanager` — with the full name, because some resolvers answer unknown names with a wrong address outside the cluster.
+3. Apply it in Sartor first, then change Alertmanager. Find out who manages its configuration (a Helm chart, an operator, Git, or a ConfigMap that somebody applied by hand). The [receiver and the route](https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md#setup) are in the documentation. In the cluster, the address is `http://sartor-server.sartor-system.svc.cluster.local.:8080/api/v2/alert-receivers/alertmanager` — with a dot at the end, so that the name is used exactly as written. Without it, resolvers try their search domains first, and a wildcard domain there can send the alerts, with their token, to a server outside the cluster.
 
 4. **This is the configuration that wakes people up.** It can also hold secrets, such as URLs of webhooks, so don't print it. If it is only in the cluster, save a copy to a local file first, outside Git. Add this, and mount the Secret `sartor-alertmanager` at the path of `credentials_file`:
 
@@ -58,7 +58,7 @@ route:
 receivers:
   - name: sartor
     webhook_configs:
-      - url: http://sartor-server.sartor-system.svc.cluster.local:8080/api/v2/alert-receivers/alertmanager
+      - url: http://sartor-server.sartor-system.svc.cluster.local.:8080/api/v2/alert-receivers/alertmanager
         max_alerts: 500
         http_config:
           authorization:
@@ -72,12 +72,18 @@ receivers:
 amtool config routes test --config.file=FILE severity=critical namespace=NAMESPACE
 ```
 
-   Without `amtool` here, run it in the pod of Alertmanager. Say before you apply it:
+   Without `amtool` here, run it in the pod of Alertmanager. Its image has no shell, so nothing can be copied in; the program reads the file from standard input instead:
+
+```bash
+kubectl --context CONTEXT exec -i -n NAMESPACE POD -- amtool config routes test --config.file=/dev/stdin severity=critical namespace=NAMESPACE < FILE
+```
+
+Say before you apply it:
 
    - **Everything that fires is sent once more, to everybody,** because the existing routes are one level deeper now. PagerDuty and others can take that for something new, and incidents that are open there may have to be closed by hand. Best do it while little fires. Going back has the same effect.
    - A new mount restarts Alertmanager, and silences can get lost.
 
-5. It is `connected` after the first alert. `/api/v2/alerts` shows the alert, and under its id also whether a message was sent. **Don't send a test alert on your own:** it goes to everybody on call. Say who would get it, and let the user decide or wait for a real one.
+5. It is `connected` after the first alert. `/api/v2/alerts` shows the alert, and under its id also whether a message was sent. If it stays `notChecked`, Alertmanager can't deliver: read its log, and the counter `alertmanager_notifications_failed_total` in its metrics. What failed there — the address above all — is what is wrong in its configuration. **Don't send a test alert on your own:** it goes to everybody on call. Say who would get it, and let the user decide or wait for a real one.
 
 Way back: remove the receiver and its route from Alertmanager first, then the key, and restart the server.
 

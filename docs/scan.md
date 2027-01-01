@@ -10,7 +10,7 @@ It analyzes every Deployment, StatefulSet and DaemonSet, every CronJob, Job and 
 
 ## Install
 
-Every release has a `sartor-cli_<OS>_<arch>` archive for Linux, macOS and Windows on the [releases page](https://github.com/sartorproj/sartor/releases). To build it from source, run `make build-cli`, which writes `bin/sartor`.
+To build it from source, run `make build-cli`, which writes `bin/sartor`. Releases after v0.3.0 will have a `sartor-cli_<OS>_<arch>` archive for Linux, macOS and Windows on the [releases page](https://github.com/sartorproj/sartor/releases).
 
 ## Usage data
 

@@ -22,13 +22,17 @@ metrics:
 server:
   autoDiscover:
     enabled: true        # Shows what all workloads could save
+  image: {tag: "6d8e6e5"}   # A build that supports this chart
+agent:
+  image: {tag: "6d8e6e5"}
 ui:
   enabled: true
+  image: {tag: "96e1dfd"}
 ```
 
 It only reads. Quote every image tag: a tag of only digits, or like `12e4567`, becomes a number in YAML without quotes.
 
-If the comments of the values, or an error of Helm, say that the modes need newer images, read [Images](https://github.com/sartorproj/sartorproj-helm#images) and ask the user which build to use.
+The images of the chart itself are releases, and they refuse the modes above, so the example names builds that support this chart. With a newer chart, take the builds that its [Images](https://github.com/sartorproj/sartorproj-helm#images) names for what you use, and propose them in the values file. Never ask the user to name a build. If Helm's check job still fails, its log says which build it needs.
 
 ## Chart values
 
