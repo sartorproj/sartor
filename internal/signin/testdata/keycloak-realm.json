@@ -2,45 +2,100 @@
   "realm": "sartor",
   "enabled": true,
   "sslRequired": "none",
-  "groups": [{"name": "platform-admins"}, {"name": "shop"}],
+  "groups": [
+    {
+      "name": "platform-admins"
+    },
+    {
+      "name": "shop"
+    }
+  ],
   "clientScopes": [
     {
-      "name": "basic", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "false"},
+      "name": "basic",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
       "protocolMappers": [
         {
-          "name": "sub", "protocol": "openid-connect", "protocolMapper": "oidc-sub-mapper",
-          "config": {"access.token.claim": "true", "introspection.token.claim": "true"}
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
     {
-      "name": "profile", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "true"},
+      "name": "profile",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
       "protocolMappers": [
         {
-          "name": "name", "protocol": "openid-connect", "protocolMapper": "oidc-full-name-mapper",
-          "config": {"id.token.claim": "true", "access.token.claim": "true"}
+          "name": "name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
         },
         {
-          "name": "user name", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "config": {"user.attribute": "username", "claim.name": "preferred_username", "jsonType.label": "String", "id.token.claim": "true", "access.token.claim": "true"}
+          "name": "user name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "username",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
         }
       ]
     },
     {
-      "name": "email", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "true"},
+      "name": "email",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
       "protocolMappers": [
         {
-          "name": "email", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "config": {"user.attribute": "email", "claim.name": "email", "jsonType.label": "String", "id.token.claim": "true", "access.token.claim": "true"}
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "email",
+            "claim.name": "email",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
         }
       ]
     },
     {
-      "name": "sartor", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "true"},
+      "name": "sartor",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
       "protocolMappers": [
         {
-          "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
-          "config": {"included.custom.audience": "http://localhost:8080/mcp", "access.token.claim": "true", "id.token.claim": "false"}
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "http://localhost:8080/mcp",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
         }
       ]
     }
@@ -51,10 +106,17 @@
       "secret": "client-secret-for-tests",
       "protocol": "openid-connect",
       "publicClient": false,
-      "defaultClientScopes": ["basic", "profile", "email"],
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email"
+      ],
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "redirectUris": ["http://localhost:8080/api/v2/auth/callback/main", "http://localhost:5173/api/v2/auth/callback/main"],
+      "redirectUris": [
+        "http://localhost:8080/api/v2/auth/callback/main",
+        "http://localhost:5173/api/v2/auth/callback/main"
+      ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:8080/sign-in##http://localhost:5173/sign-in"
@@ -64,7 +126,13 @@
           "name": "groups",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-group-membership-mapper",
-          "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "false", "userinfo.token.claim": "false"}
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
         }
       ]
     },
@@ -74,27 +142,124 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
-      "redirectUris": ["http://localhost/*", "http://127.0.0.1/*"],
-      "attributes": {"pkce.code.challenge.method": "S256"},
-      "defaultClientScopes": ["basic"],
-      "optionalClientScopes": ["sartor"]
+      "redirectUris": [
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": [
+        "basic"
+      ],
+      "optionalClientScopes": [
+        "sartor"
+      ]
+    },
+    {
+      "clientId": "http://localhost:8080/api/v2/saml/main/metadata",
+      "name": "Sartor SAML",
+      "protocol": "saml",
+      "enabled": true,
+      "consentRequired": false,
+      "attributes": {
+        "saml_assertion_consumer_url_post": "http://localhost:8080/api/v2/saml/main/acs",
+        "saml_assertion_consumer_url_redirect": "http://localhost:8080/api/v2/saml/main/acs",
+        "saml.force.post.binding": "true",
+        "saml_name_id_format": "persistent",
+        "saml_force_name_id_format": "true",
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.authnstatement": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "saml",
+          "protocolMapper": "saml-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "full.path": "false"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "attribute.name": "email",
+            "friendly.name": "email",
+            "user.attribute": "email"
+          }
+        },
+        {
+          "name": "name",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "attribute.name": "name",
+            "friendly.name": "name",
+            "user.attribute": "firstName"
+          }
+        }
+      ],
+      "redirectUris": [
+        "http://localhost:8080/api/v2/saml/main/acs"
+      ]
     }
   ],
   "users": [
     {
-      "username": "alice", "enabled": true, "emailVerified": true,
-      "email": "alice@example.com", "firstName": "Alice", "lastName": "Admin",
-      "credentials": [{"type": "password", "value": "alice"}], "groups": ["/platform-admins"]
+      "username": "alice",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "alice@example.com",
+      "firstName": "Alice",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice"
+        }
+      ],
+      "groups": [
+        "/platform-admins"
+      ]
     },
     {
-      "username": "bob", "enabled": true, "emailVerified": true,
-      "email": "bob@example.com", "firstName": "Bob", "lastName": "Shop",
-      "credentials": [{"type": "password", "value": "bob"}], "groups": ["/shop"]
+      "username": "bob",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "bob@example.com",
+      "firstName": "Bob",
+      "lastName": "Shop",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "bob"
+        }
+      ],
+      "groups": [
+        "/shop"
+      ]
     },
     {
-      "username": "carol", "enabled": true, "emailVerified": true,
-      "email": "carol@example.com", "firstName": "Carol", "lastName": "Nobody",
-      "credentials": [{"type": "password", "value": "carol"}]
+      "username": "carol",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "carol@example.com",
+      "firstName": "Carol",
+      "lastName": "Nobody",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "carol"
+        }
+      ]
     }
   ]
 }

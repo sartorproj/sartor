@@ -156,8 +156,8 @@ func TestSignIn(t *testing.T) {
 	nobody := signintest.NewBrowser(s)
 	before := s.session(nobody)
 	assert.Nil(t, before.Caller)
-	assert.Equal(t, apiv2.SignIn{Enabled: true, Providers: []apiv2.IdentityProvider{{ID: "main", Name: "Login with main"},
-		{ID: "other", Name: "Login with other"}}}, before.SignIn)
+	assert.Equal(t, apiv2.SignIn{Enabled: true, Providers: []apiv2.IdentityProvider{
+		{ID: "main", Name: "Login with main", Type: "oidc"}, {ID: "other", Name: "Login with other", Type: "oidc"}}}, before.SignIn)
 
 	alice := signintest.NewBrowser(s)
 	location := alice.Start(t, s.main, "/workloads?cluster=a%20b&x=1")
@@ -517,6 +517,9 @@ func TestAttack_CrossSite(t *testing.T) {
 	for _, r := range allRoutes(t) {
 		if !strings.HasPrefix(r.path, "/api/v2") || r.method == http.MethodGet {
 			continue
+		}
+		if r.path == "/api/v2/saml/provider/acs" {
+			continue // the identity provider posts its answer from another site, on purpose; TestAttack_SAML covers it
 		}
 		if strings.HasPrefix(r.path, auth.PathReceivers) {
 			continue // A session doesn't count there, see below.
@@ -1183,7 +1186,9 @@ func TestAttack_SignIn_NoEvent(t *testing.T) {
 	require.NoError(t, err)
 	for _, item := range spec.Paths.Map() {
 		for method, op := range item.Operations() {
-			if method != http.MethodGet && (op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions") {
+			// finishSAMLLogin changes the same tables and is tested by TestAttack_SAML_NoEvent.
+			if method != http.MethodGet && (op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions") &&
+				op.OperationID != "finishSAMLLogin" {
 				assert.True(t, tried[op.OperationID], "%s isn't tested", op.OperationID)
 			}
 		}
