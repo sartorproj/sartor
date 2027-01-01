@@ -28,6 +28,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -40,7 +41,9 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/history"
@@ -72,6 +75,8 @@ type Fix struct {
 	Raising *[]autoscalingv1alpha1.ContainerResourcesRecord
 	// GitError is why Raising isn't known.
 	GitError error
+	// Refused is why Git can't get the fix until somebody changes something there, or "".
+	Refused string
 }
 
 // readTimeout is how long a fix waits for what Git has.
@@ -167,31 +172,51 @@ func (f *Fleet) AnalyzeFix(ctx context.Context, x FixFor) (fix *Fix, unavailable
 		return nil, false, err
 	}
 	if raised.Blocked == nil {
-		if fix.Raising, err = run.raising(ctx, atelier, raised.Request); err != nil {
+		if fix.Raising, err = run.raising(ctx, atelier, raised.Request, true); err != nil {
+			if ctx.Err() == nil && run.git.refuses(err) {
+				fix.Refused = err.Error()
+				return fix, false, nil
+			}
 			log.Info("Could not read from Git what a fix for an alert changes there", "namespace", x.Key.Namespace, "name", x.Key.Name, "reason", redact.Text(err.Error()))
 		}
 	}
 	return fix, false, ctx.Err()
 }
 
-// raising returns the values of req that Git doesn't have yet.
-func (a *analysis) raising(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, req writeback.Request) (*[]autoscalingv1alpha1.ContainerResourcesRecord, error) {
+// refuses tells whether err lasts until somebody changes something in Git or the settings for it.
+// Kubernetes, which has the credentials, and the database can be away too.
+func (g *gitLog) refuses(err error) bool {
+	away := errors.Is(err, database.ErrUnavailable) || provider.RateLimited(err) ||
+		apierrors.ReasonForError(err) != metav1.StatusReasonUnknown && !apierrors.IsNotFound(err)
+	return !away && g.waitFor(err).Code == history.WaitRefused
+}
+
+// raising returns the values of req that Git doesn't have yet. With check, it also returns an error
+// when they are known but can't be written.
+func (a *analysis) raising(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, check bool) (*[]autoscalingv1alpha1.ContainerResourcesRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	var updates []writer.ResourceUpdate
+	known := false
 	err := a.git.Read(ctx, func() error {
 		p, err := engine.NewGitProvider(ctx, a.fleet.Kubernetes, atelier, a.fleet.Namespace, a.fleet.watchedGit(func() string { return a.git.pause.check }))
 		if err != nil {
 			return err
 		}
-		updates, err = writeback.Raising(ctx, p, req)
-		return err
+		if updates, err = writeback.Raising(ctx, p, req); err != nil {
+			return err
+		}
+		known = true
+		if check && len(updates) > 0 {
+			return writeback.Check(ctx, p, req)
+		}
+		return nil
 	})
-	if err != nil {
+	if !known {
 		return nil, err
 	}
 	_, written := engine.RecordsOf(updates, nil)
-	return &written, nil
+	return &written, err
 }
 
 // Written is what became of a fix.
@@ -254,7 +279,7 @@ func (f *Fleet) writeFix(
 		}
 		now := &Fix{Raised: raised, Basis: basis, Live: live}
 		if raised.Blocked == nil && log.gitLog != nil {
-			now.Raising, now.GitError = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, raised.Request)
+			now.Raising, now.GitError = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, raised.Request, false)
 		}
 		if err := check(ctx, now, last.LastAnalysis); err != nil {
 			if now.GitError != nil && errors.Is(err, now.GitError) {

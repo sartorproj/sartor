@@ -284,6 +284,13 @@ func (r *row) refuse(why *engine.NotAllowedError) string {
 	return r.message
 }
 
+// refuseGit notes why Git can't get the fix, and returns it as it is shown.
+func (r *row) refuseGit(why string) string {
+	r.state, r.reason, r.version, r.proposal.Asked = Blocked, "GitRefused", "", nil
+	r.message = "Sartor can't write the change to Git: " + why
+	return r.message
+}
+
 // higherInGit is why there is nothing to propose.
 const higherInGit = fleet.NothingToRaise + ", and they aren't live yet"
 
@@ -386,11 +393,8 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 		err = &NotPossibleError{(&row{}).refuse(refused)}
 		keep(func(r *row) { r.refuse(refused) })
 	case written != nil && written.Wait != nil:
-		message := "Sartor can't write the change to Git: " + written.Wait.Message
-		err = &NotPossibleError{message}
-		keep(func(r *row) {
-			r.state, r.reason, r.message, r.version, r.proposal.Asked = Blocked, "GitRefused", message, "", nil
-		})
+		err = &NotPossibleError{(&row{}).refuseGit(written.Wait.Message)}
+		keep(func(r *row) { r.refuseGit(written.Wait.Message) })
 	default:
 		keep(func(r *row) { r.proposal.Asked = nil })
 	}

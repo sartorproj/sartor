@@ -639,8 +639,9 @@ func TestFix_SharedAnchorElsewhere(t *testing.T) {
 						require.NoError(t, err)
 					}
 					_, previewed := Preview(t.Context(), p, req, false)
+					checked := Check(t.Context(), p, req)
 					_, err := Apply(t.Context(), p, req)
-					for _, err := range []error{previewed, err} {
+					for _, err := range []error{previewed, checked, err} {
 						if !tt.stopped {
 							require.NoError(t, err)
 							continue

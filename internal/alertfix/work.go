@@ -235,16 +235,20 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 		return soon, nil // It was merged, and Sartor hasn't seen that yet.
 	}
 	next := time.Duration(0)
-	if unavailable {
+	if unavailable || r.refused != "" {
 		next = soon
 	}
-	if a.current() && a.row.stays(r, open, decision) {
+	offered := a.current() && a.row.state == Ready && a.row.change == ""
+	if a.current() && a.row.stays(r, open, decision) && (r.refused == "" || !offered) {
 		if kept, err := f.renew(ctx, a, r); kept || err != nil {
 			return next, err
 		}
 	}
 	if open && !a.current() {
 		r.goOnFrom(a.row)
+	}
+	if r.refused != "" && r.state == Ready {
+		r.refuseGit(r.refused)
 	}
 	r.proposal.end(ended, a)
 	return next, f.keep(ctx, a, r)
@@ -375,7 +379,7 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	if r.version, err = versionOf(a.place, fix.Raised, p.Target, p.Why, p.Shown); err != nil {
 		return nil, false, err
 	}
-	r.compared = fix.Raising != nil && fix.PullRequest == nil
+	r.compared, r.refused = fix.Raising != nil && fix.PullRequest == nil, fix.Refused
 	if nothing {
 		r.state, r.reason, r.message, r.version, p.Higher = NotPossible, alreadyInGit, higherInGit, "", true
 		return r, false, nil

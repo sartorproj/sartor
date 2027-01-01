@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,15 +159,58 @@ func TestFix_Refused(t *testing.T) {
 	var not *NotPossibleError
 	require.ErrorAs(t, err, &not)
 	assert.Contains(t, not.Message, "the token may not write")
-	refused := w.fix()
-	assert.Equal(t, Blocked, refused.State)
-	assert.Equal(t, "GitRefused", refused.Reason)
+	for _, refused := range []*Fix{w.fix(), w.again(), w.again()} {
+		assert.Equal(t, Blocked, refused.State)
+		assert.Equal(t, "GitRefused", refused.Reason)
+		assert.Contains(t, refused.Message, "the token may not write")
+	}
 	assert.Empty(t, w.git.PullRequests())
 
+	git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
+	assert.Equal(t, Ready, w.again().State, "it can wait for Git")
+	git.set(&provider.RateLimitError{Err: errors.New("too many requests"), ResetAt: time.Now().Add(time.Hour)})
+	assert.Equal(t, Ready, w.again().State)
+
 	git.set(nil)
+	w.exec("DELETE FROM git_provider_state")
 	_, err = w.propose(w.Fixer, "somebody", w.ready().Version)
 	require.NoError(t, err)
 	assert.Len(t, w.git.PullRequests(), 1)
+}
+
+// TestFix_CannotBeWritten has files in Git in which nothing can be written for the fix.
+func TestFix_CannotBeWritten(t *testing.T) {
+	requests, limits, _ := strings.Cut(manifest, "limits:")
+	for name, tt := range map[string]struct{ content, want string }{
+		"a variable":     {requests + "limits:" + strings.Replace(limits, "memory: 512Mi", "memory: ${MEMORY}", 1), "${MEMORY}"},
+		"not a quantity": {requests + "limits:" + strings.Replace(limits, "memory: 512Mi", "memory: 512mb", 1), "512mb"},
+		"a shared anchor": {strings.Replace(manifest, "memory: 512Mi", "memory: &memory 512Mi", 1) +
+			"      initContainers:\n        - name: setup\n          resources: {requests: {memory: *memory }, limits: {memory: 520Mi}}\n", "above its limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			first := w.ready()
+			w.git.SetFile("main", "web.yaml", tt.content)
+			for range 2 {
+				x := w.again()
+				assert.Equal(t, Blocked, x.State, x.Message)
+				assert.Equal(t, "GitRefused", x.Reason)
+				assert.Contains(t, x.Message, tt.want)
+				assert.Empty(t, x.Version)
+				assert.NotEmpty(t, x.After)
+			}
+			assert.Equal(t, 1, w.number("SELECT count(*) FROM jobs WHERE kind = $1 AND run_at < now() + interval '5 minutes'", jobKind), "it looks again")
+			_, err := w.propose(w.Fixer, "somebody", first.Version)
+			require.Error(t, err)
+			assert.Empty(t, w.git.PullRequests())
+
+			w.git.SetFile("main", "web.yaml", manifest)
+			_, err = w.propose(w.Fixer, "somebody", w.ready().Version)
+			require.NoError(t, err)
+			assert.Len(t, w.git.PullRequests(), 1)
+		})
+	}
 }
 
 // TestFix_PausedMeanwhile has somebody who pauses the workload after the fix was read.
@@ -372,26 +416,26 @@ func TestFollow(t *testing.T) {
 	}
 }
 
-// slow is a Git server that answers when it is told to.
+// slow is a Git server that answers when it is told to, once it is busy.
 type slow struct {
 	*fakegit.Provider
-	asked, answer chan struct{}
+	busy   atomic.Bool
+	answer chan struct{}
 }
 
 func (p *slow) FindOpenPullRequest(ctx context.Context, repository, head, base string) (*provider.PullRequest, error) {
-	select {
-	case p.asked <- struct{}{}:
-	default:
+	if p.busy.Load() {
+		<-p.answer
 	}
-	<-p.answer
 	return p.Provider.FindOpenPullRequest(ctx, repository, head, base)
 }
 
 // TestFix_SlowGit has a caller that gets the change before its pull request is open.
 func TestFix_SlowGit(t *testing.T) {
-	git := &slow{asked: make(chan struct{}, 1), answer: make(chan struct{})}
+	git := &slow{answer: make(chan struct{})}
 	w := newWorld(t, func(w *world) { git.Provider = w.git; w.provider = git })
 	x := w.ready()
+	git.busy.Store(true)
 	w.wait = time.Second
 	c, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.NoError(t, err)

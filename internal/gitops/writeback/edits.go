@@ -183,18 +183,9 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 		if err != nil {
 			return nil, err
 		}
-		raising, _, err := req.onlyRaising(files[req.Path])
+		raising, r, err := renderNew(files, req)
 		if err != nil {
 			return nil, err
-		}
-		r := &rendered{}
-		if !raising.nothingToRaise() {
-			if r, err = render(files, raising, raising.Updates); err != nil {
-				return nil, err
-			}
-			if err := raising.fitsAfter(files[req.Path], r); err != nil {
-				return nil, err
-			}
 		}
 		if out.Edits, err = req.editsOf(files, r.changes); err != nil {
 			return nil, err
@@ -222,6 +213,46 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 		}
 	}
 	return out, nil
+}
+
+// renderNew returns what a new pull request would have.
+func renderNew(files map[string][]byte, req Request) (Request, *rendered, error) {
+	raising, _, err := req.onlyRaising(files[req.Path])
+	if err != nil || raising.nothingToRaise() {
+		return raising, &rendered{}, err
+	}
+	r, err := render(files, raising, raising.Updates)
+	if err != nil {
+		return raising, nil, err
+	}
+	return raising, r, raising.fitsAfter(files[req.Path], r)
+}
+
+// Check returns why Apply couldn't write req now. It is also right about files in which Preview
+// can't show every change.
+func Check(ctx context.Context, p provider.Provider, req Request) error {
+	open, err := findOpen(ctx, p, req)
+	if err != nil {
+		return err
+	}
+	if open != nil {
+		files, err := readOpen(ctx, p, req, open)
+		if err != nil {
+			return err
+		}
+		_, _, _, _, err = renderOpen(ctx, p, files, req, open)
+		return err
+	}
+	base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
+	if err != nil {
+		return err
+	}
+	files, err := readFiles(ctx, p, req, base, req.BaseBranch)
+	if err != nil {
+		return err
+	}
+	_, _, err = renderNew(files, req)
+	return err
 }
 
 func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Previewed, error) {

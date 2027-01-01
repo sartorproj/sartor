@@ -194,6 +194,8 @@ type row struct {
 	proposal                         proposal
 	// compared is set when Git was just asked for its values, and no pull request can have others.
 	compared bool
+	// refused is why Git can't get the fix until somebody changes something there, or "".
+	refused string
 }
 
 // alert is what matters here of one.
