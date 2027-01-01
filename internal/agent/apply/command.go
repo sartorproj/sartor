@@ -403,10 +403,11 @@ func (a *Applier) Brake(ctx context.Context, m *agentv1.SetBrake) error {
 	}
 	set := map[agentv1.Brake]func(*autoscalingv1alpha1.AppliedResources){
 		agentv1.Brake_BRAKE_NONE: func(r *autoscalingv1alpha1.AppliedResources) {
-			r.Paused, r.PausedBy, r.UndoneAt = false, "", nil
+			r.Paused, r.PausedBy, r.AgentPaused, r.UndoneAt = false, "", false, nil
 		},
 		agentv1.Brake_BRAKE_PAUSE: func(r *autoscalingv1alpha1.AppliedResources) {
-			r.Paused, r.PausedBy = true, m.GetBrakeId()
+			// One that was ended in the cluster can have left it there.
+			r.Paused, r.PausedBy, r.AgentPaused = true, m.GetBrakeId(), r.Paused && r.AgentPaused
 		},
 		agentv1.Brake_BRAKE_STOP: func(r *autoscalingv1alpha1.AppliedResources) {
 			if !r.Stopped {

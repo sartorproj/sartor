@@ -33,6 +33,11 @@ spec:
           that anybody has approved the values.\n\nTo stop at once, also without Sartor:\n\n\tkubectl
           patch appliedresources applied -n NAMESPACE --type merge -p '{\"stopped\":true,\"stoppedBy\":null}'"
         properties:
+          agentPaused:
+            description: |-
+              AgentPaused is true when the agent has begun this pause by itself, also when somebody
+              has paused the changes since. It means nothing without a pause.
+            type: boolean
           apiVersion:
             description: |-
               APIVersion defines the versioned schema of this representation of an object.
