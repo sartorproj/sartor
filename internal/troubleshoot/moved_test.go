@@ -307,7 +307,7 @@ func TestMoved_AllAtOnce(t *testing.T) {
 	require.NoError(t, err)
 	received := alerts.New(alerts.Options{DB: w.db, Integrations: set, TargetKinds: kinds, Log: logr.Discard()})
 	deliver := func(n int, namespace string) error {
-		var list []string
+		list := make([]string, 0, 8)
 		for i := range 8 {
 			list = append(list, fmt.Sprintf(`{"status": "firing", "fingerprint": "f%d", "startsAt": %q, "annotations": {"summary": "Delivery %d"},
 				"labels": {"alertname": "x", "cluster": "east", "namespace": %q, "deployment": "web%d"}}`,
