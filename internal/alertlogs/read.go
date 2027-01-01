@@ -287,6 +287,9 @@ func (r *reading) ask(ctx context.Context, n name, parts int) *reason {
 	}
 	r.drop(current)
 	if !waits {
+		if r.lines <= 0 || r.size <= 0 {
+			return fail(current, reasonNoRoom)
+		}
 		again, err := r.logs(ctx, current, r.lines/parts, r.size/parts)
 		if err != nil {
 			return fail(current, reasonOf(ctx, err))

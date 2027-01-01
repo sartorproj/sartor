@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/nodes"
 	"github.com/sartorproj/sartor/internal/seal"
@@ -555,6 +556,22 @@ func TestStore_FindsLess(t *testing.T) {
 		f.cluster.set(pod+"/app", run{time.Minute, []string{"5"}})
 		due(f)
 		assert.Equal(t, []string{"true 1", "true 2", "true 3", "true 4", "false 5"}, text(f))
+	})
+	t.Run("there is no room for more", func(t *testing.T) {
+		f := start(t)
+		lines := make([]string, integration.MaxLogLines)
+		for i := range lines {
+			lines[i] = fmt.Sprint(i)
+		}
+		f.cluster.set(pod+"/app", run{5 * time.Minute, lines[:len(lines)-1]})
+		f.cluster.set(pod+"/app/previous", slow)
+		f.work()
+		require.Len(t, text(f), len(lines)-1)
+		f.cluster.set(pod+"/app/previous", run{5*time.Minute - time.Second, lines})
+		f.cluster.set(pod+"/app", run{time.Minute, []string{"after"}})
+		due(f)
+		assert.Len(t, text(f), len(lines))
+		assert.Contains(t, f.get("a").Message, "Not read: "+pod+"/app. The reason: that would be too much")
 	})
 	t.Run("it restarts once more", func(t *testing.T) {
 		f := start(t)
