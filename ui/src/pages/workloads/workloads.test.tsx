@@ -5,10 +5,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ServerContext, serverState } from '@/lib/server';
 import type { Schemas } from '@/lib/v2/client';
 import { scanOf, serverInfo, workload } from '@/lib/v2/testFixtures';
-import { workloadState } from '@/lib/workloadState';
+import { ATTENTION_STATES, workloadState } from '@/lib/workloadState';
 import { workloadItems } from './attention';
 import { filterOptions, localFilters, matchingPlaces, parseFollowedView, placesOf, rowsOf, serverFilters, sortFollowed } from './followedRows';
 import Followed from './Followed';
+import { fitProfileRef } from './view';
 
 type Over = Partial<Schemas['Workload']>;
 
@@ -55,6 +56,12 @@ describe('workloadState', () => {
     expect(before).toMatchObject({ id: 'gone', tone: 'warn' });
     expect(before.why).toContain('not counted in the savings');
     expect(workloadState(workload({ targetFound: false, lastAnalysis: undefined })).why).toContain('never analyzed');
+    const absent = (reason: string) => workloadState(workload({ targetFound: false, ready: { status: 'False', reason }, ...KILLED }));
+    expect(absent('TargetNotFound').id).toBe('gone');
+    expect(absent('TargetHasNoPods')).toMatchObject({ id: 'noPods', tone: 'neutral', why: 'It has no pods now, for example because it is scaled to zero. The recommendation is from before and not counted in the savings.' });
+    expect(absent('TargetNotReported')).toMatchObject({ id: 'failing', tone: 'warn' });
+    expect(absent('TargetNotReported').why).toStartWith("The metrics don't have it.");
+    expect(ATTENTION_STATES).not.toContain('noPods');
     // Not looked at yet, or there again.
     for (const targetFound of [undefined, true]) expect(workloadState(workload({ targetFound })).id).toBe('fine');
   });
@@ -213,4 +220,13 @@ describe('what needs a person', () => {
   test('what is fine or paused waits for nobody', () => {
     expect(workloadItems([workload(), workload({ name: 'c', paused: true })])).toEqual([]);
   });
+});
+
+test('a FitProfile is read from the cluster of the Tailoring', () => {
+  const detail = (over: Partial<Schemas['WorkloadDetail']>) => ({ ...workload(), cluster: 'east', fitProfile: 'balanced', fitProfileNamespace: 'apps', ...over }) as Schemas['WorkloadDetail'];
+  const tailoring = { cluster: 'west', namespace: 'apps', name: 'example-api' };
+  expect(fitProfileRef(detail({ tailoring }))).toEqual({ cluster: 'west', namespace: 'apps', name: 'balanced' });
+  expect(fitProfileRef(detail({ tailoring: { ...tailoring, cluster: '' } }))).toMatchObject({ cluster: 'east' });
+  expect(fitProfileRef(detail({ tailoring: undefined }))).toMatchObject({ cluster: 'east' });
+  expect(fitProfileRef(detail({ tailoring, fitProfileFound: false }))).toBeUndefined();
 });

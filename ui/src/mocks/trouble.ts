@@ -26,6 +26,7 @@ export const REFUSED = 'metrics query failed: client_error: client error: 422';
 export const hasProfiles = (cluster: string) => cluster !== WITHOUT_PROFILES;
 
 const DELETED = ['ledger', 'checkout-api', 'cart'];
+const SCALED_TO_ZERO = 'notifications';
 
 function troubledWorkload(w: Schemas['Workload'], ago: (hours: number) => string): Schemas['Workload'] {
   if (w.cluster === WITHOUT_PROFILES) return { ...w, ...(w.tailoring && { fitProfileFound: false }) };
@@ -33,6 +34,10 @@ function troubledWorkload(w: Schemas['Workload'], ago: (hours: number) => string
   if (w.cluster === WITH_DELETED && DELETED.includes(w.name)) {
     const notFound = { status: 'False', reason: 'TargetNotFound', message: `${w.kind} ${w.namespace}/${w.name} not found` };
     return { ...w, targetFound: false, ready: notFound, lastAnalysis: ago(21 * 24), consecutiveFailures: 12, savings: { included: false, excludedReason: 'targetNotFound' } };
+  }
+  if (w.cluster === WITH_DELETED && w.name === SCALED_TO_ZERO) {
+    const noPods = { status: 'False', reason: 'TargetHasNoPods', message: `the workload has no pods: ${w.kind} ${w.namespace}/${w.name} has no Pending or Running pods` };
+    return { ...w, targetFound: false, ready: noPods, consecutiveFailures: 2, savings: { included: false, excludedReason: 'targetNotFound' } };
   }
   if (w.cluster === WITH_LARGE_QUERIES && ['pricing-worker', 'auth'].includes(w.name)) {
     const failed = { status: 'False', reason: 'MetricsQueryFailed', message: w.name === 'auth' ? REFUSED : TOO_LARGE };

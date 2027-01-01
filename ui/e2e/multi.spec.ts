@@ -36,6 +36,16 @@ test('a workload that was deleted is not shown as current', async ({ page }) => 
   await expect(page.getByText(/no longer in/)).toHaveCount(0);
 });
 
+test('a workload that is scaled to zero is not called deleted', async ({ page }) => {
+  await multi(page, `${workload('example-cluster-4', 'platform/workloads/Deployment/notifications')}/sizing`);
+  await expect(page.getByText('This workload has no pods')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'This is what Sartor recommended while the workload had pods' })).toBeVisible();
+  await expect(page.getByText(/no longer in/)).toHaveCount(0);
+
+  await multi(page, '/workloads?state=noPods');
+  await expect(page.getByText('notifications').first()).toBeVisible();
+});
+
 test('a FitProfile is only used in the clusters that have it', async ({ page }) => {
   const errors = refused(page);
   await multi(page, workload('example-cluster-7'));
