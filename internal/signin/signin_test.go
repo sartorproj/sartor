@@ -462,6 +462,7 @@ func TestReadRecoveryKey(t *testing.T) {
 		strings.Repeat("a", 40), strings.Repeat("0123456789", 4), strings.Repeat("q7Xz9", 8), strings.Repeat("4f1c0b7a9e2d3685", 2),
 		"abcdefghijklmnopqrstuvwxyz0123456789", "zyxwvutsrqponmlkjihgfedcba9876543210", "1212334421213344212133442121334421",
 		"my-very-long-password-for-the-server", "ThisIsTheRecoveryKeyOfOurInstallation", "CHANGEME-CHANGEME-CHANGEME-CHANGE",
+		"our-key-1234567890-for-the-server", "The-Key-Of-Us-abcdefgh-2027-Berlin",
 	} {
 		got, err := read(key)
 		assert.Nil(t, got, key)
