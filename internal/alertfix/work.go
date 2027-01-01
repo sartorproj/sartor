@@ -85,7 +85,7 @@ func (f *Fixer) look(ctx context.Context) error {
 		FROM alerts a JOIN alert_watches w ON w.alert_id = a.id AND w.generation = a.generation
 			JOIN alert_evidence e ON e.alert_id = a.id AND e.generation = a.generation
 		WHERE a.cluster_id IS NOT NULL AND a.name <> '' AND (a.ended_at IS NULL OR a.ended_at > now() - $2::interval)
-		GROUP BY a.id ORDER BY a.id
+		GROUP BY a.id ORDER BY a.id COLLATE "C"
 		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now(), failures = 0
 		WHERE jobs.version <> excluded.version OR jobs.cluster_id IS DISTINCT FROM excluded.cluster_id`, jobKind, recent)
 	return err
