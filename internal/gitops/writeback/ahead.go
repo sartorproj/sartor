@@ -17,6 +17,7 @@ limitations under the License.
 package writeback
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -325,11 +326,12 @@ func (r Request) withoutFollowing(updates []writer.ResourceUpdate) Request {
 
 // targetsBack returns r with an edit that takes those scaling targets out of the open pull request
 // whose requests stay as they are in Git. A fixed target next to such a request adds far more pods.
-// files have the pull request, and r.Change what Sartor still writes there.
-func (r Request) targetsBack(b baseValues, files map[string][]byte) (Request, error) {
+// files have the pull request, and r.Change what Sartor still writes there. A target that can't be
+// changed there stays, so that the requests go back all the same.
+func (r Request) targetsBack(b baseValues, files map[string][]byte) Request {
 	c := r.Change
 	if c == nil || c.State != provider.StateOpen || c.Autoscaling == nil || c.Autoscaling.Path != r.AutoscalerPath() {
-		return r, nil
+		return r
 	}
 	stays := func(t *autoscalingv1alpha1.ConversionTarget) bool {
 		of := func(name string) bool { return t.Container == "" || t.Container == name }
@@ -347,33 +349,28 @@ func (r Request) targetsBack(b baseValues, files map[string][]byte) (Request, er
 		if t.After == nil || !stays(t) {
 			continue
 		}
+		back := AutoscalerEdit{Kind: t.Kind, Name: t.Name, Edits: []TargetEdit{{From: []writer.ScalingTarget{TargetOf(t, t.After)}, To: TargetOf(t, &t.Before)}}}
+		alone := r
+		alone.Autoscaler = &back
+		was, exists := files[r.AutoscalerPath()]
+		is := was
+		if exists {
+			var err error
+			if is, _, err = editTargets(was, alone); err != nil {
+				continue // For example, somebody decided about it in the pull request.
+			}
+		}
 		edit := AutoscalerEdit{Kind: t.Kind, Name: t.Name, Converted: c.Autoscaling}
 		if r.Autoscaler != nil {
 			edit = *r.Autoscaler
 		}
-		back := TargetEdit{From: []writer.ScalingTarget{TargetOf(t, t.After)}, To: TargetOf(t, &t.Before)}
-		edit.Edits = append(slices.DeleteFunc(slices.Clone(edit.Edits), func(e TargetEdit) bool {
-			return e.To.Resource == t.Resource && e.To.Container == t.Container
-		}), back)
-		if edit.Converted = edit.Converted.DeepCopy(); edit.Converted != nil {
-			edit.Converted.Targets = slices.DeleteFunc(edit.Converted.Targets, func(o autoscalingv1alpha1.ConversionTarget) bool {
-				return o.Resource == t.Resource && o.Container == t.Container
-			})
-			if len(edit.Converted.Targets) == 0 {
-				edit.Converted = nil
-			}
+		edit = edit.without(t.Resource, t.Container)
+		if !bytes.Equal(is, was) {
+			edit.Edits = append(edit.Edits, back.Edits...)
 		}
-		next := r
-		next.Autoscaler = &edit
-		switch _, _, err := editTargets(files[r.AutoscalerPath()], next); {
-		case errors.Is(err, ErrTargetEdited): // Somebody decided about it in the pull request.
-		case err != nil:
-			return r, fmt.Errorf("%s: %w", r.AutoscalerPath(), err)
-		default:
-			r = next
-		}
+		r.Autoscaler = &edit
 	}
-	return r, nil
+	return r
 }
 
 // toSetBack returns the values that Sartor has written to the open pull request in place of higher
@@ -498,9 +495,7 @@ func (r Request) renderKept(
 			return r, nil, nil, nil, err
 		}
 		short.Restored, short.notLive = restored, true
-		if req, err = req.targetsBack(b, now); err != nil {
-			return r, nil, nil, nil, err
-		}
+		req = req.targetsBack(b, now)
 	}
 	if correct {
 		req.VPABounds = boundsOf(req.VPABounds, short.Corrections)

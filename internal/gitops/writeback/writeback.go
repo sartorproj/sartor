@@ -489,6 +489,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher, OnlyRaised: true}, nil
 	}
 	result := req.partial(&Result{Outcome: OutcomeUnchanged, PR: open, OnlyRaised: req.onlyRaise, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher})
+	result.Autoscaler = req.Autoscaler
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
@@ -526,6 +527,7 @@ func renderOpen(
 		}
 		return renderRaising(files, base, req, open)
 	}
+	req = req.withoutDeleted(files[req.AutoscalerPath()])
 	if req.KeepHigher {
 		base, err := readBase(ctx, p, req)
 		if err != nil {

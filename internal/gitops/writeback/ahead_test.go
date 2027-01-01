@@ -627,3 +627,99 @@ func TestKeepHigher_TargetGoesBack(t *testing.T) {
 		})
 	}
 }
+
+// withoutFile is a provider whose branches other than the base branch don't have the file.
+type withoutFile struct {
+	provider.Provider
+	path string
+}
+
+func (p withoutFile) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if path == p.path && ref != "main" {
+		return nil, provider.ErrNotFound
+	}
+	return p.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+// The target of cpu can't be taken back in the pull request, which also converts that of memory. The
+// request goes back all the same.
+func TestKeepHigher_TargetNotInPullRequest(t *testing.T) {
+	const memory = `    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+`
+	cpuPart := hpaForAPI[strings.Index(hpaForAPI, "    - type: Resource"):]
+	for name, change := range map[string]func(hpa string) string{
+		"the target is deleted": func(hpa string) string {
+			return strings.Replace(hpa, strings.Replace(cpuPart, "type: Utilization\n          averageUtilization: 70", "type: AverageValue\n          averageValue: 70m", 1), "", 1)
+		},
+		"the list is deleted": func(hpa string) string { return hpa[:strings.Index(hpa, "  metrics:")] },
+		"another autoscaler": func(hpa string) string {
+			return strings.NewReplacer("{name: api}", "{name: other}", "name: api}", "name: other}").Replace(hpa)
+		},
+		"the file is deleted":      nil,
+		"the file can't be parsed": func(hpa string) string { return hpa + "\n  - : [" },
+		"the file is empty":        func(string) string { return "" },
+	} {
+		for _, how := range []string{"during the cooldown", "with new values", "with new values that replace those in Git"} {
+			correct, keep := how == "during the cooldown", how != "with new values that replace those in Git"
+			t.Run(name+", "+how, func(t *testing.T) {
+				_, req := inOwnFile()
+				p := fake.New("main", map[string]string{workloadFile: deployment, hpaFile: hpaForAPI + memory})
+				target := autoscalingv1alpha1.ConversionTarget{
+					Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api", Resource: "memory", State: autoscalingv1alpha1.TargetConverted,
+					Before: autoscalingv1alpha1.TargetValue{AverageUtilization: new(int32(80))}, After: &autoscalingv1alpha1.TargetValue{AverageValue: q("100Mi")},
+				}
+				req.Autoscaler.Edits = append(req.Autoscaler.Edits, TargetEdit{From: []writer.ScalingTarget{TargetOf(&target, &target.Before)}, To: TargetOf(&target, target.After)})
+				req.Autoscaler.Converted.Targets = append(req.Autoscaler.Converted.Targets, target)
+				req.Updates[0].Requests.Memory = q("100Mi")
+				req.KeepHigher, req.Describe = true, describeAll
+				req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": liveOf("100m 128Mi - -")}
+				res, err := Apply(t.Context(), p, req)
+				require.NoError(t, err)
+				req.Change = changeOf(res, req)
+				req.Change.Autoscaling = req.Autoscaler.Converted
+				was, _ := p.File(req.Branch, hpaFile)
+				edited, git := was, provider.Provider(p)
+				if change == nil {
+					git = withoutFile{p, hpaFile}
+				} else {
+					edited = change(was)
+					require.NotEqual(t, was, edited)
+				}
+				p.SetFile(req.Branch, hpaFile, edited)
+				p.SetFile("main", workloadFile, strings.Replace(deployment, "cpu: 100m", "cpu: 400m", 1))
+
+				if req.KeepHigher = keep; !keep {
+					req.Updates[0].Requests.CPU = q("60m")
+				}
+				if correct {
+					res, err = CorrectOpen(t.Context(), git, req, describeAll)
+				} else {
+					res, err = Apply(t.Context(), git, req)
+				}
+				if correct || name == "the target is deleted" {
+					require.NoError(t, err)
+					assert.Equal(t, OutcomeUpdated, res.Outcome)
+					workload, _ := p.File(req.Branch, workloadFile)
+					assert.Equal(t, keep, strings.Contains(workload, "cpu: 400m"), workload)
+					hpa, _ := p.File(req.Branch, hpaFile)
+					assert.Equal(t, edited, hpa, "nobody's edit is undone")
+					if name == "the target is deleted" {
+						require.NotNil(t, res.Autoscaler)
+						require.NotNil(t, res.Autoscaler.Converted)
+						assert.Equal(t, []autoscalingv1alpha1.ConversionTarget{target}, res.Autoscaler.Converted.Targets)
+						body := p.PullRequests()[0].Body
+						assert.Contains(t, body, "| memory |")
+						assert.NotContains(t, body, "| cpu |")
+					}
+				} else {
+					assert.Error(t, err, "the target can't be converted there")
+				}
+			})
+		}
+	}
+}
