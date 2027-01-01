@@ -33,6 +33,9 @@ const (
 	// Administer is to see and change what is about Sartor itself, such as who
 	// did what and where it is sent. It always needs an API key.
 	Administer Action = "administer"
+	// Approve is to decide about changes that wait for an approval. Only a person who is
+	// signed in with a browser can, whatever the role is.
+	Approve Action = "approve"
 	// SignIn is for signing in and out, and for what somebody without any right can know about
 	// the server.
 	SignIn Action = "signIn"
@@ -44,8 +47,8 @@ const (
 var actions = map[Role][]Action{
 	Viewer:   {Read},
 	Operator: {Read, Write, ReadLogs},
-	Approver: {Read, ReadLogs},
-	Admin:    {Read, Write, ReadLogs, Administer},
+	Approver: {Read, ReadLogs, Approve},
+	Admin:    {Read, Write, ReadLogs, Administer, Approve},
 }
 
 // May tells whether r can do a.
@@ -110,6 +113,8 @@ var V2 = map[string]Permission{
 	"GetScalingForecast": {Read, Anywhere},
 	"ListChanges":        {Read, Anywhere},
 	"GetChange":          {Read, Anywhere},
+	"ApproveChange":      {Approve, Anywhere},
+	"RejectChange":       {Approve, Anywhere},
 	"ListFitProfiles":    {Read, Anywhere},
 	"GetFitProfile":      {Read, Anywhere},
 
@@ -204,9 +209,6 @@ var Tools = map[string]Permission{
 	"apply_recommendations": {Write, Anywhere},
 	// As in the API v2.
 	"get_consolidation_blockers": {Read, WholeCluster},
-	"list_alerts":                {Read, Anywhere},
-	"get_alert":                  {Read, Anywhere},
-	"list_cluster_changes":       {Read, Anywhere},
 	// The report has every cluster in the metrics.
 	"get_gpu_report": {Read, Everywhere},
 }

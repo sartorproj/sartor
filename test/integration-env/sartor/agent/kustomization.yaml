@@ -1,4 +1,5 @@
 # The agent as it is installed for users, connected to the server of the tests.
+# up.sh adds options to its arguments.
 resources:
 - ../../../../config/agent
 images:
@@ -10,7 +11,7 @@ patches:
   patch: |
     - op: replace
       path: /spec/template/spec/containers/0/args
-      value: ["--server=grpcs://sartor-server.integration-env:8443", --collect-kargo, --record-changes, --allow-pod-logs]
+      value: ["--server=grpcs://sartor-server.integration-env:8443"]
     - op: add
       path: /spec/template/spec/containers/0/imagePullPolicy
       value: Never

@@ -269,8 +269,6 @@ type Status struct {
 // Query says which messages to list. What is empty doesn't matter.
 type Query struct {
 	Integration, Alert, State string
-	// Keys are those that the messages were put with, or nil for all.
-	Keys []string
 	// Before is the id of the last message of the page before, or 0.
 	Before int64
 	Limit  int
@@ -293,7 +291,6 @@ func (s *Store) List(ctx context.Context, q Query) (list []Status, err error) {
 			created_at, CASE WHEN state = 'pending' THEN next_attempt_at END, sent_at, finished_at
 		FROM messages
 		WHERE ($1 = '' OR integration = $1) AND ($2 = '' OR alert_id = $2) AND ($3 = '' OR state = $3) AND ($4 = 0 OR id < $4)
-			AND ($6::text[] IS NULL OR key = ANY ($6))
-		ORDER BY id DESC LIMIT $5`, q.Integration, q.Alert, q.State, q.Before, q.Limit, q.Keys)
+		ORDER BY id DESC LIMIT $5`, q.Integration, q.Alert, q.State, q.Before, q.Limit)
 	return list, err
 }

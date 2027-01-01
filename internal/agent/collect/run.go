@@ -56,13 +56,11 @@ type Runner struct {
 	Recheck time.Duration
 	// Retry is the shortest time between two attempts to read a kind.
 	Retry time.Duration
-	// Quiet is after how long a watch works that has delivered nothing yet.
-	Quiet time.Duration
 }
 
 // NewRunner returns a Runner with the usual times.
 func NewRunner(client dynamic.Interface, disco discovery.DiscoveryInterface, log logr.Logger) *Runner {
-	return &Runner{Client: client, Discovery: disco, Log: log, Recheck: 5 * time.Minute, Retry: time.Second, Quiet: 10 * time.Second}
+	return &Runner{Client: client, Discovery: disco, Log: log, Recheck: 5 * time.Minute, Retry: time.Second}
 }
 
 // Run keeps the collectors up to date until ctx is done.
@@ -114,25 +112,9 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 
 	resource := r.Client.Resource(schema.GroupVersionResource{Group: c.Group, Version: version, Resource: c.Resource})
 	source := cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-			o.FieldSelector = c.selector
-			if c.paged {
-				return listPages(ctx, resource, c, o)
-			}
-			return resource.List(ctx, o)
-		},
+		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) { return resource.List(ctx, o) },
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-			o.FieldSelector = c.selector
-			observed := c.observer != nil && o.SendInitialEvents == nil
-			if observed {
-				// The last one ended, and it can take long until the API server answers.
-				c.observer.Watching(false)
-			}
-			w, err := resource.Watch(ctx, o)
-			if observed && err == nil {
-				w = prove(w, r.Quiet, func() { c.observer.Watching(true) })
-			}
-			return w, err
+			return resource.Watch(ctx, o)
 		},
 	}, r.Client)
 	var sink cache.TransformingStore = store{c}
@@ -142,13 +124,9 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 	reflector := cache.NewReflectorWithOptions(source, &unstructured.Unstructured{}, sink, cache.ReflectorOptions{
 		Name: resourceName(c), TypeDescription: resourceName(c),
 	})
-	reflector.WatchListPageSize = c.pageSize
 	for wait := r.Retry; ; {
 		began := time.Now()
 		err := reflector.ListAndWatchWithContext(ctx)
-		if c.observer != nil && ctx.Err() == nil {
-			c.observer.Watching(false)
-		}
 		switch {
 		case ctx.Err() != nil:
 			return failed
@@ -170,81 +148,6 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 			return r.stop(c, failed, version, fmt.Sprintf("can't read %s: %v", resourceName(c), err))
 		}
 	}
-}
-
-// listPages passes the objects on page by page, and returns only their names. It asks for
-// the newest state, because an API server that answers from its cache ignores the size of
-// pages.
-func listPages(ctx context.Context, resource dynamic.ResourceInterface, c *Collector, o metav1.ListOptions) (runtime.Object, error) {
-	o.ResourceVersion, o.ResourceVersionMatch, o.Limit, o.Continue = "", "", c.pageSize, ""
-	out := &metav1.PartialObjectMetadataList{}
-	for {
-		page, err := resource.List(ctx, o)
-		if err != nil {
-			return nil, err
-		}
-		for i := range page.Items {
-			u := &page.Items[i]
-			c.observer.Seen(u)
-			out.Items = append(out.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: u.GetNamespace(), Name: u.GetName()}})
-			page.Items[i] = unstructured.Unstructured{}
-		}
-		out.ResourceVersion = page.GetResourceVersion()
-		if o.Continue = page.GetContinue(); o.Continue == "" {
-			return out, nil
-		}
-	}
-}
-
-// provenWatch calls works once the watch delivered something, or lasted for some time.
-type provenWatch struct {
-	from watch.Interface
-	out  chan watch.Event
-	stop func()
-	done chan struct{}
-}
-
-func prove(from watch.Interface, quiet time.Duration, works func()) watch.Interface {
-	stopped := make(chan struct{})
-	w := &provenWatch{from: from, out: make(chan watch.Event), stop: sync.OnceFunc(func() { close(stopped) }), done: make(chan struct{})}
-	go func() {
-		defer close(w.done)
-		defer close(w.out)
-		timer := time.NewTimer(quiet)
-		defer timer.Stop()
-		proven := sync.OnceFunc(works)
-		for {
-			select {
-			case <-stopped:
-				return
-			case <-timer.C:
-				proven()
-			case e, ok := <-from.ResultChan():
-				if !ok {
-					return
-				}
-				if e.Type == watch.Error {
-					proven = func() {}
-				}
-				proven()
-				select {
-				case w.out <- e:
-				case <-stopped:
-					return
-				}
-			}
-		}
-	}()
-	return w
-}
-
-func (w *provenWatch) ResultChan() <-chan watch.Event { return w.out }
-
-// Stop returns when works isn't called any more.
-func (w *provenWatch) Stop() {
-	w.stop()
-	w.from.Stop()
-	<-w.done
 }
 
 func resourceName(c *Collector) string { return strings.TrimSuffix(c.Resource+"."+c.Group, ".") }

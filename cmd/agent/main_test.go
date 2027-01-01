@@ -47,11 +47,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
-	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/nodes"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
@@ -104,11 +102,6 @@ func TestFlags(t *testing.T) {
 	assert.True(t, slices.ContainsFunc(o.Collectors, measuresStarts))
 	assert.False(t, parse(t, server).collectNodes)
 	assert.True(t, parse(t, server, "--collect-nodes").collectNodes)
-	without, err := parse(t, server).options()
-	require.NoError(t, err)
-	with, err := parse(t, server, "--collect-kargo").options()
-	require.NoError(t, err)
-	assert.Len(t, with.Collectors, len(without.Collectors)+2)
 
 	o, err = parse(t, server, "--server-ca-hash="+pin, "--server-ca-file="+ca, "--enable-oom-patching",
 		"--prometheus-url=http://prometheus:9090").options()
@@ -117,12 +110,6 @@ func TestFlags(t *testing.T) {
 	assert.NotNil(t, o.Queries)
 	assert.NotNil(t, o.OuterCAs)
 	assert.True(t, o.OOMPatching)
-
-	f := parse(t, server, "--allow-pod-logs", "--pod-log-namespaces=shop,bank")
-	_, err = f.options()
-	require.NoError(t, err)
-	assert.Equal(t, []string{"shop", "bank"}, f.logNamespaces)
-	assert.False(t, parse(t, server).podLogs)
 
 	clickhouse := filepath.Join(dir, "clickhouse.yaml")
 	require.NoError(t, os.WriteFile(clickhouse, []byte("url: http://clickhouse:8123"), 0o600))
@@ -139,12 +126,9 @@ func TestFlags(t *testing.T) {
 		"wrong hash":          {[]string{server, "--server-ca-hash=abc"}, "--server-ca-hash: "},
 		"missing authorities": {[]string{server, "--server-ca-file=" + filepath.Join(dir, "none")}, "no such file"},
 		"no authorities":      {[]string{server, "--server-ca-file=" + broken}, "has no certificates"},
-		"only ConfigMaps":     {[]string{server, "--record-config"}, "--record-config needs --record-changes"},
 		"no identity":         {[]string{server, "--identity-secret="}, "--identity-secret is empty"},
 		"target kinds":        {[]string{server, "--" + targetkind.ConfigFlag + "=" + broken}, "--" + targetkind.ConfigFlag},
 		"prometheus":          {[]string{server, "--prometheus-url=prometheus:9090"}, "--prometheus-url: "},
-		"only namespaces":     {[]string{server, "--pod-log-namespaces=shop"}, "needs --allow-pod-logs"},
-		"no namespaces":       {[]string{server, "--allow-pod-logs", "--pod-log-namespaces=,"}, "it names no namespace"},
 		"clickhouse":          {[]string{server, "--clickhouse-config=" + broken}, "--clickhouse-config: "},
 		"both": {
 			[]string{server, "--clickhouse-config=" + clickhouse, "--prometheus-url=http://prometheus:9090"},
@@ -229,17 +213,6 @@ func TestPermissions(t *testing.T) {
 	}
 }
 
-// With --collect-kargo, the agent can only read, and nothing about it is needed without.
-func TestPermissions_Kargo(t *testing.T) {
-	assert.Equal(t, []rbacv1.PolicyRule{{
-		APIGroups: []string{"kargo.akuity.io"}, Resources: []string{"stages", "promotions"},
-		Verbs: []string{"list", "watch"},
-	}}, rulesOf(t, "kargo_role.yaml", "ClusterRole"))
-	for _, r := range rulesOf(t, "rbac.yaml", "ClusterRole") {
-		assert.NotContains(t, r.APIGroups, "kargo.akuity.io")
-	}
-}
-
 // With --collect-nodes, the agent can only list, and get a single ConfigMap.
 func TestPermissions_Nodes(t *testing.T) {
 	for _, r := range rulesOf(t, "nodes_role.yaml", "ClusterRole") {
@@ -252,13 +225,6 @@ func TestPermissions_Nodes(t *testing.T) {
 		APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"},
 		ResourceNames: []string{"cluster-autoscaler-status"},
 	}}, rulesOf(t, "nodes_role.yaml", "Role"))
-}
-
-// With --allow-pod-logs, the agent can read logs, and nothing else of a pod.
-func TestPermissions_Logs(t *testing.T) {
-	assert.Equal(t, []rbacv1.PolicyRule{{
-		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"},
-	}}, rulesOf(t, "logs_role.yaml", "ClusterRole"))
 }
 
 // With --measure-pod-starts, the agent can only read pods.
@@ -323,43 +289,6 @@ func testNodes(t *testing.T, admin client.Client, restricted *rest.Config) {
 	assert.Equal(t, "a", facts.GetNodes()[0].GetName())
 }
 
-// With --record-changes, the agent can only read, and no ConfigMaps without --record-config.
-func TestPermissions_Recorder(t *testing.T) {
-	o, err := parse(t, "--server=grpcs://sartor.example.com:8443").options()
-	require.NoError(t, err)
-	rules := rulesOf(t, "recorder_role.yaml", "ClusterRole")
-	for _, r := range rules {
-		assert.Subset(t, []string{"list", "watch"}, r.Verbs)
-		for _, resource := range r.Resources {
-			assert.NotContains(t, []string{"*", "secrets", "configmaps", "pods"}, resource)
-		}
-	}
-	config := rulesOf(t, "config_role.yaml", "ClusterRole")
-	assert.Equal(t, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"list", "watch"}}}, config)
-	for _, c := range record.New(nil, o.Collectors, true, logr.Discard()).Collectors() {
-		assert.True(t, slices.ContainsFunc(append(rules, config...), func(r rbacv1.PolicyRule) bool {
-			return slices.Contains(r.APIGroups, c.Group) && slices.Contains(r.Resources, c.Resource) && len(r.Verbs) == 2
-		}), c.Resource)
-	}
-}
-
-// recordedChanges returns how many changes of a kind the agent recorded.
-func recordedChanges(t require.TestingT, kind string) (n float64) {
-	families, err := metrics.Registry.Gather()
-	require.NoError(t, err)
-	for _, f := range families {
-		if f.GetName() != "sartor_agent_recorded_changes_total" {
-			continue
-		}
-		for _, m := range f.GetMetric() {
-			if m.GetLabel()[0].GetValue() == kind {
-				n += m.GetCounter().GetValue()
-			}
-		}
-	}
-	return n
-}
-
 // TestRun starts the agent as the account of config/agent against a real API
 // server. The server for the agent is missing, so it gets as far as it can.
 func TestRun(t *testing.T) {
@@ -373,7 +302,7 @@ func TestRun(t *testing.T) {
 	t.Cleanup(func() { _ = env.Stop() })
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
-	for _, file := range []string{"namespace.yaml", "rbac.yaml", "recorder_role.yaml", "config_role.yaml"} {
+	for _, file := range []string{"namespace.yaml", "rbac.yaml"} {
 		for _, u := range manifests(t, file) {
 			if slices.Contains([]string{"ServiceAccount", "Role", "RoleBinding"}, u.GetKind()) {
 				u.SetNamespace(namespace)
@@ -389,7 +318,7 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte("sbt_a_b"), 0o600))
 	require.NoError(t, os.WriteFile(hash, []byte("sha256:"+strings.Repeat("ab", 32)), 0o600))
 	f := parse(t, "--server=grpcs://127.0.0.1:1", "--token-file="+token, "--server-ca-hash-file="+hash,
-		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes", "--record-changes", "--record-config")
+		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes")
 	o, err := f.options()
 	require.NoError(t, err)
 
@@ -418,11 +347,6 @@ func TestRun(t *testing.T) {
 			assert.NotEmpty(t, identity.Data["next.key"])
 		}
 	}, 30*time.Second, 200*time.Millisecond)
-	// Until it has listed all of them, one that is new isn't a change.
-	assert.EventuallyWithT(t, func(t *assert.CollectT) {
-		require.NoError(t, admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "settings-", Namespace: namespace}}))
-		assert.Positive(t, recordedChanges(t, "config"))
-	}, 30*time.Second, 200*time.Millisecond)
 	cancel()
 	select {
 	case err := <-done:
@@ -431,7 +355,6 @@ func TestRun(t *testing.T) {
 		t.Fatal("it doesn't stop")
 	}
 
-	require.NoError(t, admin.Delete(t.Context(), &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "sartor-agent-recorder"}}))
 	testNodes(t, admin, restricted)
 	limited, err := client.New(restricted, client.Options{Scheme: scheme})
 	require.NoError(t, err)

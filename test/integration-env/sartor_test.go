@@ -122,6 +122,16 @@ func (s *sartor) request(ctx context.Context, method, path string, into any) err
 	return json.Unmarshal(body, into)
 }
 
+// skipWithout skips a test of something that the API already describes, but this
+// version of the server doesn't have yet. Once it has it, nothing is skipped.
+func (s *sartor) skipWithout(t *testing.T, path string) {
+	t.Helper()
+	err := s.request(t.Context(), http.MethodGet, path, new(any))
+	if err != nil && strings.Contains(err.Error(), ": 501 ") && strings.Contains(err.Error(), "This server doesn't have this yet") {
+		t.Skipf("the server doesn't have %s yet", path)
+	}
+}
+
 func (s *sartor) pods(ctx context.Context) ([]corev1.Pod, error) {
 	var list corev1.PodList
 	err := s.c.List(ctx, &list, client.InNamespace(namespace), client.MatchingLabels{"app": serverName})

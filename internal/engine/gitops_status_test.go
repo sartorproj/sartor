@@ -18,8 +18,6 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,32 +27,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/analysis"
-	"github.com/sartorproj/sartor/internal/gitops/owner"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/metricstest"
 	"github.com/sartorproj/sartor/internal/store"
-	"github.com/sartorproj/sartor/internal/workload"
 )
-
-// Whoever else writes to the files is only a hint, so a failure doesn't matter.
-func TestSetGitOpsStatus_OtherWriters(t *testing.T) {
-	other := autoscalingv1alpha1.GitOpsWarning{Reason: autoscalingv1alpha1.GitOpsOtherWriter, Message: "Another one writes there"}
-	for _, failure := range []error{nil, errors.New("no database")} {
-		r := &Engine{OtherWriters: func(_ context.Context, t *autoscalingv1alpha1.Tailoring, _ *autoscalingv1alpha1.Atelier) error {
-			if failure == nil {
-				t.Status.GitOps.Warnings = append(t.Status.GitOps.Warnings, other)
-			}
-			return failure
-		}}
-		tl := &autoscalingv1alpha1.Tailoring{}
-		object := &metav1.ObjectMeta{Name: "web", Namespace: "example"}
-		r.setGitOpsStatus(t.Context(), tl, &autoscalingv1alpha1.Atelier{}, &workload.Target{}, &analysis.WorkloadView{Object: object})
-		require.NotNil(t, tl.Status.GitOps)
-		assert.Equal(t, failure == nil, slices.Contains(tl.Status.GitOps.Warnings, other))
-		assert.Equal(t, failure == nil, slices.Contains(owner.WriteBackWarnings(tl.Status.GitOps), other.Message), "in the pull request")
-	}
-}
 
 // In metrics-only mode the Kubernetes API is not used, so nothing is known.
 func TestSetGitOpsStatus_MetricsOnly(t *testing.T) {

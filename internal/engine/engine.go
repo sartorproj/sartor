@@ -101,10 +101,6 @@ type Engine struct {
 	// those of the Store.
 	Others func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error)
 
-	// OtherWriters adds to status.gitOps what else writes to the files that the
-	// Tailoring changes. Nil means that nobody knows.
-	OtherWriters func(context.Context, *autoscalingv1alpha1.Tailoring, *autoscalingv1alpha1.Atelier) error
-
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
 	// Jitter returns the spread offset of a Tailoring in [0, 1); defaults to

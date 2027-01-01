@@ -39,6 +39,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/database"
@@ -46,7 +47,6 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
-	"github.com/sartorproj/sartor/internal/kargo/promotions"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -101,7 +101,9 @@ type Options struct {
 	WriteToGit      bool
 	NewGitProvider  engine.GitProviderFactory
 	PRCheckInterval time.Duration
-	Log             logr.Logger
+	// People can approve changes, and are nil without a database.
+	People approval.People
+	Log    logr.Logger
 
 	// Now and Jitter are those of the engine.
 	Now    func() time.Time
@@ -131,6 +133,8 @@ type Fleet struct {
 	loads    loadCache
 	// late is whether the last checkLate found something.
 	late bool
+	// renewed is what renewRequests knows.
+	renewed renewed
 }
 
 const (
@@ -175,6 +179,13 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "find the clusters with new nodes", syncEvery, f.syncConsolidations) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.checks()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
+	running.Go(func() {
+		f.repeat(ctx, "end the requests for approvals that are over", syncEvery, func(ctx context.Context) error { return approval.Sweep(ctx, f.DB) })
+	})
+	if f.WriteToGit {
+		running.Go(func() { f.repeat(ctx, "apply the approved changes", syncEvery, f.applyApproved) })
+		running.Go(func() { f.repeat(ctx, "find requests for approvals with former policies", syncEvery, f.renewRequests) })
+	}
 	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
 	if f.Discovery != nil {
@@ -312,7 +323,7 @@ func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := f.Queryable()
+	here := f.queryable()
 	marking := f.Agents.Connected(agentlink.CapabilityMark)
 	var ids []int64
 	for _, p := range places {
@@ -376,7 +387,7 @@ type watchedLog struct {
 }
 
 func (w watchedLog) Begin(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool,
 ) (engine.Begun, error) {
 	begun, err := w.gitLog.Begin(ctx, t, req, correction)
 	return begun, w.interrupted.note(ctx, err)
@@ -392,9 +403,18 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		lease.RunAgainIn(checkEvery)
 		return nil
 	}
+	// syncJobs removes the job of a Tailoring that is gone. One that is back before that is
+	// the same to it, so the job can't wait as long as after an analysis.
+	missing := func() error {
+		lease.RunAgainIn(min(syncEvery, f.interval()))
+		return nil
+	}
 	run, t, err := f.prepare(ctx, home, key, lease)
+	if apierrors.IsNotFound(err) {
+		return missing()
+	}
 	if err != nil {
-		return client.IgnoreNotFound(err)
+		return err
 	}
 	run.results.saving = func(context.Context) (context.Context, error) {
 		// ctx has some time left when that for the analysis is over, and then the
@@ -409,7 +429,7 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	case interrupted != nil:
 		return interrupted
 	case apierrors.IsNotFound(err):
-		return nil // It was deleted in the meantime.
+		return missing() // It was deleted in the meantime.
 	case err != nil:
 		return err
 	}
@@ -468,9 +488,6 @@ func (f *Fleet) prepare(
 			return others, run.interrupted.note(ctx, err)
 		},
 	}
-	run.engine.OtherWriters = func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) error {
-		return run.interrupted.note(ctx, promotions.Warn(ctx, f.DB, t, atelier))
-	}
 	run.engine.Decide = func(
 		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
 	) (*engine.Decided, error) {
@@ -483,10 +500,14 @@ func (f *Fleet) prepare(
 			before := t.DeepCopy()
 			git.pause = f.pauseOf(atelier)
 			git.again = func(ctx context.Context) (*engine.Decided, error) {
-				return f.decide(ctx, results, run.objects(), home.Name, before, atelier, object)
+				decided, _, err := f.decide(ctx, results, run.objects(), home.Name, before, atelier, object)
+				return decided, err
 			}
 		}
-		decided, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object)
+		decided, rules, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object)
+		if git != nil {
+			git.rules = rules
+		}
 		return decided, run.interrupted.note(ctx, err)
 	}
 	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {
@@ -632,8 +653,8 @@ func (f *Fleet) agentMetrics(place clusters.Place, ownerJoinOnly bool, watching 
 	return src, nil
 }
 
-// Queryable returns the clusters whose metrics this server reaches through agents.
-func (f *Fleet) Queryable() []string {
+// queryable returns the clusters whose metrics this server reaches through agents.
+func (f *Fleet) queryable() []string {
 	return append(f.Agents.Connected(agentlink.CapabilityPromQL), f.Agents.Connected(agentlink.CapabilityClickHouse)...)
 }
 
@@ -665,7 +686,7 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	here := f.Queryable()
+	here := f.queryable()
 	slots := make(chan struct{}, workers)
 	var checks sync.WaitGroup
 	errs := make([]error, len(places))

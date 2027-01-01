@@ -147,10 +147,15 @@ case "$part" in
     kubectl -n integration-env rollout status deployment/sartor-server --timeout=5m
     kubectl -n integration-env exec deployment/sartor-server -c server -- /server clusters setup test-cluster \
       --ca-dir /etc/sartor/agent-ca --token-secret sartor-agent/sartor-agent-token
-    for role in kargo recorder logs; do
-      kubectl apply --server-side --force-conflicts -f "../../config/agent/${role}_role.yaml" >/dev/null
+    agent=$(kubectl kustomize sartor/agent)
+    # An agent that can't do one of these yet doesn't come with its role either.
+    for option in kargo:--collect-kargo recorder:--record-changes logs:--allow-pod-logs; do
+      role=../../config/agent/${option%%:*}_role.yaml
+      [ -e "$role" ] || continue
+      kubectl apply --server-side --force-conflicts -f "$role" >/dev/null
+      agent=$(sed -E "s|^( *)- --server=.*|&\n\1- ${option#*:}|" <<<"$agent")
     done
-    kubectl apply --server-side --force-conflicts -k sartor/agent >/dev/null
+    kubectl apply --server-side --force-conflicts -f - <<<"$agent" >/dev/null
     ready sartor-agent ;;
   *)
     echo "usage: $0 metrics|kargo|sartor" >&2

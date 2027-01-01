@@ -62,6 +62,7 @@ server secrets create --database-password sartor-system/sartor-postgresql --encr
 | Keys from the Secret | Work |
 | Other keys, and requests without one if there is none in the Secret | `503`, since the server can't tell whether a key is valid or needed |
 | `apply_recommendations` over MCP | Writes nothing, and says so |
+| [Approvals](policies.md#approvals) | Nobody can approve, and nothing that waits is written |
 | Syncs and refreshes of Argo CD applications | Work. The answer can take 2 seconds longer. The events wait in memory for the database, and are in the server's log |
 | Webhooks | What waits is sent when the database is back |
 | History, changes, single clusters, audit events and webhooks in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
@@ -91,8 +92,8 @@ Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working ne
 
 | Role | Can |
 |------|-----|
-| `viewer` | Read everything except [logs for alerts](agent.md#logs-for-alerts) |
-| `operator` | Also read [logs for alerts](agent.md#logs-for-alerts), and start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
+| `viewer` | Read everything |
+| `operator` | Also start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
 | `admin` | Also change [policies](policies.md), read the [audit events](webhooks.md#audit-events), manage [webhooks](webhooks.md), clusters and [access rules](#access-rules) |
 
 The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):
@@ -164,6 +165,6 @@ EOF
 - **`/api-keys`** has the ids of the keys, never the keys. Those in the Secret have no id and aren't in it.
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
-- **The role `approver`** can be given, and can also read [logs for alerts](agent.md#logs-for-alerts), but an API key can never approve anything.
+- **The role `approver`** can be given, but an API key can never approve anything.
 - **People and groups** can have rules too when people can [sign in](sign-in.md).
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).

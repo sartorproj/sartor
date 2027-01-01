@@ -247,7 +247,7 @@ func TestMCP_ListTools(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{
 		toolListTailorings, toolGetTailoring, toolGetWorkloadMetrics, toolGetSavingsSummary, toolListRecommendations, toolGetGPUReport,
-		toolGetConsolidation, toolListAlerts, toolGetAlert, toolListClusterChanges,
+		toolGetConsolidation,
 	}, names)
 }
 

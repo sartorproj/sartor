@@ -42,7 +42,14 @@ type ContainerSignals struct {
 	// +optional
 	OOMKills *int32 `json:"oomKills,omitempty"`
 
-	// LastOOMKill is the time of the latest OOM kill, to within five minutes.
+	// OOMKillsAtLeast is true when there can be more OOM kills than oomKills:
+	// the container restarted several times in a short time, and not each time
+	// because of memory.
+	// +optional
+	OOMKillsAtLeast bool `json:"oomKillsAtLeast,omitempty"`
+
+	// LastOOMKill is the time of the latest OOM kill, to within five minutes,
+	// or exact when the metrics tell it.
 	// +optional
 	LastOOMKill *metav1.Time `json:"lastOOMKill,omitempty"`
 

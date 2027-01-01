@@ -47,9 +47,8 @@ const (
 	groupHelm      = "helm.toolkit.fluxcd.io"
 	groupKustomize = "kustomize.toolkit.fluxcd.io"
 
-	// ArgoCDTrackingID is an annotation, and ArgoCDInstance a label.
-	ArgoCDTrackingID = "argocd.argoproj.io/tracking-id"
-	ArgoCDInstance   = "argocd.argoproj.io/instance"
+	argoCDTrackingID = "argocd.argoproj.io/tracking-id"
+	argoCDInstance   = "argocd.argoproj.io/instance"
 )
 
 // FluxKinds are the resources of Flux that apply others. A HelmRelease comes
@@ -95,9 +94,9 @@ func detectFlux(labels map[string]string) *autoscalingv1alpha1.GitOpsOwner {
 // detectArgoCD uses app.kubernetes.io/instance for nothing, although Argo CD can
 // be set up to track resources by it: Helm sets it too.
 func detectArgoCD(gk schema.GroupKind, obj metav1.Object) *autoscalingv1alpha1.GitOpsOwner {
-	app := obj.GetLabels()[ArgoCDInstance]
+	app := obj.GetLabels()[argoCDInstance]
 	// <application>:<group>/<kind>:<namespace>/<name>
-	if id := strings.SplitN(obj.GetAnnotations()[ArgoCDTrackingID], ":", 3); len(id) == 3 {
+	if id := strings.SplitN(obj.GetAnnotations()[argoCDTrackingID], ":", 3); len(id) == 3 {
 		if id[1] != gk.Group+"/"+gk.Kind || id[2] != obj.GetNamespace()+"/"+obj.GetName() {
 			// Copied from another object, most likely together with the label.
 			return nil

@@ -94,11 +94,15 @@ func (e *Engine) checkCooldownPeriod(tailoring *autoscalingv1alpha1.Tailoring, a
 	if tailoring.Status.LastPRUpdateTime == nil {
 		return true // No previous PR, cooldown doesn't apply
 	}
-	cooldown := DefaultCooldown
-	if atelier.Spec.PRSettings != nil && atelier.Spec.PRSettings.CooldownPeriod != nil {
-		if d, err := atelier.Spec.PRSettings.CooldownPeriod.Parse(); err == nil {
-			cooldown = d
+	return e.Clock().Sub(tailoring.Status.LastPRUpdateTime.Time) >= Cooldown(atelier)
+}
+
+// Cooldown returns how long nothing new is written after a write.
+func Cooldown(atelier *autoscalingv1alpha1.Atelier) time.Duration {
+	if ps := atelier.Spec.PRSettings; ps != nil && ps.CooldownPeriod != nil {
+		if d, err := ps.CooldownPeriod.Parse(); err == nil {
+			return d
 		}
 	}
-	return e.Clock().Sub(tailoring.Status.LastPRUpdateTime.Time) >= cooldown
+	return DefaultCooldown
 }

@@ -43,7 +43,6 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/store"
-	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -215,9 +214,7 @@ func TestUseDatabase(t *testing.T) {
 	go func() {
 		recorder := history.NewRecorder(tailoringsOf(store.Kubernetes{Client: c}, nil), "home", logr.Discard())
 		sender := webhook.NewSender(webhooks, "test", logr.Discard())
-		watcher := troubleshoot.New(troubleshoot.Options{DB: db, Cluster: "home", Log: logr.Discard()})
-		done <- useDatabase(ctx, db, auditLog, nil, nil, nil, watcher, logr.Discard(), nothingAtStart,
-			recorder.Job(), sender.Job())
+		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), nothingAtStart, recorder.Job(), sender.Job())
 	}()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }

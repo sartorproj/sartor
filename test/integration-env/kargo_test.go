@@ -189,6 +189,7 @@ type promotionStage struct {
 // testPromotions checks what Sartor says about the promotions of TestKargo.
 func testPromotions(t *testing.T, c client.Client) {
 	s := newSartor(t, c, "--role", "viewer")
+	s.skipWithout(t, "/api/v2/promotion-stages")
 	stages := map[string]promotionStage{}
 	eventually(t, "Sartor knows the promotions", 2*time.Minute, func(ctx context.Context) error {
 		var list struct {
@@ -283,7 +284,7 @@ func testPromotions(t *testing.T, c client.Client) {
 	}
 	replaced := gitOps("example-kargo-replaced")
 	if assert.Len(t, replaced.Warnings, 1) {
-		assert.Equal(t, v1alpha1.GitOpsOtherWriter, replaced.Warnings[0].Reason)
+		assert.Equal(t, "OtherWriter", replaced.Warnings[0].Reason)
 		assert.Contains(t, replaced.Warnings[0].Message, "A stage of Kargo also replaces this file")
 		assert.NotContains(t, replaced.Warnings[0].Message, kargoProject, "not everybody who reads it may see the stage")
 	}

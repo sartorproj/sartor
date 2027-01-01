@@ -35,7 +35,6 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
-	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -51,7 +50,6 @@ import (
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/signin"
-	"github.com/sartorproj/sartor/internal/troubleshoot"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -82,8 +80,6 @@ type Options struct {
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
-	// AlertLogs is nil without a database too.
-	AlertLogs *alertlogs.Store
 	// Integrations are those that this server has settings for, or nil if none are known.
 	Integrations *checks.Checks
 	// Alerts are those that the receivers got, or nil without a database.
@@ -104,9 +100,6 @@ type handler struct {
 	policies *policies.Store
 	// messages is nil without a database.
 	messages *messages.Store
-	// troubleshooter and alertRoutes are nil without a database.
-	troubleshooter *troubleshoot.Troubleshooter
-	alertRoutes    *troubleshoot.Routes
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
@@ -132,8 +125,6 @@ func newHandler(o Options) *handler {
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
-		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Logs: logsOf(o.AlertLogs), Log: logr.Discard()})
-		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {
@@ -173,9 +164,24 @@ func (h *handler) routes() http.Handler {
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(&answer{ResponseWriter: w}, r)
 	})
 }
+
+// answer knows whether an answer has begun, so that no other one follows. Answers have to call
+// WriteHeader before they write, because one that only writes isn't noticed.
+type answer struct {
+	http.ResponseWriter
+	begun bool
+}
+
+func (a *answer) WriteHeader(status int) {
+	a.begun = a.begun || status >= http.StatusOK
+	a.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets http.ResponseController find the connection.
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func noRoute(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
 	var allowed []string
@@ -209,6 +215,11 @@ func badRequest(w http.ResponseWriter, _ *http.Request, err error) {
 
 // failed answers with the error of an operation.
 func failed(w http.ResponseWriter, r *http.Request, err error) {
+	if a, ok := w.(*answer); ok && a.begun {
+		// Mostly the client has hung up.
+		log.FromContext(r.Context()).WithName("api").Info("Could not finish an answer", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID, "reason", err.Error())
+		return
+	}
 	problem := asProblem(err)
 	if problem == nil {
 		problem = problemOf(r.Context(), err)

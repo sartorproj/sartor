@@ -85,17 +85,6 @@ var features = []feature{
 		return ""
 	}},
 	{FeatureIntegrations, func(*handler) string { return "" }},
-	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
-	{FeatureClusterChanges, needsDatabaseFor("Recording what changes in the clusters needs a PostgreSQL database")},
-	{FeatureAlertLogs, func(h *handler) string {
-		switch {
-		case h.AlertLogs == nil:
-			return "The logs of alerts need a PostgreSQL database"
-		case h.Agents == nil:
-			return "The logs of alerts are read by agents, and none can connect, because the server has no certificate authority for them"
-		}
-		return ""
-	}},
 	{FeatureAlerts, needsDatabaseFor("Alerts need a PostgreSQL database")},
 	{FeatureMessages, func(h *handler) string {
 		if h.Database == nil {
@@ -106,8 +95,12 @@ var features = []feature{
 		}
 		return "No integration for messages is set up, such as Slack or Microsoft Teams"
 	}},
-	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
-	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
+	{"approvals", func(h *handler) string {
+		if !h.canApprove() {
+			return "Nobody can approve changes, because people can't sign in"
+		}
+		return ""
+	}},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

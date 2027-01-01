@@ -191,10 +191,17 @@ func TestAlertStory(t *testing.T) {
 	require.NoError(t, s.request(t.Context(), http.MethodGet, "/api/v2/integrations/alertmanager", &receiver))
 	assert.Equal(t, "connected", receiver.State, receiver.Message)
 
-	for _, a := range fired {
-		chat.told(t, a, s.explained(t, a, changed))
-	}
-	s.checkLogsOfWorker(t, fired[outOfMemory])
+	t.Run("cause", func(t *testing.T) {
+		s.skipWithout(t, "/api/v2/alerts/"+fired[outOfMemory].ID+"/evidence")
+		for _, a := range fired {
+			chat.told(t, a, s.explained(t, a, changed))
+		}
+	})
+	t.Run("logs", func(t *testing.T) {
+		operator := s.with(newKey(t, "--role", "operator"))
+		operator.skipWithout(t, "/api/v2/alerts/"+fired[outOfMemory].ID+"/logs")
+		s.checkLogsOfWorker(t, operator, fired[outOfMemory])
+	})
 
 	s.checkLogs() // They go with the pod.
 	s.replace(t)
@@ -270,9 +277,13 @@ func TestAlertStory(t *testing.T) {
 		}
 		return nil
 	})
-	for _, a := range fired {
-		chat.over(t, a)
-	}
+	t.Run("messages", func(t *testing.T) {
+		// What people hear about an alert came together with its evidence.
+		s.skipWithout(t, "/api/v2/alerts/"+fired[outOfMemory].ID+"/evidence")
+		for _, a := range fired {
+			chat.over(t, a)
+		}
+	})
 	still, err := s.alerts(t.Context(), alertFiring, changed)
 	require.NoError(t, err)
 	assert.Empty(t, still)
@@ -407,7 +418,7 @@ func (f *fakeChat) over(t *testing.T, a alert) {
 }
 
 // checkLogsOfWorker reads the logs of the container that was killed.
-func (s *sartor) checkLogsOfWorker(t *testing.T, a alert) {
+func (s *sartor) checkLogsOfWorker(t *testing.T, operator *sartor, a alert) {
 	t.Helper()
 	path := "/api/v2/alerts/" + a.ID + "/logs"
 	assert.ErrorContains(t, s.request(t.Context(), http.MethodGet, path, nil), "403", "a viewer can't read logs")
@@ -424,7 +435,7 @@ func (s *sartor) checkLogsOfWorker(t *testing.T, a alert) {
 	}
 	// While Kubernetes waits to start the container again, its current log is that
 	// of the one that was killed. After that it is the previous one.
-	require.NoError(t, s.with(newKey(t, "--role", "operator")).request(t.Context(), http.MethodGet, path, &logs))
+	require.NoError(t, operator.request(t.Context(), http.MethodGet, path, &logs))
 	assert.Equal(t, "ready", logs.Status)
 	killed := false
 	for _, item := range logs.Items {

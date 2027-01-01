@@ -67,10 +67,3 @@ func (f *Fleet) Metrics(ctx context.Context, atelier *autoscalingv1alpha1.Atelie
 	place, agent := v.Place(cluster)
 	return f.metricsOf(ctx, atelier, place, !agent, nil)
 }
-
-// BackgroundMetrics is like Metrics for work that nobody waits for. It leaves room for
-// other queries of the agent.
-func (f *Fleet) BackgroundMetrics(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, v View, cluster string) (metrics.Source, string, error) {
-	place, agent := v.Place(cluster)
-	return f.metricsOf(ctx, atelier, place, !agent, &interruption{})
-}

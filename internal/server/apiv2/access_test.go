@@ -92,12 +92,11 @@ func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	}
 	web, secret := changed("shop", "web", 10), changed(hidden, hidden+"-web", 20)
 	web.Spec.FitProfileRef = autoscalingv1alpha1.FitProfileRef{Name: "shared", Namespace: "profiles"}
-	stages := slices.Concat(promoted(t, "shop", "web", "web", hidden+"-web"), promoted(t, "shop", hidden, hidden+"-web"), promoted(t, hidden, hidden, "web"))
-	east := fleettest.NewCluster(t, db, "east", append(stages, web, secret, argoCD("shop", "web"), deployment("shop", "bare"), argoCD(hidden, hidden+"-web"), deployment(hidden, hidden+"-bare"),
-		profile("profiles", "shared"), profile("profiles", hidden), profile(hidden, "balanced"), profile("shop", "balanced"))...)
+	east := fleettest.NewCluster(t, db, "east", web, secret, deployment("shop", "web"), deployment("shop", "bare"), deployment(hidden, hidden+"-web"), deployment(hidden, hidden+"-bare"),
+		profile("profiles", "shared"), profile("profiles", hidden), profile(hidden, "balanced"), profile("shop", "balanced"))
 	east.Results(t, web, secret)
 	remote := changed(hidden, hidden+"-web", 30)
-	fleettest.NewCluster(t, db, hidden+"-cluster", append(promoted(t, "shop", "web", "web"), remote)...).Results(t, remote)
+	fleettest.NewCluster(t, db, hidden+"-cluster", remote).Results(t, remote)
 	fleettest.NewCluster(t, db, "north", deployment("shop", "web"))
 	own := changed("shop", hidden+"-own", 40)
 	record(t, db, own)

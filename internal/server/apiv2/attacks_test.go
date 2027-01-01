@@ -89,10 +89,6 @@ func TestAttack_NoEvent(t *testing.T) {
 		{http.MethodPut, "/webhooks/new", `{"url": "https://example.org"}`},
 		{http.MethodPost, "/webhooks/new/test", ""},
 		{http.MethodDelete, "/webhooks/new", ""},
-		{http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
-		{http.MethodPut, "/alert-routes/new", `{"position": 8, "destinations": []}`},
-		{http.MethodPost, "/alert-routes/new/test", ""},
-		{http.MethodDelete, "/alert-routes/new", ""},
 		{http.MethodGet, "/audit-events:export", ""},
 	} {
 		name := step.method + " " + step.path
@@ -133,6 +129,9 @@ func TestAttack_NoEvent(t *testing.T) {
 	// Whoever makes one of these work moves it to the steps above.
 	for _, step := range []struct{ operation, method, path, body string }{
 		{"proposeAlertFix", http.MethodPost, "/alerts/shop-alert/fix", `{"version": "x"}`},
+		{"putAlertRoute", http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
+		{"deleteAlertRoute", http.MethodDelete, "/alert-routes/new", ""},
+		{"testAlertRoute", http.MethodPost, "/alert-routes/new/test", ""},
 	} {
 		tried[step.operation] = true
 		rec := c.sendBody(step.method, step.path, step.body, admin...)
@@ -140,7 +139,11 @@ func TestAttack_NoEvent(t *testing.T) {
 	}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
-			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in.
+			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in, and TestApprovals_NoEvent
+			// there those for approvals.
+			if op.OperationID == "approveChange" || op.OperationID == "rejectChange" {
+				continue
+			}
 			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions" || tried[op.OperationID], "%s %s isn't tested", method, template)
 		}
 	}
@@ -152,19 +155,48 @@ func TestAttack_NoEventOfAlerts(t *testing.T) {
 	db := databasetest.New(t)
 	c := alertTester(t, db, senderToken)
 	for _, status := range []string{"firing", "resolved"} {
-		_, err := db.Exec(t.Context(), `CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
-			CREATE TRIGGER refuse BEFORE INSERT ON audit_events FOR EACH STATEMENT EXECUTE FUNCTION refuse()`)
-		require.NoError(t, err)
+		refuse(t, db)
 		before := contents(t, db)
 		rec := c.sendBody(http.MethodPost, receiverPath, delivery("a", "east", status), "Authorization", "Bearer "+senderToken)
 		assert.GreaterOrEqual(t, rec.Code, 500, rec.Body)
 		assert.Equal(t, before, contents(t, db), status)
-		_, err = db.Exec(t.Context(), "DROP TRIGGER refuse ON audit_events")
+		_, err := db.Exec(t.Context(), "DROP TRIGGER refuse ON audit_events")
 		require.NoError(t, err)
 
 		c.deliver(delivery("a", "east", status))
 		assert.NotEqual(t, before["audit_events"], contents(t, db)["audit_events"], status)
 	}
+
+	// Those of hosted services have a signature.
+	h := hostedTester(t, db)
+	for _, status := range []string{"firing", "resolved"} {
+		refuse(t, db)
+		before := contents(t, db)
+		rec := h.incidentIO("hosted-"+status, "public_alert.alert_created_v1", hostedAlert("A1", status, "east"))
+		assert.GreaterOrEqual(t, rec.Code, 500, rec.Body)
+		assert.Equal(t, before, contents(t, db), status)
+		_, err := db.Exec(t.Context(), "DROP TRIGGER refuse ON audit_events")
+		require.NoError(t, err)
+
+		rec = h.incidentIO("hosted-"+status, "public_alert.alert_created_v1", hostedAlert("A1", status, "east"))
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body)
+		assert.NotEqual(t, before["audit_events"], contents(t, db)["audit_events"], status)
+	}
+
+	// Incidents have no events, so nothing is lost without them.
+	before := contents(t, db)
+	require.Equal(t, http.StatusAccepted, h.pagerDuty("p1", "P1").Code)
+	after := contents(t, db)
+	assert.NotEqual(t, before["incidents"], after["incidents"])
+	assert.Equal(t, before["audit_events"], after["audit_events"])
+}
+
+// refuse makes the database refuse all audit events.
+func refuse(t *testing.T, db *database.DB) {
+	t.Helper()
+	_, err := db.Exec(t.Context(), `CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+		CREATE TRIGGER refuse BEFORE INSERT ON audit_events FOR EACH STATEMENT EXECUTE FUNCTION refuse()`)
+	require.NoError(t, err)
 }
 
 // TestAttack_PageTokens uses the page tokens of an admin with a limited key, and looks for
@@ -236,7 +268,6 @@ func TestAttack_PageTokens(t *testing.T) {
 		"/overrides?name=%s", "/fit-profiles?namespace=%s", "/discovery/workloads?search=%s", "/discovery/workloads?namespace=%s", "/discovery/skipped?namespace=%s",
 		"/analytics/savings?namespace=%s", "/analytics/top-gains?namespace=%s", "/analytics/fleet?namespace=%s", "/analytics/verified-savings?namespace=%s",
 		"/policies?search=%s", "/clusters?search=%s", "/alerts?namespace=%s", "/alerts?name=%s",
-		"/promotions?name=%s", "/promotions?namespace=%s", "/promotion-stages?name=%s", "/promotion-stages?namespace=%s",
 	} {
 		ask := func(what string) string {
 			rec := c.send(http.MethodGet, fmt.Sprintf(template, what), reader...)

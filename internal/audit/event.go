@@ -87,6 +87,12 @@ const (
 	// WebhookTest is only sent to the webhook that is tested.
 	WebhookTest Action = "webhook.test"
 
+	// ApprovalRequested and ApprovalEnded are what Sartor does.
+	ApprovalRequested Action = "approval.requested"
+	ApprovalApprove   Action = "approval.approve"
+	ApprovalReject    Action = "approval.reject"
+	ApprovalEnded     Action = "approval.ended"
+
 	// ChangeOpening comes before Git is asked for anything. Webhooks don't get it.
 	ChangeOpening      Action = "change.opening"
 	ChangeOpened       Action = "change.opened"
@@ -118,6 +124,7 @@ var Actions = []Action{
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
 	PolicyCreate, PolicyUpdate, PolicyDelete, OverrideCreate, OverrideUpdate, OverrideDelete,
+	ApprovalRequested, ApprovalApprove, ApprovalReject, ApprovalEnded,
 	ChangeOpening, ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
 	IntegrationTest, AlertRouteCreate, AlertRouteUpdate, AlertRouteDelete, FixPropose,
 	AlertFired, AlertResolved, AlertLogsRead,
@@ -320,6 +327,23 @@ func (e *Event) clean() {
 		e.Details[omitted] = "the values that changed are too large"
 	}
 	e.Changes = changes
+}
+
+// HideOthers removes the values in Details that are for something else than the object of e. What is
+// left says that there were some.
+func (e *Event) HideOthers() {
+	changes, ok := e.Details["fileChanges"].([]any)
+	if !ok {
+		return
+	}
+	seen := slices.DeleteFunc(slices.Clone(changes), func(change any) bool {
+		values, _ := change.(map[string]any)
+		return values["otherObject"] != nil
+	})
+	if len(seen) < len(changes) {
+		e.Details = maps.Clone(e.Details)
+		e.Details["fileChanges"], e.Details["hiddenFileChanges"] = seen, true
+	}
 }
 
 // plain turns v into what JSON can have, which turns every type into one of a few, without

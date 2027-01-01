@@ -25,6 +25,8 @@ type signalSummary struct {
 	// oomKills is the sum and maxThrottled the highest value of the
 	// containers with a known one; nil when there is none.
 	oomKills, maxThrottled *int32
+	// oomKillsAtLeast is true when there can be more than oomKills.
+	oomKillsAtLeast bool
 	// noCPULimit is true when all containers are known to have no cpu limit.
 	noCPULimit bool
 	// unknown is true when the OOM kills or the throttling of a container are.
@@ -41,6 +43,7 @@ func summarizeSignals(a *autoscalingv1alpha1.AnalysisResult) signalSummary {
 				out.oomKills = new(int32)
 			}
 			*out.oomKills += *s.OOMKills
+			out.oomKillsAtLeast = out.oomKillsAtLeast || s.OOMKillsAtLeast
 		}
 		if p := s.CPUThrottledPercent; p != nil && (out.maxThrottled == nil || *p > *out.maxThrottled) {
 			v := *p

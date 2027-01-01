@@ -322,9 +322,13 @@ func (w *Workload) details() []string {
 // signals summarizes the OOM kills and the throttling of the containers.
 func (w *Workload) signals() string {
 	var kills, throttled int32
+	atLeast := ""
 	for _, s := range w.Signals {
 		if s.OOMKills != nil {
 			kills += *s.OOMKills
+		}
+		if s.OOMKillsAtLeast {
+			atLeast = "at least "
 		}
 		if s.CPUThrottledPercent != nil {
 			throttled = max(throttled, *s.CPUThrottledPercent)
@@ -332,7 +336,7 @@ func (w *Workload) signals() string {
 	}
 	var out []string
 	if kills > 0 {
-		out = append(out, count(int(kills), "OOM kill"))
+		out = append(out, atLeast+count(int(kills), "OOM kill"))
 	}
 	if throttled > 0 {
 		out = append(out, fmt.Sprintf("throttled %d%%", throttled))

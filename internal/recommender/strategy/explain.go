@@ -199,9 +199,18 @@ func RailStep(v Value, kind string, before, rail *resource.Quantity) autoscaling
 
 // OOMFloorStep returns the step that raised the memory value v of an
 // OOM-killed container to its current value.
-func OOMFloorStep(v Value, before, current *resource.Quantity) autoscalingv1alpha1.CalculationStep {
-	return RuleStep(v, "oomFloor", "Kept at the current "+v.String()+" because the container was OOM-killed",
+// maybe is true when its OOM kills could not be read.
+func OOMFloorStep(v Value, before, current *resource.Quantity, maybe bool) autoscalingv1alpha1.CalculationStep {
+	return RuleStep(v, "oomFloor", "Kept at the current "+v.String()+" because the container "+OOMText(maybe),
 		before, current, "current", current)
+}
+
+// OOMText says that a container was OOM-killed, or may have been.
+func OOMText(maybe bool) string {
+	if maybe {
+		return "may have been OOM-killed (its OOM kills could not be read)"
+	}
+	return "was OOM-killed"
 }
 
 // ThrottleFloorStep returns the step that raised the cpu request of a

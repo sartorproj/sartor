@@ -163,7 +163,7 @@ func (c *container) setMemory(v strategy.Value, q *resource.Quantity, key, label
 // but not past the MaxMemory rail.
 func (c *container) followLimit() {
 	lim, req := c.rec.Limits.Memory, c.rec.Requests.Memory
-	if !c.lerApplies() || lim == nil || req == nil || req.Cmp(*lim) >= 0 {
+	if !c.lerApplies() || lim == nil || req == nil || req.Cmp(*lim) >= 0 || c.onlyKept() {
 		return
 	}
 	if rail := c.in.Rails.MaxMemory; rail != nil && lim.Cmp(*rail) > 0 {
@@ -198,6 +198,12 @@ func (c *container) memory() {
 			autoscalingv1alpha1.StepBasisRule, strategy.QuantityValue("", ResourceMemory, lim),
 			strategy.QuantityValue("request", ResourceMemory, req), strategy.PercentValue("headroom", float64(cfg.MemoryHeadroomPercent))))
 		c.rec.Limits.Memory = lim
+		if s := c.ci.Safety; c.onlyKept() {
+			if now := memoryOf(s.Current.Limits); now != nil && lim.Cmp(*now) > 0 {
+				c.rec.Explanation.Add(strategy.MemoryLimit, strategy.OOMFloorStep(strategy.MemoryLimit, lim, now, true))
+				c.rec.Limits.Memory = copyQ(now)
+			}
+		}
 	default:
 		c.rec.Explanation.Reset(strategy.MemoryLimit, strategy.NewStep("limitEqualsRequest",
 			"Set to the memory request (memory limit policy limit-equals-request)",

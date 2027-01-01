@@ -46,8 +46,6 @@ type Handler struct {
 	// fleet has the Tailorings of all clusters for MCP. The API v1 knows only the
 	// cluster the server runs in. It is nil without server mode.
 	fleet *fleet.Fleet
-	// watched has the alerts and the changes in clusters for MCP.
-	watched *watched
 }
 
 // NewHandler creates a new API Handler that reads the cluster of c.

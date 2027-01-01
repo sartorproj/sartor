@@ -42,9 +42,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
-	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agent/query"
-	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -78,13 +76,9 @@ type Options struct {
 	Collectors []*collect.Collector
 	// Nodes collects nodes and pods. Nil means that this is turned off.
 	Nodes *nodescollect.Collector
-	// Recorder records what changes in the cluster. Nil means that this is turned off.
-	Recorder *record.Recorder
 	// Queries is nil when the server reaches the metrics itself.
 	Queries *query.Proxy
-	// Logs reads logs of pods. Nil means that this is turned off.
-	Logs   *podlogs.Reader
-	Status StatusWriter
+	Status  StatusWriter
 	// Leases reads those of the controller, without a cache. Nil means that the
 	// agent doesn't look for a controller.
 	Leases client.Reader
@@ -428,7 +422,7 @@ func (a *Agent) register(ctx context.Context) error {
 
 func (a *Agent) describe() *agentv1.Agent {
 	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate, agentlink.CapabilityMark,
-		agentlink.CapabilityNodes, agentlink.CapabilityChanges, agentlink.CapabilityPodLogs}, collect.Capabilities()...)
+		agentlink.CapabilityNodes}, collect.Capabilities()...)
 	if a.options.Queries != nil {
 		capabilities = append(capabilities, a.options.Queries.Capability())
 	}

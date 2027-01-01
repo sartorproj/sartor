@@ -239,7 +239,7 @@ func (a *agent) send(m *agentv1.ConnectRequest) {
 	a.t.Helper()
 	switch m.GetMessage().(type) {
 	case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects, *agentv1.ConnectRequest_SnapshotEnd,
-		*agentv1.ConnectRequest_NodeSnapshot, *agentv1.ConnectRequest_ChangeBatch:
+		*agentv1.ConnectRequest_NodeSnapshot:
 		a.number++
 		m.Number = a.number
 	}
