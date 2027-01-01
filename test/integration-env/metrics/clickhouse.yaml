@@ -70,6 +70,9 @@ data:
             relabel_configs:
             - target_label: cluster
               replacement: test-cluster
+      webhook_event:
+        endpoint: 0.0.0.0:8088
+        path: /deliveries
     processors:
       batch: {timeout: 2s}
     exporters:
@@ -78,12 +81,16 @@ data:
         username: sartor
         password: ${env:CLICKHOUSE_PASSWORD}
         create_schema: true
+      debug: {verbosity: detailed}
     service:
       pipelines:
         metrics:
           receivers: [prometheus]
           processors: [batch]
           exporters: [clickhouse]
+        logs:
+          receivers: [webhook_event]
+          exporters: [debug]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -116,3 +123,13 @@ spec:
       volumes:
       - name: config
         configMap: {name: otel-collector}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: integration-env
+spec:
+  selector: {app: otel-collector}
+  ports:
+  - port: 8088

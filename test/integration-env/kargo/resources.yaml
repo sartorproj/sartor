@@ -29,6 +29,25 @@ spec:
   syncPolicy:
     syncOptions: [CreateNamespace=true]
 ---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: example-api-replaced
+  namespace: argocd
+  annotations:
+    kargo.akuity.io/authorized-stage: example-project:replaced
+spec:
+  project: default
+  source:
+    repoURL: http://test-host.integration-env:18080/git/apps.git
+    targetRevision: stage/replaced
+    path: example-api
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: example-kargo-replaced
+  syncPolicy:
+    syncOptions: [CreateNamespace=true]
+---
 apiVersion: kargo.akuity.io/v1alpha1
 kind: Project
 metadata:
@@ -42,6 +61,8 @@ metadata:
 spec:
   promotionPolicies:
   - stageSelector: {name: test}
+    autoPromotionEnabled: true
+  - stageSelector: {name: replaced}
     autoPromotionEnabled: true
   - stageSelector: {name: broken}
     autoPromotionEnabled: true
@@ -101,6 +122,55 @@ spec:
         config:
           apps:
           - name: example-api-test
+            sources:
+            - repoURL: ${{ vars.repo }}
+---
+# The same, but it takes the whole file from the branch main first, and with it the
+# resources that somebody changed in the branch of the stage.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: replaced
+  namespace: example-project
+spec:
+  requestedFreight:
+  - origin: {kind: Warehouse, name: example}
+    sources: {direct: true}
+  promotionTemplate:
+    spec:
+      vars:
+      - name: repo
+        value: http://test-host.integration-env:18080/git/apps.git
+      - name: image
+        value: test-host.integration-env:18443/example/api
+      steps:
+      - uses: git-clone
+        config:
+          repoURL: ${{ vars.repo }}
+          checkout:
+          - {branch: main, path: ./src}
+          - {branch: stage/replaced, path: ./out}
+      - uses: copy
+        config:
+          inPath: ./src/example-api/deployment.yaml
+          outPath: ./out/example-api/deployment.yaml
+      - uses: yaml-update
+        config:
+          path: ./out/example-api/deployment.yaml
+          updates:
+          - key: spec.template.spec.containers.0.image
+            value: ${{ vars.image }}@${{ imageFrom(vars.image).Digest }}
+      - uses: git-commit
+        config:
+          path: ./out
+          message: Promote ${{ imageFrom(vars.image).Tag }}
+      - uses: git-push
+        config:
+          path: ./out
+      - uses: argocd-update
+        config:
+          apps:
+          - name: example-api-replaced
             sources:
             - repoURL: ${{ vars.repo }}
 ---
