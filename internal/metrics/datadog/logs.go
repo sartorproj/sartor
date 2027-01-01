@@ -243,7 +243,7 @@ func (r *logResult) add(got *logAnswer) {
 		}
 		var text string
 		var removed int
-		if len(line.Text) > maxColouredLine && redact.HasControls(line.Text) {
+		if len(line.Text) > maxColouredLine && redact.Readings(line.Text) != 1 {
 			text = redact.LeftOutUnclear
 			r.Truncated = true
 		} else {
