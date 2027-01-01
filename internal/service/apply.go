@@ -57,6 +57,7 @@ const (
 	SkipIgnored          = "ignored"
 	SkipTargetNotFound   = "targetNotFound"
 	SkipPodsDisagree     = "podsDisagree"
+	SkipKillsUnread      = "signalsUnavailable"
 	SkipInvalidWriteBack = "invalidWriteBack"
 	SkipNoChange         = "noChange"
 	SkipRanShort         = "ranShort"
@@ -196,6 +197,10 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 				"which ones the patches change; wait for the next analysis"
 		}
 	}
+	// This is the last one, because it doesn't stop what is approved.
+	if engine.KillsUnread(t) {
+		return SkipKillsUnread, "the OOM kills could not be read, so it is unknown how much memory is needed; wait for an analysis that can read them"
+	}
 	return "", ""
 }
 
@@ -324,7 +329,7 @@ func (s *Service) prepare(
 	}
 	err = fleet.WithEngine(ctx, w.cluster, client.ObjectKeyFromObject(t), false, func(ctx context.Context, now *Writing) error {
 		w.Tailoring = now.Tailoring
-		w.request, plan, err = now.prepare(ctx, logger)
+		w.request, plan, err = now.prepare(ctx, false, logger)
 		return err
 	})
 	var recommendOnly *RecommendOnlyError
@@ -334,11 +339,24 @@ func (s *Service) prepare(
 	return w, plan, err
 }
 
-func (w *Writing) prepare(ctx context.Context, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
+// Prepare returns the request for values that somebody has approved, or why nothing can be
+// written. It has those of the last analysis.
+func (w *Writing) Prepare(ctx context.Context, logger logr.Logger) (writeback.Request, error) {
+	req, _, err := w.prepare(ctx, true, logger)
+	return req, err
+}
+
+// Blocks tells whether err, of Writing.Prepare, says that nothing may be written, and won't be soon.
+func Blocks(err error) bool {
+	var skipped *skipError
+	return errors.As(err, &skipped) && skipped.code != SkipPodsDisagree && skipped.code != SkipTargetNotFound
+}
+
+func (w *Writing) prepare(ctx context.Context, approved bool, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
 	if w.Blocked != nil {
 		return req, plan, &skipError{blockCode(w.Blocked.Reason), w.Blocked.Message}
 	}
-	if code, message := applyBlocker(w.Tailoring); code != "" {
+	if code, message := applyBlocker(w.Tailoring); code != "" && (!approved || code != SkipKillsUnread) {
 		return req, plan, &skipError{code, message}
 	}
 	return w.Engine.PrepareWriteBack(ctx, w.Tailoring, w.Atelier, liveFromAnalysis(w.Tailoring), logger)
@@ -507,9 +525,13 @@ func (s *Service) Apply(
 		applyRecorded(ctx, writes.Audit, apply, p, item)
 		logger.Info("Applied recommendation", "tailoring", p.Tailoring.Namespace+"/"+p.Tailoring.Name,
 			"cluster", item.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
-		if item.Result == ResultApplied {
+		switch item.Result {
+		case ResultApplied:
 			out.Applied++
-		} else {
+		case ResultSkipped:
+			out.Skipped++
+			out.SkippedByReason[item.Reason]++
+		default:
 			out.Failed++
 		}
 	}
@@ -543,6 +565,10 @@ func applyRecorded(
 	defer func() { operation.End(ctx, failure, details) }()
 	apply(ctx, w, item)
 	failure = ""
+	if item.Result == ResultSkipped {
+		details["skipped"], details["message"] = item.Reason, item.Message
+		return
+	}
 	if item.Result != ResultApplied {
 		failure = cmp.Or(item.Message, "it failed")
 		return
@@ -595,7 +621,7 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 		if edited(now.Tailoring, w.Tailoring) {
 			return errors.New(editedMessage)
 		}
-		req, plan, err := now.prepare(ctx, logger)
+		req, plan, err := now.prepare(ctx, false, logger)
 		if err != nil {
 			return fmt.Errorf("nothing was written: %w", err)
 		}
@@ -603,7 +629,7 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 			!equality.Semantic.DeepEqual(req.Autoscaler, w.request.Autoscaler) {
 			return errors.New("nothing was written: there is a new analysis or another policy since the plan was made; call again")
 		}
-		result, err := now.Engine.ApplyToGit(ctx, now.Tailoring, now.Atelier, req)
+		result, err := now.Engine.ApplyToGit(ctx, now.Tailoring, now.Atelier, &req)
 		if err != nil {
 			return err
 		}
@@ -612,9 +638,20 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 		})
 		return nil
 	})
-	if err != nil {
+	var refused *engine.NotAllowedError
+	switch {
+	case err == nil:
+	case errors.As(err, &refused) && slices.Contains(approvalReasons, refused.Reason):
+		item.Result, item.Reason, item.Message = ResultSkipped, blockCode(refused.Reason), err.Error()
+	default:
 		item.Result, item.Message = ResultFailed, err.Error()
 	}
+}
+
+// approvalReasons are why nothing is written, although nothing failed, when a policy requires an
+// approval.
+var approvalReasons = []string{
+	engine.ReasonWaitingForApproval, engine.ReasonSignInRequired, engine.ReasonRejected, engine.ReasonPullRequestCurrent,
 }
 
 // describe says what was written, and saves it in the status.

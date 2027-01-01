@@ -65,7 +65,9 @@ type Change struct {
 	RequestedBy *actor.Actor
 	// Proposed is true before there is a pull request, and WaitingFor says then what
 	// it waits for, if anything.
-	Proposed   bool
+	Proposed bool
+	// Held is true when somebody has to approve it before it is written.
+	Held       bool
 	WaitingFor *Wait
 	// Withdrawn is set when it was given up before there was a pull request.
 	Withdrawn *Withdrawal
@@ -78,11 +80,15 @@ type Change struct {
 type Withdrawal struct {
 	Time   time.Time
 	Reason string
+	// Rejected is true when somebody decided against it.
+	Rejected bool
 }
 
 // Phase returns how far c is.
 func (c *Change) Phase() Phase {
 	switch {
+	case c.Withdrawn != nil && c.Withdrawn.Rejected:
+		return Rejected
 	case c.Withdrawn != nil:
 		return Withdrawn
 	case c.Proposed:

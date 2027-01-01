@@ -93,6 +93,7 @@ const (
 	BlockClusterUnavailable = "clusterUnavailable"
 	BlockControllerRunning  = "controllerRunning"
 	BlockNoTailoring        = "noTailoring"
+	BlockSignInRequired     = "signInRequired"
 )
 
 // IgnoredMessage explains BlockIgnored.
@@ -359,6 +360,22 @@ func quantityRail(name string, sign int, of func(Guardrails) *resource.Quantity)
 	}}
 }
 
+func approvalRail(name string, of func(*ApprovalRule) any, stricter func(a, b any) int) rail {
+	return rail{name, func(g Guardrails) any {
+		if g.Approval == nil {
+			return nil
+		}
+		return of(g.Approval)
+	}, stricter}
+}
+
+func unless(v bool) int {
+	if v {
+		return 0
+	}
+	return 1
+}
+
 func percentRail(name string, of func(Guardrails) *int32) rail {
 	return rail{name, func(g Guardrails) any {
 		if p := of(g); p != nil {
@@ -376,6 +393,24 @@ const (
 )
 
 var rails = []rail{
+	approvalRail("approval.allowSelf", func(a *ApprovalRule) any {
+		if !a.Required {
+			return nil
+		}
+		return a.AllowSelf
+	}, func(a, b any) int { return unless(a.(bool)) - unless(b.(bool)) }),
+	approvalRail("approval.expiresAfter", func(a *ApprovalRule) any {
+		if !a.Required {
+			return nil
+		}
+		return cmp.Or(a.ExpiresAfter, DefaultApprovalTime)
+	}, func(a, b any) int {
+		x, _ := ParseDuration(a.(string))
+		y, _ := ParseDuration(b.(string))
+		return cmp.Compare(y, x)
+	}),
+	approvalRail("approval.required", func(a *ApprovalRule) any { return a.Required },
+		func(a, b any) int { return unless(b.(bool)) - unless(a.(bool)) }),
 	quantityRail("maxCPU", -1, func(g Guardrails) *resource.Quantity { return g.MaxCPU }),
 	percentRail(railMaxChange, func(g Guardrails) *int32 { return g.MaxChangePercent }),
 	percentRail(railForecastError, func(g Guardrails) *int32 { return g.MaxForecastErrorPercent }),

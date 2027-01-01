@@ -270,6 +270,34 @@ func TestSelection_Takeover(t *testing.T) {
 	}
 }
 
+// TestSelection_BackAgain has a workload that isn't selected for a moment, in which its
+// job runs.
+func TestSelection_BackAgain(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	east := f.cluster("east", usage(0.1), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	f.sync(server)
+	f.exec("DELETE FROM policy_tailorings")
+	stop := f.analyze(server)
+	f.eventually(func() bool {
+		return f.count("jobs WHERE kind = 'analyze' AND attempt = 1 AND leased_until IS NULL") == 1
+	}, "the job didn't run")
+	stop()
+	require.Nil(t, f.status(east, unnamed))
+
+	f.sync(server)
+	assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at < now() + interval '1 minute'"), "it waits for the next interval")
+	f.exec("UPDATE jobs SET run_at = now() WHERE run_at < now() + interval '1 minute'")
+	f.analyze(server)
+	f.waitFor(east, unnamed)
+
+	// Nothing is left of one that stays away.
+	f.exec("UPDATE policies SET enabled = false")
+	f.sync(server)
+	assert.Zero(t, f.count("jobs WHERE kind = 'analyze'"))
+}
+
 // TestSelection_LateSave has a job that saves what it read before the takeover.
 func TestSelection_LateSave(t *testing.T) {
 	f := newFixture(t)

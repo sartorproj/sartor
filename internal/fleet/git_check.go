@@ -487,6 +487,12 @@ func (p *watchedProvider) UpdatePullRequest(ctx context.Context, repository stri
 	return out, err
 }
 
+func (p *watchedProvider) ClosePullRequest(ctx context.Context, repository string, number int, comment string) (*provider.PullRequest, error) {
+	out, err := p.Provider.ClosePullRequest(ctx, repository, number, comment)
+	p.note(ctx, repository, gitChange, err)
+	return out, err
+}
+
 func (p *watchedProvider) FindOpenPullRequest(ctx context.Context, repository, headBranch, baseBranch string) (*provider.PullRequest, error) {
 	out, err := p.Provider.FindOpenPullRequest(ctx, repository, headBranch, baseBranch)
 	p.note(ctx, repository, gitRead, err)

@@ -300,7 +300,7 @@
       "\"level\"=0 \"msg\"=\"Cooldown period not elapsed, skipping PR creation\"",
       "\"msg\"=\"Failed to correct the open pull request\" \"error\"=\"bad credentials\""
     ],
-    "queries": 11,
+    "queries": 20,
     "requeue": "6h0m0s",
     "status": {
       "conditions": [

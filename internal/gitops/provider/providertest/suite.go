@@ -67,6 +67,8 @@ type Env struct {
 	// Merge merges a pull request and returns the commit it left on its base
 	// branch.
 	Merge func(t *testing.T, number int) string
+	// Comments returns the comments on a pull request.
+	Comments func(t *testing.T, number int) []string
 	// DeleteBranch deletes a branch.
 	DeleteBranch func(t *testing.T, branch string)
 }
@@ -123,6 +125,7 @@ func Run(t *testing.T, env *Env) {
 	t.Run("the base branch moves before the first commit", env.baseMoves)
 	t.Run("a branch left over is replaced", env.replaces)
 	t.Run("closed", env.closed)
+	t.Run("closed by Sartor", env.closedBySartor)
 	t.Run("merged", env.merged)
 	t.Run("a second pull request is refused", env.duplicate)
 	t.Run("missing", env.missing)
@@ -283,6 +286,33 @@ func (e *Env) closed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, provider.StateClosed, pr.State)
 	assert.Contains(t, pr.Labels, e.Label)
+}
+
+func (e *Env) closedBySartor(t *testing.T) {
+	branch := e.Branch("too-low")
+	first := Apply(t, e.Provider, e.Request(branch, e.Base, "150m"))
+	req := e.Request(branch, e.Base, "300m")
+	req.Change = &autoscalingv1alpha1.ChangeRecord{
+		PRNumber: first.PR.Number, PRUrl: first.PR.URL, State: provider.StateOpen,
+		Written: []autoscalingv1alpha1.ContainerResourcesRecord{{Name: container, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
+			Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse("150m"))},
+		}}},
+	}
+	closed, err := writeback.CloseLow(t.Context(), e.Provider, req, 10)
+	require.NoError(t, err)
+	require.NotNil(t, closed)
+	assert.Equal(t, provider.StateClosed, closed.State)
+	assert.Empty(t, closed.Warning)
+	pr, err := e.Provider.GetPullRequest(t.Context(), e.Repository, first.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, provider.StateClosed, pr.State)
+	comments := e.Comments(t, first.PR.Number)
+	require.Len(t, comments, 1)
+	assert.Contains(t, comments[0], "the cpu request of container api is 150m and should be 300m")
+	assert.Contains(t, e.File(t, branch, Values), "cpu: 150m", "closing writes no values")
+
+	second := Apply(t, e.Provider, e.Request(branch, e.Base, "300m"))
+	assert.Equal(t, writeback.OutcomeCreated, second.Outcome)
 }
 
 func (e *Env) merged(t *testing.T) {

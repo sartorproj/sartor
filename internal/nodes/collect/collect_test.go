@@ -935,3 +935,27 @@ func TestCollector(t *testing.T) {
 	assert.Same(t, last, c.Snapshot())
 	assert.Len(t, api.Requests(), before)
 }
+
+// untilRead ends as soon as there is a snapshot.
+type untilRead struct {
+	context.Context
+	c *Collector
+}
+
+func (u untilRead) Err() error {
+	if u.c.Snapshot() != nil {
+		return context.Canceled
+	}
+	return u.Context.Err()
+}
+
+func TestCollector_EndsAfterTheRead(t *testing.T) {
+	api := collecttest.New(t)
+	api.Nodes(node("a"))
+	api.Pods(pod("web"))
+	c := NewCollector(reader(t, api), logr.Discard())
+	c.Interval = time.Hour
+	c.Run(untilRead{t.Context(), c})
+	require.NotNil(t, c.Snapshot())
+	assert.Greater(t, time.Until(c.due), 50*time.Minute, "the next connection reads everything again")
+}

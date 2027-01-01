@@ -73,8 +73,11 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 			if personWithSession(ctx) != nil {
 				return next(ctx, w, r, request)
 			}
-			return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeSessionRequired,
-				Detail: "Only somebody who is signed in with a browser can do this"}
+			return nil, sessionRequired
+		case access.Approve:
+			if personWithSession(ctx) == nil {
+				return nil, sessionRequired
+			}
 		}
 		caller := auth.CallerOf(ctx)
 		can := caller.Scope(needed.Action)
@@ -94,6 +97,9 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		return nil, forbidden("This needs rights for whole clusters")
 	}
 }
+
+var sessionRequired = &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeSessionRequired,
+	Detail: "Only somebody who is signed in with a browser can do this"}
 
 // personWithSession returns who is signed in with a browser, or nil for everybody else.
 func personWithSession(ctx context.Context) *signin.User {
