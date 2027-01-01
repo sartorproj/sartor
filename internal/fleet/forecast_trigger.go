@@ -386,9 +386,13 @@ func liveProblem(facts triggerFacts) *forecast.Reason {
 	rec := facts.record
 	switch {
 	case facts.scaled.Fallback && agentlink.FallsBackEarly(facts.keda):
-		return &forecast.Reason{Code: forecast.KedaTooOld, Message: "The ScaledObject has a fallback. KEDA " + facts.keda +
+		msg := "The ScaledObject has a fallback. KEDA " + facts.keda +
 			" scales to it as soon as the agent doesn't answer once, however much load there is. Update KEDA to 2.17 or " +
-			"newer, or take the fallback out"}
+			"newer, or take the fallback out"
+		if rec != nil && rec.Reason == engine.ReasonNeedsApproval {
+			msg += ". A policy requires an approval for this workload, so Sartor doesn't take the fallback out itself; take it out in Git by hand"
+		}
+		return &forecast.Reason{Code: forecast.KedaTooOld, Message: msg}
 	case rec != nil && (rec.Reason == string(forecast.SharedFile) || rec.Reason == string(forecast.KedaTooOld)):
 		return recordReason(rec, "", "")
 	}

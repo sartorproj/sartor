@@ -1162,17 +1162,19 @@ func TestTrigger_LiveReasons(t *testing.T) {
 		fallback bool
 		state    forecast.TriggerState
 		code     forecast.Code
+		msgHas   string
 	}{
-		"fine":                       {mode: "write", keda: "2.21.2", fallback: true, state: forecast.TriggerRead},
-		"old without a fallback":     {mode: "write", keda: "2.16.1", state: forecast.TriggerRead},
-		"old with a fallback":        {mode: "write", keda: "2.16.1", fallback: true, state: forecast.TriggerRead, code: forecast.KedaTooOld},
-		"old in another cluster":     {mode: "write", record: record("KedaTooOld"), keda: "2.21.2", state: forecast.TriggerRead, code: forecast.KedaTooOld},
-		"unknown with a fallback":    {mode: "write", fallback: true, state: forecast.TriggerRead},
-		"left over, not analyzed":    {mode: "show", state: forecast.TriggerLeftOver, code: forecast.NotAnalyzed},
-		"left over, proposed":        {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateOpen, state: forecast.TriggerLeftOver, code: forecast.RemovalProposed},
-		"left over, merged":          {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateMerged, state: forecast.TriggerLeftOver, code: forecast.NotDeployed},
-		"left over, closed":          {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateClosed, state: forecast.TriggerLeftOver, code: forecast.PullRequestClosed},
-		"left over, only recommends": {mode: "show", record: record("RecommendOnly"), state: forecast.TriggerLeftOver, code: "RecommendOnly"},
+		"fine":                              {mode: "write", keda: "2.21.2", fallback: true, state: forecast.TriggerRead},
+		"old without a fallback":            {mode: "write", keda: "2.16.1", state: forecast.TriggerRead},
+		"old with a fallback":               {mode: "write", keda: "2.16.1", fallback: true, state: forecast.TriggerRead, code: forecast.KedaTooOld},
+		"old with fallback, needs approval": {mode: "write", record: record(engine.ReasonNeedsApproval), keda: "2.16.1", fallback: true, state: forecast.TriggerRead, code: forecast.KedaTooOld, msgHas: "doesn't take the fallback out itself"},
+		"old in another cluster":            {mode: "write", record: record("KedaTooOld"), keda: "2.21.2", state: forecast.TriggerRead, code: forecast.KedaTooOld},
+		"unknown with a fallback":           {mode: "write", fallback: true, state: forecast.TriggerRead},
+		"left over, not analyzed":           {mode: "show", state: forecast.TriggerLeftOver, code: forecast.NotAnalyzed},
+		"left over, proposed":               {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateOpen, state: forecast.TriggerLeftOver, code: forecast.RemovalProposed},
+		"left over, merged":                 {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateMerged, state: forecast.TriggerLeftOver, code: forecast.NotDeployed},
+		"left over, closed":                 {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateClosed, state: forecast.TriggerLeftOver, code: forecast.PullRequestClosed},
+		"left over, only recommends":        {mode: "show", record: record("RecommendOnly"), state: forecast.TriggerLeftOver, code: "RecommendOnly"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := &madeForecast{}
@@ -1188,6 +1190,9 @@ func TestTrigger_LiveReasons(t *testing.T) {
 			require.NotNil(t, got.Reason)
 			assert.Equal(t, tt.code, got.Reason.Code)
 			assert.NotEmpty(t, got.Reason.Message)
+			if tt.msgHas != "" {
+				assert.Contains(t, got.Reason.Message, tt.msgHas)
+			}
 		})
 	}
 }
