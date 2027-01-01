@@ -337,7 +337,7 @@ func TestLogs_Colours(t *testing.T) {
 	assert.NotContains(t, got.Lines[4].Text, token[8:])
 
 	// Only so much is cleaned more than once.
-	long := strings.Repeat("a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me ", 3000)
+	long := strings.Repeat("a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me ", 2500)
 	f.logs = nil
 	for n := range 4 {
 		f.logs = append(f.logs, fakeLog{at: at.Add(time.Duration(n) * time.Second), message: long, tags: tags})
@@ -346,4 +346,51 @@ func TestLogs_Colours(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, got.Truncated)
 	assert.Len(t, got.Lines, 2)
+}
+
+// A large message with control characters is left out quickly, and doesn't drop others.
+func TestLogs_LongColoured(t *testing.T) {
+	at := integrationtest.Now.Add(-time.Minute)
+	f := newFakeDatadog(t)
+	i, _ := newLogs(t, f, nil)
+	tags := logTags("web-1", tagCluster+":one")
+	big := "a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me " + strings.Repeat("x", 500<<10)
+	f.logs = []fakeLog{
+		{at: at, message: big, tags: tags},
+		{at: at.Add(time.Second), message: "after", tags: tags},
+	}
+	began := time.Now()
+	got, err := i.Logs(t.Context(), logQuery())
+	require.NoError(t, err)
+	assert.Less(t, time.Since(began), 500*time.Millisecond)
+	assert.True(t, got.Truncated)
+	require.Len(t, got.Lines, 1)
+	assert.Equal(t, "after", got.Lines[0].Text)
+}
+
+// A bad word or an unfinished sequence on one line leaves the rest of a message, while
+// names and values across two lines are still removed.
+func TestLogs_Multiline(t *testing.T) {
+	at := integrationtest.Now.Add(-time.Minute)
+	f := newFakeDatadog(t)
+	i, _ := newLogs(t, f, nil)
+	tags := logTags("web-1", tagCluster+":one")
+	const secret = "Zq7unlikely9Kw3"
+	f.logs = []fakeLog{
+		{at: at, message: "panic: boom\na\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me\x1b[0mf\n\tat main.go:10", tags: tags},
+		{at: at.Add(time.Second), message: "\x1b]0;unfinished title\n\tat main.go:20", tags: tags},
+		{at: at.Add(2 * time.Second), message: "password:\n  " + secret, tags: tags},
+		{at: at.Add(3 * time.Second), message: "password\n= " + secret, tags: tags},
+		{at: at.Add(4 * time.Second), message: "password: |\n  " + secret, tags: tags},
+		{at: at.Add(5 * time.Second), message: "-----BEGIN PRI\x1b[0mVATE KEY-----\n" + secret + "\n-----END PRIVATE KEY-----", tags: tags},
+	}
+	got, err := i.Logs(t.Context(), logQuery())
+	require.NoError(t, err)
+	require.Len(t, got.Lines, 6)
+	assert.Contains(t, got.Lines[0].Text, "panic: boom\n")
+	assert.Contains(t, got.Lines[0].Text, "\n\tat main.go:10")
+	assert.Equal(t, "\n\tat main.go:20", got.Lines[1].Text)
+	for _, line := range got.Lines[2:] {
+		assert.NotContains(t, line.Text, secret)
+	}
 }
