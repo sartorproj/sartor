@@ -17,6 +17,7 @@ limitations under the License.
 package writeback
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -25,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
 // Raise makes a request leave every value alone that is as high in Git already,
@@ -68,6 +70,9 @@ func (r Request) raising(content []byte, least func(container string) (writer.Re
 		if err != nil {
 			return r, false, err
 		}
+		if err := cmp.Or(unread(file, u), unread(floor, u)); err != nil {
+			return r, false, fmt.Errorf("%s: %w", r.Path, err)
+		}
 		requests, limits := copied(u.Requests), copied(u.Limits)
 		inGit := copied(file.Limits)
 		have, haveLimits := largest(copied(file.Requests), copied(floor.Requests)), largest(inGit, copied(floor.Limits))
@@ -92,6 +97,10 @@ func (r Request) raising(content []byte, least func(container string) (writer.Re
 		}
 		if limits.CPU != nil || limits.Memory != nil {
 			u.Limits = limits
+			r.noteLimits(u, inGit)
+		}
+		if err := unread(file, u); err != nil {
+			return r, false, fmt.Errorf("%s: %w", r.Path, err)
 		}
 		if u.Requests != nil || u.Limits != nil {
 			updates = append(updates, u)
@@ -99,6 +108,75 @@ func (r Request) raising(content []byte, least func(container string) (writer.Re
 	}
 	r.Updates = updates
 	return r, higher, nil
+}
+
+// noteLimits says which limits of a fix only the workload has until now.
+func (r *Request) noteLimits(u writer.ResourceUpdate, inGit *writer.ResourceValues) {
+	for _, res := range []string{policy.ResourceCPU, policy.ResourceMemory} {
+		live := resourceOf(values(r.Live[u.ContainerName].Limits), res)
+		if r.Raise != nil && live != nil && resourceOf(inGit, res) == nil && resourceOf(u.Limits, res) != nil {
+			r.limitNotes = append(r.limitNotes, fmt.Sprintf("Git has no %s limit for container `%s`, but it runs with one of %s. This %s adds the limit to Git. "+
+				"If somebody has just removed it there, take it out again.", res, u.ContainerName, live, r.wording().Name))
+		}
+	}
+}
+
+// fits makes sure that no request is above its limit in now that wasn't in before, for example
+// because containers use the same YAML anchor.
+func (r Request) fits(before, now []byte) error {
+	was, err := r.inFile(before)
+	if err != nil {
+		return fmt.Errorf("%s: %w", r.Path, err)
+	}
+	is, err := r.inFile(now)
+	if err != nil {
+		return fmt.Errorf("%s: %w", r.Path, err)
+	}
+	for _, name := range r.Containers {
+		old, errOld := was(name)
+		u, err := is(name)
+		if err != nil || errOld != nil {
+			continue // An injected sidecar isn't in the file.
+		}
+		for _, res := range []string{policy.ResourceCPU, policy.ResourceMemory} {
+			request, limit := resourceOf(u.Requests, res), resourceOf(u.Limits, res)
+			if less(limit, request) && !less(resourceOf(old.Limits, res), resourceOf(old.Requests, res)) {
+				return fmt.Errorf("%s: the %s request of container %s would be %s and above its limit of %s, because it shares a value with another one. "+
+					"Write the values of both containers out", r.Path, res, name, request, limit)
+			}
+		}
+	}
+	return nil
+}
+
+// fitsAfter is fits for what r changes in content, when the request only raises values.
+func (r Request) fitsAfter(content []byte, changes *rendered) error {
+	if r.Raise == nil {
+		return nil
+	}
+	now := content
+	for _, c := range changes.changes {
+		if c.Path == r.Path {
+			now = c.Content
+		}
+	}
+	return r.fits(content, now)
+}
+
+// unread says why file can have a higher value than u, which can't be read, or nil.
+func unread(file, u writer.ResourceUpdate) error {
+	for _, v := range []struct {
+		field string
+		wants *resource.Quantity
+	}{
+		{"requests.cpu", resourceOf(u.Requests, policy.ResourceCPU)}, {"requests.memory", resourceOf(u.Requests, policy.ResourceMemory)},
+		{"limits.cpu", resourceOf(u.Limits, policy.ResourceCPU)}, {"limits.memory", resourceOf(u.Limits, policy.ResourceMemory)},
+	} {
+		if err := file.Unreadable[v.field]; err != nil && v.wants != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r Request) nothingToRaise() bool { return r.Raise != nil && len(r.Updates) == 0 }
@@ -168,6 +246,9 @@ func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
 	r.Body = describe(plan)
 	return r
 }
+
+// HasFix tells whether the open pull request has a fix for an alert, so that it only raises values.
+func (r Request) HasFix() bool { return r.hasFix() && r.Change.State == provider.StateOpen }
 
 // hasFix tells whether somebody asked for values in the open pull request because of an alert.
 func (r Request) hasFix() bool { return r.Change != nil && r.Change.Fix != nil }

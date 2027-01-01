@@ -75,7 +75,8 @@ func (r Request) floors(base []byte) (floors, error) {
 		}
 		live := r.Live[container]
 		return file, writer.ResourceUpdate{
-			Requests: largest(copied(file.Requests), values(live.Requests)), Limits: largest(copied(file.Limits), values(live.Limits)),
+			Unreadable: file.Unreadable,
+			Requests:   largest(copied(file.Requests), values(live.Requests)), Limits: largest(copied(file.Limits), values(live.Limits)),
 		}, nil
 	}, nil
 }
@@ -103,6 +104,10 @@ func (r Request) tooLowIn(content []byte, least floors, open *provider.PullReque
 		if err != nil {
 			return nil, err
 		}
+		written := r.Change.Written[i]
+		if err := unread(base, writer.ResourceUpdate{Requests: values(written.Requests), Limits: values(written.Limits)}); err != nil {
+			return nil, fmt.Errorf("%s@%s: %w", r.Path, r.BaseBranch, err)
+		}
 		for _, res := range []string{policy.ResourceCPU, policy.ResourceMemory} {
 			restored := func(limit bool, git, now, base *resource.Quantity) *resource.Quantity {
 				v := lowValue{res: res, limit: limit, git: git, now: now}
@@ -117,7 +122,10 @@ func (r Request) tooLowIn(content []byte, least floors, open *provider.PullReque
 			if request != resourceOf(file.Requests, res) && less(limit, request) {
 				// The live request can be higher than the limit in Git.
 				all = slices.DeleteFunc(all, func(v Restored) bool { return v.Container == name && v.low.res == res && v.low.limit })
-				all = append(all, Restored{Container: name, low: lowValue{res: res, limit: true, git: resourceOf(file.Limits, res), now: request}})
+				now, inBase := larger(request, resourceOf(floor.Limits, res)), resourceOf(base.Limits, res)
+				all = append(all, Restored{
+					Container: name, low: lowValue{res: res, limit: true, git: resourceOf(file.Limits, res), now: now}, inBase: inBase != nil && inBase.Cmp(*now) == 0,
+				})
 			}
 		}
 	}
@@ -189,10 +197,12 @@ func renderRaising(files map[string][]byte, base []byte, req Request, open *prov
 	}
 	now := maps.Clone(files)
 	r, short = &rendered{}, &Shortfall{}
-	if len(restored) > 0 {
+	if len(restored) > 0 || req.Raise != nil && !req.hasFix() {
 		if now[req.Path], r.notes, err = req.restore(files[req.Path], base, restored); err != nil {
 			return req, nil, nil, false, err
 		}
+	}
+	if len(restored) > 0 {
 		req.Change = req.Change.DeepCopy()
 		Restore(req.Change, restored)
 	}
@@ -208,9 +218,12 @@ func renderRaising(files map[string][]byte, base []byte, req Request, open *prov
 			return req, nil, nil, false, err
 		}
 	}
-	r.notes = slices.Concat(notes, r.notes)
+	r.notes = slices.Concat(notes, r.notes, req.limitNotes)
 	for _, c := range r.changes {
 		now[c.Path] = c.Content
+	}
+	if err := req.fits(files[req.Path], now[req.Path]); err != nil {
+		return req, nil, nil, false, err
 	}
 	r.changes = nil
 	for _, path := range slices.Sorted(maps.Keys(files)) {
@@ -220,16 +233,20 @@ func renderRaising(files map[string][]byte, base []byte, req Request, open *prov
 	return req, r, short, higher, nil
 }
 
-// restore sets restored in content, and what follows the requests there.
+// restore sets restored in content, and what follows the requests there. It also takes the caps
+// out of VPAs that only an analysis before the fix can have added.
 func (r Request) restore(content, base []byte, restored []Restored) ([]byte, []string, error) {
 	r.AlignedResources = []string{policy.ResourceCPU, policy.ResourceMemory} // They get what the base branch has.
 	updates := updatesOf(restored)
 	if r.SharedValues() {
 		updates = highest(updates)
 	}
-	out, err := renderResources(content, r, updates)
-	if err != nil {
-		return nil, nil, err
+	out := &rendered{}
+	var err error
+	if len(updates) > 0 {
+		if out, err = renderResources(content, r, updates); err != nil {
+			return nil, nil, err
+		}
 	}
 	for _, c := range out.changes {
 		content = c.Content
@@ -237,9 +254,14 @@ func (r Request) restore(content, base []byte, restored []Restored) ([]byte, []s
 	if r.Type != autoscalingv1alpha1.WriteBackTypeRaw || len(base) == 0 {
 		return content, out.notes, nil
 	}
-	content, err = writer.RestoreAutoscalers(content, base, r.manifestTarget(), func(container, res string) bool {
+	requestOf := func(container, res string) bool {
 		return slices.ContainsFunc(restored, func(v Restored) bool {
 			return !v.low.limit && v.low.res == res && (container == "" || container == v.Container)
+		})
+	}
+	content, err = writer.RestoreAutoscalers(content, base, r.manifestTarget(), requestOf, func(container, res string) bool {
+		return requestOf(container, res) || r.Raise != nil && !r.hasFix() && slices.ContainsFunc(r.Updates, func(u writer.ResourceUpdate) bool {
+			return u.ContainerName == container && (resourceOf(u.Requests, res) != nil || resourceOf(u.Limits, res) != nil)
 		})
 	})
 	if err != nil {

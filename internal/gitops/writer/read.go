@@ -19,8 +19,12 @@ package writer
 import (
 	"fmt"
 	"maps"
+	"strings"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // ReadContainers returns the requests and limits of the workload's containers
@@ -45,22 +49,47 @@ func ReadContainers(content []byte, target ManifestTarget) (map[string]ResourceU
 }
 
 func readPodSpec(spec *yaml.Node) map[string]ResourceUpdate {
-	out := readContainers(findKey(spec, containersKey))
-	maps.Copy(out, readContainers(findKey(spec, initContainersKey)))
+	out := readContainers(readKey(spec, containersKey))
+	maps.Copy(out, readContainers(readKey(spec, initContainersKey)))
 	return out
 }
 
 func readContainers(list *yaml.Node) map[string]ResourceUpdate {
 	out := map[string]ResourceUpdate{}
-	if list == nil {
+	if list = followed(list); list == nil {
 		return out
 	}
 	for _, c := range list.Content {
-		if name := scalarValue(findKey(c, "name")); name != "" {
-			out[name] = readResources(name, findKey(c, resourcesKey))
+		if name := scalarValue(readKey(c, "name")); name != "" {
+			out[name] = readResources(name, readKey(c, resourcesKey))
 		}
 	}
 	return out
+}
+
+// readKey is findKey for those who only read: it follows aliases and merge keys.
+func readKey(mapping *yaml.Node, key string) *yaml.Node { return mergedValue(mapping, key, 0) }
+
+func mergedValue(mapping *yaml.Node, key string, depth int) *yaml.Node {
+	mapping = followed(mapping)
+	if v := followed(findKey(mapping, key)); v != nil || depth > maxAliasDepth {
+		return v
+	}
+	merged := followed(findKey(mapping, mergeKey))
+	if merged == nil {
+		return nil
+	}
+	sources := []*yaml.Node{merged}
+	if merged.Kind == yaml.SequenceNode {
+		sources = merged.Content
+	}
+	// The first one that has the key counts.
+	for _, s := range sources {
+		if v := mergedValue(s, key, depth+1); v != nil {
+			return v
+		}
+	}
+	return nil
 }
 
 // ReadHelmValues returns the requests and limits at valuePath of a Helm values
@@ -79,15 +108,42 @@ func ReadHelmValues(content []byte, valuePath string) (ResourceUpdate, error) {
 		return ResourceUpdate{}, err
 	}
 	for _, s := range steps {
-		node = stepInto(node, s)
+		node = readStep(node, s)
 	}
 	return readResources("", node), nil
 }
 
-func readResources(name string, resources *yaml.Node) ResourceUpdate {
-	read := func(section string) *ResourceValues {
-		values := findKey(resources, section)
-		return &ResourceValues{CPU: parseQuantity(findKey(values, resourceCPU)), Memory: parseQuantity(findKey(values, resourceMemory))}
+// readStep is stepInto for those who only read.
+func readStep(n *yaml.Node, s targetkind.PlaceStep) *yaml.Node {
+	if s.Item {
+		return followed(itemAt(followed(n), s))
 	}
-	return ResourceUpdate{ContainerName: name, Requests: read("requests"), Limits: read("limits")}
+	return readKey(n, s.Field)
+}
+
+func readResources(name string, resources *yaml.Node) ResourceUpdate {
+	out := ResourceUpdate{ContainerName: name}
+	read := func(section string) *ResourceValues {
+		quantity := func(res string) *resource.Quantity {
+			n := readKey(readKey(resources, section), res)
+			q := parseQuantity(n)
+			if q == nil && n != nil && n.Tag != tagNull && (n.Kind != yaml.ScalarNode || n.Value != "") {
+				if out.Unreadable == nil {
+					out.Unreadable = map[string]error{}
+				}
+				out.Unreadable[section+"."+res] = unreadable(section+"."+res, n)
+			}
+			return q
+		}
+		return &ResourceValues{CPU: quantity(resourceCPU), Memory: quantity(resourceMemory)}
+	}
+	out.Requests, out.Limits = read("requests"), read("limits")
+	return out
+}
+
+func unreadable(field string, n *yaml.Node) error {
+	if hasVariable(n.Value) {
+		return variableError(field[strings.Index(field, ".")+1:], n.Value)
+	}
+	return fmt.Errorf("the value of %s is %q, which isn't a quantity", field, n.Value)
 }

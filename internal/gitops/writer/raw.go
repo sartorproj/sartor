@@ -50,6 +50,8 @@ type ResourceUpdate struct {
 	Init     bool
 	Requests *ResourceValues
 	Limits   *ResourceValues
+	// Unreadable says why values that a file has aren't among these, by field such as limits.cpu.
+	Unreadable map[string]error `json:"-"`
 }
 
 // ResourceValues holds CPU and Memory values.

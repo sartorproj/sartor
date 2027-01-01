@@ -129,6 +129,8 @@ type Request struct {
 	Describe func(Plan) string
 	// onlyRaise is set when nothing may get lower: with Raise, and while the pull request has a fix.
 	onlyRaise bool
+	// limitNotes say which limits are added that only the workload had.
+	limitNotes []string
 	// Trigger is what ApplyTrigger does besides the requests; Apply leaves
 	// it alone, because the engine writes it in its own step.
 	Trigger *TriggerEdit
@@ -335,11 +337,15 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := req.fitsAfter(files[req.Path], r); err != nil {
+		return nil, err
+	}
 	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		return result, nil
 	}
 
+	r.notes = append(r.notes, req.limitNotes...)
 	if higher {
 		r.notes = append(r.notes, "Git has some of these values already, or higher ones. This "+req.wording().Name+" doesn't change those.")
 	}

@@ -388,3 +388,232 @@ func TestFix_WithForecastTrigger(t *testing.T) {
 	assert.Contains(t, file, "http://sartor/forecast")
 	assert.Equal(t, "The forecast.", forecastSection(p.Body(1)))
 }
+
+// TestFix_ReadsAnchors has a limit of 2Gi in Git that is written in different ways, and 512Mi live.
+func TestFix_ReadsAnchors(t *testing.T) {
+	const (
+		raw = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  annotations: {size: &size 2Gi, limits: &limits {memory: 2Gi}, twice: &twice {<<: *limits}, all: &all {limits: {memory: 2Gi}}}
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources: %s
+`
+		helm = `size: &size 2Gi
+limits: &limits {memory: 2Gi}
+twice: &twice {<<: *limits}
+all: &all {limits: {memory: 2Gi}}
+api:
+  resources: %s
+`
+		flux = `apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: api
+  annotations: {size: &size 2Gi, limits: &limits {memory: 2Gi}, twice: &twice {<<: *limits}, all: &all {limits: {memory: 2Gi}}}
+spec:
+  values:
+    api:
+      resources: %s
+`
+	)
+	for name, resources := range map[string]string{
+		"scalar":     "{requests: {memory: 100Mi}, limits: {memory: *size}}",
+		"merge key":  "{requests: {memory: 100Mi}, limits: {<<: *limits}}",
+		"list":       "{requests: {memory: 100Mi}, limits: {<<: [{cpu: 1}, *limits]}}",
+		"twice":      "{requests: {memory: 100Mi}, limits: {<<: *twice}}",
+		"mapping":    "{requests: {memory: 100Mi}, limits: *limits}",
+		"one higher": "{<<: *all, requests: {memory: 100Mi}}",
+	} {
+		for kind, layout := range map[autoscalingv1alpha1.WriteBackType]string{
+			autoscalingv1alpha1.WriteBackTypeRaw: raw, autoscalingv1alpha1.WriteBackTypeHelm: helm, autoscalingv1alpha1.WriteBackTypeFluxHelmRelease: flux,
+		} {
+			t.Run(name+" "+string(kind), func(t *testing.T) {
+				path := ""
+				if kind != autoscalingv1alpha1.WriteBackTypeRaw {
+					path = "api.resources"
+				}
+				req := baseRequest(kind, "a.yaml", path)
+				if kind == autoscalingv1alpha1.WriteBackTypeFluxHelmRelease {
+					req.Flux = &autoscalingv1alpha1.FluxWriteBack{Name: "api"}
+				}
+				req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("", "100Mi"), both("", "512Mi")).ResourceRequirements}
+				req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: both("", "200Mi"), Limits: both("", "615Mi")}}
+				req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+				p := fake.New("main", map[string]string{"a.yaml": fmt.Sprintf(layout, resources)})
+				_, err := Apply(t.Context(), p, req)
+				require.NoError(t, err)
+				content, _ := p.File(req.Branch, "a.yaml")
+				assert.Contains(t, content, "200Mi")
+				assert.NotContains(t, content, "615Mi", content)
+				assert.Contains(t, p.Body(1), "Changes:\napi -/200Mi -/-")
+			})
+		}
+	}
+}
+
+// TestFix_Unreadable has values in Git that nobody can compare with.
+func TestFix_Unreadable(t *testing.T) {
+	const values = "api:\n  resources:\n    requests:\n      memory: 100Mi\n    limits:\n      memory: %s\n"
+	fix := func(content string) error {
+		req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+		req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Limits: both("", "615Mi")}}
+		req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+		_, err := Apply(t.Context(), fake.New("main", map[string]string{"values.yaml": content}), req)
+		return err
+	}
+	require.ErrorContains(t, fix(fmt.Sprintf(values, "2 GiB")), `values.yaml: the value of limits.memory is "2 GiB", which isn't a quantity`)
+	require.ErrorContains(t, fix(fmt.Sprintf(values, "${MEMORY}")), "${MEMORY}")
+	require.NoError(t, fix(fmt.Sprintf(values, "null")))
+
+	// The value in the base branch is the one that can't be read.
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+	p, req := openWith(t, fmt.Sprintf(values, "512Mi"), req, writer.ResourceUpdate{ContainerName: "api", Limits: both("", "300Mi")})
+	p.SetFile("main", "values.yaml", fmt.Sprintf(values, "2 GiB"))
+	req.Change.Fix, req.Updates = &autoscalingv1alpha1.ChangeFix{}, nil
+	_, err := CorrectOpen(t.Context(), p, req, describeAll)
+	require.ErrorContains(t, err, "values.yaml@main: the value of limits.memory")
+}
+
+// TestFix_LimitOfRestoredRequest has a live request above the limit in Git, which Sartor left alone.
+func TestFix_LimitOfRestoredRequest(t *testing.T) {
+	const values = "api:\n  resources:\n    requests:\n      memory: %s\n    limits:\n      memory: %s\n"
+	for name, tt := range map[string]struct {
+		base, want string
+		kept       bool
+	}{
+		"live is higher": {base: "800Mi", want: "950Mi", kept: true},
+		"Git is higher":  {base: "1Gi", want: "1Gi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+			req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("", "850Mi"), both("", "950Mi")).ResourceRequirements}
+			p, req := openWith(t, fmt.Sprintf(values, "450Mi", "800Mi"), req, writer.ResourceUpdate{ContainerName: "api", Requests: both("", "400Mi")})
+			p.SetFile("main", "values.yaml", fmt.Sprintf(values, "450Mi", tt.base))
+			req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: both("100m", "")}}
+			req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+			result, err := Apply(t.Context(), p, req)
+			require.NoError(t, err)
+			content, _ := p.File(req.Branch, "values.yaml")
+			assert.Contains(t, content, "memory: 850Mi")
+			assert.Contains(t, content, "memory: "+tt.want)
+			limits := 0
+			for _, v := range result.Shortfall.Restored {
+				if v.low.limit {
+					limits++
+					assert.Equal(t, !tt.kept, v.inBase)
+				}
+			}
+			assert.Equal(t, 1, limits)
+		})
+	}
+}
+
+// TestFix_CapsOfVPA has a VPA that an analysis gave a cap before the alert.
+func TestFix_CapsOfVPA(t *testing.T) {
+	own := "      - containerName: api\n        minAllowed: {cpu: 300m, memory: 200Mi}\n"
+	for name, base := range map[string]string{"own policy": scaled, "policy for all": strings.Replace(scaled, own, "", 1)} {
+		for kind, lowered := range map[string]writer.ResourceUpdate{
+			"lowered request": {ContainerName: "api", Requests: both("100m", "100Mi")},
+			"raised request":  {ContainerName: "api", Requests: both("", "300Mi")},
+		} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+				req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("400m", "256Mi"), both("800m", "512Mi")).ResourceRequirements}
+				req.VPABounds = map[string]map[string]writer.VPABounds{"api": {"api": {MaxAllowed: both("", "200Mi")}}}
+				p, req := openWith(t, base, req, lowered)
+				content, _ := p.File(req.Branch, "a.yaml")
+				require.Contains(t, content, "maxAllowed")
+				req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Limits: both("", "615Mi")}}
+				req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+				_, err := Apply(t.Context(), p, req)
+				require.NoError(t, err)
+				content, _ = p.File(req.Branch, "a.yaml")
+				assert.NotContains(t, content, "maxAllowed", content)
+				assert.Equal(t, strings.Count(base, "containerName: api\n"), strings.Count(content, "containerName: api\n"))
+
+				// Somebody adds a cap after the fix, which stays.
+				capped := strings.Replace(content, `containerName: "*"`, "containerName: proxy\n        maxAllowed: {memory: 1Gi}\n      - containerName: \"*\"", 1)
+				p.SetFile(req.Branch, "a.yaml", capped)
+				req.Change.Fix = &autoscalingv1alpha1.ChangeFix{}
+				req.Change.Written = nil
+				req.Updates = []writer.ResourceUpdate{{ContainerName: "proxy", Limits: both("", "200Mi")}}
+				_, err = Apply(t.Context(), p, req)
+				require.NoError(t, err)
+				content, _ = p.File(req.Branch, "a.yaml")
+				assert.Contains(t, content, "maxAllowed: {memory: 1Gi}")
+			})
+		}
+	}
+}
+
+// TestFix_LimitOnlyLive adds a limit to Git that only the workload has.
+func TestFix_LimitOnlyLive(t *testing.T) {
+	const note = "Git has no memory limit for container `api`, but it runs with one of 512Mi. This pull request adds the limit to Git."
+	for name, open := range map[string]bool{"new pull request": false, "open pull request": true} {
+		t.Run(name, func(t *testing.T) {
+			req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+			req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("", "100Mi"), both("", "512Mi")).ResourceRequirements}
+			const values = "api:\n  resources:\n    requests:\n      cpu: 100m\n      memory: 100Mi\n"
+			p := fake.New("main", map[string]string{"values.yaml": values})
+			if open {
+				p, req = openWith(t, values, req, cpuUpdate("200m")...)
+			}
+			req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Limits: both("", "615Mi")}}
+			req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+			_, err := Apply(t.Context(), p, req)
+			require.NoError(t, err)
+			assert.Contains(t, p.Body(1), note)
+		})
+	}
+}
+
+// TestFix_SharedAnchor raises a value that another container uses, whose limit is lower than that.
+func TestFix_SharedAnchor(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests: {cpu: 100m, memory: &memory 100Mi}
+        - name: proxy
+          resources:
+            requests: {memory: *memory}
+            limits: {memory: %s}
+`
+	for name, open := range map[string]bool{"new pull request": false, "open pull request": true} {
+		t.Run(name, func(t *testing.T) {
+			for limit, fits := range map[string]bool{"150Mi": false, "300Mi": true} {
+				content := fmt.Sprintf(manifest, limit)
+				req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+				req.Containers = []string{"api", "proxy", "injected"}
+				p := fake.New("main", map[string]string{"a.yaml": content})
+				if open {
+					p, req = openWith(t, content, req, cpuUpdate("200m")...)
+				}
+				req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: both("", "200Mi")}}
+				req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+				_, previewed := Preview(t.Context(), p, req, false)
+				_, err := Apply(t.Context(), p, req)
+				if fits {
+					require.NoError(t, previewed)
+					require.NoError(t, err)
+					continue
+				}
+				const want = "a.yaml: the memory request of container proxy would be 200Mi and above its limit of 150Mi"
+				require.ErrorContains(t, previewed, want)
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
+}

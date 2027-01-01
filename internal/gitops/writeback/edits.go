@@ -182,6 +182,9 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 			if r, err = render(files, raising, raising.Updates); err != nil {
 				return nil, err
 			}
+			if err := raising.fitsAfter(files[req.Path], r); err != nil {
+				return nil, err
+			}
 		}
 		if out, err = req.editsOf(files, r.changes); err != nil {
 			return nil, err

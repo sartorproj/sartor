@@ -587,7 +587,7 @@ spec:
 	any := func(string, string) bool { return true }
 	restore := func(content, base string, restored func(container, res string) bool) string {
 		t.Helper()
-		out, err := RestoreAutoscalers([]byte(content), []byte(base), target, restored)
+		out, err := RestoreAutoscalers([]byte(content), []byte(base), target, restored, func(string, string) bool { return false })
 		require.NoError(t, err)
 		return string(out)
 	}
@@ -625,7 +625,68 @@ spec:
 	assert.Contains(t, out, "sartor-forecast")
 
 	for _, files := range [][2]string{{"a: [", base}, {base, "a: ["}} {
-		_, err := RestoreAutoscalers([]byte(files[0]), []byte(files[1]), target, any)
+		_, err := RestoreAutoscalers([]byte(files[0]), []byte(files[1]), target, any, any)
 		assert.Error(t, err)
+	}
+}
+
+// TestRestoreAutoscalers_Caps has caps in a VPA that the base branch doesn't have.
+func TestRestoreAutoscalers_Caps(t *testing.T) {
+	const (
+		head = `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: web
+spec:
+  targetRef:
+    kind: Deployment
+    name: web
+`
+		all = `      - containerName: "*"
+        minAllowed:
+          cpu: 200m
+`
+		app = `      - containerName: app
+        minAllowed:
+          cpu: 100m
+`
+		limited = `        maxAllowed:
+          cpu: 200m
+          memory: 2Gi
+`
+		memory = `        maxAllowed:
+          memory: 2Gi
+`
+		side = `      - containerName: side
+        maxAllowed:
+          cpu: 1
+`
+		list = "  resourcePolicy:\n    containerPolicies:\n"
+	)
+	no := func(string, string) bool { return false }
+	onlyApp := func(container, res string) bool { return container == "app" }
+	for name, tt := range map[string]struct {
+		content, base, want string
+		uncapped            func(container, res string) bool
+	}{
+		"new values":           {content: list + app + limited, base: list + app, want: list + app},
+		"one new value":        {content: list + app + limited, base: list + app + memory, want: list + app + memory},
+		"of one resource":      {content: list + app + limited, base: list + app, want: list + app + memory, uncapped: func(c, res string) bool { return c == "app" && res == "cpu" }},
+		"new policy":           {content: list + all + app + limited, base: list + all, want: list + all},
+		"no policies before":   {content: list + app + limited, base: "", want: ""},
+		"other fields beside":  {content: "  resourcePolicy:\n    other: 1\n    containerPolicies:\n" + app, base: "", want: "  resourcePolicy:\n    other: 1\n"},
+		"of another container": {content: list + app + limited + side, base: "", want: list + side},
+		"as before":            {content: list + app + limited, base: list + app + limited, want: list + app + limited},
+		"nothing asked":        {content: list + app + limited, base: list + app, want: list + app + limited, uncapped: no},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tt.uncapped == nil {
+				tt.uncapped = onlyApp
+			}
+			out, err := RestoreAutoscalers([]byte(webDeployment+head+tt.content), []byte(webDeployment+head+tt.base), ManifestTarget{Kind: "Deployment", Name: "web"}, no, tt.uncapped)
+			require.NoError(t, err)
+			assert.YAMLEq(t, strings.TrimPrefix(head, "---\n")+tt.want, strings.SplitAfter(string(out), "---\n")[1])
+		})
 	}
 }

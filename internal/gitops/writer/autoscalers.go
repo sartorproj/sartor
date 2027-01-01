@@ -567,8 +567,9 @@ func sortedNames(m map[string]*ResourceValues) []string {
 // RestoreAutoscalers sets what an earlier Update made less careful, because of lower requests, back
 // to what base has: a minAllowed of a VPA that is lower, and a Utilization percentage of a
 // ScaledObject that is higher. restored tells for which requests, where an empty container
-// means any.
-func RestoreAutoscalers(content, base []byte, target ManifestTarget, restored func(container, res string) bool) ([]byte, error) {
+// means any. uncapped tells for which resources a VPA also loses the maxAllowed that base doesn't
+// have, or the whole policy of the container when that is new.
+func RestoreAutoscalers(content, base []byte, target ManifestTarget, restored, uncapped func(container, res string) bool) ([]byte, error) {
 	f, err := parseYAMLFile(content)
 	if err != nil {
 		return nil, err
@@ -589,7 +590,11 @@ func RestoreAutoscalers(content, base []byte, target ManifestTarget, restored fu
 			return
 		}
 		policies, had := findKey(findKey(spec, "resourcePolicy"), "containerPolicies"), findKey(findKey(was, "resourcePolicy"), "containerPolicies")
-		if policies == nil || had == nil {
+		if policies == nil {
+			return
+		}
+		removeCaps(f, spec, had, uncapped)
+		if had == nil {
 			return
 		}
 		for _, p := range had.Content {
@@ -608,6 +613,51 @@ func RestoreAutoscalers(content, base []byte, target ManifestTarget, restored fu
 		}
 	})
 	return f.render()
+}
+
+// removeCaps removes what caps the containers in the policies of a VPA and isn't in had, its
+// policies before.
+func removeCaps(f *yamlFile, spec, had *yaml.Node, uncapped func(container, res string) bool) {
+	resourcePolicy := findKey(spec, "resourcePolicy")
+	policies := findKey(resourcePolicy, "containerPolicies")
+	capped := func(p *yaml.Node) (all []string) {
+		container := scalarValue(findKey(p, "containerName"))
+		for _, res := range []string{resourceCPU, resourceMemory} {
+			if container != "" && container != "*" && uncapped(container, res) {
+				all = append(all, res)
+			}
+		}
+		return all
+	}
+	added := func(p *yaml.Node) bool {
+		return len(capped(p)) > 0 && (had == nil || findPolicy(had, scalarValue(findKey(p, "containerName"))) == nil)
+	}
+	if len(policies.Content) > 0 && !slices.ContainsFunc(policies.Content, func(p *yaml.Node) bool { return !added(p) }) {
+		if len(resourcePolicy.Content) == 2 {
+			f.removeKey(spec, "resourcePolicy")
+		} else {
+			f.removeKey(resourcePolicy, "containerPolicies")
+		}
+		return
+	}
+	for i := len(policies.Content) - 1; i >= 0; i-- {
+		p := policies.Content[i]
+		if added(p) {
+			f.removeItem(policies, i)
+			continue
+		}
+		for _, res := range capped(p) {
+			most := findKey(p, "maxAllowed")
+			before := findPolicy(had, scalarValue(findKey(p, "containerName")))
+			switch {
+			case findKey(most, res) == nil || readKey(readKey(before, "maxAllowed"), res) != nil:
+			case len(most.Content) == 2:
+				f.removeKey(p, "maxAllowed")
+			default:
+				f.removeKey(most, res)
+			}
+		}
+	}
 }
 
 // autoscalersOf calls do for the VPAs and ScaledObjects of target in f.
