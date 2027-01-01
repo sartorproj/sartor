@@ -1,0 +1,13 @@
+# What the skill names and what isn't merged yet: the name, a tab, and the change it comes with.
+# The tests fail as soon as something here exists, so this is empty when all of it is merged.
+--allow-pod-logs	sartor#138
+--pod-log-namespaces	sartor#138
+--public-url	sartor#140
+agent.collectKargo.enabled	sartorproj-helm#27
+agent.logs.enabled	sartorproj-helm#27
+agent.logs.namespaces	sartorproj-helm#27
+agent.record.changes	sartorproj-helm#27
+agent.record.config	sartorproj-helm#27
+https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts	sartor#138
+https://github.com/sartorproj/sartor/blob/main/docs/alerts.md#routes	sartor#140
+server.publicUrl	sartorproj-helm#27

@@ -1,0 +1,45 @@
+name: Skills
+
+on:
+  pull_request:
+    paths:
+      - "skills/**"
+      - ".github/workflows/skills.yml"
+  schedule:
+    - cron: "17 5 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The unit tests check the skill against this repository. This also checks it against the chart.
+  chart:
+    name: Skill and chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout the chart
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sartorproj/sartorproj-helm
+          path: chart
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Check that everything the skill names exists
+        env:
+          SARTOR_CHART_DIR: ${{ github.workspace }}/chart
+        run: go test ./skills/
+
+      - name: Check the scripts
+        run: shellcheck -S warning skills/*.sh skills/*/scripts/*.sh
