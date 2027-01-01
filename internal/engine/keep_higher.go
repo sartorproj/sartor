@@ -80,7 +80,7 @@ func (e *Engine) compareWithGit(
 	live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger,
 ) *behindGit {
 	s := &t.Status
-	if !e.EnableGitWriteBack || s.Ignored || s.LastAnalysis == nil || !KeepHigherGitValues(atelier) {
+	if !e.EnableGitWriteBack || e.agent() != nil || s.Ignored || s.LastAnalysis == nil || !KeepHigherGitValues(atelier) {
 		return nil
 	}
 	if open := openChange(s); (open == nil || len(open.Written) == 0) && KeptInGit(t) == "" {
