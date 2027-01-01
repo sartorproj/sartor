@@ -327,6 +327,32 @@ func TestLine_SeveralLines(t *testing.T) {
 	assert.Equal(t, 1, removed)
 }
 
+func TestHasControls_Unicode(t *testing.T) {
+	for _, s := range []string{"\u009b", "\u0085", "\u200b", "\u00ad", "\ufeff", "\ufe0f", "\u2028", "\u2029", "\u202e"} {
+		assert.True(t, HasControls("a"+s+"b"), "%q", s)
+	}
+	for _, s := range []string{"café", "日本語", "done ✓", "ready 🎉", "[5]", "a<1", "[31ms]"} {
+		assert.False(t, HasControls(s), "%q", s)
+	}
+}
+
+func TestLine_StringSequences(t *testing.T) {
+	const secret = "Zq7unlikely9Kw3"
+	for _, line := range []string{
+		"\x1bPq password:\n\x1b[32m" + secret,
+		"\x1bX password:\x07\n" + secret,
+		"\x1b^ password:\x07\n" + secret,
+		"\x1b_ password:\x07\n" + secret,
+		"\x1b]0;password:\x07 " + secret,
+		"\x1bPq password:\x1b\\ " + secret,
+	} {
+		got, _, _ := Line(line)
+		assert.Equal(t, LeftOutUnclear, got, "%q", line)
+	}
+	got, _, _ := Line("a\x1b]0;title\x07b")
+	assert.Equal(t, "ab", got)
+}
+
 func TestNext(t *testing.T) {
 	for line, want := range map[string]Follows{
 		"": FollowsNothing, "ready": FollowsNothing, `{"token":"abc","ms":12}`: FollowsNothing, "the flag needs a token": FollowsNothing,

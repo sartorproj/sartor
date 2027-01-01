@@ -40,7 +40,11 @@ func Line(raw string) (text string, n, times int) {
 	if isBinary(raw) {
 		return LeftOutBinary, 0, 0
 	}
-	if swallowsRE.MatchString(raw) || hasUnfinishedOSC(raw) {
+	if swallowsRE.MatchString(raw) {
+		return LeftOutUnclear, 0, 0
+	}
+	unwrapped, hasSeq, unfinished := stringSequence(raw)
+	if unfinished {
 		return LeftOutUnclear, 0, 0
 	}
 	all := readings(strings.ToValidUTF8(raw, "\uFFFD"))
@@ -51,6 +55,11 @@ func Line(raw string) (text string, n, times int) {
 	for i, reading := range all[1:] {
 		if other, m := Log(reading); m != n || withoutSpaces(other) != withoutSpaces(text) {
 			return LeftOutUnclear, 0, i + 2
+		}
+	}
+	if hasSeq {
+		if _, m := Log(WithoutControls(strings.ToValidUTF8(unwrapped, "\uFFFD"), " ")); m != n {
+			return LeftOutUnclear, 0, len(all) + 1
 		}
 	}
 	return text, n, len(all)
@@ -223,14 +232,24 @@ func MayHaveControls[T string | []byte](s T) bool {
 	return false
 }
 
-// HasControls reports whether s has real control characters (other than tabs and line
-// ends) or written escape sequences. Unlike MayHaveControls, it is false for ordinary
-// text with non-ASCII letters, numbers in brackets, or comparisons.
+// HasControls reports whether s has real control characters or invisible Unicode
+// characters (other than tabs and line ends), or written escape sequences. Unlike
+// MayHaveControls, it is false for ordinary text with non-ASCII letters, ordinary emoji,
+// numbers in brackets, or comparisons.
 func HasControls(s string) bool {
-	for i := range len(s) {
-		if c := s[i]; c < ' ' && c != '\t' && c != '\r' && c != '\n' || c == 0x7f {
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b < ' ' && b != '\t' && b != '\r' && b != '\n' || b == 0x7f {
+				return true
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if isInvisible(r) {
 			return true
 		}
+		i += size
 	}
 	if !hasEscaped(s) {
 		return false
@@ -238,25 +257,59 @@ func HasControls(s string) bool {
 	return escapedRE.MatchString(s) || bareRE.MatchString(s) && withoutBare(s, "") != s
 }
 
-func hasUnfinishedOSC(s string) bool {
-	for i := 0; i < len(s); {
-		at := strings.Index(s[i:], "\x1b]")
-		if at < 0 {
-			return false
+func isInvisible(r rune) bool {
+	return r < 0x20 && r != '\t' && r != '\r' && r != '\n' ||
+		r >= 0x7f && r <= 0x9f || r == 0x2028 || r == 0x2029 ||
+		unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+}
+
+// stringSequence looks for OSC (ESC ]) and DCS/SOS/PM/APC (ESC P, X, ^, _) sequences.
+// It reports whether any is unfinished, and otherwise returns s with their delimiters
+// replaced by spaces so their content can be checked for secret names.
+func stringSequence(s string) (unwrapped string, has, unfinished bool) {
+	if strings.IndexByte(s, '\x1b') < 0 {
+		return "", false, false
+	}
+	var out strings.Builder
+	start := 0
+	for i := 0; i+1 < len(s); {
+		if s[i] != '\x1b' {
+			i++
+			continue
 		}
-		j := i + at + 2
-		for j < len(s) && s[j] != 0x07 && s[j] != '\x1b' {
+		kind := s[i+1]
+		if kind != ']' && kind != 'P' && kind != 'X' && kind != '^' && kind != '_' {
+			i += 2
+			continue
+		}
+		j := i + 2
+		for j < len(s) && s[j] != '\x1b' && (kind != ']' || s[j] != 0x07) {
 			j++
 		}
-		if j < len(s) && s[j] == 0x07 {
-			i = j + 1
-		} else if j+1 < len(s) && s[j] == '\x1b' && s[j+1] == '\\' {
-			i = j + 2
-		} else {
-			return true
+		var end int
+		switch {
+		case kind == ']' && j < len(s) && s[j] == 0x07:
+			end = j + 1
+		case j+1 < len(s) && s[j] == '\x1b' && s[j+1] == '\\':
+			end = j + 2
+		default:
+			return "", true, true
 		}
+		if !has {
+			out.Grow(len(s))
+			has = true
+		}
+		out.WriteString(s[start:i])
+		out.WriteByte(' ')
+		out.WriteString(s[i+2 : j])
+		out.WriteByte(' ')
+		i, start = end, end
 	}
-	return false
+	if !has {
+		return "", false, false
+	}
+	out.WriteString(s[start:])
+	return out.String(), true, false
 }
 
 // WithoutControls replaces what can't be seen, and what changes how the rest is shown.
