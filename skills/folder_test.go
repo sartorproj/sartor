@@ -40,24 +40,39 @@ var (
 func outside(file, content string, inSkill, inRepo, inSkillName, inRepoName, isMakeTarget func(string) bool) []string {
 	var found []string
 	if path.Ext(file) == ".md" {
-		for _, match := range linkPattern.FindAllStringSubmatch(content, -1) {
-			target, _, _ := strings.Cut(match[1], "#")
-			if target == "" || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
-				continue
-			}
-			if path.IsAbs(target) || !inSkill(path.Join(path.Dir(file), target)) {
-				found = append(found, match[1])
-			}
-		}
-		content = linkPattern.ReplaceAllString(content, "]")
+		var refs []string
+		refs, content = linkRefs(file, content, inSkill)
+		found = append(found, refs...)
 	}
 	content = webPattern.ReplaceAllString(content, "")
-	for _, match := range parentPattern.FindAllString(content, -1) {
-		found = append(found, strings.TrimSpace(match))
-	}
+	found = append(found, parentPattern.FindAllString(content, -1)...)
 	for _, match := range machinePattern.FindAllStringSubmatch(content, -1) {
 		found = append(found, match[1])
 	}
+	found = append(found, pathRefs(content, inSkill, inRepo, inSkillName)...)
+	found = append(found, wordRefs(content, inRepo, inSkillName, inRepoName, isMakeTarget)...)
+	return found
+}
+
+// linkRefs are the links of a page that don't lead into the folder of the skill. It also
+// returns the page without its links.
+func linkRefs(file, content string, inSkill func(string) bool) ([]string, string) {
+	var found []string
+	for _, match := range linkPattern.FindAllStringSubmatch(content, -1) {
+		target, _, _ := strings.Cut(match[1], "#")
+		if target == "" || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+			continue
+		}
+		if path.IsAbs(target) || !inSkill(path.Join(path.Dir(file), target)) {
+			found = append(found, match[1])
+		}
+	}
+	return found, linkPattern.ReplaceAllString(content, "]")
+}
+
+// pathRefs are paths in a text that lead out of the folder of the skill.
+func pathRefs(content string, inSkill, inRepo, inSkillName func(string) bool) []string {
+	var found []string
 	for _, match := range pathsPattern.FindAllStringSubmatch(content, -1) {
 		name := path.Clean(match[1])
 		first, _, _ := strings.Cut(name, "/")
@@ -82,6 +97,12 @@ func outside(file, content string, inSkill, inRepo, inSkillName, inRepoName, isM
 			found = append(found, match[1])
 		}
 	}
+	return found
+}
+
+// wordRefs are file names and commands in a text that aren't in the folder of the skill.
+func wordRefs(content string, inRepo, inSkillName, inRepoName, isMakeTarget func(string) bool) []string {
+	var found []string
 	for _, match := range sourcePattern.FindAllStringSubmatch(content, -1) {
 		target := strings.Trim(match[1], `"'`+"`")
 		if (strings.Contains(target, "/") || strings.HasSuffix(target, ".sh")) && !inSkillName(path.Base(target)) {
@@ -255,8 +276,10 @@ func TestOutside(t *testing.T) {
 // No name of a service in the skill may be missing its trailing dot: with the search
 // domains of a resolver, that name can go to a server outside the cluster.
 func TestServiceAddress(t *testing.T) {
-	files := []string{"../docs/getting-started.md", "../docs/alertmanager.md"}
-	for file := range skillFiles(t) {
+	all := skillFiles(t)
+	files := make([]string, 0, len(all)+2)
+	files = append(files, "../docs/getting-started.md", "../docs/alertmanager.md")
+	for file := range all {
 		files = append(files, file)
 	}
 	for _, file := range files {
