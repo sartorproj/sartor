@@ -233,6 +233,7 @@ func TestApplying(t *testing.T) {
 // TestApplying_Automatic has a policy that needs nobody to approve, and what the API shows of it.
 func TestApplying_Automatic(t *testing.T) {
 	a := newApplying(t)
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, "/api/v2/policies/ask", "").Code) // It requires an approval.
 	const automatic = `{"priority": 9, "settings": {"applyWith": "agent", "applyAutomatically": true}}`
 	rec := a.alice.Send(http.MethodPut, "/api/v2/policies/agent", automatic)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
@@ -268,7 +269,9 @@ func TestApplying_Automatic(t *testing.T) {
 	assert.True(t, value(change.Approval.Automatic))
 	assert.Equal(t, apiv2.ApprovalUsed, change.Approval.State)
 	assert.Equal(t, "Opened", change.Applied.InGit.State)
-	assert.Equal(t, apiv2.ApplyWithPullRequest, a.read(a.alice, value(change.Applied.InGit.Change)).ApplyWith)
+	rec = a.alice.Send(http.MethodGet, "/api/v2/changes/"+value(change.Applied.InGit.Change), "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"applyWith":"pullRequest"`)
 	assert.Equal(t, 1, a.git.Commits())
 }
 
@@ -276,6 +279,7 @@ func TestApplying_Automatic(t *testing.T) {
 func TestApplying_AutomaticInGit(t *testing.T) {
 	a := newApplying(t)
 	a.exec("UPDATE agents SET capabilities = capabilities || '{cluster.no-resize/v1}'")
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, "/api/v2/policies/ask", "").Code) // It requires an approval.
 	rec := a.alice.Send(http.MethodPut, "/api/v2/policies/agent", `{"priority": 9, "settings": {"applyWith": "agent", "applyAutomatically": true}}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	a.start()
