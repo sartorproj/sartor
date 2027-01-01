@@ -31,11 +31,11 @@ func (h *handler) GetSession(ctx context.Context, _ GetSessionRequestObject) (Ge
 	if h.SignIn != nil {
 		out.SignIn.Enabled, out.SignIn.Recovery = true, h.SignIn.HasRecovery()
 		for _, p := range h.SignIn.Providers() {
-			out.SignIn.Providers = append(out.SignIn.Providers, IdentityProvider{ID: p.ID, Name: p.Name})
+			out.SignIn.Providers = append(out.SignIn.Providers, IdentityProvider{ID: p.ID, Name: p.Name, Scim: p.SCIM})
 		}
 	}
 	if auth.CallerOf(ctx).Authenticated {
-		out.Caller = new(callerOf(ctx))
+		out.Caller = new(h.callerOf(ctx))
 	}
 	return out, nil
 }
@@ -199,12 +199,26 @@ func (h *handler) ListUsers(ctx context.Context, r ListUsersRequestObject) (List
 		}
 	}
 	for _, u := range users {
-		out.Items = append(out.Items, User{
-			ID: u.ID, Provider: u.Provider, Name: u.Name, UserName: optional(u.UserName), Email: optional(u.Email), Groups: u.Groups,
-			Sessions: u.Sessions, PersonalTokens: u.Tokens, CreatedAt: u.CreatedAt.UTC(), LastSignInAt: u.LastSignInAt.UTC(),
-		})
+		item := User{
+			ID: u.ID, Provider: u.Provider, Name: u.Name, UserName: optional(u.UserName), Email: optional(u.Email),
+			Groups: u.Groups, GroupDetails: groupDetails(&u), Active: !u.Disabled, Scim: u.Provisioned,
+			Sessions: u.Sessions, PersonalTokens: u.Tokens, CreatedAt: u.CreatedAt.UTC(),
+		}
+		if u.LastSignInAt != nil {
+			item.LastSignInAt = utc(*u.LastSignInAt)
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out, nil
+}
+
+// groupDetails returns the groups of u with the names that are known.
+func groupDetails(u *signin.User) GroupDetails {
+	list := make(GroupDetails, 0, len(u.Groups))
+	for _, id := range u.Groups {
+		list = append(list, GroupDetail{ID: id, Name: optional(u.GroupNames[id])})
+	}
+	return list
 }
 
 func (h *handler) EndUserSessions(ctx context.Context, r EndUserSessionsRequestObject) (EndUserSessionsResponseObject, error) {

@@ -254,7 +254,7 @@ func TestAttack_EndAll_HalfDone(t *testing.T) {
 	by := actor.Actor{Kind: actor.System, Name: "test"}
 	for n := 1; n <= 5; n++ {
 		u.proxy.CutAt(n)
-		_, _, err := signin.EndAll(t.Context(), u.db, by)
+		_, _, err := signin.EndAll(t.Context(), u.db, by, false)
 		u.proxy.Restore()
 		require.ErrorIs(t, err, database.ErrUnavailable)
 		require.Equal(t, before, u.stored(), n)

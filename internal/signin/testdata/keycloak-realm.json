@@ -3,12 +3,55 @@
   "enabled": true,
   "sslRequired": "none",
   "groups": [{"name": "platform-admins"}, {"name": "shop"}],
+  "clientScopes": [
+    {
+      "name": "basic", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "false"},
+      "protocolMappers": [
+        {
+          "name": "sub", "protocol": "openid-connect", "protocolMapper": "oidc-sub-mapper",
+          "config": {"access.token.claim": "true", "introspection.token.claim": "true"}
+        }
+      ]
+    },
+    {
+      "name": "profile", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "true"},
+      "protocolMappers": [
+        {
+          "name": "name", "protocol": "openid-connect", "protocolMapper": "oidc-full-name-mapper",
+          "config": {"id.token.claim": "true", "access.token.claim": "true"}
+        },
+        {
+          "name": "user name", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {"user.attribute": "username", "claim.name": "preferred_username", "jsonType.label": "String", "id.token.claim": "true", "access.token.claim": "true"}
+        }
+      ]
+    },
+    {
+      "name": "email", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "true"},
+      "protocolMappers": [
+        {
+          "name": "email", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {"user.attribute": "email", "claim.name": "email", "jsonType.label": "String", "id.token.claim": "true", "access.token.claim": "true"}
+        }
+      ]
+    },
+    {
+      "name": "sartor", "protocol": "openid-connect", "attributes": {"include.in.token.scope": "true"},
+      "protocolMappers": [
+        {
+          "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.custom.audience": "http://localhost:8080/mcp", "access.token.claim": "true", "id.token.claim": "false"}
+        }
+      ]
+    }
+  ],
   "clients": [
     {
       "clientId": "sartor",
       "secret": "client-secret-for-tests",
       "protocol": "openid-connect",
       "publicClient": false,
+      "defaultClientScopes": ["basic", "profile", "email"],
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": ["http://localhost:8080/api/v2/auth/callback/main", "http://localhost:5173/api/v2/auth/callback/main"],
@@ -24,6 +67,17 @@
           "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "false", "userinfo.token.claim": "false"}
         }
       ]
+    },
+    {
+      "clientId": "mcp-client",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://localhost/*", "http://127.0.0.1/*"],
+      "attributes": {"pkce.code.challenge.method": "S256"},
+      "defaultClientScopes": ["basic"],
+      "optionalClientScopes": ["sartor"]
     }
   ],
   "users": [

@@ -89,7 +89,7 @@ func TestAttack_EndedMeanwhile(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, admin.Send(http.MethodDelete, "/api/v2/users/"+id+"/sessions", "").Code)
 	}
 	endAll := func(*signintest.Browser) {
-		_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System})
+		_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System}, false)
 		require.NoError(t, err)
 		admin = s.as(admins)
 	}
@@ -226,7 +226,7 @@ func TestEndAll_WhileOneEnds(t *testing.T) {
 	code := make(chan int)
 	go func() { code <- admin.Send(http.MethodDelete, "/api/v2/users/"+id+"/sessions", "").Code }()
 	time.Sleep(200 * time.Millisecond)
-	sessions, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System})
+	sessions, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System}, false)
 	assert.NoError(t, err)
 	assert.EqualValues(t, 1, sessions)
 	assert.Equal(t, http.StatusNoContent, <-code)
@@ -257,7 +257,7 @@ func TestSignIn_WebhooksWhileSessionsEnd(t *testing.T) {
 			rec := admin.Send(http.MethodDelete, "/api/v2/users/"+id+"/sessions", "")
 			assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body)
 		} else {
-			_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System})
+			_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System}, false)
 			assert.NoError(t, err)
 		}
 		wg.Wait()
@@ -285,7 +285,7 @@ func TestEndAll_Once(t *testing.T) {
 	for i := range counts {
 		wg.Go(func() {
 			var err error
-			counts[i], _, err = signin.EndAll(t.Context(), s.db, by)
+			counts[i], _, err = signin.EndAll(t.Context(), s.db, by, false)
 			assert.NoError(t, err)
 		})
 	}
