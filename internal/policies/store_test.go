@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -121,9 +122,14 @@ func TestStore_Policies(t *testing.T) {
 
 // TestStore_Turns has somebody wait for another edit. The one that comes later has the later time.
 func TestStore_Turns(t *testing.T) {
-	db := databasetest.New(t)
+	address, err := url.Parse(databasetest.URL(t))
+	require.NoError(t, err)
+	query := address.Query()
+	query.Set("pool_max_conns", "5") // All four edits wait at once. The default depends on the CPUs.
+	address.RawQuery = query.Encode()
+	db := databasetest.Connect(t, address.String())
 	s := NewStore(db)
-	_, _, err := s.Put(t.Context(), access.Everything(), "gone", Condition{}, content(t, `{"priority": 1, "settings": {"analysisWindow": "7d"}}`))
+	_, _, err = s.Put(t.Context(), access.Everything(), "gone", Condition{}, content(t, `{"priority": 1, "settings": {"analysisWindow": "7d"}}`))
 	require.NoError(t, err)
 	_, _, err = s.PutOverride(t.Context(), web, Condition{}, OverrideContent{Paused: true})
 	require.NoError(t, err)
