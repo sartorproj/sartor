@@ -99,6 +99,14 @@ helm install sartor oci://ghcr.io/sartorproj/charts/sartor \
 
 This installs the CRDs and the controller, which only recommends and changes nothing. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) describes how to turn on pull requests, the API server and the UI, and how to upgrade. You can also [install from source](docs/getting-started.md#option-2-from-source).
 
+### With a Coding Agent
+
+Add the skill, and say "Set up Sartor" to your agent. It installs Sartor with you and asks before each change. You need no checkout, and there is [a way without Node.js](docs/getting-started.md#with-a-coding-agent):
+
+```bash
+npx skills add sartorproj/sartor --skill sartor-setup -g
+```
+
 ### Basic Configuration
 
 The controller needs two resources: an `Atelier` with the settings for the cluster, and a `Tailoring` for each workload.
