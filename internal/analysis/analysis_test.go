@@ -19,6 +19,7 @@ package analysis
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,24 @@ func TestAnalyze(t *testing.T) {
 		assert.Equal(t, "apps", call.Namespace)
 		assert.Equal(t, in.Workload, call.Workload)
 	}
+}
+
+func TestAnalyze_ReadInParts(t *testing.T) {
+	src := testSource()
+	whole := src.GetContainerMetricsFunc
+	src.GetContainerMetricsFunc = func(ctx context.Context, ns string, w metricsapi.Workload, window time.Duration) ([]metricsapi.ContainerMetrics, error) {
+		got, err := whole(ctx, ns, w, window)
+		got[0].InParts = true
+		return got, err
+	}
+	res, err := Analyze(context.Background(), src, testInput())
+	require.NoError(t, err)
+	notes := map[string]string{}
+	for _, c := range res.Analysis.Explanation.Containers {
+		notes[c.Name] = strings.Join(c.Warnings, "\n")
+	}
+	assert.Contains(t, notes["app"], "read in parts")
+	assert.NotContains(t, notes["sidecar"], "read in parts")
 }
 
 func TestAnalyze_Errors(t *testing.T) {

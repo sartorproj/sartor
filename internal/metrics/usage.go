@@ -17,6 +17,7 @@ limitations under the License.
 package metrics
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -43,6 +44,9 @@ type ContainerMetrics struct {
 	MemoryRequestPercentile int32
 	// Runs is set when all values are the highest of that many runs.
 	Runs int `json:"-"`
+	// InParts is set when the percentiles are the highest of those of several parts of
+	// the window, see ReadInParts.
+	InParts bool `json:"-"`
 	// CPUHistory is the CPU usage over time in cores. It is only filled for
 	// strategies that forecast from history (see GetContainerHistory).
 	CPUHistory []TimeSeriesPoint `json:"-"`
@@ -220,4 +224,22 @@ type ReplicaHistory struct {
 type ScalingSignals struct {
 	Containers map[string]UsageSignals
 	Replicas   ReplicaHistory
+}
+
+// WindowText says how long a window is, for a sentence: "7 days", "24 hours", "90 minutes".
+func WindowText(window time.Duration) string {
+	const day = 24 * time.Hour
+	for _, u := range []struct {
+		length time.Duration
+		name   string
+	}{{day, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}} {
+		switch n := window / u.length; {
+		case window <= 0 || window%u.length != 0 || u.length == day && n == 1:
+		case n == 1:
+			return "1 " + u.name
+		default:
+			return fmt.Sprintf("%d %ss", n, u.name)
+		}
+	}
+	return window.String()
 }

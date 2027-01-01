@@ -94,6 +94,16 @@ func setPeakPodMemory(
 	return notes
 }
 
+// addPartNotes says when the usage is not that of the window as a whole.
+func addPartNotes(metrics []metricsapi.ContainerMetrics, notes map[string][]string) {
+	for _, m := range metrics {
+		if m.InParts {
+			notes[m.ContainerName] = append(notes[m.ContainerName],
+				"The metrics backend has too little memory for the whole analysis window, so it was read in parts. The part with the highest usage counts, so the recommendation can be higher than it needs to be.")
+		}
+	}
+}
+
 // policyOutcome is what applyRecommendationPolicy produced for the
 // explanation and the status.
 type policyOutcome struct {

@@ -177,7 +177,7 @@ func TestGetFleetSeries_Values(t *testing.T) {
 	require.Len(t, got.Errors, 1, "one series over the limit does not fail the others")
 	assert.Equal(t, ResourceTypeMemory, got.Errors[0].Resource)
 	assert.Equal(t, metrics.FleetUsage, got.Errors[0].Series)
-	assert.ErrorContains(t, got.Errors[0], "too many samples")
+	assert.ErrorContains(t, got.Errors[0], "needs more memory than the metrics backend allows")
 }
 
 // A large fleet is split into queries that stay below VictoriaMetrics' query

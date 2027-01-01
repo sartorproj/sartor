@@ -310,7 +310,7 @@ func (c *Client) GetUsageSeries(
 	}
 	if len(usage) == 0 {
 		out.Reason = fmt.Sprintf("No %s samples of container %s of %s %s/%s in the last %s.",
-			resourceType, container, w.Kind, namespace, w.Name, window)
+			resourceType, container, w.Kind, namespace, w.Name, metrics.WindowText(window))
 		return out, nil
 	}
 	for ts := g.start; ts <= g.end; ts += int64(step / time.Second) {

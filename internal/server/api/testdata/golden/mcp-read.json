@@ -1106,7 +1106,7 @@
       "runtimeMemoryCap": "enabled",
       "source": "default"
      },
-     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "reason": "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together",
      "tailoring": {
       "name": "web",
       "namespace": "example-namespace"
@@ -1170,7 +1170,7 @@
       "runtimeMemoryCap": "enabled",
       "source": "default"
      },
-     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "reason": "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together",
      "tailoring": {
       "name": "api-example-cluster-a",
       "namespace": "example-namespace"
@@ -1258,7 +1258,7 @@
       "runtimeMemoryCap": "enabled",
       "source": "default"
      },
-     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "reason": "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together",
      "tailoring": {
       "name": "worker-example-cluster-b",
       "namespace": "example-namespace"
@@ -1327,7 +1327,7 @@
       "runtimeMemoryCap": "enabled",
       "source": "default"
      },
-     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "reason": "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together",
      "tailoring": {
       "name": "deleted-example-cluster-c",
       "namespace": "example-namespace"
@@ -1428,7 +1428,7 @@
       "runtimeMemoryCap": "enabled",
       "source": "default"
      },
-     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "reason": "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together",
      "tailoring": {
       "name": "api-example-cluster-a",
       "namespace": "example-namespace"
@@ -1513,7 +1513,7 @@
       "runtimeMemoryCap": "enabled",
       "source": "default"
      },
-     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "reason": "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together",
      "tailoring": {
       "name": "web",
       "namespace": "example-namespace"

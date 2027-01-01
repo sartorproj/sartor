@@ -256,7 +256,7 @@ func (c *Client) GetUsageSeries(
 	}
 	values := got.values(0)
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(values)), func(end int64) bool { return end > from.Unix() }) {
-		out.Reason = fmt.Sprintf("No %s samples of container %s of %s %s/%s in the last %s.", resourceType, container, w.Kind, namespace, w.Name, window)
+		out.Reason = fmt.Sprintf("No %s samples of container %s of %s %s/%s in the last %s.", resourceType, container, w.Kind, namespace, w.Name, metrics.WindowText(window))
 		return out, nil
 	}
 	var pods map[int64]float64

@@ -385,7 +385,7 @@ func TestMCP_ListRecommendations_Content(t *testing.T) {
 	require.NotNil(t, web.EstimatedSaving.CPUCores)
 	assert.InDelta(t, 0.6, *web.EstimatedSaving.CPUCores, 1e-9, "(500m - 200m) x 2 replicas")
 	assert.InDelta(t, 0.5, *web.EstimatedSaving.MemoryGiB, 1e-9, "(512Mi - 256Mi) x 2 replicas")
-	assert.Equal(t, "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together", web.Reason)
+	assert.Equal(t, "percentile strategy over 7 days; app cpu request from median cpu usage of all pods together", web.Reason)
 	assert.True(t, web.Applicable)
 	assert.Empty(t, web.NotApplicableReason)
 	require.NotNil(t, web.PullRequest)
