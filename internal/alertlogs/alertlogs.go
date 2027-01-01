@@ -235,10 +235,23 @@ func (s *Store) Summarize(ctx context.Context, id string) (Summary, error) {
 		return Summary{}, err
 	}
 	var out Summary
+	var items []storedName
 	var sealed []byte
 	err = s.DB.Query(ctx, func(rows pgx.Rows) error {
-		return rows.Scan(&out.Lines, &out.ReadAt, &out.ExpiresAt, &sealed)
-	}, `SELECT line_count, read_at, expires_at, sealed `+storedSQL+` AND pod = '' AND container = ''`, a.storedArgs()...)
+		var i storedName
+		var lines int
+		var readAt, expiresAt time.Time
+		var all []byte
+		if err := rows.Scan(&i.Pod, &i.Container, &i.Previous, &lines, &readAt, &expiresAt, &all); err != nil {
+			return err
+		}
+		if i.Pod == "" {
+			out.ReadAt, out.ExpiresAt, sealed = readAt, expiresAt, all
+			return nil
+		}
+		items, out.Lines = append(items, i), out.Lines+lines
+		return nil
+	}, `SELECT pod, container, previous, line_count, read_at, expires_at, CASE pod WHEN '' THEN sealed END `+storedSQL, a.storedArgs()...)
 	switch {
 	case err != nil:
 		return Summary{}, err
@@ -247,6 +260,7 @@ func (s *Store) Summarize(ctx context.Context, id string) (Summary, error) {
 		if err := s.open(a, name{}, sealed, &o); err != nil {
 			return Summary{Status: Unavailable, Message: otherKey}, nil
 		}
+		o = o.left(items)
 		out.Status, out.Message = o.Status, o.Message
 		return out, nil
 	}
@@ -266,7 +280,7 @@ func (s *Store) missing(a Alert) Logs {
 	case a.Name == "":
 		return Logs{Status: NoWorkload, Message: a.unmatched}
 	case now.Sub(a.opened) > Kept && now.Sub(a.started) > latest:
-		return Logs{Status: Gone, Message: "Logs are deleted after 7 days"}
+		return Logs{Status: Gone, Message: tooOld}
 	case !a.firing:
 		return Logs{Status: NotRecorded, Message: "Logs are only read while an alert is firing, and none were stored before it ended"}
 	case !a.agent || s.Agents == nil:
@@ -290,6 +304,32 @@ type outcome struct {
 	Message string `json:"message,omitempty"`
 	// BeforeStart are the logs that have no line from after the start of the alert.
 	BeforeStart []storedName `json:"beforeStart,omitempty"`
+	// Items are all logs that were there. Those of an earlier try are deleted before the rest.
+	Items []storedName `json:"items,omitempty"`
+}
+
+const tooOld = "Logs are deleted after 7 days"
+
+// left returns what is known when only these logs are still there.
+func (o outcome) left(items []storedName) outcome {
+	var deleted []string
+	for _, i := range o.Items {
+		if !slices.Contains(items, i) {
+			deleted = append(deleted, name{i.Pod, i.Container, i.Previous}.String())
+		}
+	}
+	switch len(deleted) {
+	case 0:
+	case len(o.Items):
+		o.Status, o.Message = Gone, tooOld
+	default:
+		o.Status = Partial
+		if o.Message != "" {
+			o.Message += ". "
+		}
+		o.Message += tooOld + ", and these already are: " + list(deleted)
+	}
+	return o
 }
 
 // name is what a row is about.
@@ -346,7 +386,7 @@ func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 			if s.open(a, i.name(), sealed, &all) != nil {
 				unreadable = true
 			}
-			out = &Logs{Status: all.Status, Message: all.Message}
+			out = &Logs{}
 			return nil
 		}
 		if s.open(a, i.name(), sealed, &i.Lines) != nil {
@@ -363,9 +403,12 @@ func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 	case unreadable:
 		return &Logs{Status: Unavailable, Message: otherKey}, nil
 	}
+	left := make([]storedName, 0, len(items))
 	for i := range items {
-		items[i].BeforeStart = slices.Contains(all.BeforeStart, items[i].name().stored())
+		left = append(left, items[i].name().stored())
+		items[i].BeforeStart = slices.Contains(all.BeforeStart, left[i])
 	}
-	out.Items = items
+	all = all.left(left)
+	out.Status, out.Message, out.Items = all.Status, all.Message, items
 	return out, nil
 }

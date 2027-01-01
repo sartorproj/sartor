@@ -225,10 +225,13 @@ func (s *Store) podsOf(ctx context.Context, a Alert) ([]string, error) {
 	slices.SortStableFunc(out, func(x, y string) int {
 		return position(running, x) - position(running, y)
 	})
-	if len(out) > 0 {
+	if slices.ContainsFunc(out, func(pod string) bool { return slices.Contains(running, pod) }) {
 		return out, nil // The others work.
 	}
-	return ready, nil
+	// The recorded pods can be deleted, and those that work can have taken their place. They
+	// can also be newer than what is known of the nodes, so both are read.
+	first := min(len(out), maxPods-1)
+	return slices.Concat(out[:first], ready, out[first:]), nil
 }
 
 func position(running []string, pod string) int {

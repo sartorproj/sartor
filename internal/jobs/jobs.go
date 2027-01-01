@@ -102,6 +102,13 @@ func (l *Lease) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	})
 }
 
+// Remove deletes the job, unless it has another version since this run began. tx is that of
+// InTx.
+func (l *Lease) Remove(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "DELETE FROM jobs WHERE id = $1 AND version = $2", l.id, l.version)
+	return err
+}
+
 // Run does the jobs of these kinds one after the other until ctx ends.
 func (r *Runner) Run(ctx context.Context, kinds ...Kind) {
 	failing := false

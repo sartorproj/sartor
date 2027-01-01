@@ -145,7 +145,25 @@ type fixture struct {
 	db      *database.DB
 	id      int64
 	cluster *cluster
-	output  *bytes.Buffer
+	output  *output
+}
+
+// output is what is logged, by any goroutine.
+type output struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (o *output) add(line string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.text.WriteString(line + "\n")
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
 }
 
 // run is a log that began at another time than the others.
@@ -163,14 +181,30 @@ func sealer(t *testing.T, key byte) *seal.Sealer {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &bytes.Buffer{}}
-	log := funcr.New(func(prefix, args string) { f.output.WriteString(prefix + args + "\n") }, funcr.Options{Verbosity: 9})
+	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &output{}}
+	log := funcr.New(func(prefix, args string) { f.output.add(prefix + args) }, funcr.Options{Verbosity: 9})
 	f.Store = New(Options{DB: f.db, Sealer: sealer(t, 1), Agents: f.cluster, Log: log})
 	f.exec("INSERT INTO clusters (name) VALUES ('shop')")
 	f.scan("SELECT id FROM clusters", &f.id)
 	f.exec("INSERT INTO agents (cluster_id, capabilities, registered_at, last_seen_at, created_by) VALUES ($1, $2, now(), now(), '{}')",
 		f.id, []string{agentlink.CapabilityPodLogs})
 	return f
+}
+
+// Servers and runners log at the same time, which the race detector sees here.
+func TestFixture_LogsAtOnce(t *testing.T) {
+	f := newFixture(t)
+	var logging sync.WaitGroup
+	for range 8 {
+		logging.Go(func() {
+			for range 100 {
+				f.Store.Log.Info("one")
+				_ = f.output.String()
+			}
+		})
+	}
+	logging.Wait()
+	assert.Equal(t, 800, strings.Count(f.output.String(), "\n"))
 }
 
 func (f *fixture) exec(sql string, args ...any) {
@@ -758,6 +792,55 @@ func TestStore_Meanwhile(t *testing.T) {
 	assert.Equal(t, "new", f.get("a").Items[0].Lines[0].Text)
 }
 
+// An alert can end and fire again after a server took its job. That job isn't done forever.
+func TestStore_FiresAgainAfterLease(t *testing.T) {
+	const again = "UPDATE alerts SET generation = 2"
+	take := func(f *fixture, sql string) {
+		f.Helper()
+		_, err := f.due(f.Context())
+		require.NoError(f, err)
+		require.NoError(f, jobs.Now(f.Context(), f.db, jobKind, "a", jobTime, func(ctx context.Context, lease *jobs.Lease) error {
+			f.exec(sql)
+			return f.job(ctx, lease)
+		}))
+	}
+	start := func(t *testing.T) *fixture {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels(pod, ""))
+		f.cluster.set(pod+"/app", []string{"one"})
+		return f
+	}
+	t.Run("before it is read", func(t *testing.T) {
+		f := start(t)
+		take(f, again)
+		assert.Equal(t, Ready, f.get("a").Status)
+		assert.Zero(t, f.count("jobs"))
+		f.cluster.asked()
+		f.work()
+		assert.Empty(t, f.cluster.asked())
+	})
+	t.Run("and ends", func(t *testing.T) {
+		f := start(t)
+		take(f, again+", state = 'resolved', ended_at = now()")
+		assert.Zero(t, f.count("jobs"))
+		assert.Empty(t, f.cluster.asked())
+	})
+	t.Run("while it is read", func(t *testing.T) {
+		f := start(t)
+		f.cluster.set(pod+"/app", func() {
+			_, _ = f.db.Exec(context.Background(), again)
+			_, _ = f.db.Exec(context.Background(), "UPDATE jobs SET version = '2', run_at = now() WHERE key = 'a'")
+		})
+		take(f, "SELECT 1")
+		assert.Equal(t, 1, f.count("jobs WHERE version = '2'"), "the job of the new time stays")
+		f.cluster.set(pod+"/app", []string{"two"})
+		f.work()
+		assert.Equal(t, "two", f.get("a").Items[0].Lines[0].Text)
+		assert.Zero(t, f.count("jobs"))
+	})
+}
+
 // move says that the alert is about the workload api in another namespace from now on.
 const move = "UPDATE alerts SET namespace = 'bank', name = 'api' WHERE id = 'a'"
 
@@ -992,6 +1075,64 @@ func TestStore_Limits(t *testing.T) {
 	assert.EqualValues(t, 64<<10, q.GetMaxBytes())
 }
 
+// What an earlier try read counts too, and stays.
+func TestStore_LimitsOverTries(t *testing.T) {
+	again := func(f *fixture) { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+	slow := refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT)
+	pods := func(items []Item) int {
+		found := map[string]bool{}
+		for _, i := range items {
+			found[i.Pod] = true
+		}
+		return len(found)
+	}
+	t.Run("logs", func(t *testing.T) {
+		f := newFixture(t)
+		f.template("a", "b", "c", "d", "e")
+		f.alert("a", time.Minute, labels(pod, ""), labels(other, ""))
+		for _, c := range "abcde" {
+			f.cluster.set(pod+"/"+string(c), []string{"one"})
+			f.cluster.set(pod+"/"+string(c)+"/previous", []string{"before"})
+			f.cluster.set(other+"/"+string(c), []string{"two"})
+			f.cluster.set(other+"/"+string(c)+"/previous", []string{"before"})
+		}
+		f.cluster.set(other+"/a/previous", slow)
+		f.work()
+		before := f.get("a").Items
+		require.Len(t, before, 11)
+		f.cluster.asked()
+		f.cluster.set(other+"/a/previous", []string{"before"})
+		again(f)
+		assert.Len(t, f.cluster.asked(), 1)
+		logs := f.get("a")
+		assert.Len(t, logs.Items, maxReads)
+		assert.Subset(t, names(logs.Items), names(before))
+		assert.Equal(t, Partial, logs.Status)
+		assert.Contains(t, logs.Message, "The reason: that would be too much")
+		assert.Zero(t, f.count("jobs"))
+	})
+	t.Run("pods", func(t *testing.T) {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels("", ""))
+		f.recorded(pod)
+		f.cluster.set(pod+"/app", []string{"one"})
+		f.cluster.set(pod+"/app/previous", slow)
+		f.work()
+		require.Len(t, f.get("a").Items, 1)
+		for _, c := range "bcd" {
+			f.recorded("web-6d5f7c9b8d-xxxx" + string(c))
+			f.cluster.set("web-6d5f7c9b8d-xxxx"+string(c)+"/app", []string{"two"})
+		}
+		again(f)
+		logs := f.get("a")
+		assert.Equal(t, maxPods, pods(logs.Items))
+		assert.Contains(t, names(logs.Items), pod+"/app/false")
+		assert.Equal(t, Partial, logs.Status)
+		assert.Contains(t, logs.Message, "web-6d5f7c9b8d-xxxxb/app. The reason: that would be too much")
+	})
+}
+
 // Lines that are all from before the alert are shown, and the message says so.
 func TestStore_BeforeStart(t *testing.T) {
 	f := newFixture(t)
@@ -1201,6 +1342,49 @@ func TestCleanup(t *testing.T) {
 	<-done
 }
 
+// What an earlier try read is deleted before the rest. Without it, the rest isn't complete.
+func TestStore_ExpiresInParts(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""), labels(other, ""))
+	f.cluster.set(pod+"/app", []string{"one", "two"})
+	f.cluster.set(other+"/app", agents.ErrNotConnected)
+	f.work()
+	f.exec("UPDATE alert_logs SET read_at = read_at - interval '5 hours'")
+	f.cluster.set(other+"/app", []string{"three"})
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.work()
+	summary := func() Summary {
+		s, err := f.Summarize(t.Context(), "a")
+		require.NoError(t, err)
+		return s
+	}
+	assert.Equal(t, Ready, f.get("a").Status)
+	assert.Equal(t, Ready, summary().Status)
+	assert.Equal(t, 3, summary().Lines)
+	var first time.Duration
+	f.scan("SELECT max(expires_at) - min(expires_at) FROM alert_logs", &first)
+	assert.InDelta(t, 5, first.Hours(), 0.1, "trying again keeps nothing longer")
+
+	f.exec("UPDATE alert_logs SET expires_at = now() WHERE pod = $1", pod)
+	const message = "Logs are deleted after 7 days, and these already are: " + pod + "/app"
+	check := func() {
+		logs, s := f.get("a"), summary()
+		assert.Equal(t, []string{other + "/app/false"}, names(logs.Items))
+		assert.Equal(t, Logs{Status: Partial, Message: message}, Logs{Status: logs.Status, Message: logs.Message})
+		assert.Equal(t, Summary{Status: Partial, Message: message, Lines: 1}, Summary{Status: s.Status, Message: s.Message, Lines: s.Lines})
+	}
+	check()
+	f.exec("DELETE FROM alert_logs WHERE pod = $1", pod)
+	check()
+
+	f.exec("UPDATE alert_logs SET expires_at = now() WHERE pod <> ''")
+	logs, s := f.get("a"), summary()
+	assert.Equal(t, Logs{Status: Gone, Message: "Logs are deleted after 7 days"}, logs)
+	assert.Equal(t, Gone, s.Status)
+	assert.Zero(t, s.Lines)
+}
+
 func TestTarget(t *testing.T) {
 	f := newFixture(t)
 	target := func(id string) (target, string) {
@@ -1289,6 +1473,38 @@ func TestTarget(t *testing.T) {
 	event("yesterday", 24*time.Hour)
 	got, _ = target("a")
 	assert.Equal(t, []string{"restarted", "waiting", "deleted"}, got.pods)
+}
+
+// The pods that something was recorded of are deleted, and the one after them works.
+func TestStore_Replaced(t *testing.T) {
+	for _, deleted := range [][]string{{pod}, {pod, "web-6d5f7c9b8d-bbbbb", "web-6d5f7c9b8d-ccccc", "web-6d5f7c9b8d-ddddd"}} {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels("", ""))
+		for _, pod := range deleted {
+			f.recorded(pod)
+		}
+		f.work()
+		assert.Equal(t, Gone, f.get("a").Status)
+		require.Equal(t, 1, f.count("jobs"), "tried again")
+
+		w := nodes.NewWriter()
+		require.NoError(t, w.Add(&agentv1.NodeFacts{
+			Owners: []*agentv1.PodOwner{{Group: "apps", Kind: "Deployment", Name: "web"}},
+			Pods:   []*agentv1.NodePod{{Namespace: "default", Name: other, Owner: 1, Ready: true}},
+		}))
+		facts, err := w.Finish()
+		require.NoError(t, err)
+		f.exec("INSERT INTO node_snapshots (cluster_id, collected_at, partial, facts) VALUES ($1, now(), false, $2)", f.id, facts)
+		f.cluster.set(other+"/app", []string{"one"})
+		f.exec("UPDATE jobs SET run_at = now()")
+		f.work()
+		logs := f.get("a")
+		assert.Equal(t, Partial, logs.Status)
+		require.Len(t, logs.Items, 1)
+		assert.Equal(t, other, logs.Items[0].Pod)
+		assert.Zero(t, f.count("jobs"))
+	}
 }
 
 // Of a workload whose pods all work, those are read, and nodes that can't be read stop nothing.

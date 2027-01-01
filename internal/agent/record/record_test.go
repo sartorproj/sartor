@@ -1427,6 +1427,22 @@ func TestRecorder_CompletedBecomesKnownWithItsRevision(t *testing.T) {
 			r.of(tt.kind).Seen(object(2, 900, 2, tt.notready))
 			r.of(tt.kind).Seen(object(2, 901, 2, tt.done))
 			assert.Empty(t, r.take(), "the rollout isn't completed again")
+
+			// Revision 4 is finished before the one that it replaced arrives.
+			r.of(tt.kind).Seen(object(4, 960, 4, tt.done))
+			r.take()
+			reasons := func() (out []string) {
+				for _, c := range r.take() {
+					out = append(out, c.GetRevision()+" "+c.GetReason())
+				}
+				return out
+			}
+			r.of("ControllerRevision").Seen(revision(3, 950))
+			assert.Equal(t, []string{"3 Started"}, reasons(), "nobody saw how it ended")
+			r.of(tt.kind).Seen(object(4, 970, 4, tt.done))
+			assert.Empty(t, reasons(), "also not with a later status")
+			r.of("ControllerRevision").Seen(revision(4, 955))
+			assert.Equal(t, []string{"4 Started", "4 Completed"}, reasons())
 		})
 	}
 }
