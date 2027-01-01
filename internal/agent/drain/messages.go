@@ -23,7 +23,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 )
@@ -192,3 +194,14 @@ func messageOf(b string, err error) string {
 	}
 	return cut(cmp.Or(b, "It failed") + ": " + err.Error())
 }
+
+var (
+	ended = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "sartor_agent_drains_total", Help: "Drains of nodes that ended.",
+	}, []string{"result", "reason"})
+	evictions = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "sartor_agent_drain_evictions_total", Help: "Pods that Kubernetes has evicted for a drain.",
+	})
+)
+
+func init() { metrics.Registry.MustRegister(ended, evictions) }
