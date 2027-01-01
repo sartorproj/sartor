@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -446,6 +447,29 @@ func liveFromAnalysis(t *autoscalingv1alpha1.Tailoring) map[string]autoscalingv1
 	return live
 }
 
+// notesOf returns the notes of plan, and for what it leaves out why.
+func notesOf(plan writeback.Plan) map[string][]string {
+	notes := maps.Clone(plan.Notes)
+	for name, why := range plan.Skipped {
+		if notes == nil {
+			notes = map[string][]string{}
+		}
+		notes[name] = []string{"not written: " + why}
+	}
+	if len(notes) == 0 {
+		return nil
+	}
+	return notes
+}
+
+// noteNotInPlace says what running pods can't get. It returns true when nothing is left of the change.
+func noteNotInPlace(item *ApplyItem, why []string) bool {
+	if len(why) > 0 {
+		item.Message = "the agent can't give running pods everything: " + strings.Join(why, "; ")
+	}
+	return len(why) > 0 && len(item.Changes) == 0
+}
+
 // Apply plans the write-back of the recommendations that match f, after the
 // first offset ones, and with write also writes them to Git. It stops after
 // MaxApplyWorkloads workloads that change.
@@ -509,25 +533,14 @@ func (s *Service) Apply(
 		if edit != nil {
 			item.Autoscaling = edit.Converted
 		}
-		if len(plan.Notes) > 0 {
-			item.Notes = plan.Notes
-		}
-		for name, why := range plan.Skipped {
-			if item.Notes == nil {
-				item.Notes = map[string][]string{}
-			}
-			item.Notes[name] = []string{"not written: " + why}
-		}
+		item.Notes = notesOf(plan)
 		if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
 			skip(item, SkipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
 			continue
 		}
-		if len(plan.NotInPlace) > 0 {
-			item.Message = "the agent can't give running pods everything: " + strings.Join(plan.NotInPlace, "; ")
-			if len(item.Changes) == 0 {
-				skip(item, SkipNotInPlace, item.Message)
-				continue
-			}
+		if noteNotInPlace(&item, plan.NotInPlace) {
+			skip(item, SkipNotInPlace, item.Message)
+			continue
 		}
 		if len(item.Changes) == 0 && edit != nil && len(edit.Edits) > 0 {
 			item.Message = "the scaling targets in the open pull request change, and no request or limit does"

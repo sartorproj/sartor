@@ -146,8 +146,8 @@ func (f *flags) bind(fs *flag.FlagSet) {
 			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
 	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
-			"in Git. Empty means nowhere. Requires a cluster that can change running pods, the permissions in apply_role.yaml and, "+
-			"from Kubernetes 1.36 on, the policy in apply_policy.yaml with the same namespaces.")
+			"in Git. Empty means nowhere. Requires a cluster that can change running pods, the permissions "+
+			"in apply_role.yaml and, from Kubernetes 1.36 on, the policy in apply_policy.yaml with the same namespaces.")
 	fs.IntVar(&f.applyMaxDecrease, "apply-max-decrease-percent", 50,
 		"How much less one change can give a container, in percent.")
 	fs.StringVar(&f.applyFloor, "apply-floor", "cpu=10m,memory=32Mi",
@@ -485,7 +485,9 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 
 // newApplier has a client of its own, so that a stop doesn't have to wait for anything
 // else that the agent asks Kubernetes.
-func newApplier(cfg *rest.Config, disco apply.Discovery, options apply.Options, o *agent.Options) (*apply.Applier, error) {
+func newApplier(
+	cfg *rest.Config, disco apply.Discovery, options apply.Options, o *agent.Options,
+) (*apply.Applier, error) {
 	cfg = rest.CopyConfig(cfg)
 	cfg.QPS, cfg.Burst, cfg.Timeout = 50, 100, 30*time.Second
 	c, err := client.New(cfg, client.Options{Scheme: scheme})

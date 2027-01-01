@@ -106,22 +106,21 @@ func TestApplier_CheckAPI(t *testing.T) {
 	assert.False(t, a.onlyRunning())
 }
 
-func only(t *testing.T, pods int, from, to string) *sim {
-	s := newSim(t, pods, from, to)
+func only(t *testing.T, pods int, to string) *sim {
+	s := newSim(t, pods, "200m//256Mi/256Mi", to)
 	s.onlyRunning = true
 	return s
 }
 
 // grow starts a pod and gives it time to become one that counts.
-func (s *sim) grow() *corev1.Pod {
+func (s *sim) grow() {
 	s.w.wanted++
-	p := s.start("v1")
-	return p
+	s.start("v1")
 }
 
 func TestStep_OnlyRunning(t *testing.T) {
 	const git, to = "200m//256Mi/256Mi", "120m//256Mi/256Mi"
-	s := only(t, 4, git, to)
+	s := only(t, 4, to)
 	s.until(batches)
 	assert.True(t, s.e.Active, "new pods get the values soon after they start")
 	s.until(watching)
@@ -171,7 +170,7 @@ func TestStep_OnlyRunning(t *testing.T) {
 }
 
 func TestStep_OnlyRunning_SomebodyElse(t *testing.T) {
-	s := only(t, 3, "200m//256Mi/256Mi", "120m//256Mi/256Mi")
+	s := only(t, 3, "120m//256Mi/256Mi")
 	s.every = time.Minute
 	s.until(done)
 	s.now = s.now.Add(time.Hour)
@@ -188,7 +187,7 @@ func TestStep_OnlyRunning_SomebodyElse(t *testing.T) {
 
 func TestStep_OnlyRunning_Rollout(t *testing.T) {
 	const git, to = "200m//256Mi/256Mi", "120m//256Mi/256Mi"
-	s := only(t, 8, git, to)
+	s := only(t, 8, to)
 	s.until(batches)
 	s.run(3 * time.Minute)
 	writes := s.writes
@@ -209,7 +208,7 @@ func TestStep_OnlyRunning_Rollout(t *testing.T) {
 func TestStep_Stuck(t *testing.T) {
 	const git, to = "200m//256Mi/256Mi", "400m//256Mi/256Mi"
 	t.Run("no pod", func(t *testing.T) {
-		s := only(t, 3, git, to)
+		s := only(t, 3, to)
 		s.full = true
 		s.run(2 * time.Hour)
 		assert.Equal(t, failed, s.e.Phase)
@@ -314,7 +313,7 @@ func TestStep_NoAnswer(t *testing.T) {
 
 // The values are only checked against what one pod has, so a full quota can come later.
 func TestStep_OnlyRunning_Quota(t *testing.T) {
-	s := only(t, 3, "200m//256Mi/256Mi", "400m//256Mi/256Mi")
+	s := only(t, 3, "400m//256Mi/256Mi")
 	s.until(watching)
 	s.w.rejected, s.w.rejectedReason = s.now, "admission webhook: not today"
 	s.run(5 * time.Minute)
@@ -326,7 +325,7 @@ func TestStep_OnlyRunning_Quota(t *testing.T) {
 }
 
 func TestStep_OldNode(t *testing.T) {
-	s := only(t, 2, "200m//256Mi/256Mi", "120m//256Mi/256Mi")
+	s := only(t, 2, "120m//256Mi/256Mi")
 	for i := range s.w.pods {
 		c := &s.w.pods[i].Status.ContainerStatuses[0]
 		c.State.Running, c.Resources, c.AllocatedResources = &corev1.ContainerStateRunning{}, nil, nil
@@ -410,10 +409,10 @@ func TestWorkload_NeedsNewPods(t *testing.T) {
 	}
 }
 
-func hpaOf(kind, target string, m autoscalingv2.MetricSpec) *autoscalingv2.HorizontalPodAutoscaler {
+func hpaOf(target string, m autoscalingv2.MetricSpec) *autoscalingv2.HorizontalPodAutoscaler {
 	return &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "scaler"},
-		Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: kind, Name: target}, Metrics: []autoscalingv2.MetricSpec{m}},
+		Spec:       autoscalingv2.HorizontalPodAutoscalerSpec{ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: kindDaemonSet, Name: target}, Metrics: []autoscalingv2.MetricSpec{m}},
 	}
 }
 
@@ -435,15 +434,15 @@ func TestReader_HorizontalPodAutoscaler(t *testing.T) {
 		only     bool
 		blocked  bool
 	}{
-		"cpu in percent":             {hpa: hpaOf(kindDaemonSet, "logs", pod("cpu", percent)), to: lessCPU, blocked: true},
-		"cpu, but memory changes":    {hpa: hpaOf(kindDaemonSet, "logs", pod("cpu", percent)), to: moreMemory},
-		"memory in percent":          {hpa: hpaOf(kindDaemonSet, "logs", pod("memory", percent)), to: moreMemory, blocked: true},
-		"cpu as an amount":           {hpa: hpaOf(kindDaemonSet, "logs", pod("cpu", amount)), to: lessCPU},
-		"cpu of the container":       {hpa: hpaOf(kindDaemonSet, "logs", container("app")), to: lessCPU, blocked: true},
-		"cpu of another container":   {hpa: hpaOf(kindDaemonSet, "logs", container("proxy")), to: lessCPU},
-		"of another workload":        {hpa: hpaOf(kindDaemonSet, "metrics", pod("cpu", percent)), to: lessCPU},
-		"somebody has approved it":   {hpa: hpaOf(kindDaemonSet, "logs", pod("cpu", percent)), to: lessCPU, approved: true},
-		"approved, but only running": {hpa: hpaOf(kindDaemonSet, "logs", pod("cpu", percent)), to: lessCPU, approved: true, only: true, blocked: true},
+		"cpu in percent":             {hpa: hpaOf("logs", pod("cpu", percent)), to: lessCPU, blocked: true},
+		"cpu, but memory changes":    {hpa: hpaOf("logs", pod("cpu", percent)), to: moreMemory},
+		"memory in percent":          {hpa: hpaOf("logs", pod("memory", percent)), to: moreMemory, blocked: true},
+		"cpu as an amount":           {hpa: hpaOf("logs", pod("cpu", amount)), to: lessCPU},
+		"cpu of the container":       {hpa: hpaOf("logs", container("app")), to: lessCPU, blocked: true},
+		"cpu of another container":   {hpa: hpaOf("logs", container("proxy")), to: lessCPU},
+		"of another workload":        {hpa: hpaOf("metrics", pod("cpu", percent)), to: lessCPU},
+		"somebody has approved it":   {hpa: hpaOf("logs", pod("cpu", percent)), to: lessCPU, approved: true},
+		"approved, but only running": {hpa: hpaOf("logs", pod("cpu", percent)), to: lessCPU, approved: true, only: true, blocked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := reading(t, nil, tt.hpa, daemonSet(), namespace())

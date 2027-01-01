@@ -310,9 +310,15 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 				"The open pull request has about these values already")
 		}
 	}
-	if stop, message, err := p.holdUp(ctx, content); err != nil {
+	return p.askUnlessHeldUp(ctx, content, asking)
+}
+
+func (p *proposal) askUnlessHeldUp(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
+	stop, message, err := p.holdUp(ctx, content)
+	if err != nil {
 		return gate{}, err
-	} else if stop != nil {
+	}
+	if stop != nil {
 		return p.giveUp(ctx, stop, message)
 	}
 	return p.askFor(ctx, content, asking)
