@@ -1,0 +1,326 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package forwarding
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/alerts"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/alertmanager"
+	"github.com/sartorproj/sartor/internal/integration/incidentio"
+	"github.com/sartorproj/sartor/internal/integration/incidentioalerts"
+	"github.com/sartorproj/sartor/internal/integration/integrationtest"
+	"github.com/sartorproj/sartor/internal/integration/pagerduty"
+	"github.com/sartorproj/sartor/internal/integration/pagerdutyevents"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
+	"github.com/sartorproj/sartor/internal/visible"
+)
+
+const (
+	ioSource, ioToken, readKey = "01EXAMPLESOURCE00000000001", "invented-source-token", "invented-api-key"
+	pdKey, pdSecret            = "0123456789abcdef0123456789abcdef", "invented-signing-secret"
+)
+
+var ioSecret = base64.StdEncoding.EncodeToString([]byte("an invented signing secret of incident.io"))
+
+type object = map[string]any
+
+// accounts are one of each service, where every alert becomes an incident. What happens there is told
+// to Sartor, and can be read.
+type accounts struct {
+	mu sync.Mutex
+	// alerts are those of incident.io by their key, and incidents those of PagerDuty.
+	alerts, incidents map[string]object
+	hooks             []hook
+	private           bool
+	requests          int
+}
+
+// hook is an event of a service.
+type hook struct {
+	receiver, event string
+	content         object
+}
+
+func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	var body object
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	answer := func(status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	switch path := r.Host + r.URL.Path; {
+	case path == "api.incident.io/v2/alert_events/http/"+ioSource && r.Header.Get("Authorization") == "Bearer "+ioToken:
+		key := body["deduplication_key"].(string)
+		one, event := a.alerts[key], "alert_resolved_v1"
+		switch {
+		case one == nil && body["status"] == "firing":
+			one = object{"id": fmt.Sprintf("ALERT%d", len(a.alerts)+1), "deduplication_key": key, "created_at": now}
+			a.alerts[key], event = one, "alert_created_v1"
+			a.hooks = append(a.hooks, hook{"incidentio", "public_incident.incident_created_v2", a.incidentOf(one, now)})
+		case one == nil:
+			answer(http.StatusAccepted, object{})
+			return
+		}
+		one["title"], one["status"], one["updated_at"] = body["title"], body["status"], now
+		if a.private {
+			a.hooks = append(a.hooks, hook{"incidentio", "private_alert." + event, object{"id": one["id"]}})
+		} else {
+			a.hooks = append(a.hooks, hook{"incidentio", "public_alert." + event, one})
+		}
+		answer(http.StatusAccepted, object{"status": "success"})
+	case path == "events.pagerduty.com/v2/enqueue" && body["routing_key"] == pdKey:
+		key := body["dedup_key"].(string)
+		one, event := a.incidents[key], "incident.resolved"
+		if one == nil && body["event_action"] == "trigger" {
+			one = object{
+				"id": fmt.Sprintf("PINC%d", len(a.incidents)+1), "type": "incident", "incident_key": key, "title": body["payload"].(object)["summary"], "urgency": "high",
+				"created_at": now, "html_url": "https://example.pagerduty.example.com/incidents/1",
+			}
+			a.incidents[key], event = one, "incident.triggered"
+		}
+		if one != nil {
+			one["status"], one["last_status_change_at"] = strings.TrimPrefix(event, "incident."), now
+			a.hooks = append(a.hooks, hook{"pagerduty", event, one})
+		}
+		answer(http.StatusAccepted, object{"status": "success"})
+	case r.Header.Get("Authorization") == "Bearer "+readKey && path == "api.incident.io/v2/alerts":
+		list := []object{}
+		if one := a.alerts[r.URL.Query().Get("deduplication_key[is]")]; one != nil {
+			list = append(list, one)
+		}
+		answer(http.StatusOK, object{"alerts": list})
+	case r.Header.Get("Authorization") == "Bearer "+readKey && path == "api.incident.io/v2/incident_alerts":
+		list := []object{}
+		for _, one := range a.alerts {
+			if "INC"+one["id"].(string) == r.URL.Query().Get("incident_id") {
+				list = append(list, object{"id": "1", "alert": one})
+			}
+		}
+		answer(http.StatusOK, object{"incident_alerts": list})
+	default:
+		for _, one := range a.alerts {
+			switch path {
+			case "api.incident.io/v2/alerts/" + one["id"].(string):
+				answer(http.StatusOK, object{"alert": one})
+				return
+			case "api.incident.io/v2/incidents/INC" + one["id"].(string):
+				answer(http.StatusOK, object{"incident": a.incidentOf(one, now)})
+				return
+			}
+		}
+		for _, one := range a.incidents {
+			if path == "api.pagerduty.com/incidents/"+one["id"].(string) {
+				answer(http.StatusOK, object{"incident": one})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (a *accounts) incidentOf(alert object, now string) object {
+	return object{
+		"id": "INC" + alert["id"].(string), "name": "Incident", "reference": "INC-1", "visibility": "public", "mode": "standard", "created_at": now, "updated_at": now,
+		"permalink": "https://app.example.com/1", "severity": object{"name": "Major"}, "incident_status": object{"category": "live"},
+	}
+}
+
+// told delivers what happened in the accounts.
+func (w *world) told(a *accounts) {
+	w.Helper()
+	a.mu.Lock()
+	hooks := a.hooks
+	a.hooks = nil
+	a.mu.Unlock()
+	for i, one := range hooks {
+		now := time.Now()
+		id := fmt.Sprint(one.event, i, now.UnixNano())
+		h := http.Header{}
+		var body []byte
+		if one.receiver == "incidentio" {
+			body, _ = json.Marshal(object{"event_type": one.event, one.event: one.content})
+			key, _ := base64.StdEncoding.DecodeString(ioSecret)
+			mac := hmac.New(sha256.New, key)
+			_, _ = fmt.Fprintf(mac, "%s.%d.%s", id, now.Unix(), body)
+			h.Set("webhook-id", id)
+			h.Set("webhook-timestamp", fmt.Sprint(now.Unix()))
+			h.Set("webhook-signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+		} else {
+			body, _ = json.Marshal(object{"event": object{"id": id, "event_type": one.event, "occurred_at": now.UTC().Format(time.RFC3339Nano), "data": one.content}})
+			mac := hmac.New(sha256.New, []byte(pdSecret))
+			_, _ = mac.Write(body)
+			h.Set("X-PagerDuty-Signature", "v1="+hex.EncodeToString(mac.Sum(nil)))
+		}
+		v, err := w.alerts.Begin(one.receiver, "192.0.2.1:1234", h)
+		require.NoError(w, err)
+		require.NoError(w, v.Deliver(w.Context(), h, body), one.event)
+		v.End()
+	}
+}
+
+func (w *world) incidents() []alerts.Incident {
+	w.Helper()
+	list, _, err := w.alerts.Incidents(w.Context(), visible.Everything(), alerts.Filter{Limit: 100})
+	require.NoError(w, err)
+	slices.SortFunc(list, func(x, y alerts.Incident) int { return strings.Compare(x.Receiver, y.Receiver) })
+	return list
+}
+
+// newAccounts has everything turned on for the same accounts: reading, webhooks and forwarding.
+func newAccounts(t *testing.T) (*world, *accounts) {
+	a := &accounts{alerts: map[string]object{}, incidents: map[string]object{}}
+	w := &world{T: t, db: databasetest.New(t), complete: true, logsReady: true}
+	deps := integrationtest.NewFake(t, a).Deps()
+	deps.Clock, deps.Log = time.Now, logr.Discard()
+	settings := map[string]string{
+		"SARTOR_ALERTMANAGER_TOKEN": amToken, "SARTOR_INCIDENTIO_SIGNING_SECRET": "whsec_" + ioSecret, "SARTOR_INCIDENTIO_API_KEY": readKey,
+		"SARTOR_PAGERDUTY_SIGNING_SECRET": pdSecret, "SARTOR_PAGERDUTY_API_KEY": readKey,
+		"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID": ioSource, "SARTOR_INCIDENTIO_FORWARD_TOKEN": ioToken, "SARTOR_INCIDENTIO_FORWARD_API_KEY": readKey,
+		"SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY": pdKey,
+	}
+	w.set = integration.Load([]integration.Provider{
+		alertmanager.Provider, incidentio.Provider, pagerduty.Provider, incidentioalerts.Provider, pagerdutyevents.Provider,
+	}, func(name string) (string, bool) { v, ok := settings[name]; return v, ok }, deps)
+	for _, c := range w.set.All() {
+		require.NoError(t, c.Err, c.Descriptor.ID)
+	}
+	w.alerts = alerts.New(alerts.Options{DB: w.db, Integrations: w.set, Log: logr.Discard()})
+	w.queue = New(Options{
+		DB: w.db, Integrations: w.set, Log: logr.Discard(),
+		Summary: troubleshoot.New(troubleshoot.Options{DB: w.db, Integrations: w.set, Alerts: w.alerts, PublicURL: "https://sartor.example.com", Log: logr.Discard()}).Summary,
+	})
+	w.queue.timing.patience = 0
+	w.run()
+	return w, a
+}
+
+func (a *accounts) events() (got []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, h := range a.hooks {
+		got = append(got, h.event)
+	}
+	return got
+}
+
+func TestNoLoop(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprint("private ", private), func(t *testing.T) {
+			w, a := newAccounts(t)
+			a.private = private
+			alert := "public_alert."
+			if private {
+				alert = "private_alert."
+			}
+			w.fire("Checkout")
+			w.run()
+			assert.ElementsMatch(t, []string{"public_incident.incident_created_v2", alert + "alert_created_v1", "incident.triggered"}, a.events())
+			id := w.text1("SELECT id FROM alerts")
+
+			for range 3 {
+				w.told(a)
+				w.due()
+				w.run()
+			}
+			assert.Empty(t, a.events(), "nothing is sent again")
+			list, total, err := w.alerts.List(t.Context(), visible.Everything(), alerts.Filter{Limit: 100})
+			require.NoError(t, err)
+			require.Equal(t, 1, total, "nothing came back: %v", list)
+			incidents := w.incidents()
+			require.Len(t, incidents, 2, "but people see what the services made of it")
+			assert.Equal(t, id, incidents[1].AlertID, "PagerDuty says what it is about")
+
+			// The answers of the API pass the same check as the webhooks.
+			go w.alerts.Run(t.Context())
+			require.Eventually(t, func() bool { return w.incidents()[0].AlertID == id }, 20*time.Second, 50*time.Millisecond)
+			_, total, err = w.alerts.List(t.Context(), visible.Everything(), alerts.Filter{Limit: 100})
+			require.NoError(t, err)
+			assert.Equal(t, 1, total)
+
+			w.end("Checkout")
+			w.run()
+			assert.ElementsMatch(t, []string{alert + "alert_resolved_v1", "incident.resolved"}, a.events())
+			w.told(a)
+			w.run()
+			assert.Empty(t, a.events())
+			assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
+			assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards"))
+			assert.Equal(t, "resolved", w.incidents()[1].State)
+			assert.Empty(t, w.text1("SELECT coalesce(string_agg(last_error, ''), '') FROM forward_destinations"))
+		})
+	}
+}
+
+// Alerts of others in the same account are still read, and never sent back. One that became private
+// can still end.
+func TestNoLoop_Others(t *testing.T) {
+	w, a := newAccounts(t)
+	now := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	other := object{"id": "OTHER", "title": "Another alert", "status": "firing", "deduplication_key": "shop/web", "created_at": now, "updated_at": now}
+	a.hooks = []hook{{"incidentio", "public_alert.alert_created_v1", other}}
+	w.told(a)
+	assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
+	w.run()
+	assert.Empty(t, a.events())
+	assert.Empty(t, a.alerts)
+	a.hooks = []hook{{"incidentio", "private_alert.alert_resolved_v1", object{"id": "OTHER"}}}
+	w.told(a)
+	assert.Equal(t, "resolved", w.text1("SELECT state FROM alerts"))
+
+	// An alert of another Sartor comes back to nobody.
+	foreign := object{"id": "FOREIGN", "title": "From elsewhere", "status": "firing", "deduplication_key": "sartor-alt_elsewhere-1", "created_at": now, "updated_at": now}
+	a.hooks = []hook{{"incidentio", "public_alert.alert_created_v1", foreign}}
+	w.told(a)
+	assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
+}
+
+// An incident stays when its alert is deleted.
+func TestIncidentLink(t *testing.T) {
+	w, a := newAccounts(t)
+	w.fire("Checkout")
+	w.run()
+	w.told(a)
+	require.NotEmpty(t, w.incidents()[1].AlertID)
+	w.exec("DELETE FROM alerts")
+	require.Len(t, w.incidents(), 2)
+	assert.Empty(t, w.incidents()[1].AlertID)
+	w.run()
+	assert.Contains(t, a.events(), "incident.resolved")
+	assert.Contains(t, a.events(), "public_alert.alert_resolved_v1")
+}

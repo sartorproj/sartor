@@ -227,9 +227,24 @@ func (q *asker) once(ctx context.Context, n question) error {
 		q.proven = true
 		if n.kind == integration.IncidentSignal && !s.Restricted {
 			q.site = cmp.Or(siteOf(s.SourceURL), q.site)
+			s.Key = cmp.Or(s.Key, q.sentTo(asking, n.fingerprint))
 		}
 	}
 	return q.alerts.refreshed(asking, q.receiver, s)
+}
+
+// sentTo returns the key of the alert that Sartor sent and that an incident was opened for, or "".
+// It is only for a link, so nothing else waits for an answer.
+func (q *asker) sentTo(ctx context.Context, incident string) string {
+	t, ok := q.service.(integration.Tracer)
+	if !ok || !q.alerts.forwardsTo(q.receiver) {
+		return ""
+	}
+	key, err := t.SentTo(ctx, incident)
+	if err != nil {
+		q.log(fmt.Errorf("unable to find the alerts of an incident: %w", err))
+	}
+	return key
 }
 
 // errOtherAccount is for incidents that the service can't know with this credential. They
@@ -318,6 +333,9 @@ func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.S
 	return a.DB.InTx(ctx, func(tx pgx.Tx) error {
 		u, err := a.begin(ctx, tx, receiver)
 		if err != nil {
+			return err
+		}
+		if err := u.link(ctx, s); err != nil {
 			return err
 		}
 		// Most answers have nothing new.

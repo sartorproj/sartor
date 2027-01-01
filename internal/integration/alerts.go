@@ -42,6 +42,12 @@ type Refresher interface {
 	Refresh(ctx context.Context, t SignalType, fingerprint string) (Signal, error)
 }
 
+// Tracer is for receivers whose incidents don't say themselves which alerts they were opened for.
+type Tracer interface {
+	// SentTo returns the key of an alert in an incident that Sartor sent to the service, or "".
+	SentTo(ctx context.Context, incident string) (string, error)
+}
+
 // Delivery is one request.
 type Delivery struct {
 	// ID is that of the service, which is the same when it tries again, or a hash of
@@ -85,6 +91,9 @@ type Signal struct {
 	StartsAt, EndsAt *time.Time
 	// SourceURL is where the service shows it, with https://, or empty.
 	SourceURL string
+	// Key is what whoever sent this to the service calls it, or empty. It says whether that
+	// was Sartor, see WasForwarded.
+	Key string
 	// Restricted means that the service only sends the id, because not everybody may
 	// see it. Only the type, the fingerprint and the state are used then.
 	Restricted bool

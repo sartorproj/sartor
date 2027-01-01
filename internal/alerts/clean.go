@@ -82,14 +82,15 @@ func cleanSignal(s integration.Signal, l Locator, now time.Time) integration.Sig
 	if s.State == integration.Firing {
 		s.EndsAt = nil
 	}
+	s.Key = identifier(s.Key, maxID)
 	if s.Restricted {
 		title := restrictedAlert
 		if s.Type == integration.IncidentSignal {
-			title = "Restricted incident"
+			title, s.Key = "Restricted incident", ""
 		}
 		return integration.Signal{
 			Type: s.Type, Fingerprint: s.Fingerprint, State: s.State, At: s.At, StartsAt: s.StartsAt, EndsAt: s.EndsAt,
-			Restricted: true, Severity: integration.UnknownSeverity, Title: title,
+			Restricted: true, Severity: integration.UnknownSeverity, Title: title, Key: s.Key,
 		}
 	}
 	switch s.Severity {

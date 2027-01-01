@@ -51,7 +51,10 @@ type Kind struct {
 	// Timeout is how long a run can take. A server that doesn't finish within
 	// it loses the job to another one.
 	Timeout time.Duration
-	Run     func(ctx context.Context, lease *Lease) error
+	// Poll is how often a server looks whether it is due, or 0 for 10 seconds. The shortest one of
+	// all kinds of a Runner counts.
+	Poll time.Duration
+	Run  func(ctx context.Context, lease *Lease) error
 }
 
 // Runner runs jobs. Every server has one.
@@ -111,7 +114,12 @@ func (l *Lease) Remove(ctx context.Context, tx pgx.Tx) error {
 
 // Run does the jobs of these kinds one after the other until ctx ends.
 func (r *Runner) Run(ctx context.Context, kinds ...Kind) {
-	failing := false
+	failing, poll := false, r.poll
+	for _, kind := range kinds {
+		if kind.Poll > 0 {
+			poll = min(poll, kind.Poll)
+		}
+	}
 	for {
 		err := r.runDue(ctx, kinds)
 		if err != nil && ctx.Err() == nil && !failing {
@@ -122,7 +130,7 @@ func (r *Runner) Run(ctx context.Context, kinds ...Kind) {
 		case <-ctx.Done():
 			return
 		// Several servers don't ask at the same moment.
-		case <-time.After(r.poll/2 + rand.N(r.poll)):
+		case <-time.After(poll/2 + rand.N(poll)):
 		}
 	}
 }

@@ -80,6 +80,8 @@ type Incident struct {
 	StartedAt, LastSeenAt time.Time
 	// EndedAt is nil while it is open, and when State is unknown.
 	EndedAt *time.Time
+	// AlertID is the alert that Sartor sent to the service, and that this was opened for, or empty.
+	AlertID string
 }
 
 // Position is a place in a list, which begins with what started last.
@@ -232,6 +234,19 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 	}, `SELECT DISTINCT ON (integration, destination) integration, destination, state, error,
 			CASE state WHEN 'pending' THEN created_at ELSE coalesce(sent_at, finished_at, created_at) END
 		FROM messages WHERE alert_id = $1 ORDER BY integration, destination, id DESC`, id)
+	if err != nil {
+		return nil, err
+	}
+	// Those that are left out, and those that were over before anything was sent, went nowhere.
+	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
+		var m Message
+		err := rows.Scan(&m.Integration, &m.State, &m.Error, &m.At)
+		d.Messages = append(d.Messages, m)
+		return err
+	}, `SELECT DISTINCT ON (integration) integration, CASE state WHEN 'waiting' THEN 'pending' WHEN 'failed' THEN 'failed' ELSE 'sent' END, error,
+			CASE state WHEN 'waiting' THEN wanted_at WHEN 'failed' THEN finished_at ELSE sent_at END
+		FROM alert_forwards WHERE alert_id = $1 AND (state IN ('waiting', 'failed') OR sent_at IS NOT NULL AND state IN ('sent', 'lost', 'done'))
+		ORDER BY integration, generation DESC`, id)
 	return d, err
 }
 
@@ -277,11 +292,11 @@ func (a *Alerts) incidents(ctx context.Context, c *conditions, f Filter) (list [
 	}
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var i Incident
-		err := rows.Scan(&i.ID, &i.Receiver, &i.ExternalID, &i.State, &i.Severity, &i.Title, &i.SourceURL, &i.Restricted, &i.StartedAt, &i.LastSeenAt, &i.EndedAt)
+		err := rows.Scan(&i.ID, &i.Receiver, &i.ExternalID, &i.State, &i.Severity, &i.Title, &i.SourceURL, &i.Restricted, &i.StartedAt, &i.LastSeenAt, &i.EndedAt, &i.AlertID)
 		list = append(list, i)
 		return err
 	}, `SELECT id, receiver, external_id, state, severity, title, source_url, restricted, started_at, last_seen_at,
-			CASE WHEN state <> 'unknown' THEN ended_at END
+			CASE WHEN state <> 'unknown' THEN ended_at END, coalesce(alert_id, '')
 		FROM incidents WHERE `+c.String()+" ORDER BY started_at DESC, id LIMIT "+c.argument(f.Limit), c.args...)
 	return list, total, err
 }

@@ -43,12 +43,17 @@ type Messaging struct {
 	Markup []string
 }
 
+const (
+	messageText   = "It was killed twice"
+	messageChange = "The image changed to 1.2.4"
+)
+
 func message() integration.Message {
 	return integration.Message{
 		Key: "alert_1/1", Severity: integration.Critical, State: integration.Firing,
-		Title: "Memory of web is high", Text: "It was killed twice",
+		Title: "Memory of web is high", Text: messageText,
 		Facts:   []integration.Fact{{Label: "Cluster", Value: "east"}, {Label: "Workload", Value: "shop/web"}},
-		Changes: []integration.ChangeLine{{At: Now.Add(-4 * time.Minute), Text: "The image changed to 1.2.4"}},
+		Changes: []integration.ChangeLine{{At: Now.Add(-4 * time.Minute), Text: messageChange}},
 		Links:   []integration.Link{{Text: "Open in Sartor", URL: "https://sartor.example.com/alerts/alert_1"}},
 	}
 }
@@ -74,7 +79,7 @@ func (r *run) messaging(t *testing.T, m integration.Messenger) {
 	}
 	ref, text := post(t, message())
 	for _, part := range []string{
-		"Memory of web is high", "It was killed twice", "Cluster", "east", "shop/web", "The image changed to 1.2.4",
+		"Memory of web is high", messageText, "Cluster", "east", "shop/web", messageChange,
 		"Open in Sartor", "https://sartor.example.com/alerts/alert_1",
 	} {
 		assert.Contains(t, text, part)

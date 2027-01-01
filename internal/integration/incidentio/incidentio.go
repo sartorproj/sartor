@@ -232,6 +232,7 @@ type alert struct {
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
 	Status      string      `json:"status"`
+	Key         string      `json:"deduplication_key"`
 	SourceURL   string      `json:"source_url"`
 	CreatedAt   hosted.Time `json:"created_at"`
 	UpdatedAt   hosted.Time `json:"updated_at"`
@@ -373,7 +374,7 @@ func (i *instance) alertSignal(a alert, sent time.Time) integration.Signal {
 		Severity: hosted.SeverityOf(hosted.First(labels["severity"], labels["priority"])),
 		Title:    hosted.First(a.Title, "Alert without a name"), Description: a.Description,
 		Cluster: i.ClusterOf(labels), SourceURL: hosted.Secure(a.SourceURL),
-		StartsAt: a.CreatedAt.Time, At: firstTime(sent, a.UpdatedAt, a.CreatedAt),
+		StartsAt: a.CreatedAt.Time, At: firstTime(sent, a.UpdatedAt, a.CreatedAt), Key: a.Key,
 	}
 	if a.Status == resolved {
 		s.State, s.EndsAt = integration.Resolved, a.ResolvedAt.Time
@@ -453,4 +454,30 @@ func (i *instance) Refresh(ctx context.Context, t integration.SignalType, id str
 		return integration.Signal{}, hosted.ErrAnswer
 	}
 	return s, nil
+}
+
+// SentTo implements integration.Tracer. It only looks at the first alerts of an incident.
+func (i *instance) SentTo(ctx context.Context, incident string) (string, error) {
+	if i.api == nil || hosted.CheckID(incident) != nil {
+		return "", integration.ErrNotSupported
+	}
+	var answer struct {
+		Alerts *[]struct {
+			Alert struct {
+				Key string `json:"deduplication_key"`
+			} `json:"alert"`
+		} `json:"incident_alerts"`
+	}
+	if err := i.api.Get(ctx, "/v2/incident_alerts?page_size=50&incident_id="+incident, &answer); err != nil {
+		return "", err
+	}
+	if answer.Alerts == nil {
+		return "", hosted.ErrAnswer
+	}
+	for _, a := range *answer.Alerts {
+		if integration.WasForwarded(a.Alert.Key) {
+			return a.Alert.Key, nil
+		}
+	}
+	return "", nil
 }

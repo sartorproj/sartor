@@ -124,7 +124,7 @@ var (
 		Type: integration.AlertSignal, Fingerprint: "01EXAMPLEALERT000000000001", State: integration.Firing, Severity: integration.Warning,
 		Title: "Checkout is slow", Description: "Half of the requests take longer than 2 seconds.",
 		Labels:  map[string]string{"priority": "P2", "cluster": "east", "namespace": "shop", "affected_teams": "Shop, payments"},
-		Cluster: "east", SourceURL: "https://monitoring.example.com/alerts/1",
+		Cluster: "east", SourceURL: "https://monitoring.example.com/alerts/1", Key: "shop/web/latency",
 		At: *at("2026-03-04T05:01:03.456Z"), StartsAt: at("2026-03-04T05:01:02.345Z"),
 	}
 	down = integration.Signal{
@@ -164,7 +164,7 @@ func TestProvider(t *testing.T) {
 				{Name: "alert resolved", Body: fixture(t, "alert-resolved.json"), Want: []integration.Signal{{
 					Type: integration.AlertSignal, Fingerprint: "01EXAMPLEALERT000000000002", State: integration.Resolved,
 					Severity: integration.UnknownSeverity, Title: "Disk is full", Labels: map[string]string{}, Cluster: "home",
-					At: *at("2026-03-04T05:00:01Z"), StartsAt: at("2026-03-04T04:00:00Z"), EndsAt: at("2026-03-04T05:00:00Z"),
+					At: *at("2026-03-04T05:00:01Z"), StartsAt: at("2026-03-04T04:00:00Z"), EndsAt: at("2026-03-04T05:00:00Z"), Key: "shop/web/disk",
 				}}},
 				{Name: "incident", Body: fixture(t, "incident-created.json"), Want: []integration.Signal{down}},
 				{Name: "incident closed", Body: fixture(t, "incident-status.json"), Want: []integration.Signal{over(down, *at("2026-03-04T05:05:00Z"))}},
@@ -323,6 +323,27 @@ func TestRefresh(t *testing.T) {
 	got, err = ask(integration.IncidentSignal, down.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, integration.Resolved, got.State, "it was changed to a test")
+}
+
+func TestSentTo(t *testing.T) {
+	const ours = `{"id": "1", "alert": {"id": "2", "deduplication_key": "sartor-alt_1-2"}}`
+	for answer, want := range map[string]string{
+		`[]`: "", `[{"id": "1", "alert": {"id": "2", "deduplication_key": "shop/web"}}]`: "", `[{"alert": {"deduplication_key": "x"}}, ` + ours + `]`: "sartor-alt_1-2",
+	} {
+		fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"incident_alerts": `+answer+`}`)
+		}))
+		tracer := with(t, fake.Deps()).Instance.(integration.Tracer)
+		got, err := tracer.SentTo(t.Context(), down.Fingerprint)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		assert.Equal(t, "https://api.incident.io/v2/incident_alerts?page_size=50&incident_id="+down.Fingerprint, fake.Requests()[0].URL.String())
+		_, err = tracer.SentTo(t.Context(), "1&x=y")
+		require.Error(t, err)
+		assert.Empty(t, fake.Requests())
+	}
+	_, err := with(t, integration.Deps{}, varAPIKey, "").Instance.(integration.Tracer).SentTo(t.Context(), "1")
+	assert.ErrorIs(t, err, integration.ErrNotSupported)
 }
 
 func TestCheck_Rights(t *testing.T) {

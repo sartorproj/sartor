@@ -48,9 +48,10 @@ type Case struct {
 	WrongAnswer string
 
 	// These are for the kinds of the provider.
-	Messaging *Messaging
-	Alerts    *Alerts
-	Logs      *Logs
+	Messaging  *Messaging
+	Alerts     *Alerts
+	Logs       *Logs
+	Forwarding *Forwarding
 }
 
 // run is a Case with a fake and an instance that uses it.
@@ -80,6 +81,9 @@ func Run(t *testing.T, c Case) {
 	}
 	if l, ok := r.instance.(integration.LogReader); ok && c.Logs != nil {
 		t.Run("logs", func(t *testing.T) { r.logs(t, l) })
+	}
+	if f, ok := r.instance.(integration.Forwarder); ok && c.Forwarding != nil {
+		t.Run("forwarding", func(t *testing.T) { r.forwarding(t, f) })
 	}
 }
 
@@ -151,10 +155,12 @@ func (r *run) kinds(t *testing.T) {
 	_, messaging := r.instance.(integration.Messenger)
 	_, alerts := r.instance.(integration.Receiver)
 	_, logs := r.instance.(integration.LogReader)
+	_, forwarding := r.instance.(integration.Forwarder)
 	for kind, has := range map[integration.Kind]struct{ implemented, tested bool }{
-		integration.Messaging: {messaging, r.Messaging != nil},
-		integration.Alerts:    {alerts, r.Alerts != nil},
-		integration.Logs:      {logs, r.Logs != nil},
+		integration.Messaging:  {messaging, r.Messaging != nil},
+		integration.Alerts:     {alerts, r.Alerts != nil},
+		integration.Logs:       {logs, r.Logs != nil},
+		integration.Forwarding: {forwarding, r.Forwarding != nil},
 	} {
 		says := slices.Contains(r.Provider.Descriptor.Kinds, kind)
 		assert.Equal(t, says, has.implemented, "the kind %s and the interface have to agree", kind)

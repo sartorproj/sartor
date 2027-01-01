@@ -95,6 +95,10 @@ func (a *Alerts) placed(ctx context.Context, receiver string, signals []integrat
 
 // take changes incidents and alerts by what the signals say.
 func (u *update) take(ctx context.Context, list []placed) error {
+	list, err := u.withoutForwarded(ctx, list)
+	if err != nil {
+		return err
+	}
 	var alerts []placed
 	for _, s := range list {
 		switch s.Type {
@@ -106,7 +110,7 @@ func (u *update) take(ctx context.Context, list []placed) error {
 			alerts = append(alerts, s)
 		}
 	}
-	alerts, err := u.heartbeats(ctx, alerts)
+	alerts, err = u.heartbeats(ctx, alerts)
 	if err != nil {
 		return err
 	}
@@ -566,11 +570,14 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 			started_at, ended_at, state_at, last_seen_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (receiver, external_id) DO UPDATE SET
-			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
+			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8, alert_id = CASE WHEN NOT $8 THEN i.alert_id END,
 			started_at = least(i.started_at, $9), state_at = $11, last_seen_at = $12,
 			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END
 		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted)`,
 		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
 		started, ended, at, u.now, keep)
-	return err
+	if err != nil {
+		return err
+	}
+	return u.link(ctx, s)
 }

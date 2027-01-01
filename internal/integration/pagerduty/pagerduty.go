@@ -168,6 +168,7 @@ type incident struct {
 	Type      string      `json:"type"`
 	Title     string      `json:"title"`
 	Status    string      `json:"status"`
+	Key       string      `json:"incident_key"`
 	Urgency   string      `json:"urgency"`
 	URL       string      `json:"html_url"`
 	CreatedAt hosted.Time `json:"created_at"`
@@ -223,7 +224,7 @@ func (i *instance) Parse(_ http.Header, body []byte) (integration.Delivery, erro
 func signal(c incident, at time.Time) integration.Signal {
 	s := integration.Signal{
 		Type: integration.IncidentSignal, Fingerprint: c.ID, State: integration.Firing, Severity: integration.UnknownSeverity,
-		Title: hosted.First(c.Title, "Incident without a title"), SourceURL: hosted.Secure(c.URL), StartsAt: c.CreatedAt.Time, At: at,
+		Title: hosted.First(c.Title, "Incident without a title"), SourceURL: hosted.Secure(c.URL), StartsAt: c.CreatedAt.Time, At: at, Key: c.Key,
 	}
 	if c.Priority != nil {
 		s.Severity = hosted.SeverityOf(c.Priority.Summary)
