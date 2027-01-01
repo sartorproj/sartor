@@ -291,7 +291,11 @@ func (a *applying) change() *history.Change {
 // undo is what the page of a change does.
 func (a *applying) undo(who string) {
 	a.t.Helper()
-	id := a.request().ChangeID
+	a.undoChange(who, a.request().ChangeID)
+}
+
+func (a *applying) undoChange(who, id string) {
+	a.t.Helper()
 	require.NoError(a.t, a.db.InTx(a.t.Context(), func(tx pgx.Tx) error {
 		return incluster.OrderUndo(a.t.Context(), tx, incluster.Undo{
 			Change: id, Workload: history.Workload{Cluster: "east", Namespace: appNamespace, Group: "apps", Kind: "Deployment", Name: "api"},
@@ -1089,6 +1093,97 @@ func TestInCluster_ToGitApproved(t *testing.T) {
 	require.Len(t, a.git.PullRequests(), 1)
 	assert.Len(t, a.sent(), 1)
 	assert.Equal(t, approval.Used, a.request().State)
+}
+
+// toGit opens the pull request with the live values, which bob approves with a policy for that.
+func (a *applying) toGit(needed bool) {
+	a.t.Helper()
+	_, err := a.live()
+	require.NoError(a.t, err)
+	if needed {
+		require.NoError(a.t, a.decide(bob, a.request(), true))
+		a.apply()
+	}
+	require.Len(a.t, a.git.PullRequests(), 1)
+}
+
+// inBranch returns the file of the open pull request.
+func (a *applying) inBranch() string {
+	a.t.Helper()
+	require.Equal(a.t, provider.StateOpen, a.git.PullRequests()[0].State)
+	content, ok := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+	require.True(a.t, ok)
+	return content
+}
+
+// TestInCluster_ToGitRaised has a person who raises a value in Git before or after the pull request
+// with the values that the agent has lowered. That one stays, and only that one.
+func TestInCluster_ToGitRaised(t *testing.T) {
+	const required = `{"priority": 5, "settings": {"applyWith": "agent"}, "guardrails": {"approval": {"required": true}}}`
+	raise := func(a *applying) {
+		a.git.SetFile("main", "east.yaml", strings.Replace(manifest, "cpu: 200m", "cpu: 300m", 1))
+	}
+	for name, needed := range map[string]bool{"without an approval": false, "with approvals": true} {
+		start := func(t *testing.T) *applying {
+			t.Parallel()
+			policy := withAgent
+			if needed {
+				policy = required
+			}
+			a := newApplying(t, policy)
+			a.approved()
+			a.apply()
+			a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching, autoscalingv1alpha1.AppliedDone)
+			return a
+		}
+		// next is an analysis, and bob approves what it asks for.
+		next := func(a *applying) {
+			a.analyzeNow()
+			if needed && a.request().State == approval.Pending {
+				require.NoError(a.t, a.decide(bob, a.request(), true))
+			}
+			a.apply()
+		}
+		stays := func(a *applying) {
+			a.t.Helper()
+			content := a.inBranch()
+			assert.Contains(a.t, content, "cpu: 300m")
+			assert.NotContains(a.t, content, "memory: 1Gi", "the other value still changes")
+			commits := a.git.Commits()
+			next(a)
+			assert.Equal(a.t, commits, a.git.Commits())
+			a.later.Add(int64(30 * 24 * time.Hour)) // The cooldown is over.
+			next(a)
+			assert.Contains(a.t, a.inBranch(), "cpu: 300m")
+		}
+		t.Run("before, "+name, func(t *testing.T) {
+			a := start(t)
+			raise(a)
+			a.toGit(needed)
+			assert.Contains(t, a.git.PullRequests()[0].Body, "stays at 300m in Git and isn't lowered to 120m, because Git is ahead of the 200m that")
+			stays(a)
+		})
+		t.Run("after, "+name, func(t *testing.T) {
+			a := start(t)
+			a.toGit(needed)
+			raise(a)
+			next(a)
+			stays(a)
+		})
+		t.Run("after an undo, "+name, func(t *testing.T) {
+			a := start(t)
+			a.toGit(needed)
+			lowered := a.inBranch()
+			a.undoChange(bob, a.entry().Change)
+			a.orders()
+			a.reach(autoscalingv1alpha1.AppliedUndone)
+			next(a)
+			assert.Equal(t, lowered, a.inBranch(), "nobody has raised anything")
+			raise(a)
+			next(a)
+			stays(a)
+		})
+	}
 }
 
 func TestInCluster_ToGitRefused(t *testing.T) {

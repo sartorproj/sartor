@@ -57,6 +57,9 @@ type Decided struct {
 	NeedsApproval bool
 	// Agent is set when the agent of the cluster applies the changes instead of Git.
 	Agent *writeback.AgentTarget
+	// Template is what the workload itself has for the containers that new pods get other values
+	// for from an agent, when changes go to Git.
+	Template map[string]autoscalingv1alpha1.ResourceRequirements
 	// SupersededBy says which other Tailoring opens the pull requests, or "".
 	SupersededBy string
 	// Forecast is the mode that was decided for the forecast of the load.
