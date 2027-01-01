@@ -65,7 +65,7 @@ const (
 // fast lets a change end within seconds.
 var fast = timing{
 	first: time.Second, firstMost: time.Minute, batch: time.Second, watch: 2 * time.Second, deferred: time.Second,
-	blocked: 5 * time.Second, unready: 2 * time.Second, starting: 4 * time.Second, missing: 2 * time.Second, healthy: 0, keep: time.Hour,
+	blocked: 5 * time.Second, unready: 2 * time.Second, starting: 4 * time.Second, stuck: time.Hour, missing: 2 * time.Second, healthy: 0, keep: time.Hour,
 	busy: 50 * time.Millisecond, idle: 100 * time.Millisecond, check: 300 * time.Millisecond,
 }
 

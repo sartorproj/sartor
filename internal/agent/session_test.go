@@ -279,6 +279,39 @@ func failing(t *testing.T, c *cluster, fail *atomic.Bool) client.Client {
 	})
 }
 
+// A cluster that is upgraded while the agent is connected can do something else then.
+func TestSession_ClusterCapabilities(t *testing.T) {
+	authority, _ := newAuthority(t)
+	server := &script{connect: func(s serverStream) error {
+		if err := s.Send(welcome(nil, time.Hour)); err != nil {
+			return err
+		}
+		<-s.Context().Done()
+		return nil
+	}}
+	a := server.agent(t, authority, newCluster(t, "uid-1"))
+	var asked atomic.Int32
+	a.timing.cluster = 10 * time.Millisecond
+	a.options.ClusterCapabilities = func() ([]string, error) {
+		switch asked.Add(1) {
+		case 1:
+			return []string{agentlink.CapabilityNoResize}, nil
+		case 2:
+			return nil, errors.New("the API server is being upgraded")
+		case 3:
+			return []string{agentlink.CapabilityNoResize}, nil
+		}
+		return []string{agentlink.CapabilityResize}, nil
+	}
+	err := a.attempt(t.Context())
+	require.ErrorIs(t, err, errClusterChanged)
+	assert.EqualValues(t, 4, asked.Load(), "an answer that is missing changes nothing")
+	assert.Contains(t, server.hello.Load().GetAgent().GetCapabilities(), agentlink.CapabilityNoResize)
+	pause, _ := a.pause(err, time.Hour)
+	assert.Zero(t, pause)
+	assert.Contains(t, a.describe().GetCapabilities(), agentlink.CapabilityResize)
+}
+
 func TestSession_StoresAuthoritiesLater(t *testing.T) {
 	authority, _ := newAuthority(t)
 	next, _ := newAuthority(t)
