@@ -118,7 +118,7 @@ type Fix struct {
 	Outcome                  Outcome
 	ComputedAt               *time.Time
 
-	// opened is true when Before and After are those of its open pull request.
+	// opened is true when the message explains the values of its open pull request.
 	opened bool
 }
 
@@ -298,7 +298,7 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		}
 		// What waits by now is something else if the request for the fix has ended.
 		if c != nil && (ended == "" || !undecided(c)) && fix.follow(c, r, p.Asked.waits(a.now)) {
-			f.sayOpened(ctx, fix, p)
+			f.sayWritten(ctx, fix, p)
 			return fix, c, nil
 		}
 		p.Ended = ended
@@ -345,27 +345,31 @@ func (f *Fixer) earlier(ctx context.Context, a *alert) (*Fix, *history.Change, e
 	if !fix.follow(c, a.row, a.row.proposal.Asked.waits(a.now)) {
 		return nil, nil, nil
 	}
-	f.sayOpened(ctx, fix, &a.row.proposal)
+	f.sayWritten(ctx, fix, &a.row.proposal)
 	return fix, c, nil
 }
 
-// sayOpened says what the open pull request has higher than the fix p, and what its values cost.
-func (f *Fixer) sayOpened(ctx context.Context, x *Fix, p *proposal) {
+// sayWritten works out what the values of the pull request cost when they aren't those of the fix p.
+// While it is open, the message says so as well.
+func (f *Fixer) sayWritten(ctx context.Context, x *Fix, p *proposal) {
 	asked := p.seen()
-	if !x.opened || equality.Semantic.DeepEqual(x.Before, asked.Before) && equality.Semantic.DeepEqual(x.After, asked.After) {
+	if equality.Semantic.DeepEqual(x.Before, asked.Before) && equality.Semantic.DeepEqual(x.After, asked.After) {
 		return
 	}
-	for _, text := range []string{costMore, costNothing, costUnknown} {
-		x.Message, _, _ = strings.Cut(x.Message, ". "+text)
-	}
-	if more := engine.Higher(p.After, x.After); more != "" {
-		x.Message += ". " + more
-	}
-	x.Cost = nil
-	if p.Basis != nil && p.Basis.Analysis != nil {
-		var text string
+	text := ""
+	if x.Cost = nil; p.Basis != nil && p.Basis.Analysis != nil {
 		x.Cost, text = f.costOf(ctx, &fleet.Fix{Basis: p.Basis}, &engine.Raised{Before: x.Before, After: x.After})
-		x.Message += ". " + text
+	}
+	if !x.opened {
+		return // The message is about what became of it.
+	}
+	for _, old := range []string{costMore, costNothing, costUnknown} {
+		x.Message, _, _ = strings.Cut(x.Message, ". "+old)
+	}
+	for _, more := range []string{engine.Higher(p.After, x.After), text} {
+		if more != "" {
+			x.Message += ". " + more
+		}
 	}
 }
 

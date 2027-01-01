@@ -1070,6 +1070,18 @@ func TestFix_NeedsMoreWhileOpen(t *testing.T) {
 	shows(w.fix())
 	w.refire()
 	shows(w.fix())
+
+	w.exec("UPDATE alerts SET generation = generation - 1")
+	w.git.MergePR(1, time.Now(), "abc")
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	w.track("merged")
+	merged := w.fix()
+	assert.Equal(t, "FixMerged", merged.Reason, merged.Message)
+	assert.Equal(t, "738Mi", merged.After[0].Requests.Memory.String())
+	require.NotNil(t, merged.Cost)
+	assert.InDelta(t, cost, merged.Cost.Difference, 1e-9)
+	assert.NotContains(t, merged.Message, "more than this fix asked for")
+	assert.NotContains(t, merged.Message, "cost")
 }
 
 // TestFix_RaisedByAnalysis has a normal analysis that writes more, when it may write again.
