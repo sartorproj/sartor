@@ -52,7 +52,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 		}
 	}
 	record.State = provider.StateOpen
-	if result.Partial {
+	if result.Partial || result.Autoscaler != nil {
 		req.Autoscaler = result.Autoscaler
 	}
 	if req.Autoscaler != nil {

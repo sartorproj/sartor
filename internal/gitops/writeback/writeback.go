@@ -102,8 +102,9 @@ type Request struct {
 	// Needed has by container what should be written now. CorrectOpen raises values of an
 	// open pull request that are clearly below it. Apply doesn't use it.
 	Needed map[string]writer.ResourceUpdate
-	// MinChangePercent is from which change on a pull request is worth it. Only
-	// CorrectOpen uses it, to say when an open one no longer is.
+	// MinChangePercent is from which change on a pull request is worth it. CorrectOpen uses it to
+	// say when an open one no longer is, and Apply opens none for less next to values that stay.
+	// Zero is for a change that somebody asked for.
 	MinChangePercent int32
 	// Change is the record of the pull request the Tailoring has open; nil
 	// when there is none.
@@ -202,6 +203,8 @@ type Result struct {
 	Partial    bool
 	Autoscaler *AutoscalerEdit
 	Kept       []string
+	// Small is set when nothing was written because too little is left next to these values.
+	Small bool
 	// OnlyRaised is set for a request with Raise, and when the open pull request has a fix.
 	OnlyRaised bool
 	// Higher is set when Git has some of the values of such a request already, or higher ones.
@@ -383,7 +386,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return nil, err
 	}
 	result := req.partial(&Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised(), Higher: higher})
-	if len(r.changes) == 0 {
+	if result.Small = req.small(r); result.Small || len(r.changes) == 0 {
 		return result, nil
 	}
 
@@ -486,6 +489,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher, OnlyRaised: true}, nil
 	}
 	result := req.partial(&Result{Outcome: OutcomeUnchanged, PR: open, OnlyRaised: req.onlyRaise, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher})
+	result.Autoscaler = req.Autoscaler
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
@@ -523,6 +527,7 @@ func renderOpen(
 		}
 		return renderRaising(files, base, req, open)
 	}
+	req = req.withoutDeleted(files[req.AutoscalerPath()])
 	if req.KeepHigher {
 		base, err := readBase(ctx, p, req)
 		if err != nil {

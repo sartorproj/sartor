@@ -17,6 +17,7 @@ limitations under the License.
 package writeback
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -298,7 +299,7 @@ func (r Request) withoutFollowing(updates []writer.ResourceUpdate) Request {
 	if r.Autoscaler == nil || r.Autoscaler.Converted == nil {
 		return r
 	}
-	// What the open pull request converts already stays until it has to go back.
+	// What the open pull request converts already is up to targetsBack.
 	inOpen := func(res, container string) bool {
 		c := r.Change
 		return c != nil && c.State == provider.StateOpen && c.Autoscaling != nil &&
@@ -319,6 +320,55 @@ func (r Request) withoutFollowing(updates []writer.ResourceUpdate) Request {
 	}
 	if r.Autoscaler = &edit; len(edit.Edits) == 0 && edit.Converted == nil {
 		r.Autoscaler = nil
+	}
+	return r
+}
+
+// targetsBack returns r with an edit that takes those scaling targets out of the open pull request
+// whose requests stay as they are in Git. A fixed target next to such a request adds far more pods.
+// files have the pull request, and r.Change what Sartor still writes there. A target that can't be
+// changed there stays, so that the requests go back all the same.
+func (r Request) targetsBack(b baseValues, files map[string][]byte) Request {
+	c := r.Change
+	if c == nil || c.State != provider.StateOpen || c.Autoscaling == nil || c.Autoscaling.Path != r.AutoscalerPath() {
+		return r
+	}
+	stays := func(t *autoscalingv1alpha1.ConversionTarget) bool {
+		of := func(name string) bool { return t.Container == "" || t.Container == name }
+		return slices.ContainsFunc(r.Containers, func(name string) bool {
+			request, _ := placesOf(name, t.Resource)
+			return of(name) && b.ahead(request) != nil
+		}) && !slices.ContainsFunc(r.Updates, func(u writer.ResourceUpdate) bool {
+			return of(u.ContainerName) && resourceOf(u.Requests, t.Resource) != nil
+		}) && !slices.ContainsFunc(c.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool {
+			return of(w.Name) && resourceOf(values(w.Requests), t.Resource) != nil
+		})
+	}
+	for i := range c.Autoscaling.Targets {
+		t := &c.Autoscaling.Targets[i]
+		if t.After == nil || !stays(t) {
+			continue
+		}
+		back := AutoscalerEdit{Kind: t.Kind, Name: t.Name, Edits: []TargetEdit{{From: []writer.ScalingTarget{TargetOf(t, t.After)}, To: TargetOf(t, &t.Before)}}}
+		alone := r
+		alone.Autoscaler = &back
+		was, exists := files[r.AutoscalerPath()]
+		is := was
+		if exists {
+			var err error
+			if is, _, err = editTargets(was, alone); err != nil {
+				continue // For example, somebody decided about it in the pull request.
+			}
+		}
+		edit := AutoscalerEdit{Kind: t.Kind, Name: t.Name, Converted: c.Autoscaling}
+		if r.Autoscaler != nil {
+			edit = *r.Autoscaler
+		}
+		edit = edit.without(t.Resource, t.Container)
+		if !bytes.Equal(is, was) {
+			edit.Edits = append(edit.Edits, back.Edits...)
+		}
+		r.Autoscaler = &edit
 	}
 	return r
 }
@@ -370,6 +420,17 @@ func (r Request) toSetBack(b baseValues, held map[place]bool, inOpen func(contai
 		}
 	}
 	return all, nil
+}
+
+// small tells whether what is left next to values that stay, as out has it, isn't worth a pull request.
+func (r Request) small(out *rendered) bool {
+	if !r.trimmed || r.MinChangePercent == 0 || r.Autoscaler != nil || len(out.changes) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(r.Updates, func(u writer.ResourceUpdate) bool {
+		live := r.Live[u.ContainerName]
+		return !within(u.Requests, values(live.Requests), r.MinChangePercent) || !within(u.Limits, values(live.Limits), r.MinChangePercent)
+	})
 }
 
 // renderKeeping renders r for files, those of open or, without one, of the base branch. base is the
@@ -434,6 +495,7 @@ func (r Request) renderKept(
 			return r, nil, nil, nil, err
 		}
 		short.Restored, short.notLive = restored, true
+		req = req.targetsBack(b, now)
 	}
 	if correct {
 		req.VPABounds = boundsOf(req.VPABounds, short.Corrections)

@@ -162,6 +162,9 @@ type Previewed struct {
 	SetsBack bool
 	// Kept says which values stay as they are in Git, and why.
 	Kept []string
+	// Autoscaler is that of the request without what belongs to these values, and Small is that of Result.
+	Autoscaler *AutoscalerEdit
+	Small      bool
 }
 
 // Preview returns what Apply would change in Git now, and writes nothing. With closing, the open
@@ -187,7 +190,7 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 		if err != nil {
 			return nil, err
 		}
-		raising, r, err := renderNew(files, req)
+		raising, r, small, err := renderNew(files, req)
 		if err != nil {
 			return nil, err
 		}
@@ -195,6 +198,7 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 			return nil, err
 		}
 		out.Updates, out.Body, out.Kept = raising.Updates, raising.describe().Body+keptSection(raising), raising.kept
+		out.Autoscaler, out.Small = raising.Autoscaler, small
 	}
 	if open == nil {
 		return out, nil
@@ -219,21 +223,25 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 	return out, nil
 }
 
-// renderNew returns what a new pull request would have.
-func renderNew(files map[string][]byte, req Request) (Request, *rendered, error) {
+// renderNew returns what a new pull request would have. small is that of Result.
+func renderNew(files map[string][]byte, req Request) (_ Request, _ *rendered, small bool, err error) {
 	raising, _, err := req.onlyRaising(files[req.Path])
 	if err != nil || raising.nothingToRaise() {
-		return raising, &rendered{}, err
+		return raising, &rendered{}, false, err
 	}
 	if raising.keeps(nil) {
 		keeping, r, _, err := raising.renderKeeping(files, files[req.Path], nil, false)
-		return keeping, r, err
+		if err != nil || !keeping.small(r) {
+			return keeping, r, false, err
+		}
+		keeping.Updates = nil
+		return keeping, &rendered{}, true, nil
 	}
 	r, err := render(files, raising, raising.Updates)
 	if err != nil {
-		return raising, nil, err
+		return raising, nil, false, err
 	}
-	return raising, r, raising.fitsAfter(files[req.Path], r)
+	return raising, r, false, raising.fitsAfter(files[req.Path], r)
 }
 
 func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Previewed, error) {
@@ -251,7 +259,7 @@ func previewOpen(ctx context.Context, p provider.Provider, req Request, open *pr
 		low = req.belowGit(low)
 	}
 	return &Previewed{
-		Edits: edits, Updates: together(req.Updates, BackTo(low)), SetsBack: len(low) > 0, Kept: req.kept,
+		Edits: edits, Updates: together(req.Updates, BackTo(low)), SetsBack: len(low) > 0, Kept: req.kept, Autoscaler: req.Autoscaler,
 		Body: req.describeWhole(short.Corrections).Body + keptSection(req),
 	}, err
 }

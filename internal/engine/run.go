@@ -386,7 +386,7 @@ func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	if openChange(&t.Status) == nil {
 		e.setNeedsCheck(t, "")
 	}
-	if !KeepHigherGitValues(c.atelier) || t.Spec.Paused || t.Status.Ignored || !e.EnableGitWriteBack {
+	if !KeepHigherGitValues(c.atelier) || t.Spec.Paused || t.Status.Ignored || !e.EnableGitWriteBack || e.agent() != nil {
 		e.setKept(t, nil) // Nothing compares them with Git any more.
 	}
 	if d.git != gitUntouched {

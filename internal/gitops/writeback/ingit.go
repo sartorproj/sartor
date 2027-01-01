@@ -113,7 +113,7 @@ func Check(ctx context.Context, p provider.Provider, req Request) ([]Restored, e
 	if err != nil {
 		return nil, err
 	}
-	_, _, err = renderNew(files, req)
+	_, _, _, err = renderNew(files, req)
 	return nil, err
 }
 
