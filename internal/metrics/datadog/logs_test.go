@@ -356,22 +356,25 @@ func TestLogs_LongColoured(t *testing.T) {
 	f := newFakeDatadog(t)
 	i, _ := newLogs(t, f, nil)
 	tags := logTags("web-1", tagCluster+":one")
-	big := "a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me " + strings.Repeat("x", 500<<10)
-	ordinary := `{"msg":"café [5] a<1 took [31ms]","pad":"` + strings.Repeat("a", 70<<10) + `"}`
+	big := "a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me " + strings.Repeat("x", 200<<10)
+	bigInvisible := "a\u200bb\u200bc\u200bd\u200be " + strings.Repeat("token: a ", 35<<10)
+	ordinary := `{"msg":"café 🎉 [5] a<1 took [31ms]","pad":"` + strings.Repeat("a", 70<<10) + `"}`
 	f.logs = []fakeLog{
 		{at: at, message: big, tags: tags},
-		{at: at.Add(time.Second), message: ordinary, tags: tags},
-		{at: at.Add(2 * time.Second), message: "after", tags: tags},
+		{at: at.Add(time.Second), message: bigInvisible, tags: tags},
+		{at: at.Add(2 * time.Second), message: ordinary, tags: tags},
+		{at: at.Add(3 * time.Second), message: "after", tags: tags},
 	}
 	began := time.Now()
 	got, err := i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
 	assert.Less(t, time.Since(began), 500*time.Millisecond)
 	assert.True(t, got.Truncated)
-	require.Len(t, got.Lines, 3)
+	require.Len(t, got.Lines, 4)
 	assert.Equal(t, redact.LeftOutUnclear, got.Lines[0].Text)
-	assert.Equal(t, ordinary[:integration.MaxLogLine], got.Lines[1].Text)
-	assert.Equal(t, "after", got.Lines[2].Text)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[1].Text)
+	assert.Equal(t, ordinary[:integration.MaxLogLine], got.Lines[2].Text)
+	assert.Equal(t, "after", got.Lines[3].Text)
 }
 
 // If any line of a message can't be cleaned, the whole message is left out so a value on
