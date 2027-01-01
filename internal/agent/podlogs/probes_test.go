@@ -30,6 +30,15 @@ import (
 
 // cleanedProbes lose what is marked.
 var cleanedProbes = []string{
+	"[36m[Kpassword[m[K=‹Zq7unlikely9›",
+	"password(B[m=‹Zq7unlikely9›",
+	`password\33[K=‹Zq7unlikely9›`,
+	"\uFFFD[36mpassword\uFFFD[0m=‹Zq7unlikely9›",
+	"←[36mpassword←[0m=‹Zq7unlikely9›",
+	"password\u00a0: ‹Zq7unlikely9›",
+	"password＝‹Zq7unlikely9›",
+	"password is REDACTED‹Zq7unlikely9›",
+	"password is AKIAQX7ZPL3MWN8RVT2K‹Zq7unlikely9›",
 	"DB_PASS=‹Zq7unlikely9›",
 	"db.pass=‹Zq7unlikely9›",
 	"pass: ‹Zq7unlikely9›",

@@ -57,7 +57,7 @@ var (
 	oracleRE = regexp.MustCompile(`(?i)jdbc:oracle:\w+:([^\s/@"']+/[^\s@]+)@|([^\s/@"'=:]+/[^\s/@]+)@//`)
 
 	secretNameRE = regexp.MustCompile(secretName +
-		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s+[\w:.-]+\s*=\s*\\*["'][^<>]*|\s+)?>)` +
+		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：|＝)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s+[\w:.-]+\s*=\s*\\*["'][^<>]*|\s+)?>)` +
 		`|(\s+(?:is|was)\s+)|\s+)` +
 		// The type and the kind of block in YAML, and the kind of string in Python.
 		`(?:!{1,2}\w+\s+|[|>][-+]?\s*)?(?:[bBrRuU]{0,2}(\\*["']))?`)
@@ -665,7 +665,8 @@ func more(name, value, line string) (size int) {
 // isStrange reports whether a word is rather a secret than one of a sentence.
 func isStrange(word string) bool {
 	const shortest = 8
-	return len(word) >= shortest && !strings.HasPrefix(word, "/") && !strings.Contains(word, "://") && !strings.Contains(word, placeholder) &&
+	word = strings.ReplaceAll(word, placeholder, "")
+	return len(word) >= shortest && !strings.HasPrefix(word, "/") && !strings.Contains(word, "://") &&
 		strings.ContainsAny(word, "0123456789") && strings.ToLower(word) != word && strings.ToUpper(word) != word
 }
 
