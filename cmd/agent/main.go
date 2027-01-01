@@ -28,6 +28,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -35,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -49,6 +51,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent"
+	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/podlogs"
@@ -58,6 +61,7 @@ import (
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -82,6 +86,9 @@ type flags struct {
 	prometheusInsecure, oomPatching              bool
 	collectNodes, measurePodStarts, collectKargo bool
 	forecastAddr, forecastURL                    string
+	applyNamespaces                              string
+	applyFloor, applyCeiling                     string
+	applyMaxDecrease                             int
 	recordChanges, recordConfig                  bool
 	podLogs                                      bool
 	podLogNamespaces                             string
@@ -137,6 +144,16 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.forecastURL, "forecast-address", "",
 		"The address of that Service, which pull requests put into ScaledObjects. "+
 			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
+	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
+		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
+			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
+			"namespaces, and the permissions in apply_role.yaml.")
+	fs.IntVar(&f.applyMaxDecrease, "apply-max-decrease-percent", 50,
+		"How much less one change can give a container, in percent.")
+	fs.StringVar(&f.applyFloor, "apply-floor", "cpu=10m,memory=32Mi",
+		"The least CPU and memory a change can give a container.")
+	fs.StringVar(&f.applyCeiling, "apply-ceiling", "",
+		"The most CPU and memory a change can give a container, such as cpu=8,memory=32Gi.")
 	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
 		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
 			"Requires the permissions in kargo_role.yaml.")
@@ -227,9 +244,40 @@ func (f *flags) options() (agent.Options, error) {
 			return o, fmt.Errorf("--prometheus-url: %w", err)
 		}
 	}
+	if f.applyNamespaces != "" {
+		o.Collectors = append(o.Collectors, collect.Applied())
+	}
 	o.TokenFile, o.PinFile, o.OOMPatching = f.tokenFile, f.caHashFile, f.oomPatching
 	o.Version, o.Log = version, ctrl.Log.WithName("agent")
 	return o, nil
+}
+
+// apply returns the options for changes of pods, and false when they are turned off.
+func (f *flags) apply(ownNamespace string) (o apply.Options, enabled bool, err error) {
+	if f.applyNamespaces == "" {
+		return o, false, nil
+	}
+	for name := range strings.SplitSeq(f.applyNamespaces, ",") {
+		name = strings.TrimSpace(name)
+		switch {
+		case len(validation.IsDNS1123Label(name)) > 0:
+			return o, false, fmt.Errorf("--apply-namespaces: %q is no namespace", name)
+		case name == ownNamespace || strings.HasPrefix(name, "kube-"):
+			return o, false, fmt.Errorf("--apply-namespaces: pods in %s can't be changed", name)
+		}
+		o.Namespaces = append(o.Namespaces, name)
+	}
+	if f.applyMaxDecrease < 0 || f.applyMaxDecrease > 90 {
+		return o, false, errors.New("--apply-max-decrease-percent has to be from 0 to 90")
+	}
+	o.Limits.MaxDecreasePercent = f.applyMaxDecrease
+	if o.Limits.Floor, err = podvalues.ParseResources(f.applyFloor); err != nil {
+		return o, false, fmt.Errorf("--apply-floor: %w", err)
+	}
+	if o.Limits.Ceiling, err = podvalues.ParseResources(f.applyCeiling); err != nil {
+		return o, false, fmt.Errorf("--apply-ceiling: %w", err)
+	}
+	return o, true, nil
 }
 
 func (f *flags) servesForecasts() bool { return f.forecastAddr != "0" && f.forecastAddr != "" }
@@ -298,6 +346,10 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	namespace := secretref.ResolveControllerNamespace()
 	if namespace == "" {
 		return errors.New("the namespace of the agent is unknown, set " + secretref.PodNamespaceEnv)
+	}
+	applyOptions, applies, err := f.apply(namespace)
+	if err != nil {
+		return err
 	}
 	metricsOptions := metricsserver.Options{BindAddress: f.metricsAddr, SecureServing: f.metricsSecure}
 	if f.metricsSecure {
@@ -376,25 +428,37 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	if err != nil {
 		return err
 	}
+	var held func(context.Context, string, string, string) (bool, error)
+	if applies {
+		applier, err := newApplier(cfg, applyOptions, &o)
+		if err != nil {
+			return err
+		}
+		if err := mgr.Add(applier); err != nil {
+			return err
+		}
+		o.Changes, o.ApplyLimits, held = applier, applyOptions.Limits.Message(), applier.Holds
+		setupLog.Info("Pods can be changed without Git", "namespaces", applyOptions.Namespaces)
+	}
 	if err := mgr.Add(agent.New(o)); err != nil {
 		return err
 	}
 	if o.OOMPatching {
 		setupLog.Info("OOM patching enabled; only workloads with a non-paused Tailoring are patched")
-		var patched func(oom.OOMEvent, *resource.Quantity)
+		var patched func(event oom.OOMEvent, before, limit *resource.Quantity)
 		if o.Recorder != nil {
-			patched = func(e oom.OOMEvent, limit *resource.Quantity) {
-				before := ""
-				if e.CurrentMemoryLimit != nil {
-					before = e.CurrentMemoryLimit.String()
+			patched = func(e oom.OOMEvent, before, limit *resource.Quantity) {
+				old := ""
+				if before != nil {
+					old = before.String()
 				}
-				o.Recorder.OOMPatched(e.Namespace, e.OwnerKind, e.OwnerName, e.ContainerName, before, limit.String())
+				o.Recorder.OOMPatched(e.Namespace, e.OwnerKind, e.OwnerName, e.ContainerName, old, limit.String())
 			}
 		}
 		oomController := &controller.OOMController{
 			Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Interceptor: oom.NewInterceptor(mgr.GetClient(), oom.InterceptorConfig{
-				MemoryIncreasePercent: oom.DefaultMemoryIncrease, Enabled: true, Patched: patched,
+				MemoryIncreasePercent: oom.DefaultMemoryIncrease, Enabled: true, Held: held, Patched: patched,
 			}),
 		}
 		if err := oomController.SetupWithManager(mgr); err != nil {
@@ -410,6 +474,20 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	}
 	setupLog.Info("Starting the agent", "version", version, "kubernetesVersion", o.KubernetesVersion)
 	return mgr.Start(ctx)
+}
+
+// newApplier has a client of its own, so that a stop doesn't have to wait for anything
+// else that the agent asks Kubernetes.
+func newApplier(cfg *rest.Config, options apply.Options, o *agent.Options) (*apply.Applier, error) {
+	cfg = rest.CopyConfig(cfg)
+	cfg.QPS, cfg.Burst, cfg.Timeout = 50, 100, 30*time.Second
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	options.Client, options.Log = c, ctrl.Log.WithName("apply")
+	options.ClusterUID, options.KubernetesVersion = o.ClusterUID, o.KubernetesVersion
+	return apply.New(options), nil
 }
 
 // describeCluster finds out what doesn't change while the agent runs.

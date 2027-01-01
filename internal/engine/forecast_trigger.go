@@ -376,6 +376,13 @@ func (e *Engine) triggerRecord(t *autoscalingv1alpha1.Tailoring, wish *TriggerWi
 func (e *Engine) triggerRequest(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, logger logr.Logger,
 ) (writeback.Request, error) {
+	if decided := e.decided; e.agent() != nil {
+		// The trigger is only in Git, also when the agent applies the requests and limits.
+		git := *decided
+		git.Agent = nil
+		e.decided = &git
+		defer func() { e.decided = decided }()
+	}
 	req, _, err := e.PrepareWriteBack(ctx, t, c.atelier, c.view.Current, logger)
 	if err != nil {
 		return req, err

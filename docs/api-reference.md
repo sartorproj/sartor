@@ -373,7 +373,7 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 | `Regressed` | More OOM kills than in a period of the same length before, or the share of throttled cpu periods grew by 10 percentage points or more |
 | `Inconclusive` | It cannot be told; `message` says why |
 
-- An OOM kill counts right away. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
+- More OOM kills than before count right away, also when Sartor can't read the other signals or whether there were even more. Without such a kill, it waits until it can read everything. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
 - The result is final: nothing that happens later changes it. `after` holds the signals since the rollout that it is based on.
 - It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, only the least number of OOM kills is known and doesn't tell whether there were more than before, or the metrics backend failed for a day after the observation.
 - A pull or merge request that changes only the trigger for the forecast has no requests or limits to verify. It has no `verification`, doesn't touch `SavingsVerified` and counts nowhere as verified, regressed or inconclusive. One that changes both is verified for its requests and limits.

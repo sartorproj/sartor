@@ -18,6 +18,7 @@ package apiv2
 
 import (
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -69,7 +70,7 @@ var features = []feature{
 	}},
 	{"gitWriteback", func(h *handler) string {
 		if h.Fleet != nil && !h.Fleet.WriteToGit {
-			return "The server only recommends for the clusters with an agent, because it was started without --enable-git-writeback"
+			return "The server only recommends for the clusters with an agent, because " + service.WritesOff
 		}
 		return ""
 	}},

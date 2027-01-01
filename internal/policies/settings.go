@@ -47,7 +47,19 @@ type Settings struct {
 	Autoscaling             Autoscaling                         `json:"autoscaling,omitzero"`
 	MinChangePercent        *int32                              `json:"minChangePercent,omitempty"`
 	CooldownPeriod          *string                             `json:"cooldownPeriod,omitempty"`
+	// ApplyWith is how a change gets to the workload. Only a policy can choose the agent.
+	ApplyWith *ApplyWith `json:"applyWith,omitempty"`
 }
+
+// ApplyWith is how a change gets to the workload.
+type ApplyWith string
+
+// The values of ApplyWith.
+const (
+	ApplyWithPullRequest ApplyWith = "pullRequest"
+	// ApplyWithAgent lets the agent of the cluster give the values to the pods, without Git.
+	ApplyWithAgent ApplyWith = "agent"
+)
 
 // Autoscaling is about workloads that an HPA or KEDA scales on cpu or memory.
 type Autoscaling struct {
@@ -94,13 +106,16 @@ type Guardrails struct {
 	MaxMemory        *resource.Quantity `json:"maxMemory,omitempty"`
 	MaxChangePercent *int32             `json:"maxChangePercent,omitempty"`
 	Approval         *ApprovalRule      `json:"approval,omitempty"`
+	// PullRequestOnly keeps the agent from applying anything, whatever another policy says.
+	PullRequestOnly *bool `json:"pullRequestOnly,omitempty"`
 	// These are for the forecast of the cpu load. Without them its defaults apply.
 	MaxForecastErrorPercent         *int32 `json:"maxForecastErrorPercent,omitempty"`
 	MaxForecastExtraPodHoursPercent *int32 `json:"maxForecastExtraPodHoursPercent,omitempty"`
 	MaxForecastAgeHours             *int32 `json:"maxForecastAgeHours,omitempty"`
 }
 
-// ApprovalRule says whether somebody has to approve what is written to Git.
+// ApprovalRule says whether somebody has to approve what is written to Git. What the agent
+// applies always needs that.
 type ApprovalRule struct {
 	Required bool `json:"required"`
 	// AllowSelf lets people approve what they asked for.
@@ -111,6 +126,10 @@ type ApprovalRule struct {
 
 // DefaultApprovalTime is how long an approval can be used.
 const DefaultApprovalTime = "24h"
+
+// maxAgentApproval is how long an approval can be used at most when the agent applies the change.
+// Nobody looks at it again before the pods get it, as somebody who merges does.
+const maxAgentApproval = day
 
 func (a *ApprovalRule) check() error {
 	switch {
@@ -237,6 +256,7 @@ func (s *Settings) check() error {
 		checkDuration("analysisWindow", s.AnalysisWindow, minWindow, maxWindow),
 		checkDuration("cooldownPeriod", s.CooldownPeriod, 0, maxCooldown),
 		checkRange("minChangePercent", s.MinChangePercent, 1, 100),
+		oneOf("applyWith", s.ApplyWith, ApplyWithPullRequest, ApplyWithAgent),
 		oneOf("autoscaling.utilizationTargets", s.Autoscaling.UtilizationTargets,
 			autoscalingv1alpha1.UtilizationTargetsKeep, autoscalingv1alpha1.UtilizationTargetsConvert),
 		oneOf("autoscaling.cpuRequestFloor", s.Autoscaling.CPURequestFloor,

@@ -192,6 +192,10 @@ func RecordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 func addChange(s *autoscalingv1alpha1.TailoringStatus, record autoscalingv1alpha1.ChangeRecord) *autoscalingv1alpha1.ChangeRecord {
 	record.Before = []autoscalingv1alpha1.ContainerResourcesRecord{}
 	record.Written = []autoscalingv1alpha1.ContainerResourcesRecord{}
+	return insertChange(s, record)
+}
+
+func insertChange(s *autoscalingv1alpha1.TailoringStatus, record autoscalingv1alpha1.ChangeRecord) *autoscalingv1alpha1.ChangeRecord {
 	s.Changes = slices.Insert(s.Changes, 0, record)
 	s.Changes = s.Changes[:min(len(s.Changes), autoscalingv1alpha1.MaxChangeRecords)]
 	return &s.Changes[0]
@@ -200,7 +204,7 @@ func addChange(s *autoscalingv1alpha1.TailoringStatus, record autoscalingv1alpha
 // isPullRequest reports whether c is about the pull request. Numbers are per
 // repository, so known URLs must match too.
 func isPullRequest(c *autoscalingv1alpha1.ChangeRecord, number int, url string) bool {
-	return c.PRNumber == number && (c.PRUrl == "" || url == "" || strings.EqualFold(c.PRUrl, url))
+	return c.Applied == nil && c.PRNumber == number && (c.PRUrl == "" || url == "" || strings.EqualFold(c.PRUrl, url))
 }
 
 // findChange returns the record of a pull request, or nil.
@@ -229,7 +233,7 @@ func needsMergeRecord(s *autoscalingv1alpha1.TailoringStatus) bool {
 func OpenEarlierChanges(s *autoscalingv1alpha1.TailoringStatus) []autoscalingv1alpha1.ChangeRecord {
 	var open []autoscalingv1alpha1.ChangeRecord
 	for i := range s.Changes {
-		if c := &s.Changes[i]; c.State == provider.StateOpen && !isPullRequest(c, s.PRNumber, s.PRUrl) {
+		if c := &s.Changes[i]; c.State == provider.StateOpen && c.Applied == nil && !isPullRequest(c, s.PRNumber, s.PRUrl) {
 			open = append(open, *c)
 		}
 	}

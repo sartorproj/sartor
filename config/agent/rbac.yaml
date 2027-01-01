@@ -4,7 +4,7 @@ metadata:
   name: sartor-agent
 ---
 # The agent reads these kinds. It can't read Secrets or ConfigMaps, and it changes
-# nothing but the status of Tailorings.
+# nothing but the status of Tailorings. More needs one of the other files here.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

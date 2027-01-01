@@ -42,10 +42,10 @@ import (
 )
 
 // decide returns what the policies and the override of its workload make of t, a
-// Tailoring in the cluster home, and which they are.
+// Tailoring in the cluster home, and which they are. git is nil when nothing is written.
 func (f *Fleet) decide(
 	ctx context.Context, from store.Store, objects client.Reader, home string,
-	t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
+	t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object, git *gitLog,
 ) (*engine.Decided, policies.Rules, error) {
 	var rules policies.Rules
 	in, known, err := f.policyInput(ctx, from, objects, home, t, atelier, object)
@@ -56,10 +56,19 @@ func (f *Fleet) decide(
 
 	matching := policies.Matching(in.Policies, in.Workload)
 	rules = policies.RulesOf(matching, in.Override)
+	in.PullRequestOpen = PullRequestOpen(t) || git != nil && git.toGit
 	resolved := policies.Resolve(in)
+	if resolved.Agent && git != nil {
+		if in.PullRequestOpen, err = git.askedForGit(ctx, rules); err != nil {
+			return nil, rules, err
+		}
+		if in.PullRequestOpen {
+			resolved = policies.Resolve(in)
+		}
+	}
+	terms := policies.ApprovalFor(matching, resolved.Agent)
 	d := &engine.Decided{
-		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(),
-		NeedsApproval: policies.ApprovalFor(matching) != nil,
+		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(), NeedsApproval: terms != nil,
 	}
 	decided := resolved.Decided()
 	settle(d, decided)
@@ -82,11 +91,19 @@ func (f *Fleet) decide(
 	for _, p := range resolved.Policies {
 		d.Policies = append(d.Policies, p.Name)
 	}
-	d.Blocked = blockedBy(resolved.Blocks, without)
+	blocks := resolved.Blocks
+	if resolved.Agent {
+		more, err := f.forAgent(ctx, d, objects, in.Workload, object, matching, in.Override, terms.AllowSelf)
+		if err != nil {
+			return nil, rules, err
+		}
+		blocks = append(blocks, more...)
+	}
+	d.Blocked = blockedBy(blocks, without, resolved.Agent)
 	if d.Blocked == nil && f.WriteToGit && !known {
 		d.Blocked = &engine.Blocked{Reason: "NamespaceUnknown", Message: fmt.Sprintf(
-			"Recommendations calculated but nothing written to Git: the agent doesn't say whether the namespace %s has the annotation %s. "+
-				"Update the agent and its permissions", in.Workload.Namespace, policies.AnnotationWriteBack)}
+			"%s: the agent doesn't say whether the namespace %s has the annotation %s. "+
+				"Update the agent and its permissions", nothing(resolved.Agent), in.Workload.Namespace, policies.AnnotationWriteBack)}
 	}
 	if d.SupersededBy, err = f.supersededBy(ctx, home, t); d.SupersededBy != "" && d.Blocked == nil {
 		d.Blocked = &engine.Blocked{Reason: engine.ReasonSuperseded, Message: d.SupersededBy}
@@ -157,20 +174,35 @@ func workloadOf(t *autoscalingv1alpha1.Tailoring, home string) policies.Workload
 
 // blockedBy returns the first block that the engine doesn't find itself. With a
 // Tailoring it does that for a missing file.
-func blockedBy(blocks []policies.Block, withoutTailoring bool) *engine.Blocked {
+func blockedBy(blocks []policies.Block, withoutTailoring, agent bool) *engine.Blocked {
 	reasons := map[string]string{
 		policies.BlockOptedOut: "OptedOut", policies.BlockPaused: "Paused", policies.BlockRecommendOnly: "RecommendOnly",
-		policies.BlockGuardrailConflict: "GuardrailConflict",
+		policies.BlockGuardrailConflict: "GuardrailConflict", policies.BlockAgentCannotApply: "AgentCannotApply",
+		policies.BlockKindNotSupported: "KindNotSupported", policies.BlockKubernetesTooOld: "KubernetesTooOld",
+		policies.BlockRequesterUnknown: engine.ReasonRequesterUnknown,
 	}
 	if withoutTailoring {
 		reasons[policies.BlockNoFile] = "NoFile"
 	}
 	for _, b := range blocks {
 		if reason, ok := reasons[b.Code]; ok {
-			return &engine.Blocked{Reason: reason, Message: "Recommendations calculated but nothing written to Git: " + b.Message}
+			return &engine.Blocked{Reason: reason, Message: nothing(agent) + ": " + b.Message}
 		}
 	}
 	return nil
+}
+
+// nothing is the start of a message for the Ready condition.
+func nothing(agent bool) string {
+	if agent {
+		return "Recommendations calculated but nothing applied"
+	}
+	return "Recommendations calculated but nothing written to Git"
+}
+
+// PullRequestOpen tells whether t has one.
+func PullRequestOpen(t *autoscalingv1alpha1.Tailoring) bool {
+	return t != nil && t.Status.PRNumber != 0 && t.Status.PRState == autoscalingv1alpha1.PRStateOpen
 }
 
 // settle writes s where the engine looks for it. In the Atelier it counts for what

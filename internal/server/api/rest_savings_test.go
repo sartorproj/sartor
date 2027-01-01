@@ -300,7 +300,7 @@ func TestGetVerifiedSavings(t *testing.T) {
 	assert.Equal(t, autoscalingv1alpha1.VerificationAwaitingRollout, got.Changes[0].Phase)
 	six, eight := 6.0, 8.0
 	assert.Equal(t, service.VerifiedChange{
-		Namespace: "apps", Tailoring: "example-web", Provider: "github", PRNumber: 5, PRUrl: "https://example.com/pull/5",
+		Namespace: "apps", Tailoring: "example-web", ApplyWith: "pullRequest", Provider: "github", PRNumber: 5, PRUrl: "https://example.com/pull/5",
 		Phase: autoscalingv1alpha1.VerificationRegressed, Message: "Regressed.", MergedAt: "2026-12-06T10:00:00Z", CPUCores: &six, MemoryGiB: &eight,
 	}, got.Changes[2])
 	assert.Nil(t, got.Changes[5].CPUCores)

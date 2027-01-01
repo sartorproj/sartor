@@ -17,7 +17,9 @@ limitations under the License.
 package oom
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -67,9 +69,34 @@ func TestInterceptor_HandleOOMEvent_Gating(t *testing.T) {
 		annotations map[string]string
 		container   string
 		oomAt       time.Time
+		held        func(context.Context, string, string, string) (bool, error)
+		limit       string
 		wantPatched bool
 		wantMessage string
 	}{
+		{
+			name:       "changed in the cluster",
+			enabled:    true,
+			tailorings: []*autoscalingv1alpha1.Tailoring{tailoringFor("Deployment", "web", false)},
+			held: func(_ context.Context, namespace, kind, name string) (bool, error) {
+				return namespace == "default" && kind == "Deployment" && name == "web", nil
+			},
+			wantMessage: "changed in the cluster",
+		},
+		{
+			name:        "not changed in the cluster",
+			enabled:     true,
+			tailorings:  []*autoscalingv1alpha1.Tailoring{tailoringFor("Deployment", "web", false)},
+			held:        func(context.Context, string, string, string) (bool, error) { return false, nil },
+			wantPatched: true,
+		},
+		{
+			name:        "the workload already gives more than the pod has",
+			enabled:     true,
+			tailorings:  []*autoscalingv1alpha1.Tailoring{tailoringFor("Deployment", "web", false)},
+			limit:       "50Mi",
+			wantMessage: "already has a memory limit of 100Mi",
+		},
 		{
 			name:        "interceptor disabled",
 			enabled:     false,
@@ -157,7 +184,7 @@ func TestInterceptor_HandleOOMEvent_Gating(t *testing.T) {
 				objs = append(objs, tl)
 			}
 			c := newFakeClient(objs...)
-			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: tt.enabled})
+			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: tt.enabled, Held: tt.held})
 
 			container := tt.container
 			if container == "" {
@@ -167,13 +194,14 @@ func TestInterceptor_HandleOOMEvent_Gating(t *testing.T) {
 			if oomAt.IsZero() {
 				oomAt = now
 			}
+			limit := resource.MustParse(cmp.Or(tt.limit, "100Mi"))
 			result, err := interceptor.HandleOOMEvent(context.Background(), OOMEvent{
 				Namespace:          "default",
 				PodName:            "web-7d9f8c6b5-x2bqz",
 				ContainerName:      container,
 				OwnerKind:          "Deployment",
 				OwnerName:          "web",
-				CurrentMemoryLimit: resource.NewQuantity(100*1024*1024, resource.BinarySI),
+				CurrentMemoryLimit: &limit,
 				Timestamp:          oomAt,
 			})
 			require.NoError(t, err)
@@ -184,7 +212,7 @@ func TestInterceptor_HandleOOMEvent_Gating(t *testing.T) {
 
 			got := &appsv1.Deployment{}
 			require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "web"}, got))
-			var limit resource.Quantity
+			limit = resource.Quantity{}
 			for _, ctr := range got.Spec.Template.Spec.Containers {
 				if ctr.Name == container {
 					limit = ctr.Resources.Limits[corev1.ResourceMemory]
@@ -198,6 +226,24 @@ func TestInterceptor_HandleOOMEvent_Gating(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When it isn't known where the resources come from, the workload stays as it is, and the
+// event is tried again.
+func TestInterceptor_HandleOOMEvent_HeldFails(t *testing.T) {
+	c := newFakeClient(gatingDeployment(nil), tailoringFor("Deployment", "web", false))
+	i := NewInterceptor(c, InterceptorConfig{Enabled: true, Held: func(context.Context, string, string, string) (bool, error) {
+		return false, errors.New("no answer")
+	}})
+	limit := resource.MustParse("100Mi")
+	result, err := i.HandleOOMEvent(t.Context(), OOMEvent{
+		Namespace: "default", ContainerName: "app", OwnerKind: "Deployment", OwnerName: "web", CurrentMemoryLimit: &limit, Timestamp: time.Now(),
+	})
+	require.ErrorContains(t, err, "no answer")
+	assert.False(t, result.Success)
+	got := &appsv1.Deployment{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "web"}, got))
+	assert.Equal(t, "100Mi", got.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().String())
 }
 
 func TestDeploymentNameFromReplicaSet(t *testing.T) {
@@ -224,18 +270,29 @@ func TestInterceptor_PatchedOnlyWhenChanged(t *testing.T) {
 	largest := resource.MustParse("100Mi")
 	for name, tt := range map[string]struct {
 		container string
-		largest   *resource.Quantity
-		want      []string
+		// limit is that of the workload. The pod has 100Mi.
+		limit   string
+		largest *resource.Quantity
+		want    []string
 	}{
-		"raised":              {"app", nil, []string{"app 120Mi"}},
-		"already the largest": {"app", &largest, nil},
-		"no such container":   {"old", nil, nil},
+		"raised":                    {"app", "100Mi", nil, []string{"app 100Mi 120Mi"}},
+		"the workload has more":     {"app", "110Mi", nil, []string{"app 110Mi 120Mi"}},
+		"the workload has less":     {"app", "80Mi", nil, []string{"app 80Mi 120Mi"}},
+		"the workload has no limit": {"app", "", nil, []string{"app <nil> 120Mi"}},
+		"already the largest":       {"app", "100Mi", &largest, nil},
+		"no such container":         {"old", "100Mi", nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var got []string
-			c := newFakeClient(gatingDeployment(nil), tailoringFor("Deployment", "web", false))
-			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: true, MaxMemory: tt.largest, Patched: func(e OOMEvent, limit *resource.Quantity) {
-				got = append(got, e.ContainerName+" "+limit.String())
+			d := gatingDeployment(nil)
+			limits := corev1.ResourceList{}
+			if tt.limit != "" {
+				limits[corev1.ResourceMemory] = resource.MustParse(tt.limit)
+			}
+			d.Spec.Template.Spec.Containers[0].Resources.Limits = limits
+			c := newFakeClient(d, tailoringFor("Deployment", "web", false))
+			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: true, MaxMemory: tt.largest, Patched: func(e OOMEvent, before, limit *resource.Quantity) {
+				got = append(got, e.ContainerName+" "+before.String()+" "+limit.String())
 			}})
 			result, err := interceptor.HandleOOMEvent(t.Context(), OOMEvent{
 				Namespace: "default", PodName: "web-1", ContainerName: tt.container, OwnerKind: "Deployment", OwnerName: "web",

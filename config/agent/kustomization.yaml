@@ -19,7 +19,8 @@ resources:
 #- config_role.yaml
 # Uncomment this together with --allow-pod-logs.
 #- logs_role.yaml
-# --collect-nodes needs nodes_role.yaml, which has to be applied by itself.
+# --collect-nodes needs nodes_role.yaml, and --apply-namespaces needs apply_policy.yaml and
+# apply_role.yaml. They have to be applied by themselves.
 images:
 - name: agent
   newName: ghcr.io/sartorproj/sartor-agent

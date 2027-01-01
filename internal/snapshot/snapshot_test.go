@@ -134,6 +134,18 @@ func TestReader_Collectors(t *testing.T) {
 	assert.True(t, meta.IsNoMatchError(get(r, "d")))
 	assert.True(t, meta.IsNoMatchError(list(r, "")))
 
+	kind := schema.GroupKind{Group: "apps", Kind: "Deployment"}
+	require.Error(t, get(r.Kept(kind), "d"), "it isn't there any more")
+	r = set(clusters.CollectorForbidden, 0)
+	require.NoError(t, get(r.Kept(kind), "d"))
+	require.NoError(t, list(r.Kept(kind), ""))
+	require.Error(t, get(r, "d"))
+	c.Set(t, "collectors = '[]'")
+	r = open(t, db, c)
+	require.NoError(t, get(r.Kept(kind), "d"))
+	assert.True(t, apierrors.IsNotFound(get(r.Kept(kind), "e")))
+	assert.True(t, meta.IsNoMatchError(get(r, "d")))
+
 	r = set(clusters.CollectorFailed, 0)
 	require.NoError(t, get(r, "d"), "that is still known")
 	require.NoError(t, list(r, ""))

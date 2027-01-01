@@ -98,6 +98,9 @@ const (
 	ReasonNotAnalyzed     = "NotAnalyzed"
 	ReasonExcluded        = "ContainerExcluded"
 	ReasonInvalidGitPlace = "InvalidWriteBack"
+
+	// ReasonAppliedWithoutGit is why a fix is blocked for a workload that the agent changes.
+	ReasonAppliedWithoutGit = "AppliedWithoutGit"
 )
 
 // UnreadKills is why nothing is raised with ReasonSignalsUnavailable.
@@ -187,7 +190,7 @@ func (e *Engine) PlanRaise(
 		before, after := changedValues(u, basis.Live[u.ContainerName], short)
 		out.Before, out.After = append(out.Before, before), append(out.After, after)
 	}
-	if out.Blocked = e.raiseBlocked(t); out.Blocked != nil && out.Blocked.Reason == "NoFile" {
+	if out.Blocked = e.raiseBlocked(t); out.Blocked != nil && (e.agent() != nil || out.Blocked.Reason == "NoFile") {
 		return out, nil
 	}
 
@@ -245,6 +248,8 @@ func (e *Engine) raiseBlocked(t *autoscalingv1alpha1.Tailoring) *Blocked {
 		return b
 	}
 	switch s := &t.Status; {
+	case e.agent() != nil:
+		return &Blocked{Reason: ReasonAppliedWithoutGit, Message: "The agent of the cluster applies the changes of the workload without Git, and a fix only goes into a pull request"}
 	case t.Spec.Paused:
 		return &Blocked{Reason: reasonPaused, Message: "The workload is paused, so Sartor opens no pull requests for it"}
 	case s.Ignored:

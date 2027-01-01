@@ -55,6 +55,8 @@ const (
 	ReasonWaitingForApproval = "WaitingForApproval"
 	ReasonSignInRequired     = "SignInRequired"
 	ReasonRejected           = "Rejected"
+	// ReasonRequesterUnknown is that of a change without Git when nobody knows who asked for it.
+	ReasonRequesterUnknown = "RequesterUnknown"
 	// ReasonPullRequestCurrent is that of one whose open pull request has about the same values.
 	ReasonPullRequestCurrent = "PullRequestCurrent"
 
@@ -98,12 +100,16 @@ func (e *Engine) WriteBack(
 	}
 
 	fail := func(err error) {
-		logger.Error(err, "Git write-back failed")
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed, err.Error())
+		if e.agent() != nil {
+			logger.Error(err, "Sending the change to the agent failed")
+			return
+		}
+		logger.Error(err, "Git write-back failed")
 		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, ReasonWriteBackFailed, err.Error())
 	}
 
-	req, plan, err := e.prepareWriteBack(ctx, tailoring, atelier, live, lowConfidenceHold(tailoring, atelier), logger)
+	req, plan, err := e.prepareWriteBack(ctx, tailoring, atelier, live, func(g *writeback.Guard) { g.Hold = lowConfidenceHold(tailoring, atelier) }, logger)
 	if err != nil {
 		fail(err)
 		return nil
@@ -116,6 +122,10 @@ func (e *Engine) WriteBack(
 		}
 	}
 
+	if len(plan.Updates) == 0 && req.Agent != nil {
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated. New pods have about the same values, or the limits of the agent allow no others")
+		return nil
+	}
 	if len(plan.Updates) == 0 && req.Autoscaler == nil {
 		e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped,
 			"Recommendations calculated, but nothing is written until the scaling targets are the same in Git and in the cluster", logger)
@@ -141,6 +151,10 @@ func (e *Engine) WriteBack(
 		return nil
 	}
 
+	if req.Agent != nil {
+		e.RecordWritten(tailoring, req, result)
+		return nil
+	}
 	e.RecordWriteBack(tailoring, req, result)
 	RecordPRMessage(tailoring, req, result)
 	if result.PR != nil {
@@ -169,7 +183,32 @@ func (e *Engine) PrepareWriteBack(
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	logger logr.Logger,
 ) (writeback.Request, writeback.Plan, error) {
-	return e.prepareWriteBack(ctx, tailoring, atelier, live, nil, logger)
+	return e.prepareWriteBack(ctx, tailoring, atelier, live, func(*writeback.Guard) {}, logger)
+}
+
+// PrepareLive is PrepareWriteBack for the values in live, which new pods have already although the
+// workload itself has those in template. How far both are apart doesn't matter for that.
+func (e *Engine) PrepareLive(
+	ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
+	template, live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger,
+) (writeback.Request, writeback.Plan, error) {
+	if tailoring.Status.LastAnalysis == nil {
+		return writeback.Request{}, writeback.Plan{}, errors.New("the workload has not been analyzed yet")
+	}
+	t := tailoring.DeepCopy()
+	analyzed := t.Status.LastAnalysis.Containers
+	t.Status.LastAnalysis.Containers = nil
+	for _, name := range slices.Sorted(maps.Keys(live)) {
+		c := autoscalingv1alpha1.ContainerRecommendation{Name: name}
+		if i := slices.IndexFunc(analyzed, func(c autoscalingv1alpha1.ContainerRecommendation) bool { return c.Name == name }); i >= 0 {
+			c = analyzed[i]
+		}
+		c.Current, c.Recommended = template[name], live[name]
+		t.Status.LastAnalysis.Containers = append(t.Status.LastAnalysis.Containers, c)
+	}
+	req, plan, err := e.prepareWriteBack(ctx, t, atelier, template, func(g *writeback.Guard) { g.MaxChangePercent = 0 }, logger)
+	req.Body = "New pods in the cluster have these values already. After the merge, they come from Git.\n\n" + req.Body
+	return req, plan, err
 }
 
 func (e *Engine) prepareWriteBack(
@@ -177,7 +216,7 @@ func (e *Engine) prepareWriteBack(
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
-	hold *writeback.Hold,
+	guarded func(*writeback.Guard),
 	logger logr.Logger,
 ) (writeback.Request, writeback.Plan, error) {
 	if tailoring.Status.LastAnalysis == nil {
@@ -186,6 +225,10 @@ func (e *Engine) prepareWriteBack(
 	if tailoring.TargetChanged() {
 		return writeback.Request{}, writeback.Plan{}, fmt.Errorf("the last analysis is of %s, not of %s",
 			tailoring.Status.ObservedTarget, tailoring.TargetIdentity())
+	}
+	if target := e.agent(); target != nil {
+		req, plan := e.prepareForAgent(ctx, tailoring, atelier, target, guarded, logger)
+		return req, plan, nil
 	}
 	cluster, open := e.ClusterName, ""
 	if e.ClusterName != "" {
@@ -226,7 +269,8 @@ func (e *Engine) prepareWriteBack(
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
 	guard := e.WriteBackGuard(ctx, tailoring, atelier, logger)
-	guard.Hold = holdForFix(tailoring, atelier, hold)
+	guarded(&guard)
+	guard.Hold = holdForFix(tailoring, atelier, guard.Hold)
 	plan := writeback.BuildPlan(recommendations, live, guard)
 	if !KillsUnread(tailoring) {
 		// Only what is approved is written until then, which this would take for too low.
@@ -333,8 +377,12 @@ func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.A
 	return NewGitProvider(ctx, reader, atelier, e.ControllerNamespace, e.NewGitProvider)
 }
 
-// RecordWritten is what the end of an analysis records after req was written to Git.
+// RecordWritten is what the end of an analysis records after req was applied.
 func (e *Engine) RecordWritten(t *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
+	if req.Agent != nil {
+		e.recordSent(t, req, result)
+		return
+	}
 	e.RecordWriteBack(t, req, result)
 	RecordPRMessage(t, req, result)
 	e.setReady(t, "Ready", "Recommendations calculated", result, req.Provider)
@@ -344,6 +392,10 @@ func (e *Engine) RecordWritten(t *autoscalingv1alpha1.Tailoring, req writeback.R
 // status: the branch, the pull request, its change record and the PRCreated
 // condition.
 func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
+	if req.Agent != nil {
+		e.recordSent(tailoring, req, result)
+		return
+	}
 	tailoring.Status.BranchName = req.Branch
 	newPR := result.PR != nil &&
 		(result.PR.Number != tailoring.Status.PRNumber || result.PR.URL != tailoring.Status.PRUrl)

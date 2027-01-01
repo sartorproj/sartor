@@ -199,9 +199,9 @@ func (h *Handler) mcpApplyRecommendations(writes *service.ApplyOptions) mcp.Tool
 			case out.Planned == 0:
 				out.Message = "Dry run: no matching workload has a recommendation to apply. Nothing was changed."
 			case dryRun:
-				out.Message = "Dry run: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true."
+				out.Message = "Dry run: nothing was changed. To apply these changes, call again with the same filters, offset, dryRun=false and confirm=true."
 			default:
-				out.Message = "confirm is not true: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true."
+				out.Message = "confirm is not true: nothing was changed. To apply these changes, call again with the same filters, offset, dryRun=false and confirm=true."
 			}
 			out.Message += moreWorkloadsMessage(out.NextOffset)
 			return nil, out, nil

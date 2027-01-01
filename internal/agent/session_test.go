@@ -63,6 +63,7 @@ type script struct {
 	agentv1.UnimplementedAgentServiceServer
 	connect  func(serverStream) error
 	register func(*agentv1.RegisterRequest) (*agentv1.RegisterResponse, error)
+	hello    atomic.Pointer[agentv1.Hello]
 }
 
 func (s *script) Register(_ context.Context, r *agentv1.RegisterRequest) (*agentv1.RegisterResponse, error) {
@@ -70,9 +71,11 @@ func (s *script) Register(_ context.Context, r *agentv1.RegisterRequest) (*agent
 }
 
 func (s *script) Connect(stream serverStream) error {
-	if _, err := stream.Recv(); err != nil {
+	first, err := stream.Recv()
+	if err != nil {
 		return err
 	}
+	s.hello.Store(first.GetHello())
 	return s.connect(stream)
 }
 

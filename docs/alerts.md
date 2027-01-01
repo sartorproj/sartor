@@ -80,7 +80,7 @@ This always needs an API key, also on a server that has none yet. It is in the [
 | `pending` | Sartor is still looking into it, or is sending the fix to Git |
 | `ready` | You can ask for it |
 | `alreadyOpen` | `change` is the pull request, or waits for one. `after` is everything that the open pull request changes, also when a later analysis raised it, when that isn't what the fix is about, or when the alert is over, and `before` is what was running when it was opened, like in its description. While Git is away or doesn't accept more requests, Sartor tries it again for a day |
-| `blocked` | The values are known, but Sartor may not write them, for example because the workload is paused, opted out or not in Git, or because Git or the file there doesn't allow it (`GitRefused`) |
+| `blocked` | The values are known, but Sartor may not write them, for example because the workload is paused, opted out or not in Git, because an agent applies its changes [without Git](policies.md#changes-without-git), or because Git or the file there doesn't allow it (`GitRefused`) |
 | `notPossible` | More resources aren't known to help, and `message` says why. After a fix was merged, `outcome` says whether it helped |
 
 - **Memory:** the limit that the container had when it was killed, and 20% more. What it used is no help, because the kernel stops it at the limit, so nobody knows how much it wanted. If that isn't enough, the next kill gives another fix.

@@ -122,6 +122,24 @@ const (
 	AlertFired    Action = "alert.fired"
 	AlertResolved Action = "alert.resolved"
 	AlertLogsRead Action = "alert.logs_read"
+
+	// ChangeApplying comes before the agent of a cluster is asked for anything. Webhooks don't get it.
+	ChangeApplying Action = "change.applying"
+	// ChangeAccepted means that the agent has the change, ChangeApplied that new pods get its values,
+	// and ChangeRolledOut that all pods have them.
+	ChangeAccepted   Action = "change.accepted"
+	ChangeApplied    Action = "change.applied"
+	ChangeRolledOut  Action = "change.rolled_out"
+	ChangeFailed     Action = "change.failed"
+	ChangeUndone     Action = "change.undone"
+	ChangeSuperseded Action = "change.superseded"
+	// ChangeUndo is when somebody wants to have a change undone, or Sartor itself.
+	ChangeUndo Action = "change.undo"
+
+	// ChangesPause, ChangesStop and ChangesResume are for all changes in a cluster or namespace.
+	ChangesPause  Action = "changes.pause"
+	ChangesStop   Action = "changes.stop"
+	ChangesResume Action = "changes.resume"
 )
 
 // Actions has every action. The OpenAPI document describes them.
@@ -138,6 +156,8 @@ var Actions = []Action{
 	ChangeOpening, ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
 	IntegrationTest, AlertRouteCreate, AlertRouteUpdate, AlertRouteDelete, FixPropose,
 	AlertFired, AlertResolved, AlertLogsRead,
+	ChangeApplying, ChangeAccepted, ChangeApplied, ChangeRolledOut, ChangeFailed, ChangeUndone, ChangeSuperseded, ChangeUndo,
+	ChangesPause, ChangesStop, ChangesResume,
 }
 
 // onlyWhenNamed are the groups that a webhook doesn't get when it asks for all

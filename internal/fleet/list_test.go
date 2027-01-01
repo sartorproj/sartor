@@ -173,7 +173,7 @@ func TestOwnStore(t *testing.T) {
 	f.cluster("east", nil, tailoring("other"))
 	c := f.cluster("server", nil, labelled)
 	assert.Empty(t, message())
-	require.ErrorContains(t, writes.CheckWrites(t.Context()), "doesn't write to Git")
+	require.ErrorContains(t, writes.CheckWrites(t.Context()), "also those that an agent applies without Git")
 	assert.Equal(t, []string{"east/other@east", "server/api@server"}, f.listed(server), "it is there once")
 	for selector, want := range map[string]int{"team=a": 1, "team=b": 0} {
 		parsed, err := labels.Parse(selector)

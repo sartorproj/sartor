@@ -22,8 +22,9 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestMessagesToAgents names everything that a server can send to an agent. None of it makes the agent
-// change a workload: requests, limits and targets get into a cluster only over Git.
+// TestMessagesToAgents names everything that a server can send to an agent. None of it changes a
+// workload. The last three are about the cpu and memory of pods, and an agent refuses them unless
+// somebody has turned that on in its cluster with --apply-namespaces.
 func TestMessagesToAgents(t *testing.T) {
 	fields := (&ConnectResponse{}).ProtoReflect().Descriptor().Fields()
 	names := make([]string, 0, fields.Len())
@@ -35,6 +36,7 @@ func TestMessagesToAgents(t *testing.T) {
 		"tailoring_status", "reconnect", "set_mark",
 		// Only a time, since which the agent looks for rollouts.
 		"recorder_settings",
+		"apply_change", "undo_change", "set_brake",
 		// Only numbers that the agent answers KEDA. They count once the ScaledObject has the trigger, which
 		// Sartor adds only over Git. KEDA then scales on them without Git, but within the limits of the
 		// ScaledObject, and without a formula never to fewer pods than its other triggers ask for.

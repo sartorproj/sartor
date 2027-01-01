@@ -41,7 +41,7 @@ type ChangeRecord struct {
 	// +optional
 	Provider string `json:"provider,omitempty"`
 
-	// PRNumber is the PR number, or the MR iid on GitLab.
+	// PRNumber is the PR number, or the MR iid on GitLab. It is 0 without one.
 	PRNumber int `json:"prNumber"`
 
 	// PRUrl is the web URL of the PR or MR.
@@ -127,6 +127,33 @@ type ChangeRecord struct {
 	// only the trigger for the forecast.
 	// +optional
 	Verification *ChangeVerification `json:"verification,omitempty"`
+
+	// Applied is set for a change that the agent of the cluster applies without
+	// Git, and nil for a PR or MR. State is open then until new pods get the
+	// values, merged from then on, and closed when they don't get them any more.
+	// +optional
+	Applied *ChangeApplied `json:"applied,omitempty"`
+}
+
+// ChangeApplied is how far the agent is with a change. More is in the
+// AppliedResources of the namespace.
+type ChangeApplied struct {
+	// Phase is empty until the agent has the change.
+	// +optional
+	Phase AppliedPhase `json:"phase,omitempty"`
+	// Reason is a word for programs. It says why the change is in this phase.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// Message is for people.
+	// +optional
+	Message string `json:"message,omitempty"`
+	// Since is when the last step was made.
+	// +optional
+	Since *metav1.Time `json:"since,omitempty"`
+	// Over is true when the agent doesn't have the change any more, so nothing can become
+	// of it.
+	// +optional
+	Over bool `json:"over,omitempty"`
 }
 
 // ChangeFix is a fix for an alert in a PR or MR.

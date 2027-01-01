@@ -22,6 +22,7 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -127,6 +128,9 @@ func (c *Change) tailoringDetail() map[string]string {
 // change, and c.
 func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
 	r := c.Record
+	if r.Applied != nil {
+		return appliedEvents(before, c)
+	}
 	details := map[string]any{"number": r.PRNumber}
 	if tailoring := c.tailoringDetail(); tailoring != nil {
 		details["tailoring"] = tailoring
@@ -196,13 +200,74 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 		}
 	}
 	if v := r.Verification; v != nil && v.Phase != phase {
-		action := map[autoscalingv1alpha1.VerificationPhase]audit.Action{
-			autoscalingv1alpha1.VerificationVerified:     audit.ChangeVerified,
-			autoscalingv1alpha1.VerificationRegressed:    audit.ChangeRegressed,
-			autoscalingv1alpha1.VerificationInconclusive: audit.ChangeInconclusive,
-		}[v.Phase]
-		if action != "" {
-			add(action, v.CheckedAt, map[string]any{"message": v.Message})
+		if action := verified[v.Phase]; action != "" {
+			add(action, v.CheckedAt, messageOf(v))
+		}
+	}
+	return events
+}
+
+var verified = map[autoscalingv1alpha1.VerificationPhase]audit.Action{
+	autoscalingv1alpha1.VerificationVerified:     audit.ChangeVerified,
+	autoscalingv1alpha1.VerificationRegressed:    audit.ChangeRegressed,
+	autoscalingv1alpha1.VerificationInconclusive: audit.ChangeInconclusive,
+}
+
+// appliedEvents is changeEvents for a change that an agent applies.
+func appliedEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
+	r, a := c.Record, c.Record.Applied
+	add := func(action audit.Action, at *metav1.Time, details map[string]any) {
+		e := audit.Event{Actor: actor.Actor{Kind: actor.System, Name: "sartor"}, Action: action, Object: c.Object(), Details: map[string]any{"applyWith": "agent"}}
+		if tailoring := c.tailoringDetail(); tailoring != nil {
+			e.Details["tailoring"] = tailoring
+		}
+		maps.Copy(e.Details, details)
+		if !at.IsZero() {
+			e.Time, e.ID = at.Time, eventID(c.ID, string(action), at.UTC().Format(time.RFC3339))
+		}
+		if before == nil {
+			e.OperationID = c.ID // as that of change.applying
+			if c.RequestedBy != nil {
+				e.Actor = *c.RequestedBy
+			}
+		}
+		events = append(events, e)
+	}
+	why := map[string]any{"reason": a.Reason, "message": a.Message}
+	if before == nil {
+		if a.Phase == autoscalingv1alpha1.AppliedFailed && r.State == provider.StateClosed && r.MergedAt == nil {
+			add(audit.ChangeFailed, a.Since, why)
+			events[0].Result = audit.Failed
+			return events
+		}
+		add(audit.ChangeAccepted, &r.CreatedAt, map[string]any{"before": r.Before, "written": r.Written})
+		before = &autoscalingv1alpha1.ChangeRecord{State: provider.StateOpen, Applied: &autoscalingv1alpha1.ChangeApplied{}}
+	}
+	if r.MergedAt != nil && before.MergedAt == nil {
+		add(audit.ChangeApplied, r.MergedAt, nil)
+	}
+	// When it goes on after it was replaced, some pods can still have what they had before it.
+	if r.RolledOutAt != nil && before.RolledOutAt == nil && before.State != provider.StateClosed {
+		add(audit.ChangeRolledOut, r.RolledOutAt, nil)
+	}
+	was := autoscalingv1alpha1.AppliedPhase("")
+	if before.Applied != nil {
+		was = before.Applied.Phase
+	}
+	if a.Phase != was {
+		switch a.Phase {
+		case autoscalingv1alpha1.AppliedFailed:
+			add(audit.ChangeFailed, a.Since, why)
+		case autoscalingv1alpha1.AppliedUndone:
+			add(audit.ChangeUndone, a.Since, why)
+		case autoscalingv1alpha1.AppliedSuperseded:
+			add(audit.ChangeSuperseded, a.Since, why)
+		}
+	}
+	// What ends with the change itself isn't news.
+	if v := r.Verification; v != nil && r.State == provider.StateMerged && (before.Verification == nil || v.Phase != before.Verification.Phase) {
+		if action := verified[v.Phase]; action != "" {
+			add(action, v.CheckedAt, messageOf(v))
 		}
 	}
 	return events
@@ -211,4 +276,8 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 func eventID(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return "evt_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:16]))
+}
+
+func messageOf(v *autoscalingv1alpha1.ChangeVerification) map[string]any {
+	return map[string]any{"message": v.Message}
 }

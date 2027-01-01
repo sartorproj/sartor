@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -117,6 +118,53 @@ func TestStore_Policies(t *testing.T) {
 	assert.Equal(t, []any{"mode", "priority"}, events[2].Details["changed"])
 	assert.Equal(t, []audit.Change{{Field: "mode", From: "write"}, {Field: "priority", From: 10.0, To: 11.0}}, events[2].Changes)
 	assert.Empty(t, events[3].Changes, "a new one has all of it in the policy")
+}
+
+// TestStore_Turns has somebody wait for another edit. The one that comes later has the later time.
+func TestStore_Turns(t *testing.T) {
+	address, err := url.Parse(databasetest.URL(t))
+	require.NoError(t, err)
+	query := address.Query()
+	query.Set("pool_max_conns", "5") // All four edits wait at once. The default depends on the CPUs.
+	address.RawQuery = query.Encode()
+	db := databasetest.Connect(t, address.String())
+	s := NewStore(db)
+	_, _, err = s.Put(t.Context(), access.Everything(), "gone", Condition{}, content(t, `{"priority": 1, "settings": {"analysisWindow": "7d"}}`))
+	require.NoError(t, err)
+	_, _, err = s.PutOverride(t.Context(), web, Condition{}, OverrideContent{Paused: true})
+	require.NoError(t, err)
+	var before time.Time
+	var edits sync.WaitGroup
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), "LOCK TABLE policies, workload_overrides IN EXCLUSIVE MODE")
+		require.NoError(t, err)
+		other := web
+		other.Name = "other"
+		edits.Go(func() {
+			_, _, err := s.Put(t.Context(), access.Everything(), "shop", Condition{}, content(t, `{"priority": 2}`))
+			assert.NoError(t, err)
+		})
+		edits.Go(func() { assert.NoError(t, s.Delete(t.Context(), access.Everything(), "gone", nil)) })
+		edits.Go(func() {
+			_, _, err := s.PutOverride(t.Context(), other, Condition{}, OverrideContent{Paused: true})
+			assert.NoError(t, err)
+		})
+		edits.Go(func() { assert.NoError(t, s.DeleteOverride(t.Context(), web, nil)) })
+		require.Eventually(t, func() bool {
+			var waiting int
+			err := tx.QueryRow(t.Context(), "SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())").Scan(&waiting)
+			return err == nil && waiting == 4
+		}, 10*time.Second, time.Millisecond)
+		return tx.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&before)
+	}))
+	edits.Wait()
+	for _, query := range []string{
+		"SELECT min(updated_at) FROM policies", "SELECT min(updated_at) FROM workload_overrides", "SELECT min(replaced_at) FROM former_rules",
+	} {
+		var at time.Time
+		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return tx.QueryRow(t.Context(), query).Scan(&at) }))
+		assert.True(t, at.After(before), query)
+	}
 }
 
 // TestStore_DatabaseLost loses the database at every message of an edit. Who edited what was there

@@ -114,3 +114,23 @@ func TestContent_WithFix(t *testing.T) {
 	require.NoError(t, json.Unmarshal(encoded, &stored))
 	assert.Empty(t, stored.Writes())
 }
+
+func TestContent_Moved(t *testing.T) {
+	in := func(change func(*Place)) Content {
+		p := Place{ApplyWith: WithAgent, Object: &Object{UID: "1", Template: map[string]autoscalingv1alpha1.ResourceRequirements{"app": {}}}}
+		if change != nil {
+			change(&p)
+		}
+		return Content{Place: p}
+	}
+	for want, change := range map[string]func(*Place){
+		"": nil,
+		"The values get to the workload in another way now": func(p *Place) { p.ApplyWith, p.Object = WithPullRequest, nil },
+		"The workload has other values now": func(p *Place) {
+			p.Object.Template = map[string]autoscalingv1alpha1.ResourceRequirements{"app": {Limits: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse("1"))}}}
+		},
+		"The workload was deleted and created again": func(p *Place) { p.Object.UID = "2" },
+	} {
+		assert.Equal(t, want, in(nil).Moved(in(change)))
+	}
+}

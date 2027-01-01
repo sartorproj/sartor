@@ -1051,6 +1051,9 @@ func TestForecastTriggerStep_NotWritten(t *testing.T) {
 // A request for approval doesn't show the trigger, so it is never written past the policy.
 func TestForecastTriggerStep_Held(t *testing.T) {
 	approval := func(e *Engine, _ *autoscalingv1alpha1.Tailoring) { e.decided = &Decided{NeedsApproval: true} }
+	agent := func(e *Engine, _ *autoscalingv1alpha1.Tailoring) {
+		e.decided = &Decided{NeedsApproval: true, Agent: &writeback.AgentTarget{}}
+	}
 	unread := func(_ *Engine, tl *autoscalingv1alpha1.Tailoring) {
 		tl.Status.LastAnalysis.Explanation = &autoscalingv1alpha1.RecommendationExplanation{
 			Containers: []autoscalingv1alpha1.ContainerExplanation{{Name: "api", Guards: []autoscalingv1alpha1.AppliedGuard{
@@ -1072,6 +1075,8 @@ func TestForecastTriggerStep_Held(t *testing.T) {
 		"approval, old KEDA, off":              {approval, func(w *TriggerWish) { old(w); w.Want, w.LiveHas = TriggerRemove, true }, ReasonNeedsApproval, true},
 		"approval, old KEDA, foreign fallback": {approval, old, ReasonNeedsApproval, true},
 		"approval, nothing to write":           {approval, func(*TriggerWish) {}, "", false},
+		"without Git, old KEDA":                {agent, old, ReasonNeedsApproval, true},
+		"without Git, nothing to write":        {agent, func(*TriggerWish) {}, "", false},
 		"unread OOM kills":                     {unread, old, ReasonSignalsUnavailable, true},
 	} {
 		t.Run(name, func(t *testing.T) {

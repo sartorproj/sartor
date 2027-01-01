@@ -27,6 +27,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -136,6 +137,22 @@ type Request struct {
 	Trigger *TriggerEdit
 	// Approved are the only values that may change in Git, or nil when nobody has to approve them.
 	Approved []FileEdit
+
+	// Agent is set when the agent of the cluster gives the values to the pods. Nothing is
+	// written to Git then, and everything about Git is empty.
+	Agent *AgentTarget
+}
+
+// AgentTarget is a workload whose pods an agent changes.
+type AgentTarget struct {
+	UID string
+	// Template has what the pod template sets for each container, and Live what new pods get.
+	// They are the same until the agent has changed something.
+	Template, Live map[string]autoscalingv1alpha1.ResourceRequirements
+	// Changed are the containers that an earlier change is about.
+	Changed []string
+	// Limits are what the agent allows, or nil if it hasn't said. It checks them itself too.
+	Limits *podvalues.Limits
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -152,6 +169,9 @@ const (
 	OutcomeUpdated Outcome = "Updated"
 	// OutcomeUnchanged means Git already contains the recommended values; nothing was written.
 	OutcomeUnchanged Outcome = "Unchanged"
+	// OutcomeSent means that the agent has the change, and OutcomeRefused that it doesn't want it.
+	OutcomeSent    Outcome = "Sent"
+	OutcomeRefused Outcome = "Refused"
 )
 
 // Result is the result of Apply.
@@ -175,6 +195,10 @@ type Result struct {
 	Higher bool
 	// ChangeID is the id for the record of the change if it is new, or "".
 	ChangeID string
+	// Message says why the outcome is OutcomeRefused.
+	Message string
+	// Proposed is the record from before an agent was asked, or nil.
+	Proposed *autoscalingv1alpha1.ChangeRecord
 }
 
 // rendered is the outcome of rendering the request at one ref.

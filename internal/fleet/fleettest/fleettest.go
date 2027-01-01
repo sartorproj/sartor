@@ -84,6 +84,12 @@ type Cluster struct {
 	db      *database.DB
 	session clusters.Session
 	scheme  *runtime.Scheme
+	// applier applies changes, if the agent can do that.
+	applier *Applier
+	// given are the objects of Send.
+	given []client.Object
+
+	mu sync.Mutex
 	// sent are the objects of the cluster.
 	sent []*unstructured.Unstructured
 	// objects and nodes say what the agent can read.
@@ -133,13 +139,29 @@ func (c *Cluster) Set(t testing.TB, columns string, args ...any) {
 // of the objects.
 func (c *Cluster) Send(t testing.TB, objects ...client.Object) {
 	t.Helper()
-	c.sent = nil
+	c.given = objects
+	c.resend(t)
+}
+
+func (c *Cluster) resend(t testing.TB) {
+	t.Helper()
+	objects := c.given
+	if c.applier != nil {
+		objects = slices.Concat(c.applier.records(t), objects)
+	}
+	sent := make([]*unstructured.Unstructured, 0, len(objects))
 	for _, o := range objects {
-		c.sent = append(c.sent, c.unstructured(t, o))
+		sent = append(sent, c.unstructured(t, o))
+	}
+	c.mu.Lock()
+	c.sent = sent
+	c.mu.Unlock()
+	if c.applier != nil {
+		c.applier.sync(t.Context(), t)
 	}
 	registry, err := targetkind.New(targetkind.Config{})
 	require.NoError(t, err)
-	collectors := append(collect.All(registry), collect.Kargo()...)
+	collectors := append(append(collect.All(registry), collect.Kargo()...), collect.Applied())
 	c.collect(t, collectors)
 
 	states := make([]clusters.Collector, 0, len(collectors))
@@ -360,6 +382,9 @@ func (c *Cluster) collect(t testing.TB, collectors []*collect.Collector) {
 
 // Agents are the agents of clusters, connected to one server.
 type Agents struct {
+	// MaxDecreasePercent is for the ones that Apply gives, and 50 without it.
+	MaxDecreasePercent int
+
 	mu sync.Mutex
 	// metrics has the address of the metrics backend of each cluster.
 	metrics map[string]string
@@ -372,13 +397,15 @@ type Agents struct {
 	sessions     map[string]int64
 	forecasts    map[string][]*agentv1.Forecasts
 	refuseSecure error
+	appliers     map[string]*Applier
 }
 
 // NewAgents returns agents without a connection.
 func NewAgents() *Agents {
 	return &Agents{
 		metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{},
-		secured: map[string]int{}, sessions: map[string]int64{}, forecasts: map[string][]*agentv1.Forecasts{},
+		secured: map[string]int{}, appliers: map[string]*Applier{},
+		sessions: map[string]int64{}, forecasts: map[string][]*agentv1.Forecasts{},
 	}
 }
 
@@ -515,6 +542,8 @@ func (a *Agents) Connected(capability string) []string {
 			can = metricsURL != ""
 		case agentlink.CapabilityClickHouse:
 			can = a.runners[name] != nil
+		case agentlink.CapabilityApply:
+			can = a.appliers[name] != nil
 		}
 		if can {
 			out = append(out, name)

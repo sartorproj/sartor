@@ -82,8 +82,9 @@ type Approval struct {
 }
 
 // ApprovalFor returns the strictest of what matching requires, or nil when none requires an
-// approval. Nothing but a policy can require one or do without it.
-func ApprovalFor(matching []Policy) *Approval {
+// approval. Nothing but a policy can require one or do without it. agent is true for what the
+// agent applies, which always requires one.
+func ApprovalFor(matching []Policy, agent bool) *Approval {
 	var out *Approval
 	for i := range matching {
 		a := matching[i].approval()
@@ -103,6 +104,13 @@ func ApprovalFor(matching []Policy) *Approval {
 		}
 		out.AllowSelf, out.ValidFor = out.AllowSelf && a.AllowSelf, min(out.ValidFor, validFor)
 	}
+	if !agent {
+		return out
+	}
+	if out == nil {
+		out = &Approval{ValidFor: maxAgentApproval}
+	}
+	out.ValidFor = min(out.ValidFor, maxAgentApproval)
 	return out
 }
 
