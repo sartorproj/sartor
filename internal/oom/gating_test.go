@@ -270,18 +270,29 @@ func TestInterceptor_PatchedOnlyWhenChanged(t *testing.T) {
 	largest := resource.MustParse("100Mi")
 	for name, tt := range map[string]struct {
 		container string
-		largest   *resource.Quantity
-		want      []string
+		// limit is that of the workload. The pod has 100Mi.
+		limit   string
+		largest *resource.Quantity
+		want    []string
 	}{
-		"raised":              {"app", nil, []string{"app 120Mi"}},
-		"already the largest": {"app", &largest, nil},
-		"no such container":   {"old", nil, nil},
+		"raised":                    {"app", "100Mi", nil, []string{"app 100Mi 120Mi"}},
+		"the workload has more":     {"app", "110Mi", nil, []string{"app 110Mi 120Mi"}},
+		"the workload has less":     {"app", "80Mi", nil, []string{"app 80Mi 120Mi"}},
+		"the workload has no limit": {"app", "", nil, []string{"app <nil> 120Mi"}},
+		"already the largest":       {"app", "100Mi", &largest, nil},
+		"no such container":         {"old", "100Mi", nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var got []string
-			c := newFakeClient(gatingDeployment(nil), tailoringFor("Deployment", "web", false))
-			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: true, MaxMemory: tt.largest, Patched: func(e OOMEvent, limit *resource.Quantity) {
-				got = append(got, e.ContainerName+" "+limit.String())
+			d := gatingDeployment(nil)
+			limits := corev1.ResourceList{}
+			if tt.limit != "" {
+				limits[corev1.ResourceMemory] = resource.MustParse(tt.limit)
+			}
+			d.Spec.Template.Spec.Containers[0].Resources.Limits = limits
+			c := newFakeClient(d, tailoringFor("Deployment", "web", false))
+			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: true, MaxMemory: tt.largest, Patched: func(e OOMEvent, before, limit *resource.Quantity) {
+				got = append(got, e.ContainerName+" "+before.String()+" "+limit.String())
 			}})
 			result, err := interceptor.HandleOOMEvent(t.Context(), OOMEvent{
 				Namespace: "default", PodName: "web-1", ContainerName: tt.container, OwnerKind: "Deployment", OwnerName: "web",

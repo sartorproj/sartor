@@ -58,8 +58,9 @@ type InterceptorConfig struct {
 	// Held reports whether pods of a workload get their resources from somewhere else
 	// than its template. Raising the template wouldn't help them then. It can be nil.
 	Held func(ctx context.Context, namespace, kind, name string) (bool, error)
-	// Patched is called after a workload was patched. It can be nil.
-	Patched func(event OOMEvent, newLimit *resource.Quantity)
+	// Patched is called after a workload was patched. before is the limit that the workload
+	// had, or nil without one. It can be nil.
+	Patched func(event OOMEvent, before, newLimit *resource.Quantity)
 }
 
 // Interceptor watches for OOMKilled events and patches workloads.
@@ -256,9 +257,13 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 	}
 
 	// The pod can have less than the workload gives new ones.
+	var before *resource.Quantity
 	if c := containerNamed(podSpec, event.ContainerName); c != nil {
-		if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok && limit.Cmp(*newLimit) > 0 {
-			return skipped("The workload already has a memory limit of %s", limit.String()), nil
+		if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+			if limit.Cmp(*newLimit) > 0 {
+				return skipped("The workload already has a memory limit of %s", limit.String()), nil
+			}
+			before = &limit
 		}
 	}
 
@@ -271,7 +276,7 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 	}
 
 	if changed && i.config.Patched != nil {
-		i.config.Patched(event, newLimit)
+		i.config.Patched(event, before, newLimit)
 	}
 
 	return &PatchResult{

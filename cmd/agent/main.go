@@ -361,14 +361,14 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	}
 	if o.OOMPatching {
 		setupLog.Info("OOM patching enabled; only workloads with a non-paused Tailoring are patched")
-		var patched func(oom.OOMEvent, *resource.Quantity)
+		var patched func(event oom.OOMEvent, before, limit *resource.Quantity)
 		if o.Recorder != nil {
-			patched = func(e oom.OOMEvent, limit *resource.Quantity) {
-				before := ""
-				if e.CurrentMemoryLimit != nil {
-					before = e.CurrentMemoryLimit.String()
+			patched = func(e oom.OOMEvent, before, limit *resource.Quantity) {
+				old := ""
+				if before != nil {
+					old = before.String()
 				}
-				o.Recorder.OOMPatched(e.Namespace, e.OwnerKind, e.OwnerName, e.ContainerName, before, limit.String())
+				o.Recorder.OOMPatched(e.Namespace, e.OwnerKind, e.OwnerName, e.ContainerName, old, limit.String())
 			}
 		}
 		oomController := &controller.OOMController{
