@@ -216,9 +216,10 @@ func TestLogs_Request(t *testing.T) {
 	assert.NotContains(t, sent[0].URL.String(), "web-1", "names are only in the body")
 	form := sentForm(t, sent[0])
 	query := form["query"]
-	assert.Contains(t, query, "FROM `default`.`otel_logs`")
-	assert.Contains(t, query, "`ResourceAttributes`[{key_namespace:String}] = {namespace:String} AND `pod` IN {pods:Array(String)} AND `labels`[{key_container:String}] = {container:String}")
-	assert.Contains(t, query, "`TimestampTime` >= toDateTime({from_second:Int64})")
+	assert.Contains(t, query, "FROM `default`.`otel_logs` AS sartor_source")
+	assert.Contains(t, query, "sartor_source.`ResourceAttributes`[{key_namespace:String}] = {namespace:String} AND sartor_source.`pod` IN {pods:Array(String)} "+
+		"AND sartor_source.`labels`[{key_container:String}] = {container:String}", "a column with the name of a result is still the column")
+	assert.Contains(t, query, "sartor_source.`TimestampTime` >= toDateTime({from_second:Int64})")
 	assert.NotContains(t, query, "apps")
 	assert.Equal(t, "['web-1','web-2']", form["param_pods"])
 	assert.Equal(t, "app.name {x:String}", form["param_key_container"])

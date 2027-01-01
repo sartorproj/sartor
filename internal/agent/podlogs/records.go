@@ -43,6 +43,9 @@ type Record struct {
 	Size int
 }
 
+// maxApart is how many lines can be between two parts of a private key.
+const maxApart = 10
+
 const leftOutTogether = "[A line was left out, because it has the same time as a part of a secret]"
 
 // together adds the lines of one time. A service may not know in which order they were
@@ -76,8 +79,10 @@ func (t *tail) together(records []Record, group, places []int) {
 		// Last is what goes on after them.
 		slices.SortStableFunc(group, func(a, b int) int { return kinds[a] - kinds[b] })
 	}
+	var begins, ends, part bool
 	for _, i := range group {
 		r := records[i]
+		begins, ends = begins || kinds[i] == keyBegins, ends || kinds[i] == keyEnds
 		inKey := t.before.inKey
 		t.before.readKey([]byte(r.Text))
 		l := line{at: r.At, text: r.Text}
@@ -85,11 +90,23 @@ func (t *tail) together(records []Record, group, places []int) {
 			l.note = leftOutLong(r.Size)
 		}
 		t.leaveOut(&l, inKey)
+		if t.before.maybeKey > 0 && l.note == "" && hasKeyRun(redact.WithoutControls(r.Text, "")) {
+			part = true
+			l = line{at: r.At, note: leftOutKey, secret: true}
+		}
 		if len(group) > 1 && secret && l.note == "" {
 			l = line{at: r.At, note: leftOutTogether, secret: true}
 		}
 		places[i] = len(t.lines)
 		t.lines = append(t.lines, l)
+	}
+	switch {
+	case begins && ends || part:
+		t.before.maybeKey = maxApart
+	case ends:
+		t.before.maybeKey = 0
+	case t.before.maybeKey > 0:
+		t.before.maybeKey = max(0, t.before.maybeKey-len(group))
 	}
 }
 
