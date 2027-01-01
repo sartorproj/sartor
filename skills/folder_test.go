@@ -21,15 +21,23 @@ var (
 	parentPattern = regexp.MustCompile(`(?m)(?:^|[^.\w])\.\.(?:[/"'\s)` + "`" + `]|$)`)
 	// pathsPattern are paths that don't begin with a slash.
 	pathsPattern = regexp.MustCompile(`(?m)(?:^|[^\w./$}-])((?:\./)?[\w.-]+(?:/[\w.*-]+)+)`)
-	wordPattern  = regexp.MustCompile(`[\w.-]*\w`)
+	// varPathPattern is a path after a variable, a command substitution or a tilde.
+	varPathPattern = regexp.MustCompile(`(?:\$[\w{}]+|\$\([^)]*\)|~)/((?:[\w.-]+/)*[\w.-]+)`)
+	// absolutePattern are paths that begin with a slash.
+	absolutePattern = regexp.MustCompile(`(?:^|[^\w./-])((?:/[\w.-]+){2,})`)
+	// sourcePattern is a file that a script reads or runs.
+	sourcePattern = regexp.MustCompile(`(?:^|[\s;|&])(?:bash|sh|source|\.)\s+"?([^"\s;|&]+)`)
+	makePattern   = regexp.MustCompile(`(?:^|[\s` + "`" + `])make\s+([\w-]+)`)
+	wordPattern   = regexp.MustCompile(`[\w.-]*\w`)
 	// machinePattern are places that only some computers have, or only a checkout.
-	machinePattern = regexp.MustCompile(`(?:^|[^\w.])(/(?:home|Users|root|agent|workspaces?|builds|opt|tmp|var|private|mnt)/[^\s"'` + "`" + `)]*|~/[^\s"'` + "`" + `)]*|\$\{?HOME\b|file://[^\s)]*|git (?:clone|rev-parse|archive|submodule)\b)`)
+	machinePattern = regexp.MustCompile(`(?:^|[^\w.])(/(?:home|Users|root|agent|workspaces?|builds|opt|tmp|var|private|mnt)/[^\s"'` + "`" + `)]*|~/[^\s"'` + "`" + `)]*|\$\{?HOME\b|file://[^\s)]*|git (?:clone|rev-parse|archive|submodule)\b|gh\s+(?:repo\s+clone|api)\b)`)
 )
 
 // outside returns what a file of the skill refers to that isn't in the folder of the skill.
-// People only have that folder. file is the path in the skill, inSkill and inRepo tell what
-// exists in the two.
-func outside(file, content string, inSkill, inRepo func(string) bool) []string {
+// People only have that folder. file is the path in the skill. inSkill and inRepo tell what
+// exists as a path in the two, inSkillName and inRepoName what exists by file name, and
+// isMakeTarget what the Makefile of the repository offers.
+func outside(file, content string, inSkill, inRepo, inSkillName, inRepoName, isMakeTarget func(string) bool) []string {
 	var found []string
 	if path.Ext(file) == ".md" {
 		for _, match := range linkPattern.FindAllStringSubmatch(content, -1) {
@@ -53,16 +61,78 @@ func outside(file, content string, inSkill, inRepo func(string) bool) []string {
 	for _, match := range pathsPattern.FindAllStringSubmatch(content, -1) {
 		name := path.Clean(match[1])
 		first, _, _ := strings.Cut(name, "/")
-		if inSkill(first) && !inSkill(name) || !inSkill(first) && inRepo(first) {
+		parts := strings.Split(name, "/")
+		// A long path to a file that isn't in the skill, such as sartor/docs/alerts.md.
+		fileLike := len(parts) >= 3 && strings.Contains(parts[len(parts)-1], ".") && !inSkillName(parts[len(parts)-1])
+		if inSkill(first) && !inSkill(name) || !inSkill(first) && inRepo(first) || suffixOutside(name, inSkill, inRepo) || fileLike {
 			found = append(found, match[1])
 		}
 	}
-	for _, word := range wordPattern.FindAllString(content, -1) {
-		if strings.Contains(word, ".") && inRepo(word) && !inSkill(word) {
+	// A path after a variable counts by the name of its file.
+	for _, match := range varPathPattern.FindAllStringSubmatch(content, -1) {
+		tail := match[1]
+		base := path.Base(tail)
+		if (strings.HasSuffix(base, ".sh") || strings.HasSuffix(base, ".md")) && !inSkillName(base) ||
+			strings.Contains(tail, ".") && suffixOutside(tail, inSkill, inRepo) {
+			found = append(found, match[0])
+		}
+	}
+	for _, match := range absolutePattern.FindAllStringSubmatch(content, -1) {
+		if !allowedAbsolute(match[1]) {
+			found = append(found, match[1])
+		}
+	}
+	for _, match := range sourcePattern.FindAllStringSubmatch(content, -1) {
+		target := strings.Trim(match[1], `"'`+"`")
+		if (strings.Contains(target, "/") || strings.HasSuffix(target, ".sh")) && !inSkillName(path.Base(target)) {
+			found = append(found, match[0])
+		}
+	}
+	for _, match := range makePattern.FindAllStringSubmatch(content, -1) {
+		if isMakeTarget(match[1]) {
+			found = append(found, match[0])
+		}
+	}
+	for _, loc := range wordPattern.FindAllStringIndex(content, -1) {
+		word := content[loc[0]:loc[1]]
+		// A word that a slash follows is a domain or a type, such as helm.sh/release.v1.
+		followedBySlash := loc[1] < len(content) && content[loc[1]] == '/'
+		switch {
+		case inSkillName(word):
+		case followedBySlash:
+		case strings.HasSuffix(word, ".sh"):
+			found = append(found, word)
+		case len(word) >= 4 && inRepoName(word):
+			found = append(found, word)
+		case strings.Contains(word, ".") && inRepo(word):
 			found = append(found, word)
 		}
 	}
 	return found
+}
+
+// suffixOutside is true when the end of a path is in the repository, but not in the skill.
+func suffixOutside(name string, inSkill, inRepo func(string) bool) bool {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		suffix := strings.Join(parts[i:], "/")
+		if inRepo(suffix) && !inSkill(suffix) && !inSkill(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowedAbsolute are the absolute paths that a reader of the skill legitimately needs:
+// the API of a cluster, devices, the programs of a shell script, and paths in the pods
+// of the tools that Sartor connects to.
+func allowedAbsolute(name string) bool {
+	for _, prefix := range []string{"/api/", "/dev/", "/usr/bin/", "/bin/", "/etc/alertmanager/", "/alert-routes/", "/integrations/", "/data/"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func existsIn(dir string) func(string) bool {
@@ -75,6 +145,43 @@ func existsIn(dir string) func(string) bool {
 	}
 }
 
+// fileNames are the names of the regular files under a directory.
+func fileNames(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	names := map[string]bool{}
+	require.NoError(t, filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() && entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if err == nil && entry.Type().IsRegular() {
+			names[entry.Name()] = true
+		}
+		return err
+	}))
+	return names
+}
+
+func makeTargets(t *testing.T) map[string]bool {
+	t.Helper()
+	pattern := regexp.MustCompile(`^([A-Za-z0-9][\w-]*)\s*:`)
+	targets := map[string]bool{}
+	for line := range strings.Lines(read(t, "../Makefile")) {
+		if match := pattern.FindStringSubmatch(line); match != nil && !strings.Contains(line, ":=") {
+			targets[match[1]] = true
+		}
+	}
+	return targets
+}
+
+func outsideOf(t *testing.T, file, content string) []string {
+	t.Helper()
+	skillNames, repoNames, targets := fileNames(t, skill), fileNames(t, ".."), makeTargets(t)
+	return outside(file, content, existsIn(skill), existsIn(".."),
+		func(name string) bool { return skillNames[name] },
+		func(name string) bool { return repoNames[name] },
+		func(name string) bool { return targets[name] })
+}
+
 func TestStaysInItsFolder(t *testing.T) {
 	require.NoError(t, filepath.WalkDir(skill, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && !entry.Type().IsRegular() {
@@ -85,7 +192,7 @@ func TestStaysInItsFolder(t *testing.T) {
 	for file, content := range skillFiles(t) {
 		name, err := filepath.Rel(skill, file)
 		require.NoError(t, err)
-		for _, reference := range outside(filepath.ToSlash(name), content, existsIn(skill), existsIn("..")) {
+		for _, reference := range outsideOf(t, filepath.ToSlash(name), content) {
 			t.Errorf("%s refers to %q, which people who only have the folder of the skill don't have", file, reference)
 		}
 	}
@@ -114,19 +221,32 @@ func TestOutside(t *testing.T) {
 		"variable with the home":             {"scripts/look.sh", `cat "${HOME}/values.yaml"`, true},
 		"checkout on this computer":          {"scripts/look.sh", "cd /workspace/sartor", true},
 		"a checkout is needed":               {"SKILL.md", "git clone https://github.com/sartorproj/sartor", true},
+		"helper after a variable":            {"scripts/look.sh", `. "$here/lib.sh"`, true},
+		"helper after a command":             {"scripts/look.sh", `. "$(dirname "$0")/lib.sh"`, true},
+		"script with only a name":            {"SKILL.md", "bash other.sh", true},
+		"file of the docs with only a name":  {"SKILL.md", "See alertmanager.md in the docs", true},
+		"path with a name in front":          {"SKILL.md", "Read sartor/docs/alerts.md", true},
+		"file without a dot":                 {"SKILL.md", "See `Makefile`", true},
+		"licence file":                       {"SKILL.md", "See LICENSE", true},
+		"make in the repository":             {"SKILL.md", "`make manifests`", true},
+		"clone with gh":                      {"SKILL.md", "gh repo clone sartorproj/sartor", true},
+		"absolute path":                      {"scripts/look.sh", "cat /srv/sartor/values.yaml", true},
 
-		"link in the skill":        {"SKILL.md", "[x](references/settings.md#flags)", false},
-		"link back to the skill":   {"references/settings.md", "[x](../SKILL.md#secrets)", false},
-		"link in the same file":    {"SKILL.md", "[x](#secrets)", false},
-		"web page":                 {"SKILL.md", "[x](https://github.com/sartorproj/sartor/blob/main/docs/alerts.md) https://example.com/docs/x", false},
-		"script of the skill":      {"SKILL.md", "`bash scripts/look.sh`", false},
-		"resources of a cluster":   {"SKILL.md", "kubectl exec deploy/sartor-server -- /server clusters list; get svc/sartor-ui", false},
-		"path of the API":          {"SKILL.md", "http://127.0.0.1:5173/api/v2/integrations/ID and `/api/v2/alerts`", false},
-		"devices, and three dots":  {"scripts/look.sh", "echo ... >/dev/null # and so on ...", false},
-		"file that the user makes": {"SKILL.md", "-f sartor-values.yaml", false},
+		"link in the skill":         {"SKILL.md", "[x](references/settings.md#flags)", false},
+		"link back to the skill":    {"references/settings.md", "[x](../SKILL.md#secrets)", false},
+		"link in the same file":     {"SKILL.md", "[x](#secrets)", false},
+		"web page":                  {"SKILL.md", "[x](https://github.com/sartorproj/sartor/blob/main/docs/alerts.md) https://example.com/docs/x", false},
+		"script of the skill":       {"SKILL.md", "`bash scripts/look.sh`", false},
+		"resources of a cluster":    {"SKILL.md", "kubectl exec deploy/sartor-server -- /server clusters list; get svc/sartor-ui", false},
+		"path of the API":           {"SKILL.md", "http://127.0.0.1:5173/api/v2/integrations/ID and `/api/v2/alerts`", false},
+		"devices, and three dots":   {"scripts/look.sh", "echo ... >/dev/null # and so on ...", false},
+		"file that the user makes":  {"SKILL.md", "-f sartor-values.yaml", false},
+		"script after a variable":   {"scripts/look.sh", `bash "$here/scripts/look.sh"`, false},
+		"the word source in a text": {"SKILL.md", "the source in the settings", false},
+		"make sure":                 {"SKILL.md", "make sure it runs", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			found := outside(tc.file, tc.content, existsIn(skill), existsIn(".."))
+			found := outsideOf(t, tc.file, tc.content)
 			assert.Equal(t, tc.want, len(found) > 0, "%q", found)
 		})
 	}
