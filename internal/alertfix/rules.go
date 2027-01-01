@@ -54,6 +54,10 @@ const (
 	maxChanges = 1000
 
 	memoryLimit = "memory limit"
+
+	notRecorded    = "ChangesNotRecorded"
+	tooManyChanges = "TooManyChanges"
+	usageUnknown   = "UsageUnknown"
 )
 
 // ran is what a container ran short of.
@@ -105,7 +109,7 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 		return nil, err
 	}
 	if len(changes) >= maxChanges || len(shared) >= maxChanges {
-		return nil, no("TooManyChanges", "The workload was changed so often around the alert that Sartor can't tell what made it run short")
+		return nil, no(tooManyChanges, "The workload was changed so often around the alert that Sartor can't tell what made it run short")
 	}
 	for i := range changes {
 		if why := s.explains(&changes[i], e.Sartor.Items); why != "" {
@@ -135,7 +139,7 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 		return nil, err
 	}
 	if len(gaps) > 0 {
-		return nil, no("ChangesNotRecorded", "Sartor can't tell whether something else was changed shortly before, because %s. %s", gapText(gaps[0]), howToRecord(gaps[0]))
+		return nil, no(notRecorded, "Sartor can't tell whether something else was changed shortly before, because %s. %s", gapText(gaps[0]), howToRecord(gaps[0]))
 	}
 	return s, nil
 }
@@ -152,7 +156,15 @@ func usedBy(message, name string) (used, others bool) {
 // the start of the alert. They are read again later.
 func tooEarly(a *alert, e *troubleshoot.Evidence) bool {
 	at := e.Usage.CollectedAt
-	return at != nil && at.Sub(a.started) < counted && slices.ContainsFunc(e.Usage.Containers, func(c troubleshoot.ContainerUsage) bool { return c.OOMKills == nil })
+	return at != nil && at.Sub(a.started) < counted && slices.ContainsFunc(e.Usage.Containers, func(c troubleshoot.ContainerUsage) bool {
+		// One that was killed long before can have been killed again.
+		return c.OOMKills == nil || *c.OOMKills > 0 && !a.near(c.LastOOMKill) && !a.near(c.KilledBefore)
+	})
+}
+
+// near tells whether a kill at that time belongs to the alert.
+func (a *alert) near(at *time.Time) bool {
+	return at != nil && !at.Before(a.started.Add(-killedBefore)) && !at.After(a.started.Add(killedAfter))
 }
 
 func noShortage(a *alert, e *troubleshoot.Evidence) error {
@@ -163,7 +175,7 @@ func noShortage(a *alert, e *troubleshoot.Evidence) error {
 	switch c.Kind {
 	case "":
 		if e.Usage.Status != troubleshoot.Ready && e.Usage.Status != troubleshoot.Partial {
-			return no("UsageUnknown", "Sartor can't tell whether the workload ran short of memory or CPU: %s", cmp.Or(e.Usage.Message, "its usage isn't known"))
+			return no(usageUnknown, "Sartor can't tell whether the workload ran short of memory or CPU: %s", cmp.Or(e.Usage.Message, "its usage isn't known"))
 		}
 		return no("CauseUnknown", "Nothing shows that the workload ran short of memory or CPU")
 	case troubleshoot.OutOfMemory:
@@ -193,7 +205,7 @@ func shortOf(a *alert, e *troubleshoot.Evidence, changes []clusterchanges.Change
 		}
 		s.reason = "OOMKilled"
 		killed := func(name string, at *time.Time) {
-			if at == nil || name == "" || at.Before(a.started.Add(-killedBefore)) || at.After(a.started.Add(killedAfter)) {
+			if name == "" || !a.near(at) {
 				return
 			}
 			if r := of(name); at.After(r.killed) {

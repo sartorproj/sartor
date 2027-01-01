@@ -176,6 +176,21 @@ func TestJudge(t *testing.T) {
 		"an old kill": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			return outOfMemory(killed.Add(-20 * time.Minute))
 		}, reason: "CauseUnclear"},
+		"an old kill, and maybe another one": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed.Add(-20 * time.Minute))
+			e.Usage.Containers[0].OOMKills, e.Usage.CollectedAt = new(int32(1)), new(time.Now())
+			return e
+		}, reason: "TooEarly", says: "at the start of the alert"},
+		"an old kill, and maybe one of another container": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := slow(0, new(int32(2)))(killed)
+			e.Usage.Containers[0].LastOOMKill = new(killed.Add(-time.Hour))
+			return e
+		}, reason: "TooEarly", says: "killed for its memory as well"},
+		"an old kill, and surely no other one": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed.Add(-20 * time.Minute))
+			e.Usage.Containers[0].OOMKills, e.Usage.CollectedAt = new(int32(1)), new(time.Now().Add(6*time.Minute))
+			return e
+		}, reason: "CauseUnclear"},
 		// Metrics that only know the interval have a time of up to 5 minutes later.
 		"a kill 4 minutes after the start": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			return outOfMemory(killed.Add(5 * time.Minute))
