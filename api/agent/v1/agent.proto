@@ -526,6 +526,10 @@ message PodLogsQuery {
   google.protobuf.Timestamp until = 6;
   int32 max_lines = 7;
   int32 max_bytes = 8;
+  // start is the time between since and until that matters most. When there is too
+  // much in the log to read from since up to it, the agent reads again from shortly
+  // before it.
+  google.protobuf.Timestamp start = 9;
 }
 
 message PodLogs {
@@ -535,6 +539,9 @@ message PodLogs {
   // redacted is how many values the agent removed, because they looked like
   // credentials or personal data.
   int32 redacted = 3;
+  // before_start is true when the agent couldn't read up to the start that it was asked
+  // for, because there was too much in the log. All lines are then from before it.
+  bool before_start = 4;
 }
 
 message PodLogLine {

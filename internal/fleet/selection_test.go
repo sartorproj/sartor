@@ -341,6 +341,7 @@ func TestSelection_ShortTailoring(t *testing.T) {
 	f.override(inGit)
 	own := tailoring("mine")
 	own.Spec.Target.Name = "api"
+	own.Spec.AnalysisWindow = new(autoscalingv1alpha1.Duration("48h"))
 	with := []client.Object{own, deployment("api"), namespaceObject()}
 	east := f.cluster("east", usage(0.1), with[1:]...)
 	server := f.server(f.db)
@@ -356,15 +357,26 @@ func TestSelection_ShortTailoring(t *testing.T) {
 	}, "it isn't analyzed")
 	stop()
 	require.Nil(t, f.status(east, unnamed))
+	require.Equal(t, 48*time.Hour, f.status(east, "mine").LastAnalysis.AnalysisWindow.Duration)
 
 	east.Send(t, with[1:]...)
 	f.sync(server)
+	f.exec("CREATE FUNCTION refuse_start() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$")
+	f.exec("CREATE TRIGGER refuse_start BEFORE UPDATE ON jobs FOR EACH ROW WHEN (NEW.run_at = '-infinity') EXECUTE FUNCTION refuse_start()")
+	require.Error(t, server.handOver(t.Context()))
+	assert.NotNil(t, f.status(east, "mine"), "it was moved, but its analysis doesn't start")
+	f.exec("DROP TRIGGER refuse_start ON jobs")
 	require.NoError(t, server.handOver(t.Context()))
 	s := f.status(east, unnamed)
 	require.NotNil(t, s, "nobody follows the pull request")
 	assert.Equal(t, 1, s.PRNumber)
 	assert.Nil(t, f.status(east, "mine"))
 	assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at < now()"), "it can have other settings")
+
+	stop = f.analyze(server)
+	f.eventually(func() bool { return f.status(east, unnamed).LastAnalysis.AnalysisWindow.Duration == 7*24*time.Hour }, "the settings of the policy don't count")
+	stop()
+	assert.Equal(t, 1, f.status(east, unnamed).PRNumber)
 	assert.Len(t, git.PullRequests(), 1)
 }
 

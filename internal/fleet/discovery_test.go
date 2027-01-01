@@ -65,7 +65,9 @@ func (f *fixture) discover(server *Fleet, check func() bool, what string) {
 	})
 	defer running.Wait()
 	defer cancel()
-	f.eventually(check, what)
+	// What a scan saves can be seen before the scan is over. One that is stopped then is
+	// due again at once.
+	f.eventually(func() bool { return check() && f.count("jobs WHERE leased_until IS NOT NULL") == 0 }, what)
 }
 
 func (f *fixture) found(server *Fleet) map[string]service.Discovery {

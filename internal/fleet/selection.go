@@ -435,10 +435,8 @@ func (f *Fleet) move(
 	}
 	merged.Status = merge(merged.Status, old.Status)
 	merged.Status.ObservedGeneration = t.Generation
-	if !store.WithoutTailoring(t) {
-		// It can have other settings, and somebody waits for its result.
-		merged.Status.NextAnalysisTime = new(metav1.NewTime(f.Now()))
-	}
+	// It can have other settings, and somebody waits for its result.
+	merged.Status.NextAnalysisTime = new(metav1.NewTime(f.Now()))
 	encoded, err := json.Marshal(merged.Status)
 	if err != nil {
 		return false, err

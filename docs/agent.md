@@ -8,7 +8,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
 | **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
@@ -151,6 +151,95 @@ After a start, the agent finds the rollouts it missed by the ReplicaSets and Con
 Somebody who goes back to an earlier revision gives it a new number, but Kubernetes keeps the time when it was made first. Such a rollout has the time of the one before it, and its message says that only the order is known. If the one before it was before the time that the agent looks at, it isn't found. A rollout during a broken watch of which nothing is left has the time when the watch broke, with the same message.
 
 The server keeps changes for 30 days, and at most 200,000 for each cluster. Then it deletes the oldest warnings of Kubernetes first, and rollouts last. Pods that are evicted through the API, for example by `kubectl drain`, aren't recorded, because Kubernetes doesn't warn about them. The cordoned node is.
+
+### Logs for alerts
+
+With `--allow-pod-logs`, the server can read the last lines that the containers of a workload wrote around the start of an alert, also those from before the last restart. It is off by default. The [API v2](api-v2.md) has them under `/alerts/{alert}/logs`.
+
+**Logs can have secrets and personal data in them, and removing those is only best effort.** So decide first who may read logs, and in which namespaces: leave out those whose programs log secrets, or data of your customers. The agent then removes what it recognizes before anything leaves the cluster, and replaces it with `REDACTED`: values with a name such as `password`, `api_key` or `session_id`, authorization headers, cookies, passwords in addresses, private keys, JWTs, keys of cloud providers and other services, email addresses, IBANs and card numbers. When in doubt it removes more, so a harmless value can be missing too.
+
+It leaves out a line, and says so in its place, when the line
+
+- is binary, has no end, is longer than 32 KiB, or has control characters that make it unclear
+- is in a private key. When the end of the key is missing, that is every line after its beginning
+- follows one that ends with the name of a secret, such as `password: |`
+- may be the rest of a line that the container runtime cut, because it follows a line of more than 8 KiB and begins with something else
+
+It doesn't find, among others:
+
+- names of people, postal addresses, phone numbers, customer numbers and IP addresses
+- a password without a name in front of it, such as one in a sentence, in the path of an address, or after `mysql -p`
+- a secret in the query of an address without `https://`, such as in an access log, when its name says nothing. `code`, `sig` and names such as `token` are known
+- a secret in a format of your own, or one that is encoded, for example in base64
+- a secret on another line than its name, when a program puts each line into JSON or other lines come in between
+- the rest of a line of more than 8 KiB, when several other lines come before it or the log file was rotated there
+
+**Choose the namespaces, apply the permission for them, and then add the flags to the arguments of the agent.** Some namespaces are the better choice. With a list, `--allow-pod-logs --pod-log-namespaces=shop,bank`, apply this for each of them:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sartor-agent-logs
+  namespace: shop
+rules:
+- apiGroups: [""]
+  resources: [pods/log]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-agent-logs
+  namespace: shop
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sartor-agent-logs
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent
+```
+
+For all namespaces, also those of the cluster itself, use `--allow-pod-logs` alone and apply `config/agent/logs_role.yaml` instead:
+
+```bash
+kubectl apply -f config/agent/logs_role.yaml
+```
+
+**To go back** from all namespaces to a list, apply the Roles above, set `--pod-log-namespaces`, and delete the permission for all. Without the last step the server gets no more than the list allows, but the token of the agent can still read every log:
+
+```bash
+kubectl delete -f config/agent/logs_role.yaml
+```
+
+To turn it off, remove both flags and delete what you applied: `logs_role.yaml`, or the Role and the RoleBinding `sartor-agent-logs` in each namespace. The logs that the server already has stay readable until they are 7 days old. Nobody can delete them earlier over the API, so if you find a secret in one, replace the secret.
+
+**What is read.** The server asks once, when an alert about a known workload fires, for the 20 minutes before and up to 10 minutes after its start. Nobody can choose a pod over the API. It reads at most 3 pods, 200 lines and 64 KiB for an alert. The pods are those in the labels of the alert if their names fit the workload. Without them it takes those that the agent sent with `--record-changes` or `--collect-nodes`.
+
+**What the agent enforces.** It can't know which alerts there are, so a server that somebody else controls could ask for any pod in the allowed namespaces. These limits are in the agent, whatever the server asks for: only the namespaces of the list, a time of at most 30 minutes that began in the last 24 hours, 200 lines and 64 KiB for each container, 2 KiB for each line, 20 seconds, 2 at a time, and 30 in a minute after the first 120. It reads at most 8 MiB of a log at once and cleans at most the last 256 KiB of what it read, so that a container that floods its log can't keep the agent busy until nothing comes back. When 8 MiB don't reach the start of the alert, it reads the log once more, from 2 minutes before the start. That counts as another read. When this doesn't reach the start either, the lines are from before the alert, `status` is `partial`, and `message` names the container. It also stops cleaning when most of the 20 seconds are over. When it leaves lines out for that, `truncated` is true for that container. Each one is in the log of the agent, without what was read.
+
+**Who can read them.** Only those with the role `operator`, `approver` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
+
+**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again. When an alert turns out to be about another workload, its logs are deleted at once, and those of the other workload are read if the alert began less than 6 hours ago.
+
+When something is missing, `status` and `message` in the answer say why:
+
+| Status | Meaning |
+|--------|---------|
+| `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started again after a restart |
+| `partial` | `message` says what is missing. A container can have no log yet because it hasn't started, or write so much that all its lines are from before the alert. Logs that were read earlier than the rest are also deleted earlier |
+| `pending` | The server hasn't asked yet |
+| `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
+| `notAllowed` | The agent lacks the permission |
+| `gone` | The pod was deleted before its log could be read, or the logs are older than 7 days. If the alert doesn't name the pod, the server looks for one that came after it: every minute at first, and every 10 minutes from 10 minutes to an hour after the alert began |
+| `unavailable` | The agent isn't connected, or Kubernetes didn't answer. The server tries again for an hour |
+| `agentTooOld` | The agent needs a newer version |
+| `notRecorded` | The alert ended before its logs were read, or began more than 6 hours before |
+| `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about. For a pod, the server looks again every minute until an hour after the alert began, because that of a new workload isn't known at once. What was read before stays |
+
+After `off` or `notAllowed` is fixed, the server tries again within 10 minutes for alerts that began less than 6 hours ago.
 
 ## Prepare the server
 
@@ -315,6 +404,8 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
 | `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
 | `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
+| `--allow-pod-logs` | `false` | Let the server read [logs for alerts](#logs-for-alerts). Needs a permission for some namespaces or for all |
+| `--pod-log-namespaces` | all | The only namespaces whose logs can be read, separated by commas |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.

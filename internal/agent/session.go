@@ -252,7 +252,16 @@ func (s *session) query(q *agentv1.Query) {
 		queries.WithLabelValues("refused").Inc()
 		go func() { _ = s.sendResult(query.Failed(q.GetId(), reason, message)) }()
 	}
-	if s.options.Queries == nil {
+	var run func(context.Context, *agentv1.Query, func(*agentv1.QueryResult) error)
+	switch {
+	case q.GetPodLogs() != nil && s.options.Logs == nil:
+		refuse(agentv1.QueryError_QUERY_ERROR_DISABLED, "reading logs is turned off in the agent")
+		return
+	case q.GetPodLogs() != nil:
+		run = s.options.Logs.Run
+	case s.options.Queries != nil:
+		run = s.options.Queries.Run
+	default:
 		refuse(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the agent has no address for metrics: set --prometheus-url or --clickhouse-config")
 		return
 	}
@@ -270,7 +279,7 @@ func (s *session) query(q *agentv1.Query) {
 	}
 	go func() {
 		defer cancel()
-		s.options.Queries.Run(ctx, q, func(r *agentv1.QueryResult) error {
+		run(ctx, q, func(r *agentv1.QueryResult) error {
 			if r.GetLast() {
 				s.forget(q.GetId()) // before the server can send the next one
 				result := "answered"
