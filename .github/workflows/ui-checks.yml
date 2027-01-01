@@ -1,0 +1,109 @@
+name: UI checks
+
+# Checks, tests and builds the web UI in ui/. ci.yml calls it for pull requests, and
+# ui.yml for main and releases.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: ui
+
+jobs:
+  lint-and-typecheck:
+    name: UI Lint & Type Check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.4.5
+
+    - name: Install dependencies
+      run: bun install --frozen-lockfile
+
+    - name: Check that the API types match api/v2.yaml
+      run: bun run api:check
+
+    - name: Run ESLint
+      run: bun run lint
+
+    - name: Run TypeScript check
+      run: bun run tsc -b
+
+    - name: Run unit tests
+      run: bun run test
+
+  browser-tests:
+    name: UI Browser Tests
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.4.5
+
+    - name: Install dependencies
+      run: bun install --frozen-lockfile
+
+    - name: Run the browser tests
+      run: scripts/e2e.sh
+
+    - name: Keep the report
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: browser-test-report
+        path: ui/playwright-report
+
+    - name: Take the pictures again
+      if: failure()
+      run: scripts/e2e.sh --update-snapshots || true
+
+    - name: Keep the new pictures
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: new-pictures
+        path: ui/e2e/pictures
+
+  image:
+    name: UI Image
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+
+    # Only main writes this cache.
+    - name: Set up the builder
+      uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+      with:
+        cache-key: image-sartor-ui
+
+    - name: Build image
+      uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
+      with:
+        context: ui
+        load: true
+        tags: sartor-ui:test
+
+    - name: Run image smoke test
+      run: tests/image-smoke.sh sartor-ui:test
+
+    - name: Build image for arm64
+      uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
+      with:
+        context: ui
+        platforms: linux/arm64

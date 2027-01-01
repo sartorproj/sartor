@@ -2,7 +2,7 @@
 
 ## Setup
 
-You need [Bun](https://bun.sh). CI uses the version in [`.github/workflows/ui.yml`](../../.github/workflows/ui.yml). Run all commands on this page in the folder `ui`. `make help` lists the same for the root of the repository.
+You need [Bun](https://bun.sh). CI uses the version in [`.github/workflows/ui-checks.yml`](../../.github/workflows/ui-checks.yml). Run all commands on this page in the folder `ui`. `make help` lists the same for the root of the repository.
 
 ```bash
 bun install

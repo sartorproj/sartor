@@ -1,0 +1,145 @@
+name: Image
+description: Builds a Go image for amd64 and arm64, runs the amd64 one, and pushes both as one list if asked to.
+inputs:
+  name:
+    description: Name of the image at ghcr.io/sartorproj
+    required: true
+  dockerfile:
+    description: Path of the Dockerfile
+    required: true
+  description:
+    description: The label org.opencontainers.image.description
+    required: true
+  push:
+    description: Push the image; the job then needs packages write
+    default: "false"
+  registry:
+    description: Where the image goes
+    default: ghcr.io/sartorproj
+runs:
+  using: composite
+  steps:
+  # Only main writes this cache. No QEMU: the Dockerfiles cross-compile on $BUILDPLATFORM
+  # and the final stage has no RUN.
+  - name: Set up the builder
+    uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+    with:
+      cache-key: image-${{ inputs.name }}
+
+  - name: Login to GitHub Container Registry
+    if: inputs.push == 'true' && startsWith(inputs.registry, 'ghcr.io/')
+    uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+    with:
+      registry: ghcr.io
+      username: ${{ github.actor }}
+      password: ${{ github.token }}
+
+  - name: Extract metadata
+    id: meta
+    uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+    env:
+      DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+    with:
+      images: ${{ inputs.registry }}/${{ inputs.name }}
+      # v1.2.3 -> 1.2.3, 1.2, 1, v1.2.3, sha-<short>, latest (latest/major.minor skipped for pre-releases).
+      # main -> main, <short>, sha-<short> (never latest: flavor latest=auto only sets it for tag refs).
+      tags: |
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+        type=ref,event=tag
+        type=ref,event=branch
+        type=ref,event=pr
+        type=sha
+        type=sha,prefix=,enable=${{ github.ref == 'refs/heads/main' }}
+      labels: |
+        org.opencontainers.image.title=${{ inputs.name }}
+        org.opencontainers.image.description=${{ inputs.description }}
+        org.opencontainers.image.licenses=Apache-2.0
+      annotations: |
+        org.opencontainers.image.title=${{ inputs.name }}
+        org.opencontainers.image.description=${{ inputs.description }}
+        org.opencontainers.image.licenses=Apache-2.0
+
+  - name: Choose the tags that never move
+    id: fixed
+    shell: bash
+    env:
+      TAGS: ${{ steps.meta.outputs.tags }}
+    run: |
+      {
+        echo "tags<<END"
+        .github/scripts/move-tags.sh --fixed <<< "$TAGS"
+        echo "END"
+      } >> "$GITHUB_OUTPUT"
+
+  - name: Build amd64 image for smoke test
+    uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
+    with:
+      context: .
+      file: ${{ inputs.dockerfile }}
+      platforms: linux/amd64
+      load: true
+      push: false
+      provenance: false
+      tags: ${{ inputs.name }}:smoke
+      build-args: |
+        VERSION=${{ steps.meta.outputs.version }}
+        COMMIT=${{ github.sha }}
+        DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+
+  - name: Smoke test
+    shell: bash
+    env:
+      IMAGE: ${{ inputs.name }}:smoke
+      VERSION: ${{ steps.meta.outputs.version }}
+    run: |
+      set -euo pipefail
+      user=$(docker image inspect "$IMAGE" --format '{{.Config.User}}')
+      test "$user" = "65532:65532" || { echo "unexpected image user: $user"; exit 1; }
+      docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+        "$IMAGE" --version | tee /dev/stderr | grep -F "$VERSION"
+
+  - name: Build and push
+    id: build
+    uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
+    with:
+      context: .
+      file: ${{ inputs.dockerfile }}
+      platforms: linux/amd64,linux/arm64
+      push: ${{ inputs.push == 'true' }}
+      tags: ${{ steps.fixed.outputs.tags }}
+      labels: ${{ steps.meta.outputs.labels }}
+      annotations: ${{ steps.meta.outputs.annotations }}
+      provenance: mode=max
+      sbom: true
+      build-args: |
+        VERSION=${{ steps.meta.outputs.version }}
+        COMMIT=${{ github.sha }}
+        DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+
+  - name: Move the other tags
+    if: inputs.push == 'true'
+    shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ${{ inputs.registry }}/${{ inputs.name }}@${{ steps.build.outputs.digest }}
+      TAGS: ${{ steps.meta.outputs.tags }}
+    run: .github/scripts/move-tags.sh "$IMAGE" <<< "$TAGS"
+
+  - name: Summary
+    shell: bash
+    env:
+      IMAGE: ${{ inputs.registry }}/${{ inputs.name }}
+      PUSH: ${{ inputs.push }}
+      DIGEST: ${{ steps.build.outputs.digest }}
+      TAGS: ${{ steps.meta.outputs.tags }}
+    run: |
+      {
+        echo "### $IMAGE"
+        echo "Pushed: $PUSH"
+        echo "Digest: \`$DIGEST\`"
+        echo '```'
+        echo "$TAGS"
+        echo '```'
+      } >> "$GITHUB_STEP_SUMMARY"
