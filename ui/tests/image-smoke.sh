@@ -118,32 +118,32 @@ fi
 CASE="unset SARTOR_API_URL"
 start_ui unset
 expect / 200
-expect /api/v1/tailorings 502
+expect /api/v2/workloads 502
 if [ "$(docker exec "${PREFIX}-unset" id -u)" = 101 ]; then pass "$CASE: runs as UID 101"; else fail "$CASE: not UID 101"; fi
 stop_ui unset
 
 CASE="unresolvable SARTOR_API_URL"
 start_ui unresolvable -e SARTOR_API_URL=http://sartor-server.invalid:8080
 expect / 200
-expect /api/v1/tailorings 502
+expect /api/v2/workloads 502
 stop_ui unresolvable
 
 CASE="SARTOR_API_URL with a path"
 start_ui withpath -e SARTOR_API_URL="$STUB_URL/api"
-expect /api/v1/tailorings 502
+expect /api/v2/workloads 502
 stop_ui withpath
 
 CASE="resolvable upstream, no key"
 start_ui nokey -e SARTOR_API_URL="$STUB_URL"
-expect "/api/v1/tailorings?namespace=apps" 200 "stub uri=/api/v1/tailorings?namespace=apps key= role=viewer"
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key= role=viewer" -H 'X-API-Key: from-browser'
+expect "/api/v2/workloads?namespace=apps" 200 "stub uri=/api/v2/workloads?namespace=apps key= role=viewer"
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key= role=viewer" -H 'X-API-Key: from-browser'
 stop_ui nokey
 
 CASE="resolvable upstream, SARTOR_API_KEY set"
 start_ui key -e SARTOR_API_URL="$STUB_URL/" -e SARTOR_API_KEY=test-key
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key=test-key role=viewer"
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key=test-key role=viewer" -H 'X-API-Key: from-browser'
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key=test-key role=viewer" -H 'X-Sartor-Max-Role: admin'
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key=test-key role=viewer"
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key=test-key role=viewer" -H 'X-API-Key: from-browser'
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key=test-key role=viewer" -H 'X-Sartor-Max-Role: admin'
 expect / 200
 expect /scim/v2/example/Users 404
 expect /mcp 404
@@ -152,7 +152,7 @@ stop_ui key
 
 CASE="SARTOR_MAX_ROLE set"
 start_ui role -e SARTOR_API_URL="$STUB_URL" -e SARTOR_MAX_ROLE=operator
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key= role=operator" -H 'X-Sartor-Max-Role: admin'
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key= role=operator" -H 'X-Sartor-Max-Role: admin'
 stop_ui role
 
 CASE="SARTOR_SIGN_IN=true"
@@ -201,32 +201,32 @@ stop_ui cookie
 
 CASE="invalid SARTOR_MAX_ROLE"
 start_ui badrole -e SARTOR_API_URL="$STUB_URL" -e SARTOR_MAX_ROLE='owner"'
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key= role=viewer"
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key= role=viewer"
 stop_ui badrole
 
 CASE="SARTOR_API_KEY with trailing LF"
 start_ui keylf -e SARTOR_API_URL="$STUB_URL" -e SARTOR_API_KEY=$'test-key\n' -e SARTOR_MAX_ROLE=operator
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key=test-key role=operator" -H 'X-API-Key: from-browser' -H 'X-Sartor-Max-Role: admin'
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key=test-key role=operator" -H 'X-API-Key: from-browser' -H 'X-Sartor-Max-Role: admin'
 stop_ui keylf
 
 CASE="SARTOR_API_KEY with trailing CRLF"
 start_ui keycrlf -e SARTOR_API_URL="$STUB_URL" -e SARTOR_API_KEY=$'test-key\r\n'
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key=test-key role=viewer"
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key=test-key role=viewer"
 stop_ui keycrlf
 
 CASE="SARTOR_API_KEY with line break in the middle"
 start_ui keymid -e SARTOR_API_URL="$STUB_URL" -e SARTOR_API_KEY=$'test\nkey'
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key= role=viewer"
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key= role=viewer"
 stop_ui keymid
 
 CASE="SARTOR_API_URL with line break"
 start_ui urlnl -e SARTOR_API_URL="${STUB_URL}"$'\n'bad
-expect /api/v1/atelier 502
+expect /api/v2/settings 502
 stop_ui urlnl
 
 CASE="SARTOR_MAX_ROLE with line break"
 start_ui rolenl -e SARTOR_API_URL="$STUB_URL" -e SARTOR_MAX_ROLE=$'operator\n'
-expect /api/v1/atelier 200 "stub uri=/api/v1/atelier key= role=viewer"
+expect /api/v2/settings 200 "stub uri=/api/v2/settings key= role=viewer"
 stop_ui rolenl
 
 if [ "$failures" -ne 0 ]; then

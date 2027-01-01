@@ -37,8 +37,7 @@ type ContainerRequest struct {
 	ContainerName, ResourceType, Window       string
 }
 
-// ContainerQuery identifies the container usage queried by the Prometheus
-// time series endpoints.
+// ContainerQuery is the container whose usage is queried.
 type ContainerQuery struct {
 	Namespace     string
 	Workload      metrics.Workload
@@ -69,7 +68,7 @@ func NewContainerQuery(req ContainerRequest, defaultWindow time.Duration, found 
 	}
 
 	if q.Namespace == "" || req.Name == "" || q.ContainerName == "" || q.ResourceType == "" {
-		return q, fmt.Errorf("missing required parameters: namespace, name (or podNamePrefix), containerName, resourceType")
+		return q, fmt.Errorf("missing required parameters: namespace, name, containerName, resourceType")
 	}
 	if _, err := metrics.PodNameRegex(q.Workload); err != nil {
 		return q, err
@@ -94,17 +93,15 @@ func NewContainerQuery(req ContainerRequest, defaultWindow time.Duration, found 
 	return q, nil
 }
 
-// UsageSeriesOptions are the GetPrometheusMetrics parameters that select the
-// aggregated response. Unset, the legacy response is returned.
+// UsageSeriesOptions are how the pods are combined, and whether they are counted.
 type UsageSeriesOptions struct {
 	Aggregation string
 	PodCount    bool
 }
 
-// UsageSeriesResponse is the data returned by GetPrometheusMetrics when
-// aggregation or include is set. Points has one entry per step and is null
-// at steps without samples; PodCount is the number of pods with samples at
-// each step and is null unless include=podCount. Both are empty, with a
+// UsageSeriesResponse is the usage of a container over time. Points has one
+// entry per step and is null at steps without samples; PodCount is the number
+// of pods with samples at each step and is null unless it is asked for. Both are empty, with a
 // Reason, when no pod has samples in the window.
 type UsageSeriesResponse struct {
 	Aggregation  string                    `json:"aggregation"`
@@ -118,7 +115,7 @@ type UsageSeriesResponse struct {
 }
 
 // UsageSeries queries the usage of a container aggregated across the pods of
-// its workload, as returned by GetPrometheusMetrics with aggregation set.
+// its workload.
 func (s *Service) UsageSeries(ctx context.Context, q ContainerQuery, opts UsageSeriesOptions) (UsageSeriesResponse, error) {
 	promClient, err := q.Source, error(nil)
 	if promClient == nil {

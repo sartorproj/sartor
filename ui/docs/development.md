@@ -100,11 +100,10 @@ src/
 
 ## API
 
-All pages use the API v2. `api/v2.yaml` is a copy of the server's specification, and the types in `src/lib/v2/schema.d.ts` are generated from it. To update both:
+All pages use the API v2. `api/v2.yaml` is a copy of the server's specification, [`api/openapi/v2.yaml`](../../api/openapi/v2.yaml), and the types in `src/lib/v2/schema.d.ts` are generated from it. To update both after the specification changed:
 
 ```bash
-scripts/update-api.sh          # from the main branch of sartorproj/sartor
-scripts/update-api.sh v1.2.3   # from a tag, branch or commit
+scripts/update-api.sh
 ```
 
 API v2 endpoints used (`/api/v2/...`, `GET` where nothing else is said):

@@ -34,8 +34,8 @@ const (
 	maxConcurrentForecasts = 4
 )
 
-// ForecastResponse is the data returned by GetPrometheusForecast. Values are
-// in cores for CPU and in MiB for memory, as for GetPrometheusMetrics.
+// ForecastResponse is a forecast of the usage of a container. Values are in
+// cores for CPU and in MiB for memory.
 type ForecastResponse struct {
 	// History is the usage history the forecast is based on, at the
 	// strategy's query resolution.

@@ -190,13 +190,6 @@ func TestSwitchToServer(t *testing.T) {
 		got := answersOf(t, before.DeepCopy(), handlerOptions{database: db, fleet: analyses, agents: clusters.NewStore(db)})
 		// An install whose controller found the same answers the same.
 		want := answersOf(t, current.DeepCopy(), handlerOptions{})
-		for _, path := range []string{
-			"/tailorings", "/tailorings/apps/web", "/tailorings/apps/web/explanation", "/recommendations/apps/web",
-			"/dashboard/stats",
-			"/analytics/savings", "/analytics/savings/workloads", "/analytics/top-gains", "/analytics/verified-savings",
-		} {
-			assert.JSONEq(t, want.get("/api/v1"+path), got.get("/api/v1"+path), path)
-		}
 		// MCP knows all clusters, and says which one something is in.
 		where := regexp.MustCompile(`"(cluster|targetCluster)": ?"home",?`)
 		for tool, arguments := range map[string]map[string]any{
@@ -240,8 +233,11 @@ func TestSwitchToServer(t *testing.T) {
 		} else {
 			assert.EqualValues(t, serverMiB, *points.Items[0].MemoryRequestMiB)
 		}
-		for _, path := range []string{"/analytics/savings", "/analytics/top-gains", "/analytics/verified-savings"} {
-			assert.JSONEq(t, want.get("/api/v2"+path+"?cluster=home"), got.get("/api/v2"+path+"?cluster=home"), path)
+		for _, path := range []string{
+			"/workloads?cluster=home", "/clusters/home" + web,
+			"/analytics/savings?cluster=home", "/analytics/top-gains?cluster=home", "/analytics/verified-savings?cluster=home",
+		} {
+			assert.JSONEq(t, want.get("/api/v2"+path), got.get("/api/v2"+path), path)
 		}
 	}
 

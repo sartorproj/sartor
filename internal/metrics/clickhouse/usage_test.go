@@ -501,12 +501,6 @@ func TestUsageSeries(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, series.Points)
 		assert.Equal(t, "No cpu samples of container absent of Deployment apps/example-api in the last 1h0m0s.", series.Reason)
-
-		points, err := c.GetTimeSeriesMetrics(t.Context(), "apps", exampleAPI, "app", metrics.ResourceTypeMemory, window)
-		require.NoError(t, err)
-		require.NotEmpty(t, points)
-		assert.Less(t, len(points), 201, "steps without samples are left out")
-		assert.InDelta(t, 300, points[len(points)-1].Value, 1e-6)
 	})
 }
 

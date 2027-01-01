@@ -93,14 +93,12 @@ func TestIDPToken(t *testing.T) {
 	assert.Equal(t, "Alice", created[0].Actor.Name)
 	assert.Equal(t, actor.OriginAPI, created[0].Actor.Origin)
 
-	// It isn't a session, and nothing more than MCP and the API v2 takes it.
+	// It isn't a session, and it makes no other tokens.
 	for _, r := range allRoutes(t) {
 		switch {
 		case strings.HasPrefix(r.path, "/api/v2/auth/tokens"):
 			rec := do(s, r.method, r.path, bearer(token), `{"name": "another"}`)
 			assert.Equal(t, auth.CodeSessionRequired, codeOf(rec), r.path)
-		case strings.HasPrefix(r.path, "/api/v1"):
-			assert.Equal(t, http.StatusForbidden, do(s, r.method, r.path, bearer(token), "").Code, r.path)
 		}
 	}
 	for name, rec := range map[string]*httptest.ResponseRecorder{
@@ -350,7 +348,6 @@ func TestProtectedResource(t *testing.T) {
 		assert.Equal(t, `Bearer realm="sartor", error="invalid_token", `+challenge, rec.Header().Get("WWW-Authenticate"),
 			path)
 	}
-	assert.Empty(t, do(s, http.MethodGet, "/api/v1/strategies", nil, "").Header().Get("WWW-Authenticate"))
 }
 
 // TestSCIM_NoSecrets looks for every secret in the logs, the database and the answers.

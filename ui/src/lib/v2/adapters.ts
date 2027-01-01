@@ -196,7 +196,7 @@ export function discoveryReport(item: Schemas['ClusterDiscovery'], workloads: Sc
   };
 }
 
-/** A Fit Profile as the pages that read the API v1 one are made for. */
+/** A Fit Profile as the pages are made for, which have the fields of the Kubernetes object. */
 export function fitProfile(f: Schemas['FitProfile']): FitProfile {
   return {
     metadata: { name: f.name, namespace: f.namespace, creationTimestamp: f.createdAt, labels: f.labels },

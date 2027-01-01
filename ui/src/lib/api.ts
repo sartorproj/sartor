@@ -1037,7 +1037,7 @@ export interface FleetSavings {
   basis: string;
 }
 
-/** GET /api/v1/analytics/fleet: totals over all replicas, CPU in cores and memory in GiB. */
+/** GET /api/v2/analytics/fleet: totals over all replicas, CPU in cores and memory in GiB. */
 export interface FleetReport {
   coverage?: Coverage;
   scope: FleetScope;
@@ -1211,7 +1211,7 @@ export interface VerifiedChange {
   memoryGiB?: number;
 }
 
-/** GET /api/v1/analytics/verified-savings: decreases are positive. */
+/** GET /api/v2/analytics/verified-savings: decreases are positive. */
 export interface VerifiedSavingsReport {
   coverage?: Coverage;
   /** Verified changes only. */
@@ -1278,7 +1278,7 @@ export interface DiscoveryWorkload extends DiscoverySavings, JobTime {
   notes: string[];
   /** provisioning, containers, signals and confidence where a Tailoring has them, for the helpers that read one. */
   status: Tailoring['status'];
-  /** From the API v2, where a workload belongs to a cluster; the report of the API v1 has none. */
+  /** Absent in a report that `sartor scan` wrote. */
   cluster?: string;
   group?: string;
   component?: string;
@@ -1505,7 +1505,7 @@ export function normalizeGPUReport(raw: unknown): GPUReport | undefined {
   };
 }
 
-/** GET /api/v1/discovery/report: all workloads of the cluster, with or without a Tailoring. */
+/** What the scans of `/api/v2/discovery` found: all workloads, with or without a Tailoring. */
 export interface DiscoveryReport {
   coverage?: Coverage;
   schemaVersion: number;

@@ -165,6 +165,15 @@ func TestDiscoveredWorkloads(t *testing.T) {
 		assert.Equal(t, want, paged, query)
 	}
 
+	var all DiscoveredWorkloadList
+	c.get("/discovery/workloads", &all)
+	for _, w := range all.Items {
+		require.NotNil(t, w.Usage, w.Name)
+		require.Len(t, *w.Usage, 1, w.Name)
+		usage := (*w.Usage)[0]
+		assert.Equal(t, []string{"app", "500m", "500m"}, []string{usage.Name, usage.P95CPU.String(), usage.P99CPU.String()}, "what the metrics say")
+	}
+
 	var skipped SkippedWorkloadList
 	c.get("/discovery/skipped?kind=Deployment&namespace=apps", &skipped)
 	assert.Equal(t, 1, skipped.Total)

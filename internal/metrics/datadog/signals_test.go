@@ -145,9 +145,10 @@ func TestGetUsageSeries(t *testing.T) {
 	assert.Empty(t, got.PodCount)
 	assert.Contains(t, got.Reason, "No cpu samples of container app of Deployment apps/web")
 
-	points, err := c.GetTimeSeriesMetrics(t.Context(), "apps", web, "app", metrics.ResourceTypeMemory, 24*hour)
+	memory, err := c.GetUsageSeries(t.Context(), "apps", web, "app", metrics.ResourceTypeMemory, metrics.AggregationMax, 24*hour, false)
 	require.NoError(t, err)
-	assert.InDelta(t, 128, len(points), 1)
+	assert.Len(t, memory.Points, 144)
+	assert.Nil(t, memory.PodCount)
 
 	f.asked()
 	for _, err := range []error{

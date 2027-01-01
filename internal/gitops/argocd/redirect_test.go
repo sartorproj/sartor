@@ -28,30 +28,13 @@ import (
 )
 
 func TestRedirects(t *testing.T) {
-	for name, send := range map[string]func(*testing.T, *Client) error{
-		"list": func(t *testing.T, c *Client) error { _, err := c.ListApplications(t.Context()); return err },
-		"sync": func(t *testing.T, c *Client) error {
-			_, err := c.Sync(t.Context(), "app", "argocd", SyncRequest{})
-			return err
-		},
-		"refresh": func(t *testing.T, c *Client) error {
-			_, err := c.Refresh(t.Context(), "app", "argocd", false)
-			return err
-		},
-		"get": func(t *testing.T, c *Client) error {
-			_, err := c.GetApplication(t.Context(), "app", "argocd")
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			call := func(t *testing.T, _ *httptest.Server, address string) error {
-				t.Helper()
-				return send(t, NewClient(Config{ServerURL: address, Token: "example-token", InsecureSkipVerify: true}, nil))
-			}
-			redirecttest.Refused(t, call)
-			redirecttest.Followed(t, call)
-		})
+	call := func(t *testing.T, _ *httptest.Server, address string) error {
+		t.Helper()
+		_, err := NewClient(Config{ServerURL: address, Token: "example-token", InsecureSkipVerify: true}, nil).ListApplications(t.Context())
+		return err
 	}
+	redirecttest.Refused(t, call)
+	redirecttest.Followed(t, call)
 }
 
 func TestLoginPageOnTheSameServer(t *testing.T) {

@@ -90,7 +90,7 @@ func decode(content, hash, status []byte, revision *int64) (*autoscalingv1alpha1
 	if err := json.Unmarshal(content, t); err != nil {
 		return nil, fmt.Errorf("the Tailoring can't be read: %w", err)
 	}
-	// A client for Kubernetes leaves it out too, and API v1 returns what it reads.
+	// A client for Kubernetes leaves it out too.
 	t.TypeMeta = metav1.TypeMeta{}
 	t.Status = autoscalingv1alpha1.TailoringStatus{}
 	if status != nil {

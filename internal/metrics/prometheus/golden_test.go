@@ -106,14 +106,6 @@ func TestClient_GoldenQueries(t *testing.T) {
 			{"GetContainerMetrics", func() error { _, err := c.GetContainerMetrics(ctx, "apps", w, window); return err }},
 			{"GetPeakPodMemory", func() error { _, err := c.GetPeakPodMemory(ctx, "apps", w, window, 98); return err }},
 			{"GetContainerHistory", func() error { _, err := c.GetContainerHistory(ctx, "apps", w, window, 5*time.Minute); return err }},
-			{"GetTimeSeriesMetrics cpu", func() error {
-				_, err := c.GetTimeSeriesMetrics(ctx, "apps", w, "app", ResourceTypeCPU, window)
-				return err
-			}},
-			{"GetTimeSeriesMetrics memory", func() error {
-				_, err := c.GetTimeSeriesMetrics(ctx, "apps", w, "app", ResourceTypeMemory, window)
-				return err
-			}},
 			{"GetUsageSeries cpu max", func() error {
 				_, err := c.GetUsageSeries(ctx, "apps", w, "app", ResourceTypeCPU, AggregationMax, window, true)
 				return err

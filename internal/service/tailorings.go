@@ -214,10 +214,8 @@ func notReadyCause(conditions []metav1.Condition) *metav1.Condition {
 	return cmp.Or(failed(engine.ConditionTypeTargetFound), failed(engine.ConditionTypeAnalyzed), ready)
 }
 
-// ExplanationResponse is the data returned by
-// GET /api/v1/tailorings/{namespace}/{name}/explanation: how each recommended
-// value of the last analysis was calculated, and advice on which autoscaler
-// fits each resource. Containers is empty, with a Reason, when there is no
+// ExplanationResponse is how each recommended value of the last analysis was
+// calculated, and advice on which autoscaler fits each resource. Containers is empty, with a Reason, when there is no
 // explanation yet.
 type ExplanationResponse struct {
 	Namespace  string                                     `json:"namespace"`

@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
 func TestRequestMiddleware(t *testing.T) {
@@ -62,5 +63,219 @@ func TestRequestMiddleware(t *testing.T) {
 		assert.Regexp(t, "^req_[a-z0-9]{26}$", got.ID, name)
 		h.ServeHTTP(second, r)
 		assert.NotEqual(t, first.Header().Get(RequestIDHeader), second.Header().Get(RequestIDHeader))
+	}
+}
+
+func TestAuthMiddleware(t *testing.T) {
+	tests := []struct {
+		name           string
+		apiKeys        map[string]bool
+		headerKey      string
+		queryKey       string
+		expectedStatus int
+	}{
+		{
+			name:           "valid header key",
+			apiKeys:        map[string]bool{"valid-key": true},
+			headerKey:      "valid-key",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "valid query key",
+			apiKeys:        map[string]bool{"valid-key": true},
+			queryKey:       "valid-key",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "invalid key",
+			apiKeys:        map[string]bool{"valid-key": true},
+			headerKey:      "invalid-key",
+			expectedStatus: http.StatusForbidden,
+		},
+		{
+			name:           "missing key",
+			apiKeys:        map[string]bool{"valid-key": true},
+			expectedStatus: http.StatusUnauthorized,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+
+			middleware := auth.Middleware(auth.Keys{Secret: tt.apiKeys}, handler)
+
+			path := "/mcp"
+			if tt.queryKey != "" {
+				path += "?api_key=" + tt.queryKey
+			}
+
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			if tt.headerKey != "" {
+				req.Header.Set("X-API-Key", tt.headerKey)
+			}
+
+			rec := httptest.NewRecorder()
+			middleware.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.expectedStatus, rec.Code)
+		})
+	}
+}
+
+func TestAuthMiddleware_SkipHealthEndpoints(t *testing.T) {
+	healthPaths := []string{"/healthz", "/readyz"}
+
+	for _, path := range healthPaths {
+		t.Run(path, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+
+			// Empty API keys - should still pass for health endpoints
+			middleware := auth.Middleware(auth.Keys{}, handler)
+
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+			middleware.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+		})
+	}
+}
+
+func TestAuthMiddleware_BearerToken(t *testing.T) {
+	handler := auth.Middleware(auth.Keys{Secret: map[string]bool{"example-key": true}}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for header, want := range map[string]int{
+		"Bearer example-key": http.StatusOK,
+		"Bearer wrong":       http.StatusForbidden,
+		"Basic example-key":  http.StatusUnauthorized,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		assert.Equal(t, want, rec.Code, header)
+	}
+}
+
+func TestCORSMiddleware(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	tests := []struct {
+		name        string
+		origins     []string
+		method      string
+		origin      string
+		preflight   bool
+		wantStatus  int
+		wantAllowed string
+	}{
+		{"allowed origin GET", []string{"https://ui.example.com"}, http.MethodGet, "https://ui.example.com", false, http.StatusOK, "https://ui.example.com"},
+		{"allowed origin with trailing slash in config", []string{"https://ui.example.com/"}, http.MethodGet, "https://ui.example.com", false, http.StatusOK, "https://ui.example.com"},
+		{"disallowed origin GET gets no CORS headers", []string{"https://ui.example.com"}, http.MethodGet, "https://evil.example.com", false, http.StatusOK, ""},
+		{"same-origin request without Origin", []string{"https://ui.example.com"}, http.MethodGet, "", false, http.StatusOK, ""},
+		{"allowed preflight", []string{"https://ui.example.com"}, http.MethodOptions, "https://ui.example.com", true, http.StatusNoContent, "https://ui.example.com"},
+		{"disallowed preflight", []string{"https://ui.example.com"}, http.MethodOptions, "https://evil.example.com", true, http.StatusNoContent, ""},
+		{"explicit wildcard", []string{"*"}, http.MethodGet, "https://any.example.com", false, http.StatusOK, "*"},
+		{"no origins configured", nil, http.MethodGet, "https://ui.example.com", false, http.StatusOK, ""},
+		{"non-preflight OPTIONS passes through", []string{"https://ui.example.com"}, http.MethodOptions, "https://ui.example.com", false, http.StatusOK, "https://ui.example.com"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, "/mcp", nil)
+			if tt.origin != "" {
+				req.Header.Set("Origin", tt.origin)
+			}
+			if tt.preflight {
+				req.Header.Set("Access-Control-Request-Method", "GET")
+				req.Header.Set("Access-Control-Request-Headers", "x-api-key")
+			}
+			rec := httptest.NewRecorder()
+			CORSMiddleware(tt.origins, ok).ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Equal(t, tt.wantAllowed, rec.Header().Get("Access-Control-Allow-Origin"))
+			if tt.wantAllowed != "" {
+				assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "X-API-Key")
+				assert.Contains(t, rec.Header().Get("Access-Control-Allow-Methods"), "GET")
+			}
+		})
+	}
+}
+
+func TestWrapHandler_CORSOutsideAuth(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	keys := map[string]bool{"k1": true}
+	origins := []string{"https://ui.example.com"}
+
+	tests := []struct {
+		name        string
+		keys        map[string]bool
+		method      string
+		preflight   bool
+		apiKey      string
+		wantStatus  int
+		wantAllowed string
+	}{
+		{"preflight without key is not rejected by auth", keys, http.MethodOptions, true, "", http.StatusNoContent, "https://ui.example.com"},
+		{"GET without key is rejected but readable cross-origin", keys, http.MethodGet, false, "", http.StatusUnauthorized, "https://ui.example.com"},
+		{"GET with wrong key", keys, http.MethodGet, false, "nope", http.StatusForbidden, "https://ui.example.com"},
+		{"GET with key", keys, http.MethodGet, false, "k1", http.StatusOK, "https://ui.example.com"},
+		{"non-preflight OPTIONS still needs a key", keys, http.MethodOptions, false, "", http.StatusUnauthorized, "https://ui.example.com"},
+		{"no keys configured", nil, http.MethodGet, false, "", http.StatusOK, "https://ui.example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, "/mcp", nil)
+			req.Header.Set("Origin", "https://ui.example.com")
+			if tt.preflight {
+				req.Header.Set("Access-Control-Request-Method", "GET")
+			}
+			if tt.apiKey != "" {
+				req.Header.Set("X-API-Key", tt.apiKey)
+			}
+			rec := httptest.NewRecorder()
+			WrapHandler(ok, auth.Keys{Secret: tt.keys}, origins).ServeHTTP(rec, req)
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Equal(t, tt.wantAllowed, rec.Header().Get("Access-Control-Allow-Origin"))
+		})
+	}
+
+	t.Run("no CORS by default", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		req.Header.Set("Origin", "https://evil.example.com")
+		req.Header.Set("X-API-Key", "k1")
+		rec := httptest.NewRecorder()
+		WrapHandler(ok, auth.Keys{Secret: keys}, ParseOrigins("")).ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Empty(t, rec.Header().Get("Access-Control-Allow-Origin"))
+	})
+}
+
+func TestParseOrigins(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{" , ", nil},
+		{"https://a.example.com", []string{"https://a.example.com"}},
+		{"https://a.example.com, https://b.example.com,", []string{"https://a.example.com", "https://b.example.com"}},
+		{"*", []string{"*"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			assert.Equal(t, tt.want, ParseOrigins(tt.in))
+		})
 	}
 }

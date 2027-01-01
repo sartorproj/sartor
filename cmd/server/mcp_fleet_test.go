@@ -54,7 +54,7 @@ import (
 // newMCPFleet starts a server in the cluster home that knows the Tailorings of others, and
 // scans them. It returns how to connect with a new key for some clusters, or for all.
 func newMCPFleet(t *testing.T, own *autoscalingv1alpha1.Tailoring, others map[string]*autoscalingv1alpha1.Tailoring) (
-	as func(role access.Role, only ...string) (answers, string), db *database.DB, handler http.Handler,
+	as func(role access.Role, only ...string) answers, db *database.DB, handler http.Handler,
 ) {
 	t.Helper()
 	db = databasetest.New(t)
@@ -79,7 +79,7 @@ func newMCPFleet(t *testing.T, own *autoscalingv1alpha1.Tailoring, others map[st
 	})
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return func(role access.Role, only ...string) (answers, string) {
+	return func(role access.Role, only ...string) answers {
 		t.Helper()
 		token, _, err := keys.Create(t.Context(), apikey.Key{
 			Name: "test", Role: role, Clusters: only, CreatedBy: actor.Actor{Kind: actor.System},
@@ -87,7 +87,7 @@ func newMCPFleet(t *testing.T, own *autoscalingv1alpha1.Tailoring, others map[st
 		require.NoError(t, err)
 		session, err := connect(t, srv.URL+mcpPath, bearer(token))
 		require.NoError(t, err)
-		return answers{T: t, mcp: session}, token
+		return answers{T: t, mcp: session}
 	}, db, handler
 }
 
@@ -165,7 +165,7 @@ func usageIn(cluster string) map[string]any {
 // TestMCP_Fleet asks a server about several clusters, with keys for all and for some.
 func TestMCP_Fleet(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Hour)
-	as, _, handler := newMCPFleet(t, analyzedWith(256, at), map[string]*autoscalingv1alpha1.Tailoring{
+	as, _, _ := newMCPFleet(t, analyzedWith(256, at), map[string]*autoscalingv1alpha1.Tailoring{
 		"east": analyzedWith(512, at), "west": analyzedWith(512, at),
 	})
 	seen := func(a answers) (names []string) {
@@ -190,14 +190,14 @@ func TestMCP_Fleet(t *testing.T) {
 		}
 		return arguments
 	}
-	everywhere, _ := as(access.Operator)
+	everywhere := as(access.Operator)
 	assert.Equal(t, []string{"home", "east", "west"}, seen(everywhere))
 	assert.True(t, canApply(everywhere))
 	everywhere.refused("get_tailoring", web(""), "set cluster to one of home, east, west")
 	everywhere.refused("get_tailoring", web("north"), "no Tailoring apps/web found")
 	assert.Contains(t, everywhere.tool("get_tailoring", web("west")), `"cluster":"west"`)
 
-	east, eastKey := as(access.Operator, "east")
+	east := as(access.Operator, "east")
 	assert.Equal(t, []string{"east"}, seen(east))
 	assert.True(t, canApply(east))
 	assert.Contains(t, east.tool("get_tailoring", web("")), `"cluster":"east"`)
@@ -208,19 +208,13 @@ func TestMCP_Fleet(t *testing.T) {
 	east.refused("get_workload_metrics", usageIn("east"), "the agent of the cluster is not connected")
 	east.refused("get_gpu_report", nil, "needs rights for all clusters")
 	var plan service.ApplyResult
-	home, _ := as(access.Operator, "home")
+	home := as(access.Operator, "home")
 	require.NoError(t, json.Unmarshal([]byte(home.tool(applyTool, map[string]any{"workload": "web"})), &plan))
 	assert.Equal(t, 1, plan.Matched, "those of other clusters don't match")
 
-	viewer, _ := as(access.Viewer, "east")
+	viewer := as(access.Viewer, "east")
 	assert.Equal(t, []string{"east"}, seen(viewer))
 	assert.False(t, canApply(viewer))
-
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/tailorings", nil)
-	request.Header.Set("Authorization", "Bearer "+eastKey)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, request)
-	assert.Equal(t, http.StatusForbidden, w.Code, "the API v1 knows no limited keys")
 }
 
 // TestMCP_Forecast has a forecast for one of two workloads.
@@ -230,7 +224,7 @@ func TestMCP_Forecast(t *testing.T) {
 		"east": analyzedWith(512, at),
 	})
 	fleettest.Forecast(t, db, "east", "apps", "Deployment", "web")
-	a, _ := as(access.Viewer)
+	a := as(access.Viewer)
 	detail := func(cluster string) (out api.MCPTailoringDetail) {
 		arguments := map[string]any{"namespace": "apps", "name": "web", "cluster": cluster}
 		require.NoError(t, json.Unmarshal([]byte(a.tool("get_tailoring", arguments)), &out))
@@ -258,24 +252,24 @@ func TestMCP_FleetScope(t *testing.T) {
 	}
 	get := map[string]any{"namespace": "apps", "name": "web"}
 
-	west, _ := as(access.Operator, "west")
+	west := as(access.Operator, "west")
 	assert.Contains(t, west.tool("get_tailoring", get), `"cluster":"east"`)
 	assert.Equal(t, 1, matched(west))
-	east, _ := as(access.Operator, "east")
+	east := as(access.Operator, "east")
 	east.refused("get_tailoring", get, "no Tailoring apps/web found")
 	assert.Zero(t, matched(east), "it can't change a workload of another cluster through its own Tailoring")
-	both, _ := as(access.Operator, "north", "west")
+	both := as(access.Operator, "north", "west")
 	assert.Equal(t, 2, matched(both))
-	all, _ := as(access.Operator)
+	all := as(access.Operator)
 	assert.Equal(t, 3, matched(all))
-	viewer, _ := as(access.Viewer, "west")
+	viewer := as(access.Viewer, "west")
 	result, err := viewer.mcp.CallTool(t.Context(), &mcp.CallToolParams{
 		Name: applyTool, Arguments: map[string]any{"workload": "web"},
 	})
 	assert.True(t, err != nil || result.IsError, "a viewer can't, also when it knows the name of the tool")
 
 	// What needs the metrics of the cluster of the server.
-	home, _ := as(access.Viewer, "home")
+	home := as(access.Viewer, "home")
 	home.refused("get_workload_metrics", usageIn("west"), "no rights for the cluster \"west\"")
 	home.refused("get_workload_metrics", usageIn(""), "")
 	all.refused("get_workload_metrics", usageIn("nowhere"), "")
@@ -296,13 +290,13 @@ func TestMCP_FleetGPUReport(t *testing.T) {
 		require.NoError(t, err)
 	}
 	in := func(cluster string) map[string]any { return map[string]any{"cluster": cluster} }
-	all, _ := as(access.Viewer)
+	all := as(access.Viewer)
 	assert.Contains(t, all.tool("get_gpu_report", in("east")), "that of east")
 	all.refused("get_gpu_report", in("west"), "no usage")
 	all.refused("get_gpu_report", in("north"), "no finished scan")
 	assert.NotContains(t, all.call("get_gpu_report", in("home")).Content[0].(*mcp.TextContent).Text, "that of east")
 	for _, cluster := range []string{"", "east", "home"} {
-		east, _ := as(access.Admin, "east")
+		east := as(access.Admin, "east")
 		east.refused("get_gpu_report", in(cluster), "needs rights for all clusters")
 	}
 }
@@ -330,7 +324,7 @@ func TestMCP_ConsolidationBlockers(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(a.tool(tool, arguments)), &out))
 		return out.Clusters
 	}
-	all, _ := as(access.Viewer)
+	all := as(access.Viewer)
 	var got []api.MCPClusterConsolidation
 	require.Eventually(t, func() bool {
 		got = ask(all, nil)
@@ -351,7 +345,7 @@ func TestMCP_ConsolidationBlockers(t *testing.T) {
 	all.refused(tool, map[string]any{"cluster": "nowhere"}, "no cluster \"nowhere\"")
 	all.refused(tool, map[string]any{"limit": 101}, "limit")
 
-	east, _ := as(access.Viewer, "east")
+	east := as(access.Viewer, "east")
 	got = ask(east, nil)
 	require.Len(t, got, 1)
 	assert.Equal(t, "east", got[0].Cluster)

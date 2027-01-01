@@ -277,148 +277,6 @@ func newGoldenEnv(t *testing.T) (*goldenUpstream, *recEnv) {
 	return u, env
 }
 
-// sortedByName orders the data of an answer that comes in random order.
-func sortedByName(body []byte) []byte {
-	var answer struct {
-		Success bool             `json:"success"`
-		Data    []map[string]any `json:"data"`
-	}
-	if json.Unmarshal(body, &answer) != nil {
-		return body
-	}
-	slices.SortFunc(answer.Data, func(a, b map[string]any) int { return strings.Compare(fmt.Sprint(a["name"]), fmt.Sprint(b["name"])) })
-	out, _ := json.Marshal(answer)
-	return out
-}
-
-type goldenAnswer struct {
-	Request  string          `json:"request"`
-	Status   int             `json:"status"`
-	Header   http.Header     `json:"header"`
-	Body     json.RawMessage `json:"body"`
-	Upstream []string        `json:"upstream,omitempty"`
-}
-
-// TestGolden_REST compares what every endpoint answers, and what it asks
-// Prometheus, OpenCost and Argo CD, with testdata/golden/rest-*.json. After an
-// intended change, run the test with -update and review the diff.
-func TestGolden_REST(t *testing.T) {
-	const web = recNamespace + "/web"
-	series := "?namespace=" + recNamespace + "&name=api&cluster=" + recClusterA + "&containerName=app&resourceType="
-	groups := map[string][]string{
-		"tailorings": {
-			"GET /api/v1/tailorings", "GET /api/v1/tailorings?namespace=" + recNamespace, "GET /api/v1/tailorings?namespace=none",
-			"GET /api/v1/tailorings/" + web, "GET /api/v1/tailorings/" + web + "/explanation",
-			"GET /api/v1/tailorings/" + recNamespace + "/renamed-" + recClusterB,
-			"GET /api/v1/tailorings/" + recNamespace + "/pending-" + recClusterC + "/explanation",
-			"GET /api/v1/tailorings/" + recNamespace + "/missing", "GET /api/v1/tailorings/web", "POST /api/v1/tailorings/" + web + "/explanation",
-			"GET /api/v1/recommendations/" + web, "GET /api/v1/recommendations/" + recNamespace + "/pending-" + recClusterC,
-			"GET /api/v1/recommendations/" + recNamespace + "/renamed-" + recClusterB,
-			"GET /api/v1/recommendations/" + recNamespace + "/missing", "GET /api/v1/recommendations/web",
-		},
-		"settings": {
-			"GET /api/v1/atelier", "GET /api/v1/dashboard/stats", "GET /api/v1/strategies", "GET /api/v1/strategies/percentile", "GET /api/v1/strategies/none",
-			"GET /api/v1/fitprofiles", "GET /api/v1/fitprofiles?namespace=none", "GET /api/v1/fitprofiles/" + recNamespace + "/example-profile",
-			"GET /api/v1/fitprofiles/" + recNamespace + "/missing", "GET /api/v1/fitprofiles/one", "GET /api/v1/discovery/report",
-		},
-		"analytics": {
-			"GET /api/v1/analytics/savings", "GET /api/v1/analytics/savings?cpuPricePerCoreHour=0.03&memPricePerGiBHour=0.004",
-			"GET /api/v1/analytics/savings?cpuPricePerCoreHour=x", "GET /api/v1/analytics/savings?pricingProvider=none", "POST /api/v1/analytics/savings",
-			"GET /api/v1/analytics/savings/workloads", "GET /api/v1/analytics/savings/workloads?sort=cost.netPerMonth&order=asc&limit=1&offset=1",
-			"GET /api/v1/analytics/savings/workloads?sort=none", "GET /api/v1/analytics/savings/workloads?cluster=" + recClusterA,
-			"GET /api/v1/analytics/top-gains", "GET /api/v1/analytics/top-gains?limit=1", "GET /api/v1/analytics/top-gains?limit=x",
-			"GET /api/v1/analytics/verified-savings", "GET /api/v1/analytics/verified-savings?limit=1",
-		},
-		"fleet": {
-			"GET /api/v1/analytics/fleet", "GET /api/v1/analytics/fleet?scope=all", "GET /api/v1/analytics/fleet?window=1x", "GET /api/v1/analytics/fleet?scope=none",
-		},
-		"argocd": {
-			"GET /api/v1/argocd/apps", "GET /api/v1/argocd/apps/argocd/web", "GET /api/v1/argocd/apps/argocd/missing", "GET /api/v1/argocd/apps/web",
-			"POST /api/v1/argocd/apps/argocd/web/sync", "GET /api/v1/argocd/apps/argocd/web/sync",
-			"POST /api/v1/argocd/apps/argocd/web/refresh", "POST /api/v1/argocd/apps/argocd/web/refresh?hard=true", "GET /api/v1/argocd/apps/argocd/web/refresh",
-			"GET /api/v1/argocd/detect?namespace=" + recNamespace + "&workload=web", "GET /api/v1/argocd/detect?namespace=" + recNamespace + "&workload=none&cluster=east",
-			"GET /api/v1/argocd/detect",
-		},
-		"metrics": {
-			"GET /api/v1/metrics/" + web, "GET /api/v1/metrics/" + recNamespace + "/api-" + recClusterA, "GET /api/v1/metrics/" + recNamespace + "/missing", "GET /api/v1/metrics/web",
-			"GET /api/v1/prometheus/metrics" + series + "cpu&window=30m", "GET /api/v1/prometheus/metrics" + series + "memory&window=30m&aggregation=avg&include=podCount",
-			"GET /api/v1/prometheus/metrics" + series + "disk", "GET /api/v1/prometheus/metrics" + series + "cpu&window=9000h", "GET /api/v1/prometheus/metrics",
-			"GET /api/v1/prometheus/metrics" + series + "cpu&aggregation=none", "GET /api/v1/prometheus/metrics" + series + "cpu&kind=CronJob&window=30m",
-			"GET /api/v1/prometheus/metrics?namespace=" + recNamespace + "&podNamePrefix=web&containerName=app&resourceType=cpu",
-			"GET /api/v1/prometheus/forecast" + series + "cpu&window=24h&horizon=6h", "GET /api/v1/prometheus/forecast" + series + "cpu&horizon=x",
-			"GET /api/v1/prometheus/forecast" + series + "cpu&confidence=2", "GET /api/v1/prometheus/forecast",
-		},
-		"opencost": {
-			"GET /api/v1/opencost/allocations", "GET /api/v1/opencost/allocations?window=1d&aggregate=controller&step=1h&resolution=1m", "GET /api/v1/opencost/summary",
-			"GET /api/v1/opencost/namespaces?window=1d", "GET /api/v1/opencost/controllers?namespace=" + recNamespace, "GET /api/v1/opencost/controllers?namespace=none",
-			"GET /api/v1/opencost/health", "GET /api/v1/opencost/analytics/resources", "GET /api/v1/opencost/analytics/costs", "GET /api/v1/opencost/analytics/cluster",
-			"GET /api/v1/opencost/namespace/" + recNamespace, "GET /api/v1/opencost/namespace/", "GET /api/v1/opencost/metrics",
-		},
-	}
-	answers := func(u *goldenUpstream, h *Handler, requests []string) []goldenAnswer {
-		mux := http.NewServeMux()
-		h.RegisterRoutes(mux)
-		out := make([]goldenAnswer, 0, len(requests))
-		for _, request := range requests {
-			method, target, _ := strings.Cut(request, " ")
-			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
-			body := rec.Body.Bytes()
-			if target == "/api/v1/strategies" {
-				body = sortedByName(body)
-			}
-			if !json.Valid(body) {
-				body, _ = json.Marshal(rec.Body.String())
-			}
-			upstream := u.taken()
-			if strings.HasPrefix(target, "/api/v1/analytics/fleet") {
-				// Each UTC day is asked for on its own, and in the last hour of a
-				// day the window covers one day less.
-				upstream = slices.Compact(upstream)
-			}
-			out = append(out, goldenAnswer{Request: request, Status: rec.Code, Header: rec.Header(), Body: body, Upstream: upstream})
-		}
-		return out
-	}
-	for name, requests := range groups {
-		t.Run(name, func(t *testing.T) {
-			u, env := newGoldenEnv(t)
-			u.assertGolden(t, "rest-"+name, answers(u, env.h, requests))
-		})
-	}
-
-	var all []string
-	for _, name := range []string{"tailorings", "settings", "analytics", "fleet", "argocd", "metrics", "opencost"} {
-		for _, r := range groups[name] {
-			if strings.HasPrefix(r, "GET ") {
-				all = append(all, r)
-			}
-		}
-	}
-	short := func(out []goldenAnswer) map[string]any {
-		errs := map[string]any{}
-		for _, a := range out {
-			var body Response
-			_ = json.Unmarshal(a.Body, &body)
-			errs[a.Request] = fmt.Sprintf("%d %s", a.Status, body.Error)
-		}
-		return errs
-	}
-	t.Run("upstream down", func(t *testing.T) {
-		u, env := newGoldenEnv(t)
-		u.down = true
-		u.assertGolden(t, "rest-upstream-down", short(answers(u, env.h, all)))
-	})
-	t.Run("no Atelier", func(t *testing.T) {
-		u := newGoldenUpstream(t)
-		u.assertGolden(t, "rest-no-atelier", short(answers(u, newRecEnv(t).h, all)))
-	})
-	t.Run("API server down", func(t *testing.T) {
-		u := newGoldenUpstream(t)
-		u.assertGolden(t, "rest-api-server-down", short(answers(u, NewHandler(failingListClient()), all)))
-	})
-}
-
 func TestGolden_Discovery(t *testing.T) {
 	u := newGoldenUpstream(t)
 	atelier := goldenFleet(u.URL)[0]
@@ -428,11 +286,12 @@ func TestGolden_Discovery(t *testing.T) {
 	h.StartDiscovery(ctx, service.DiscoveryOptions{Interval: time.Hour, Namespaces: []string{recNamespace}, Cluster: recClusterA})
 	var report any
 	require.Eventually(t, func() bool {
-		mux := http.NewServeMux()
-		h.RegisterRoutes(mux)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/discovery/report", nil))
-		return rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &report) == nil
+		status, err := h.service.Discovery()
+		if err != nil || status.Report == nil {
+			return false
+		}
+		content, err := json.Marshal(status.Report)
+		return err == nil && json.Unmarshal(content, &report) == nil
 	}, 10*time.Second, 10*time.Millisecond)
 	u.assertGolden(t, "discovery", map[string]any{"report": report, "upstream": u.taken()})
 }

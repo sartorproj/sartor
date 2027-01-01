@@ -28,9 +28,9 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 )
 
-// ARIMAForecastModelKeys are the ARIMA parameters that select the model of a
+// arimaForecastModelKeys are the ARIMA parameters that select the model of a
 // forecast; see NewForecastConfig.
-var ARIMAForecastModelKeys = []string{paramMode, paramSeasonal, paramOrder, paramSeasonalOrder, paramSeasonalPeriod}
+var arimaForecastModelKeys = []string{paramMode, paramSeasonal, paramOrder, paramSeasonalOrder, paramSeasonalPeriod}
 
 // ForecastPoint is one step of a usage forecast.
 type ForecastPoint struct {
@@ -60,7 +60,7 @@ type ForecastConfig struct {
 
 // NewForecastConfig validates a forecast configuration. horizon must be in
 // (0, 168h] and confidence in (0, 1). model holds the
-// ARIMAForecastModelKeys parameters of an ARIMA FitProfile, validated as for a
+// arimaForecastModelKeys parameters of an ARIMA FitProfile, validated as for a
 // FitProfile; nil selects the order automatically. History is downsampled to
 // the strategy's default maxSamples.
 func NewForecastConfig(horizon time.Duration, confidence float64, model map[string]interface{}) (ForecastConfig, error) {
@@ -70,7 +70,7 @@ func NewForecastConfig(horizon time.Duration, confidence float64, model map[stri
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if !slices.Contains(ARIMAForecastModelKeys, key) {
+		if !slices.Contains(arimaForecastModelKeys, key) {
 			return ForecastConfig{}, fmt.Errorf("unknown model parameter %q", key)
 		}
 	}

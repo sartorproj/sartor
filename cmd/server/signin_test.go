@@ -301,7 +301,7 @@ func TestAttack_KeyNextToSession(t *testing.T) {
 						"X-Sartor-Max-Role", "admin")
 					for _, r := range []route{{http.MethodGet, "/api/v2/clusters"}, {http.MethodGet, "/api/v2/server-info"},
 						{http.MethodGet, "/api/v2/auth/session"}, {http.MethodPut, "/api/v2/access-rules/x"},
-						{http.MethodGet, "/api/v1/strategies"}, {http.MethodPost, mcpPath}} {
+						{http.MethodPost, mcpPath}} {
 						rec := b.Send(r.method, r.path, rule, headers...)
 						assert.Equal(t, http.StatusBadRequest, rec.Code, "%s with a key: %s %s", name, r.method, r.path)
 						if strings.HasPrefix(r.path, "/api/v2") {
@@ -346,7 +346,7 @@ func TestAttack_ProxyWithKey(t *testing.T) {
 	for _, key := range []string{testAPIKey, s.key(apikey.Key{Role: access.Admin})} {
 		for _, headers := range []map[string]string{{"X-API-Key": key}, {"Authorization": "Bearer " + key}} {
 			headers["Sec-Fetch-Site"] = "same-origin"
-			for _, path := range []string{"/api/v2/clusters", "/api/v1/strategies", mcpPath} {
+			for _, path := range []string{"/api/v2/clusters", mcpPath} {
 				assert.Equal(t, http.StatusForbidden, do(s, http.MethodGet, path, headers, "").Code, path)
 			}
 		}
@@ -392,19 +392,16 @@ func TestAttack_WrongPlace(t *testing.T) {
 	session := alice.Cookies[sessionCookie].Value
 	idToken := signintest.SignWith(s.main.Key, "first", map[string]any{"iss": s.main.URL, "aud": "sartor", "sub": "alice"})
 
-	for _, path := range []string{mcpPath, "/api/v1/strategies"} {
-		rec := alice.Send(http.MethodPost, path, initializeBody, "Content-Type", "application/json")
-		assert.Equal(t, http.StatusUnauthorized, rec.Code, "the cookie on %s", path)
-		rec = alice.Send(http.MethodGet, path, "")
-		assert.Equal(t, http.StatusUnauthorized, rec.Code, "the cookie on %s", path)
-	}
+	rec := alice.Send(http.MethodPost, mcpPath, initializeBody, "Content-Type", "application/json")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "the cookie on MCP")
+	assert.Equal(t, http.StatusUnauthorized, alice.Send(http.MethodGet, mcpPath, "").Code, "the cookie on MCP")
 	for _, secret := range []string{pat, session, idToken, testAPIKey} {
-		for _, path := range []string{"/api/v2/clusters", "/api/v2/server-info", mcpPath, "/api/v1/strategies"} {
+		for _, path := range []string{"/api/v2/clusters", "/api/v2/server-info", mcpPath} {
 			for _, name := range []string{"api_key", "access_token", "token"} {
 				code := do(s, http.MethodGet, path+"?"+name+"="+url.QueryEscape(secret), nil, "").Code
 				want := http.StatusUnauthorized
 				if secret != pat && name == "api_key" && !strings.HasPrefix(path, "/api/v2") {
-					want = http.StatusForbidden // An unknown key, which the API v1 has always answered like this.
+					want = http.StatusForbidden // An unknown key, which MCP has always answered like this.
 				}
 				if secret == testAPIKey && name == "api_key" && !strings.HasPrefix(path, "/api/v2") {
 					continue // These keys have always worked like this there.
@@ -421,8 +418,6 @@ func TestAttack_WrongPlace(t *testing.T) {
 	} {
 		assert.Equal(t, http.StatusUnauthorized, do(s, http.MethodGet, "/api/v2/clusters", headers, "").Code, name)
 	}
-	assert.Equal(t, http.StatusForbidden, do(s, http.MethodGet, "/api/v1/strategies", bearer(pat), "").Code,
-		"v1 knows only keys")
 }
 
 // TestAttack_PersonalTokens tries to get more from a token than it is for.

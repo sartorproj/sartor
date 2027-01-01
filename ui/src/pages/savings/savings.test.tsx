@@ -63,7 +63,7 @@ describe('the amounts', () => {
 });
 
 describe('how the numbers belong together', () => {
-  const verified = normalizeVerifiedSavings(VERIFIED_SAVINGS_RESPONSE.data);
+  const verified = normalizeVerifiedSavings(VERIFIED_SAVINGS_RESPONSE);
   const all = { [KEYS.possible]: amounts(1200), [KEYS.verified]: verified, [KEYS.costs]: COSTS };
 
   test('has each number of the server and no sum of them', () => {

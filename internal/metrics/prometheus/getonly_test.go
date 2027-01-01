@@ -64,7 +64,7 @@ func TestClient_GETOnly(t *testing.T) {
 	require.NoError(t, client.CheckConnection(ctx))
 	_, err = client.GetContainerMetrics(ctx, "default", testWorkload, time.Hour)
 	require.NoError(t, err)
-	_, err = client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "cpu", time.Hour)
+	_, err = client.GetUsageSeries(ctx, "default", testWorkload, "app", ResourceTypeCPU, AggregationMax, time.Hour, false)
 	require.NoError(t, err)
 
 	require.NotEmpty(t, seen)

@@ -2942,7 +2942,7 @@ type ClusterDiscovery struct {
 	FailedAt    *time.Time `json:"failedAt,omitempty"`
 	GeneratedAt *time.Time `json:"generatedAt,omitempty"`
 
-	// Gpu The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
+	// Gpu The use of GPUs, as in `gpu` of the report of `sartor scan`. The metrics can
 	// cover other clusters too, so it is absent for keys that are limited to
 	// clusters or namespaces.
 	Gpu *scan.GPUReport `json:"gpu,omitempty"`
@@ -3360,6 +3360,9 @@ type DiscoveredWorkload struct {
 	Savings   DiscoverySavings    `json:"savings"`
 	Signals   *[]ContainerSignals `json:"signals,omitempty"`
 	Tailoring *TailoringRef       `json:"tailoring,omitempty"`
+
+	// Usage The usage of each container over the window of the scan.
+	Usage *[]ContainerUsage `json:"usage,omitempty"`
 }
 
 // DiscoveredWorkloadList defines model for DiscoveredWorkloadList.

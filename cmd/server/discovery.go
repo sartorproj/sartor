@@ -38,8 +38,8 @@ type discoverFlags struct {
 
 func (f *discoverFlags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.enabled, "auto-discover", false,
-		"Scan the workloads of the cluster at start and every --auto-discover-interval, and serve the savings report on "+
-			"/api/v1/discovery/report. With --enable-analysis, the clusters with an agent are scanned too, for the API v2. "+
+		"Scan the workloads of the cluster at start and every --auto-discover-interval, and serve what it would save on "+
+			"/api/v2/discovery. With --enable-analysis, the clusters with an agent are scanned too. "+
 			"Only reads.")
 	fs.DurationVar(&f.interval, "auto-discover-interval", service.DefaultDiscoveryInterval,
 		fmt.Sprintf("Time from the end of a scan to the next one, at least %s.", service.MinDiscoveryInterval))

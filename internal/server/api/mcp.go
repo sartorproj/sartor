@@ -22,9 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -52,6 +51,9 @@ const (
 	mcpReadTimeout    = 10 * time.Second
 	mcpMetricsTimeout = 30 * time.Second
 )
+
+// includePodCount is the value of include that adds the number of pods.
+const includePodCount = "podCount"
 
 // Tool names of the MCP server.
 const (
@@ -426,8 +428,7 @@ type MCPTailoringDetail struct {
 	Namespace string                              `json:"namespace"`
 	Spec      autoscalingv1alpha1.TailoringSpec   `json:"spec"`
 	Status    autoscalingv1alpha1.TailoringStatus `json:"status"`
-	// Explanation is the data of
-	// GET /api/v1/tailorings/{namespace}/{name}/explanation.
+	// Explanation is how each recommended value was calculated.
 	Explanation    service.ExplanationResponse         `json:"explanation"`
 	AutoscalingFit *autoscalingv1alpha1.AutoscalingFit `json:"autoscalingFit,omitempty"`
 	// ScalingForecast is absent while the setting autoscaling.forecast is off.
@@ -513,29 +514,19 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}); err != nil {
 		return nil, nil, err
 	}
-	query := url.Values{
-		paramNamespace:  {in.Namespace},
-		paramName:       {in.Workload},
-		"kind":          {in.Kind},
-		"component":     {in.Component},
-		"containerName": {in.Container},
-		"resourceType":  {in.Resource},
-		"cluster":       {in.Cluster},
-		"window":        {in.Window},
-		"aggregation":   {in.Aggregation},
-		"include":       {strings.Join(in.Include, ",")},
-	}
 	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
 	defer cancel()
-	q, err := h.containerQuery(ctx, containerRequestOf(query))
+	q, err := h.containerQuery(ctx, service.ContainerRequest{
+		Namespace: in.Namespace, Kind: in.Kind, Name: in.Workload, Component: in.Component, Cluster: in.Cluster,
+		ContainerName: in.Container, ResourceType: in.Resource, Window: in.Window,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	opts, err := parseUsageSeriesOptions(query)
-	if err != nil {
-		return nil, nil, err
-	}
-	series, err := h.service.UsageSeries(ctx, q, *opts)
+	// The schema of the tool allows only valid values for these two.
+	series, err := h.service.UsageSeries(ctx, q, service.UsageSeriesOptions{
+		Aggregation: cmp.Or(in.Aggregation, metrics.AggregationMax), PodCount: slices.Contains(in.Include, includePodCount),
+	})
 	if err != nil {
 		return nil, nil, noMetricsSource(err)
 	}
@@ -560,20 +551,24 @@ type savingsSummaryInput struct {
 }
 
 func (h *Handler) mcpGetSavingsSummary(ctx context.Context, _ *mcp.CallToolRequest, in savingsSummaryInput) (*mcp.CallToolResult, any, error) {
-	query := url.Values{}
-	if in.CPUPricePerCoreHour != nil {
-		query.Set("cpuPricePerCoreHour", strconv.FormatFloat(*in.CPUPricePerCoreHour, 'g', -1, 64))
-	}
-	if in.MemPricePerGiBHour != nil {
-		query.Set("memPricePerGiBHour", strconv.FormatFloat(*in.MemPricePerGiBHour, 'g', -1, 64))
-	}
-	pricing, err := parsePricing(query)
-	if err != nil {
+	prices := service.SavingsPricing{CPUPricePerCoreHour: in.CPUPricePerCoreHour, MemPricePerGiBHour: in.MemPricePerGiBHour}
+	if err := cmp.Or(checkPrice("cpuPricePerCoreHour", in.CPUPricePerCoreHour), checkPrice("memPricePerGiBHour", in.MemPricePerGiBHour)); err != nil {
 		return nil, nil, err
 	}
-	report, err := h.serviceFor(access.Read).Savings(ctx, pricing)
+	if prices.Priced() {
+		prices.Source = pricing.SourceOverride
+	}
+	report, err := h.serviceFor(access.Read).Savings(ctx, prices)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
 	return nil, report, nil
+}
+
+// checkPrice refuses a price that isn't from 0 to pricing.MaxPrice. It can be nil.
+func checkPrice(name string, price *float64) error {
+	if price != nil && (*price < 0 || *price > pricing.MaxPrice) {
+		return fmt.Errorf("invalid %s \"%g\": must be a non-negative number up to %g", name, *price, pricing.MaxPrice)
+	}
+	return nil
 }

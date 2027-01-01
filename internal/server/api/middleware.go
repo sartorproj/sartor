@@ -117,10 +117,10 @@ func address(s string) string {
 }
 
 // WrapHandler applies the server middleware in the required order: CORS
-// outermost (so preflights are answered without credentials), then API key
-// authentication when keys are configured.
+// outermost (so preflights are answered without credentials), then what was
+// removed, then API key authentication when keys are configured.
 func WrapHandler(next http.Handler, keys auth.Keys, corsOrigins []string) http.Handler {
-	next = auth.Middleware(keys, next)
+	next = Gone(auth.Middleware(keys, next))
 	if len(corsOrigins) > 0 {
 		next = CORSMiddleware(corsOrigins, next)
 	}

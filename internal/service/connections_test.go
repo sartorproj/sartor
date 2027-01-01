@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package api
+package service
 
 import (
 	"encoding/json"
@@ -26,6 +26,9 @@ import (
 	"time"
 
 	"github.com/go-logr/logr/funcr"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -34,29 +37,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-
-	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
-	"github.com/sartorproj/sartor/internal/engine"
 )
 
-// getAtelierData returns the answer of GET /api/v1/atelier.
-func getAtelierData(t *testing.T, c client.Client) (map[string]any, string) {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	NewHandler(c).GetAtelier(rec, httptest.NewRequest(http.MethodGet, "/api/v1/atelier", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body)
-	var got struct {
-		Data map[string]any `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	return got.Data, rec.Body.String()
-}
-
-func TestGetAtelier_GitProviderNotice(t *testing.T) {
+func TestGitConnectionOf(t *testing.T) {
 	const expires = "Git provider connection successful, but the token expires on 2030-01-02: replace it in the Secret before then"
 	condition := func(status metav1.ConditionStatus, reason, message string, generation int64) *metav1.Condition {
 		return &metav1.Condition{
@@ -67,7 +52,7 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 	for name, tc := range map[string]struct {
 		connected       bool
 		condition       *metav1.Condition
-		reason, message any
+		reason, message string
 	}{
 		"not checked yet":                 {},
 		"connected, no condition":         {connected: true},
@@ -75,7 +60,7 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 		"token expires soon":              {true, condition(metav1.ConditionTrue, engine.ReasonTokenExpiresSoon, expires, 2), "TokenExpiresSoon", expires},
 		"disconnected":                    {false, condition(metav1.ConditionFalse, "ConnectionFailed", "it failed", 2), "ConnectionFailed", "it failed"},
 		"older controller":                {false, condition(metav1.ConditionFalse, "ConnectionFailed", "it failed", 0), "ConnectionFailed", "it failed"},
-		"no message":                      {false, condition(metav1.ConditionFalse, "ConnectionFailed", "", 2), "ConnectionFailed", nil},
+		"no message":                      {false, condition(metav1.ConditionFalse, "ConnectionFailed", "", 2), "ConnectionFailed", ""},
 		"unknown":                         {false, condition(metav1.ConditionUnknown, "Checking", "not known", 2), "Checking", "not known"},
 		"unknown reason":                  {false, condition(metav1.ConditionFalse, "SomethingNew", "new", 2), "SomethingNew", "new"},
 		"unknown reason, connected":       {true, condition(metav1.ConditionTrue, "SomethingNew", "new", 2), "SomethingNew", "new"},
@@ -102,18 +87,17 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 				if tc.condition != nil {
 					atelier.Status.Conditions = append(atelier.Status.Conditions, *tc.condition)
 				}
-				got, _ := getAtelierData(t, newFakeClient(atelier))
-				assert.Equal(t, string(typ), got["gitProviderType"])
-				assert.Equal(t, tc.connected, got["gitProviderConnected"])
-				assert.Equal(t, tc.reason, got["gitProviderReason"])
-				assert.Equal(t, tc.message, got["gitProviderMessage"])
+				got := GitConnectionOf(atelier)
+				assert.Equal(t, tc.connected, *got.Connected)
+				assert.Equal(t, tc.reason, got.Reason)
+				assert.Equal(t, tc.message, got.Message)
 			})
 		}
 	}
 }
 
 // TestGitProviderCheckWithoutCredentials lets the controller check real
-// providers and looks for credentials in the status, the log and the API.
+// providers and looks for credentials in the status, the log and the summary.
 func TestGitProviderCheckWithoutCredentials(t *testing.T) {
 	const secret = "hunter2"
 	const token = secret + "-token-0123456789"
@@ -190,11 +174,121 @@ func TestGitProviderCheckWithoutCredentials(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: "default"}, &checked))
 			status, err := json.Marshal(checked.Status)
 			require.NoError(t, err)
-			got, body := getAtelierData(t, c)
-			assert.Equal(t, tc.reason, got["gitProviderReason"])
-			assert.Contains(t, got["gitProviderMessage"], tc.want)
-			for where, text := range map[string]string{"status": string(status), "log": logs.String(), "answer": body} {
+			reason, message := GitProviderNotice(&checked)
+			assert.Equal(t, tc.reason, reason)
+			assert.Contains(t, message, tc.want)
+			for where, text := range map[string]string{"status": string(status), "log": logs.String(), "summary": message} {
 				assert.NotContains(t, text, secret, where)
+			}
+		})
+	}
+}
+
+func TestMetricsSourceSummaryOf(t *testing.T) {
+	clickHouse := clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{URL: "http://clickhouse:8123", Preset: "otel"})
+	switched := clickHouse.DeepCopy()
+	clickHouse.Status = autoscalingv1alpha1.AtelierStatus{MetricsSourceType: "clickhouse", MetricsSourceConnected: true}
+	// Not checked yet since the switch from Prometheus.
+	switched.Status = autoscalingv1alpha1.AtelierStatus{MetricsSourceType: "prometheus", MetricsSourceConnected: true}
+	// As written by a controller that does not know metricsSource.
+	prometheus := &autoscalingv1alpha1.Atelier{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus:9090"}},
+		Status:     autoscalingv1alpha1.AtelierStatus{PrometheusConnected: true},
+	}
+	// A type that isn't known here has nothing to do with Prometheus.
+	other := prometheus.DeepCopy()
+	other.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{Type: "other"}
+	other.Status = autoscalingv1alpha1.AtelierStatus{MetricsSourceType: "other", MetricsSourceConnected: true}
+	for name, tc := range map[string]struct {
+		atelier *autoscalingv1alpha1.Atelier
+		want    string
+	}{
+		"clickhouse": {clickHouse, `{"type":"clickhouse","url":"http://clickhouse:8123","connected":true,"preset":"otel"}`},
+		"unchecked":  {switched, `{"type":"clickhouse","url":"http://clickhouse:8123","connected":false,"preset":"otel"}`},
+		"other":      {other, `{"type":"other","url":"","connected":true}`},
+		"prometheus": {prometheus, `{"type":"prometheus","url":"http://prometheus:9090","connected":true}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := json.Marshal(MetricsSourceSummaryOf(tc.atelier))
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, string(got))
+		})
+	}
+}
+
+// TestMetricsSourceSummaryOf_Message lets the controller check backends that
+// fail and reads why.
+func TestMetricsSourceSummaryOf_Message(t *testing.T) {
+	const user, password = "secret-user", "secret-password"
+	refuse := func(status int, body string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, body)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	const closed = "127.0.0.1:1"
+	denied := "Code: 516. DB::Exception: " + user + ": Authentication failed: password is incorrect, or there is no user with such name."
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "sartor"},
+		Data:       map[string][]byte{"username": []byte(user), "password": []byte(password)},
+	}
+	prometheus := func(url string) *autoscalingv1alpha1.Atelier {
+		return &autoscalingv1alpha1.Atelier{
+			ObjectMeta: metav1.ObjectMeta{Name: "default"},
+			Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: url}},
+		}
+	}
+	clickHouse := func(url, secretNamespace string) *autoscalingv1alpha1.Atelier {
+		return clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{
+			URL: url, SecretRef: &corev1.SecretReference{Name: "creds", Namespace: secretNamespace},
+		})
+	}
+	for name, tc := range map[string]struct {
+		atelier *autoscalingv1alpha1.Atelier
+		want    string
+	}{
+		"prometheus": {
+			prometheus("http://" + user + ":" + password + "@" + closed + "/prom?token=" + password),
+			`Failed to connect to Prometheus: failed to connect to Prometheus: Post "http://127.0.0.1:1/prom/api/v1/query": dial tcp`,
+		},
+		"prometheus refuses": {prometheus(refuse(http.StatusUnauthorized, "no")), "client error: 401"},
+		// Parts of the password end up in these errors of the parser.
+		"prometheus escape": {prometheus("http://" + user + ":%zz" + password + "@" + closed), "Failed to connect to Prometheus: invalid Prometheus URL"},
+		"prometheus port":   {prometheus("http://" + user + ":" + password + "/@" + closed), "Failed to connect to Prometheus: invalid Prometheus URL"},
+		"clickhouse":        {clickHouse("http://"+closed+"/?password="+password, "sartor"), "Failed to connect to ClickHouse: "},
+		"clickhouse refuses": {
+			clickHouse(refuse(http.StatusForbidden, denied), "sartor"),
+			"HTTP 403: Code: 516. DB::Exception: Authentication failed: password is incorrect",
+		},
+		"clickhouse port":        {clickHouse("http://"+user+":"+password+"/@"+closed, "sartor"), "Failed to connect to ClickHouse: invalid ClickHouse URL"},
+		"clickhouse credentials": {clickHouse("http://"+user+":"+password+"@"+closed, "sartor"), "must not contain credentials; use secretRef"},
+		"clickhouse secret":      {clickHouse("http://"+closed, "monitoring"), "monitoring"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			require.NoError(t, autoscalingv1alpha1.AddToScheme(scheme))
+			c := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(tc.atelier, secret.DeepCopy()).WithStatusSubresource(tc.atelier).Build()
+			r := &controller.AtelierReconciler{Client: c, Scheme: scheme, ControllerNamespace: "sartor"}
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "default"}})
+			require.NoError(t, err)
+
+			var atelier autoscalingv1alpha1.Atelier
+			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: "default"}, &atelier))
+			got := MetricsSourceSummaryOf(&atelier)
+			assert.False(t, *got.Connected)
+			assert.Contains(t, got.Message, tc.want)
+			assert.NotContains(t, got.Message, "secret-")
+			assert.NotContains(t, got.Message, "zz")
+
+			// Another backend was selected and not checked yet.
+			atelier.Status.MetricsSourceType = "other"
+			if tc.atelier.Spec.MetricsSource != nil {
+				assert.Empty(t, MetricsSourceSummaryOf(&atelier).Message)
 			}
 		})
 	}

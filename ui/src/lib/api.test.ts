@@ -27,7 +27,7 @@ import {
 // The responses below are the server's own (serverContract.fixtures.ts), so these prove the parsers against it.
 describe('server contract: usage time series', () => {
   test('the documented aggregated response, with a null step', () => {
-    expect(normalizeUsageSeries(USAGE_SERIES_RESPONSE.data)).toEqual({
+    expect(normalizeUsageSeries(USAGE_SERIES_RESPONSE)).toEqual({
       aggregation: 'avg',
       points: [{ timestamp: 1767606624, value: 0.039 }],
       podCount: [
@@ -41,13 +41,13 @@ describe('server contract: usage time series', () => {
   });
 
   test('memory without pod counts', () => {
-    const series = normalizeUsageSeries(USAGE_SERIES_MEMORY_RESPONSE.data);
+    const series = normalizeUsageSeries(USAGE_SERIES_MEMORY_RESPONSE);
     expect(series).toMatchObject({ aggregation: 'max', unit: 'MiB', podCount: [], points: [{ timestamp: 1767606624, value: 412.5 }] });
     expect(series.rateWindow).toBeUndefined();
   });
 
   test('no samples keeps the reason', () => {
-    const series = normalizeUsageSeries(USAGE_SERIES_NO_SAMPLES_RESPONSE.data);
+    const series = normalizeUsageSeries(USAGE_SERIES_NO_SAMPLES_RESPONSE);
     expect(series.points).toEqual([]);
     expect(series.reason).toContain('No cpu samples');
   });
@@ -91,7 +91,7 @@ describe('normalizeUsageSeries', () => {
 
 describe('server contract: explanation', () => {
   test('the documented example: request and limit derivations per resource', () => {
-    const result = normalizeExplanation(EXPLANATION_RESPONSE.data);
+    const result = normalizeExplanation(EXPLANATION_RESPONSE);
     expect(result.strategy).toBe('percentile');
     const [app] = result.containers;
     expect(app.name).toBe('app');
@@ -120,7 +120,7 @@ describe('server contract: explanation', () => {
   });
 
   test('warnings, guards and the policy of the recommendation', () => {
-    const { containers, policy } = normalizeExplanation(EXPLANATION_RESPONSE.data);
+    const { containers, policy } = normalizeExplanation(EXPLANATION_RESPONSE);
     expect(containers[0].warnings).toEqual([expect.stringContaining('CPU throttling was not detected due to lack of signal')]);
     expect(containers[0].guards.map((g) => [g.guard, g.resource, g.clamped])).toEqual([
       ['Autoscaler', 'cpu', false],
@@ -140,7 +140,7 @@ describe('server contract: explanation', () => {
   });
 
   test('the documented autoscaling fit', () => {
-    const { autoscalingFit } = normalizeExplanation(EXPLANATION_RESPONSE.data);
+    const { autoscalingFit } = normalizeExplanation(EXPLANATION_RESPONSE);
     expect(autoscalingFit?.rule).toBe('hpaCPUWithSteadyMemory');
     expect(autoscalingFit?.cpu).toMatchObject({
       currentController: { kind: 'hpa', name: 'example-api', metric: 'cpu Utilization', targetUtilization: 60, controlledResources: [] },
@@ -157,7 +157,7 @@ describe('server contract: explanation', () => {
 
   test('status.lastAnalysis.explanation of the Tailoring is the same shape', () => {
     const embedded = embeddedExplanation({ status: { lastAnalysis: { explanation: EMBEDDED_EXPLANATION } } });
-    expect(embedded).toEqual(normalizeExplanation(EXPLANATION_RESPONSE.data));
+    expect(embedded).toEqual(normalizeExplanation(EXPLANATION_RESPONSE));
     expect(embedded?.containers[0].cpu.request.steps).toHaveLength(4);
   });
 
@@ -165,14 +165,14 @@ describe('server contract: explanation', () => {
     ['not analysed', EXPLANATION_NOT_ANALYZED_RESPONSE, 'not been analyzed'],
     ['analysed before the explanation was recorded', EXPLANATION_NOT_RECORDED_RESPONSE, 'did not record an explanation'],
   ])('%s: no containers and a reason', (_, response, reason) => {
-    const result = normalizeExplanation(response.data);
+    const result = normalizeExplanation(response);
     expect(result.containers).toEqual([]);
     expect(result.reason).toContain(reason);
     expect(result.autoscalingFit).toBeUndefined();
   });
 
   test('Go zero values: a limit with only a reason and controllers without a kind', () => {
-    const result = normalizeExplanation(EXPLANATION_SPARSE_RESPONSE.data);
+    const result = normalizeExplanation(EXPLANATION_SPARSE_RESPONSE);
     const [app] = result.containers;
     expect(app.cpu.limit).toEqual({ steps: [], reason: 'No cpu usage was measured.' });
     expect(app.memory.request).toEqual({ steps: [] });
@@ -349,7 +349,7 @@ describe('tailoringAnalysisState', () => {
 
 describe('normalizeFleet', () => {
   test('keeps the documented response, with null for steps without data', () => {
-    const report = normalizeFleet(FLEET_RESPONSE.data);
+    const report = normalizeFleet(FLEET_RESPONSE);
     expect(report).toEqual({
       scope: 'managed',
       workloads: 142,
@@ -358,9 +358,9 @@ describe('normalizeFleet', () => {
       supported: true,
       partial: false,
       dataFrom: Date.parse('2026-12-21T14:00:00Z') / 1000,
-      timestamps: FLEET_RESPONSE.data.timestamps,
-      cpu: FLEET_RESPONSE.data.cpu,
-      memory: FLEET_RESPONSE.data.memory,
+      timestamps: FLEET_RESPONSE.timestamps,
+      cpu: FLEET_RESPONSE.cpu,
+      memory: FLEET_RESPONSE.memory,
       recommendedFrom: Date.parse('2026-12-22T00:00:00Z') / 1000,
       eventsFrom: Date.parse('2026-12-20T09:12:00Z') / 1000,
       events: [
@@ -376,13 +376,13 @@ describe('normalizeFleet', () => {
           memoryGiB: -82,
         },
       ],
-      savings: FLEET_RESPONSE.data.savings,
-      errors: FLEET_RESPONSE.data.errors,
+      savings: FLEET_RESPONSE.savings,
+      errors: FLEET_RESPONSE.errors,
     });
   });
 
   test('an unsupported metrics source has no series', () => {
-    const report = normalizeFleet(FLEET_UNSUPPORTED_RESPONSE.data);
+    const report = normalizeFleet(FLEET_UNSUPPORTED_RESPONSE);
     expect(report).toMatchObject({ supported: false, timestamps: [], errors: [] });
     expect(report.cpu).toBeUndefined();
   });
@@ -420,8 +420,8 @@ describe('normalizeFleet', () => {
 
 describe('normalizeDiscoveryReport', () => {
   test('keeps what the server says', () => {
-    const { totals, pricing, skipped, workloads } = DISCOVERY_REPORT_RESPONSE.data;
-    const report = normalizeDiscoveryReport(DISCOVERY_REPORT_RESPONSE.data);
+    const { totals, pricing, skipped, workloads } = DISCOVERY_REPORT_RESPONSE;
+    const report = normalizeDiscoveryReport(DISCOVERY_REPORT_RESPONSE);
     expect(report).toMatchObject({ schemaVersion: 1, window: '168h', comparisonWindow: '720h', partial: false, warnings: [], totals, pricing, skipped });
     expect(report.workloads.map((w) => [w.name, w.provisioning, w.protected, w.cpuCores])).toEqual(workloads.map((w) => [w.name, w.provisioning, w.protected, w.cpuCores]));
   });

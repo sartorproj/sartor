@@ -135,10 +135,6 @@ func TestUsageSeries_Runs(t *testing.T) {
 			}
 		}
 
-		points, err := c.GetTimeSeriesMetrics(t.Context(), "apps", report, "app", metrics.ResourceTypeCPU, 7*day)
-		require.NoError(t, err)
-		assert.InDelta(t, 3, points[0].Value, 0.01)
-
 		s := get(metrics.ResourceTypeCPU, metrics.AggregationAvg, h)
 		assert.Equal(t, "gap 0", describePoint(s, pointOf(s, 30*m)))
 		assert.Equal(t, "0.7 1", describePoint(s, pointOf(s, 10*m)))

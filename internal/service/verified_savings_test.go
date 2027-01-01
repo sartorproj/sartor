@@ -119,3 +119,24 @@ func TestVerifiedSavings_OnlyTrigger(t *testing.T) {
 	require.Len(t, got.Changes, 1)
 	assert.Equal(t, 1, got.Changes[0].PRNumber)
 }
+
+// TestBuildVerifiedSavings_Phases counts every merged change, but adds up only verified ones.
+func TestBuildVerifiedSavings_Phases(t *testing.T) {
+	now := time.Now()
+	tl := fleetTailoring("example-api", "app")
+	for i, phase := range []autoscalingv1alpha1.VerificationPhase{
+		autoscalingv1alpha1.VerificationVerified, autoscalingv1alpha1.VerificationRegressed, autoscalingv1alpha1.VerificationInconclusive,
+		autoscalingv1alpha1.VerificationObserving, autoscalingv1alpha1.VerificationAwaitingRollout,
+	} {
+		tl.Status.Changes = append(tl.Status.Changes, inPhase(phase, 10-i, now.Add(-time.Duration(i)*time.Hour)))
+	}
+	report := BuildVerifiedSavings([]autoscalingv1alpha1.Tailoring{tl}, SavingsPricing{})
+	counts := report.Counts
+	assert.Equal(t, []int{1, 1, 1, 1, 1}, []int{counts.Verified, counts.Regressed, counts.Inconclusive, counts.Observing, counts.AwaitingRollout})
+	require.Len(t, report.Changes, 5)
+	assert.InDelta(t, *report.Changes[0].CPUCores, report.Totals.CPUCores, delta)
+	assert.NotZero(t, report.Totals.CPUCores)
+	for _, c := range report.Changes {
+		assert.NotNil(t, c.CPUCores, "what was written is known in every phase")
+	}
+}

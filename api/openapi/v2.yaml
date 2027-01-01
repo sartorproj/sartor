@@ -2750,7 +2750,7 @@ components:
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`,
             `too_many_exports`, `integration_not_testable`, `fix_changed`,
-            `fix_not_possible`, `position_taken`, `too_many_routes`,
+            `fix_not_possible`, `position_taken`, `too_many_routes`, `gone`,
             `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`,
             `scim_not_configured`, `idp_token_invalid`, `identity_provider_unavailable`, `change_differs`,
@@ -6073,7 +6073,7 @@ components:
         gpu:
           type: object
           description: |
-            The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
+            The use of GPUs, as in `gpu` of the report of `sartor scan`. The metrics can
             cover other clusters too, so it is absent for keys that are limited to
             clusters or namespaces.
           additionalProperties: true
@@ -6133,6 +6133,10 @@ components:
           type: array
           description: The current and recommended resources of one pod.
           items: {$ref: "#/components/schemas/ContainerRecommendation"}
+        usage:
+          type: array
+          description: The usage of each container over the window of the scan.
+          items: {$ref: "#/components/schemas/ContainerUsage"}
         provisioning: {type: string, description: "`ok`, `overProvisioned`, `underProvisioned` or `unknown`."}
         reason: {type: string, description: Why the workload has too little.}
         message: {type: string}
@@ -6955,7 +6959,8 @@ components:
               `cluster_token.create`: what the command `server clusters` does.
             - `cluster.register`: An agent registered its cluster, or was refused,
               for example because its bootstrap token was used already.
-            - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this.
+            - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this. Only
+              the API v1 recorded these, which was removed.
             - `recommendation.apply`: A recommendation was written to Git with MCP.
             - `webhook.create`, `webhook.update`, `webhook.delete` and `webhook.test`
             - `policy.create`, `policy.update` and `policy.delete`

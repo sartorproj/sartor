@@ -2750,7 +2750,7 @@ components:
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`,
             `too_many_exports`, `integration_not_testable`, `fix_changed`,
-            `fix_not_possible`, `position_taken`, `too_many_routes`,
+            `fix_not_possible`, `position_taken`, `too_many_routes`, `gone`,
             `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`,
             `scim_not_configured`, `idp_token_invalid`, `identity_provider_unavailable`, `change_differs`,
@@ -3655,6 +3655,12 @@ components:
               $ref: "#/components/schemas/Autoscaling"
             pullRequest:
               $ref: "#/components/schemas/PullRequest"
+            keptInGit:
+              type: string
+              description: |
+                Which requests and limits Sartor leaves alone because Git has higher ones than what
+                is running, with each value in Git, the recommended and the running one. Absent
+                when there are none, and when `keepHigherGitValues` is off.
             gitOps:
               $ref: "#/components/schemas/GitOps"
             signals:
@@ -4338,6 +4344,12 @@ components:
             `controllerPullRequest`.
         notApplicableMessage: {type: string}
         pullRequest: {$ref: "#/components/schemas/PullRequest"}
+        keptInGit:
+          type: string
+          description: |
+            Which requests and limits Sartor leaves alone because Git has higher ones than what
+            is running, with each value in Git, the recommended and the running one. Absent
+            when there are none, and when `keepHigherGitValues` is off.
         explanation:
           type: object
           description: How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring.
@@ -5271,6 +5283,12 @@ components:
           items: {type: string}
         recommendationPolicy: {$ref: "#/components/schemas/RecommendationPolicy"}
         autoscaling: {$ref: "#/components/schemas/AutoscalingSettings"}
+        keepHigherGitValues:
+          type: boolean
+          description: |
+            Whether a request or limit stays that is higher in Git than the one that is
+            running, for example because it isn't rolled out yet. On by default. Turn it
+            off where the cluster never follows Git.
         minChangePercent:
           type: integer
           format: int32
@@ -6055,7 +6073,7 @@ components:
         gpu:
           type: object
           description: |
-            The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
+            The use of GPUs, as in `gpu` of the report of `sartor scan`. The metrics can
             cover other clusters too, so it is absent for keys that are limited to
             clusters or namespaces.
           additionalProperties: true
@@ -6115,6 +6133,10 @@ components:
           type: array
           description: The current and recommended resources of one pod.
           items: {$ref: "#/components/schemas/ContainerRecommendation"}
+        usage:
+          type: array
+          description: The usage of each container over the window of the scan.
+          items: {$ref: "#/components/schemas/ContainerUsage"}
         provisioning: {type: string, description: "`ok`, `overProvisioned`, `underProvisioned` or `unknown`."}
         reason: {type: string, description: Why the workload has too little.}
         message: {type: string}
@@ -6694,6 +6716,11 @@ components:
           properties:
             cooldownPeriod: {type: string}
             minChangePercent: {type: integer, format: int32}
+            keepHigherGitValues:
+              type: boolean
+              description: |
+                Whether a pull request leaves values alone that are higher in Git than what
+                is running. Absent means true.
             maxChangePercent:
               type: integer
               format: int32
@@ -6932,7 +6959,8 @@ components:
               `cluster_token.create`: what the command `server clusters` does.
             - `cluster.register`: An agent registered its cluster, or was refused,
               for example because its bootstrap token was used already.
-            - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this.
+            - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this. Only
+              the API v1 recorded these, which was removed.
             - `recommendation.apply`: A recommendation was written to Git with MCP.
             - `webhook.create`, `webhook.update`, `webhook.delete` and `webhook.test`
             - `policy.create`, `policy.update` and `policy.delete`
@@ -7448,6 +7476,11 @@ components:
         reasons: {type: array, items: {type: string}, description: What speaks for it.}
         missing: {type: array, items: {type: string}, description: "What couldn't be looked at, so that another cause can be hidden there."}
         change: {type: string, description: The `id` of the one of `changes` that it is about.}
+        sartorChange:
+          type: string
+          description: |
+            The `id` of the one of `sartorChanges` that it is about, if Sartor made that without Git.
+            Agents don't record those, so they aren't in `changes`.
     ChangeEvidence:
       allOf:
         - $ref: "#/components/schemas/EvidencePart"
@@ -7491,8 +7524,9 @@ components:
             items:
               type: array
               description: |
-                The pull requests of Sartor that went live in the 24 hours before the alert,
-                the last first, and those that are open or wait. At most 5.
+                The changes of Sartor that pods got in the 24 hours before the alert, the last
+                first, and those that are open or wait. At most 5. Those with `applyWith` `agent`
+                were made without Git, and have no pull request.
               items: {$ref: "#/components/schemas/Change"}
     PromotionEvidence:
       allOf:

@@ -17,7 +17,7 @@ const small = (changes: object = {}) => read({ clusters: [CLUSTER], warnings: []
 
 describe('normalizeGPUReport', () => {
   test('is undefined without GPUs, on older servers and for malformed values', () => {
-    expect(normalizeDiscoveryReport(DISCOVERY_REPORT_RESPONSE.data).gpu).toBeUndefined();
+    expect(normalizeDiscoveryReport(DISCOVERY_REPORT_RESPONSE).gpu).toBeUndefined();
     for (const raw of [undefined, null, '', 'gpu', 1, []]) expect(normalizeGPUReport(raw)).toBeUndefined();
   });
 
@@ -152,7 +152,7 @@ test('names and shares', () => {
 });
 
 describe('tailoringGPUs', () => {
-  const report = normalizeDiscoveryReport({ ...DISCOVERY_REPORT_RESPONSE.data, cluster: 'east', gpu: GPU_REPORT });
+  const report = normalizeDiscoveryReport({ ...DISCOVERY_REPORT_RESPONSE, cluster: 'east', gpu: GPU_REPORT });
   const find = (target: object, r = report) => tailoringGPUs(r, { metadata: { name: 't', namespace: 'ml' }, spec: { target } } as unknown as Parameters<typeof tailoringGPUs>[1])?.workload.name;
 
   test('matches the workload in its cluster', () => {
@@ -168,8 +168,8 @@ describe('tailoringGPUs', () => {
   });
 
   test('without a cluster label every workload is of the one cluster', () => {
-    const one = normalizeDiscoveryReport({ ...DISCOVERY_REPORT_RESPONSE.data, gpu: GPU_REPORT_PARTIAL });
+    const one = normalizeDiscoveryReport({ ...DISCOVERY_REPORT_RESPONSE, gpu: GPU_REPORT_PARTIAL });
     expect(find({ kind: 'Deployment', name: 'detector', namespace: 'vision' }, one)).toBe('detector');
-    expect(find({ kind: 'Deployment', name: 'embedder' }, normalizeDiscoveryReport(DISCOVERY_REPORT_RESPONSE.data))).toBeUndefined();
+    expect(find({ kind: 'Deployment', name: 'embedder' }, normalizeDiscoveryReport(DISCOVERY_REPORT_RESPONSE))).toBeUndefined();
   });
 });

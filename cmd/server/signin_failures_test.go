@@ -460,8 +460,6 @@ func TestAttack_SignIn_NoKeys(t *testing.T) {
 	options.useDatabase(s.db, s.log, webhook.NewStore(s.db, nil, webhook.Networks{}))
 	h.use(api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).Build()), options, nil, false, log.logger())
 	assert.Contains(t, log.infos[0], "People can sign in")
-	for _, path := range []string{"/api/v1/tailorings", "/api/v2/policies"} {
-		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodGet, path, nil, "").Code, path)
-	}
+	assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodGet, "/api/v2/policies", nil, "").Code)
 	assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodPost, mcpPath, nil, initializeBody).Code)
 }

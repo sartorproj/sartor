@@ -132,7 +132,7 @@ func TestClient_URLAndAuthPreserved(t *testing.T) {
 			require.NoError(t, client.CheckConnection(ctx))
 			_, err = client.GetContainerMetrics(ctx, "default", testWorkload, time.Hour)
 			require.NoError(t, err)
-			_, err = client.GetTimeSeriesMetrics(ctx, "default", testWorkload, "app", "cpu", time.Hour)
+			_, err = client.GetUsageSeries(ctx, "default", testWorkload, "app", ResourceTypeCPU, AggregationMax, time.Hour, false)
 			require.NoError(t, err)
 
 			// 1 connection check + 2 probes + 4 instant queries + 1 range query.

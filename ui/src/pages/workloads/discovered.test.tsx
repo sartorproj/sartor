@@ -13,7 +13,7 @@ import { NotFollowedList } from './NotFollowed';
 import { MissingScans, ScanPanel } from './ScanPanel';
 import { discovered, type Discovered } from './useDiscovered';
 
-const { data } = DISCOVERY_REPORT_RESPONSE;
+const data = DISCOVERY_REPORT_RESPONSE;
 const [API, REPORTS, LEGACY, WORKER] = data.workloads;
 const report = (changes: object = {}) => normalizeDiscoveryReport({ ...data, ...changes });
 

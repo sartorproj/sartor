@@ -152,7 +152,7 @@ func TestClient_FailsLater(t *testing.T) {
 			return second(c.GetContainerHistory(t.Context(), "apps", web, w, hour))
 		},
 		"chart": func(c *Client, w time.Duration) error {
-			return second(c.GetTimeSeriesMetrics(t.Context(), "apps", web, "app", metrics.ResourceTypeMemory, w))
+			return second(c.GetUsageSeries(t.Context(), "apps", web, "app", metrics.ResourceTypeMemory, metrics.AggregationMax, w, false))
 		},
 		"scaling": func(c *Client, w time.Duration) error {
 			return second(c.GetScalingSignals(t.Context(), "apps", web, w))
