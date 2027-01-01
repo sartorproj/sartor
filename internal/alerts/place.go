@@ -219,6 +219,9 @@ const EvidenceJob = "collect-evidence"
 // now on. It is for those who may see what they were about before. It has to come after the
 // change of the alerts, which those who save evidence or write messages wait for. The router
 // looks at them next, also if they are about the same as before by then.
+//
+// The router and those who save also lock the alert, its watch and its job in this order.
+// Another one would be a deadlock.
 func forgetEvidence(changes *pgx.Batch, ids []string) {
 	if len(ids) == 0 {
 		return
