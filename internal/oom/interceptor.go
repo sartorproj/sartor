@@ -255,7 +255,7 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 
 	// The pod can have less than the workload gives new ones.
 	if c := containerNamed(podSpec, event.ContainerName); c != nil {
-		if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok && limit.Cmp(*newLimit) >= 0 {
+		if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok && limit.Cmp(*newLimit) > 0 {
 			return skipped("The workload already has a memory limit of %s", limit.String()), nil
 		}
 	}
