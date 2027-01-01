@@ -14,13 +14,18 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 {
   "id": "evt_5snstxha4sup4mknp4ivrpkbls",
   "time": "2026-01-02T03:04:05Z",
-  "actor": {"kind": "apiKey", "id": "abcdefghijkl", "name": "dashboard", "credentialId": "abcdefghijkl", "origin": "api"},
-  "requestId": "req_c4wi1vdt6o2mbyrr7knh5lzq3e",
-  "address": "192.0.2.7",
-  "action": "recommendation.apply",
-  "object": {"type": "workload", "cluster": "local", "namespace": "shop", "name": "Deployment/web"},
+  "actor": {"kind": "system", "name": "sartor", "origin": "controller"},
+  "action": "change.opened",
+  "object": {"type": "change", "id": "3f1c9a7e5b2d48609ac1e4f7d2b86035", "cluster": "local", "namespace": "shop", "group": "apps", "kind": "Deployment", "name": "web"},
   "result": "succeeded",
-  "details": {"pullRequest": "https://github.com/example/infra/pull/42"}
+  "details": {
+    "provider": "github",
+    "number": 42,
+    "url": "https://github.com/example/infra/pull/42",
+    "tailoring": {"cluster": "local", "namespace": "shop", "name": "web"},
+    "before": [{"name": "web", "requests": {"cpu": "500m", "memory": "512Mi"}}],
+    "written": [{"name": "web", "requests": {"cpu": "120m", "memory": "256Mi"}}]
+  }
 }
 ```
 
@@ -98,7 +103,7 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 
 ### Setup
 
-The server encrypts the URL and the secret of each webhook in the database. Create a key for that, and give all replicas the same one:
+The server encrypts the URL and the secret of each webhook in the database, and needs a key for that. The Helm chart has already created one, in the Secret `sartor-encryption-key` for a release named `sartor`. Without the chart, create it yourself, and give all replicas the same one:
 
 ```bash
 kubectl create secret generic sartor-encryption-key -n sartor-system --from-literal=key="$(openssl rand -base64 32)"

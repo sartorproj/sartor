@@ -112,7 +112,11 @@ This installs the CRDs and the controller, which only recommends and changes not
 
 ### Basic Configuration
 
-The controller needs two resources: an `Atelier` with the settings for the cluster, and a `Tailoring` for each workload.
+The controller needs an `Atelier` with the settings for the cluster, and a `Tailoring` for each workload. A Tailoring names a [FitProfile](docs/intent-profiles.md), which sets how much headroom the workload gets. This creates one:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/sartorproj/sartor/main/config/samples/fitprofile-percentile-balanced.yaml
+```
 
 ```yaml
 apiVersion: autoscaling.sartorproj.io/v1alpha1
@@ -137,6 +141,9 @@ spec:
   target:
     kind: Deployment
     name: payment-service
+  fitProfileRef:
+    name: percentile-balanced
+    namespace: default
   writeBack:
     type: raw
     repository: org/manifests
@@ -144,7 +151,7 @@ spec:
     branch: main
 ```
 
-The recommendation is in the status of the Tailoring. For pull requests, set the chart value `controller.gitWriteback.enabled`. [Getting started](docs/getting-started.md) goes through all of it, and a [FitProfile](docs/intent-profiles.md) sets how much headroom a workload gets.
+The recommendation is in the status of the Tailoring within 10 minutes. For pull requests, set the chart value `controller.gitWriteback.enabled`. [Getting started](docs/getting-started.md) goes through all of it.
 
 ### Connecting an MCP client
 

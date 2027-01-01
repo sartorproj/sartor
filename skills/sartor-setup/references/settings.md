@@ -41,10 +41,10 @@ It only reads. Chart `0.3.17` and newer already default to matching builds of th
 | `atelier.spec.metricsSource` | Datadog. [Fields](https://github.com/sartorproj/sartor/blob/main/docs/datadog.md#metrics). Not together with `metrics.url` or `server.autoDiscover.enabled` | |
 | `atelier.spec.gitProvider.type` | `github` or `gitlab` | `github` |
 | `server.autoDiscover.enabled` | Shows what all workloads could save | off |
-| `server.image.tag` | The build of the server | the release |
+| `server.image.tag` | The build of the server | that of the chart |
 | `server.publicUrl` | The address of the UI, for links in messages | |
 | `server.gitWriteback.enabled` | **Opens pull requests** for all clusters with an agent | off |
-| `agent.image.tag` | The build of the agent. The same as for the server | the release |
+| `agent.image.tag` | The build of the agent. The same as for the server | that of the chart |
 | `agent.server.addresses` | Where the agent finds the server. Only with the mode `agent` | |
 | `agent.record.changes` | Records what changes in the cluster | off |
 | `agent.record.config` | Also which keys of ConfigMaps changed (needs `agent.record.changes`). **The agent can then read all of them** | off |
@@ -54,7 +54,7 @@ It only reads. Chart `0.3.17` and newer already default to matching builds of th
 | `agent.collectNodes.enabled` | What keeps nodes running, and which pods a workload has. The agent can then list pods, nodes and volumes in the whole cluster | off |
 | `agent.oomPatching.enabled` | **Raises the memory of workloads** that ran out of it. The agent can then change all of them | off |
 | `ui.enabled` | The UI | off |
-| `ui.image.tag` | The build of the UI | the release |
+| `ui.image.tag` | The build of the UI | that of the chart |
 | `integrations.existingSecret` | The Secret with the variables below | |
 
 ## Flags

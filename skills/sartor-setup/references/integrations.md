@@ -10,7 +10,7 @@ kubectl --context CONTEXT patch secret sartor-integrations -n sartor-system --ty
 
 ## Slack
 
-Messages about alerts in a channel, [with a build that can send them](settings.md#smallest-installation). [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/messages.md#slack)
+Messages about alerts in a channel. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/messages.md#slack)
 
 1. The user creates an app at <https://api.slack.com/apps> with only the bot scope `chat:write`, installs it, and invites it to the channel. In some workspaces, an admin has to approve it.
 2. They store the token, which starts with `xoxb-`, and the id of a channel, such as `C0123456789`. A name like `#alerts` doesn't work. The channel is optional: without it, nothing is sent until a [route](https://github.com/sartorproj/sartor/blob/main/docs/alerts.md#routes) names one. With it, alerts go there without a route.
@@ -20,7 +20,7 @@ Everyone in the channel can read all alerts that are sent to it. For one channel
 
 ## Microsoft Teams
 
-The same in Teams, also [with a build that can send them](settings.md#smallest-installation). [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/messages.md#microsoft-teams)
+The same in Teams. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/messages.md#microsoft-teams)
 
 1. The user creates the workflow in the channel, and adds a second owner.
 2. They store its URL. It is a secret: whoever has it can post.
