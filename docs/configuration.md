@@ -423,6 +423,7 @@ prSettings:
   cooldownPeriod: 168h  # Minimum time between PRs
   minChangePercent: 20  # Minimum change to create PR
   maxChangePercent: 50  # Maximum change of a value per PR, see below
+  keepHigherGitValues: true  # Don't lower what is higher in Git than running, see below
   baseBranch: "main"
   branchPrefix: "sartor/"
   labels:
@@ -626,7 +627,17 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. Every written value is limited to [`maxChangePercent`](#how-far-one-change-goes) of the live one, 50% by default. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
-**When Git and the running workload differ,** for example because a change in Git isn't rolled out yet, the tables of a pull request still compare with what is running. Sartor can then lower a value in Git although the table shows a higher one. The description names each value that it changes in Git and that isn't what is running, with both values, and warns when one goes down.
+**When Git and the running workload differ,** for example because a change in Git isn't rolled out yet, the tables of a pull request still compare with what is running. The description names each value that it changes in Git and that isn't what is running, with both values, and warns when one goes down.
+
+<a id="higher-values-in-git"></a>**Higher values in Git stay.** When Git has a higher request or limit than what is running, somebody may just have raised it, and the cluster doesn't have it yet. Sartor then doesn't lower that value:
+
+- **Each value counts on its own:** the cpu and memory request and limit of each container. Sartor still changes the others, and raises are written as always. If a limit stays out of Git or would be too low for a request that stays, it stays too, so that a request is never above its limit. An optional bound or scaling target that belongs to a value that stays isn't changed either.
+- **Where it says so:** the `Ready` condition, the [`HigherInGit` condition](api-reference.md), `keptInGit` in [API v2](api-v2.md), the description of the pull request, and `warning` after `apply_recommendations`. They name the value, the one in Git and the one that is running. A plan of `apply_recommendations` doesn't read Git, so it still lists such a value. When nothing else is left to change, no pull request is opened, and the reason of `Ready` is `WriteBackSkipped`.
+- **Open pull requests:** if one lowers such a value, for example because somebody raised it in Git later, the next analysis sets it back to what the base branch has. This also happens during the cooldown. Values that somebody else changed in the pull request stay as they are.
+- **Until when:** once the workload runs with the value from Git, Sartor can lower it again.
+- **If Git can't be read,** nothing is written, and the conditions keep what was known last.
+
+If a cluster never follows Git, for example because nothing deploys from that repository, such values would stay forever. Turn the rule off there with `prSettings.keepHigherGitValues: false` in the Atelier, or `keepHigherGitValues: false` in the `settings` of a [policy](policies.md). Sartor then compares only with what is running, and can lower a value in Git although the table shows a higher one. [Fixes for alerts](alerts.md) never lower anything, with either setting.
 
 <a id="open-pull-requests"></a>**Open pull requests.** A workload can need more after Sartor opened a pull request that lowers its values, and merging it would then make things worse. The next analysis therefore adds a commit that raises those values:
 

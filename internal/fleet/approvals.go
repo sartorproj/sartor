@@ -100,6 +100,9 @@ func (g *gitLog) pass(
 		}
 		u := out.unknown
 		if u == nil {
+			if out.stop != nil && known != nil && known.err == nil && req.KeepHigher && req.Raise == nil {
+				out.stop.Compared, out.stop.Kept = true, known.Kept
+			}
 			*req = filled
 			return out, nil
 		}
@@ -266,13 +269,14 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, message, 0), message)
 	}
 	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low && p.req.InOpen(p.minChange) {
-		// It isn't the fix of an alert while it lowers something else in Git that isn't live yet.
-		if p.req.Raise != nil {
+		// It still has to change while it lowers something in Git that isn't live yet.
+		mayLower := p.req.Raise != nil || p.req.KeepHigher
+		if mayLower {
 			if unknown, err := p.changes(content); err != nil || unknown != nil {
 				return gate{unknown: unknown}, err
 			}
 		}
-		if p.req.Raise == nil || !p.known.SetsBack {
+		if !mayLower || !p.known.SetsBack {
 			return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
 				"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
 				"The open pull request has about these values already")
@@ -340,6 +344,9 @@ func (p *proposal) replaces() bool {
 func (p *proposal) nothingToWrite(ctx context.Context, content approval.Content) (gate, error) {
 	if content.OnlyRaises {
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent, NothingToRaise, p.closeLow), NothingToRaise)
+	}
+	if len(p.known.Kept) > 0 {
+		return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated", p.closeLow), "Git has higher values than what is running, and they stay")
 	}
 	return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated. Git has these values already", p.closeLow), "Git has these values already")
 }

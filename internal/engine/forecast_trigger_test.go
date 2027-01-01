@@ -139,8 +139,10 @@ func TestForecastTriggerStep_AddsAndKeeps(t *testing.T) {
 	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
 	log := &recordingLog{}
 	e, tl, c := triggerEngine(t, p, log, addWish())
+	e.setCondition(tl, ConditionTypeHigherInGit, metav1.ConditionTrue, "NotRunningYet", "One stays.")
 
 	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	assert.Equal(t, "One stays.", KeptInGit(tl), "this write compares no values")
 	rec := tl.Status.ForecastTrigger
 	require.NotNil(t, rec)
 	assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, rec.State)

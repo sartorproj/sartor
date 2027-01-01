@@ -381,6 +381,7 @@ func (e *Engine) triggerRequest(
 		return req, err
 	}
 	req.Updates, req.Autoscaler, req.Body, req.Title, req.CommitMessage = nil, nil, "", "", ""
+	req.KeepHigher = false // This compares no values, so it knows nothing about those that stay.
 	return req, nil
 }
 

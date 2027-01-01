@@ -17,6 +17,7 @@ limitations under the License.
 package writeback
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -239,6 +240,9 @@ func renderRaising(files map[string][]byte, base []byte, req Request, open *prov
 // restore sets restored in content, and what follows the requests there. It also takes the caps
 // out of VPAs that only an analysis before the fix can have added.
 func (r Request) restore(content, base []byte, restored []Restored) ([]byte, []string, error) {
+	if again := r.withoutRestored(content, base, restored); again != nil {
+		content, restored = again, nil
+	}
 	r.AlignedResources = []string{policy.ResourceCPU, policy.ResourceMemory} // They get what the base branch has.
 	updates := updatesOf(restored)
 	if r.SharedValues() {
@@ -273,6 +277,36 @@ func (r Request) restore(content, base []byte, restored []Restored) ([]byte, []s
 	return content, out.notes, nil
 }
 
+// withoutRestored returns base with only what the open pull request still changes, when nothing but
+// the values that Sartor wrote there is different in content, and nil otherwise. Unlike a value that is
+// set back, a YAML alias or merge key is the same as before then.
+func (r Request) withoutRestored(content, base []byte, restored []Restored) []byte {
+	if len(restored) == 0 || len(base) == 0 {
+		return nil
+	}
+	r.Raise, r.onlyRaise = nil, false
+	write := func(c *autoscalingv1alpha1.ChangeRecord) []byte {
+		updates := make([]writer.ResourceUpdate, 0, len(c.Written))
+		for _, w := range c.Written {
+			updates = append(updates, writer.ResourceUpdate{ContainerName: w.Name, Requests: values(w.Requests), Limits: values(w.Limits)})
+		}
+		if len(updates) == 0 {
+			return base
+		}
+		out, err := renderResources(base, r, updates)
+		if err != nil || len(out.changes) != 1 {
+			return nil
+		}
+		return out.changes[0].Content
+	}
+	if was := write(r.Change); was == nil || !bytes.Equal(was, content) {
+		return nil
+	}
+	left := r.Change.DeepCopy()
+	Restore(left, restored)
+	return write(left)
+}
+
 // above returns r with only what is higher than in the file and than least.
 func (r Request) above(content []byte, least floors) (Request, bool, error) {
 	return r.raising(content, func(container string) (writer.ResourceUpdate, error) {
@@ -284,6 +318,9 @@ func (r Request) above(content []byte, least floors) (Request, bool, error) {
 // NoLonger describes the values in Restored that the pull request lowered.
 func (s *Shortfall) NoLonger() (lines []string) {
 	for _, v := range s.Restored {
+		if less(v.low.now, v.low.git) {
+			continue // It was higher than what is recommended by now.
+		}
 		lines = append(lines, v.low.text(v.Container))
 	}
 	slices.Sort(lines)

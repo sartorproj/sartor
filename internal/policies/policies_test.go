@@ -262,7 +262,7 @@ func TestResolve_Defaults(t *testing.T) {
 	assert.Equal(t, "maxChangePercent", r.Guardrails[0].Name)
 	assert.Equal(t, int32(50), r.Guardrails[0].Value.Value)
 	assert.Equal(t, FromDefault, r.Guardrails[0].Source.Type)
-	require.Len(t, r.Settings, 14)
+	require.Len(t, r.Settings, 15)
 	for i, s := range r.Settings {
 		assert.Equal(t, FromDefault, s.Source.Type, s.Name)
 		assert.Empty(t, s.Overrode)
@@ -441,7 +441,7 @@ func TestDifferences(t *testing.T) {
 const everything = `{
 	"analysisWindow": "3d", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
 	"cooldownPeriod": "2d", "excludeContainers": ["sidecar", "proxy"], "fitProfileMinConfidence": 61,
-	"fitProfileMode": "auto", "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
+	"fitProfileMode": "auto", "keepHigherGitValues": false, "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
 	"recommendationPolicy": {
 		"memoryRequestPercentile": 91,
 		"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},

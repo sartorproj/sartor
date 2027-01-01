@@ -389,6 +389,13 @@ spec:
                         of 7d
                       rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
                         && duration(self) <= duration('2562047h')
+                  keepHigherGitValues:
+                    description: |-
+                      KeepHigherGitValues leaves a request or limit in Git alone that is higher than
+                      the one that is running, for example because a change isn't rolled out yet. A PR
+                      doesn't lower it then. Set it to false where the cluster never follows Git.
+                      Unset means true.
+                    type: boolean
                   labels:
                     description: Labels are labels to add to PRs created by Sartor.
                     items:

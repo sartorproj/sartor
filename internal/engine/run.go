@@ -300,6 +300,11 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 		if _, _, low, err := e.openTooLow(ctx, t, c.atelier, c.view.Current, logger); err == nil && low {
 			return decision{git: gitWritten}
 		}
+		if openChange(&t.Status) != nil {
+			if behind := e.compareWithGit(ctx, t, c.atelier, c.view.Current, logger); behind != nil && behind.lowers {
+				return decision{git: gitWritten}
+			}
+		}
 	}
 	if !e.checkCooldownPeriod(t, c.atelier) {
 		return decision{
@@ -364,6 +369,9 @@ func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	}
 	if openChange(&t.Status) == nil {
 		e.setNeedsCheck(t, "")
+	}
+	if !KeepHigherGitValues(c.atelier) || t.Spec.Paused || t.Status.Ignored || !e.EnableGitWriteBack {
+		e.setKept(t, nil) // Nothing compares them with Git any more.
 	}
 	if d.git != gitUntouched {
 		if problem := e.withdrawWarning(ctx, t, c.atelier, c.view.Current, logger); problem != "" {

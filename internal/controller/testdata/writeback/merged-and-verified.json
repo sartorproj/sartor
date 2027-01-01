@@ -550,8 +550,10 @@
       ]
     },
     "git": [
+      "GetFileContent main:deploy/web.yaml",
       "FindOpenPullRequest sartor/apps/web",
       "GetFileContent sha-1:deploy/web.yaml",
+      "GetFileContent main:deploy/web.yaml",
       "GetFileContent main:deploy/web.yaml",
       "Commit sartor/apps/web",
       "UpdatePullRequest 1"
@@ -862,7 +864,8 @@
   {
     "git": [
       "FindOpenPullRequest sartor/apps/web",
-      "GetFileContent sha-2:deploy/web.yaml"
+      "GetFileContent sha-2:deploy/web.yaml",
+      "GetFileContent main:deploy/web.yaml"
     ],
     "log": [
       "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",
@@ -1054,7 +1057,8 @@
   {
     "git": [
       "FindOpenPullRequest sartor/apps/web",
-      "GetFileContent sha-2:deploy/web.yaml"
+      "GetFileContent sha-2:deploy/web.yaml",
+      "GetFileContent main:deploy/web.yaml"
     ],
     "log": [
       "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",

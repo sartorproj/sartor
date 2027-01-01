@@ -678,7 +678,7 @@ func (item *ApplyItem) describe(
 			warnings = append(warnings, "the "+provider.WordingFor(req.Provider).Name+" was opened, but Sartor "+result.PR.Warning)
 		}
 	}
-	if text := engine.ShortfallText(result, req.Provider); text != "" {
+	if text := engine.KeptText(result.Kept) + engine.ShortfallText(result, req.Provider); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
 	err := save(func(current *autoscalingv1alpha1.Tailoring) {

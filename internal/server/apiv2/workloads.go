@@ -271,6 +271,7 @@ func workloadOf(w managed, s service.WorkloadSavings, prices service.SavingsPric
 		AutoscalerConflicts: s.AutoscalerConflicts,
 		Autoscaling:         autoscalingOf(t, prices),
 		PullRequest:         service.PullRequestOf(t),
+		KeptInGit:           optional(engine.KeptInGit(t)),
 		GitOps:              summary.GitOps,
 	}
 	if store.WithoutTailoring(t) {
@@ -372,7 +373,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
-		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, Autoscaling: w.Autoscaling, PullRequest: w.PullRequest, GitOps: w.GitOps,
+		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, Autoscaling: w.Autoscaling, PullRequest: w.PullRequest, KeptInGit: w.KeptInGit, GitOps: w.GitOps,
 		Signals: w.Signals, ProfileFit: w.ProfileFit,
 
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
@@ -415,7 +416,7 @@ func (h *handler) GetRecommendation(ctx context.Context, r GetRecommendationRequ
 		Workload: identityOf(found.Workload), Tailoring: refOf(found.tailoring), AnalyzedAt: timeOf(rec.AnalyzedAt),
 		Containers: rec.Containers, EstimatedSaving: rec.EstimatedSaving, Reason: rec.Reason, Confidence: rec.Confidence,
 		Applicable: rec.Applicable, NotApplicableReason: optional(rec.NotApplicableReason),
-		NotApplicableMessage: optional(rec.NotApplicableMessage), PullRequest: rec.PullRequest,
+		NotApplicableMessage: optional(rec.NotApplicableMessage), PullRequest: rec.PullRequest, KeptInGit: optional(engine.KeptInGit(found.tailoring)),
 	}
 	if a := found.tailoring.Status.LastAnalysis; a != nil {
 		out.AnalysisWindow, out.Runs = optional(a.AnalysisWindow.Duration.String()), a.Runs

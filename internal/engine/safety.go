@@ -133,7 +133,14 @@ func (e *Engine) withholdWriteBack(
 	reason, message string,
 	logger logr.Logger,
 ) {
-	result, note, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
+	behind := e.compareWithGit(ctx, tailoring, atelier, live, logger)
+	if behind != nil {
+		e.setKept(tailoring, behind.kept)
+	}
+	if kept := KeptInGit(tailoring); kept != "" {
+		message += ". " + kept
+	}
+	result, note, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, behind, logger)
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
 		problem := "it may lower values of a container that ran short"
@@ -212,26 +219,32 @@ func valueOf(v *autoscalingv1alpha1.ResourceValues, res string) *resource.Quanti
 
 // correctOpenPullRequest sets the values the open pull request lowers for
 // containers that ran short back to the live ones, and raises those that are clearly
-// below what would be written now. It does not start the cooldown again, which would
-// delay the next change. When that isn't allowed, it
-// returns what was done instead, to continue a message.
+// below what would be written now. With behind, it also stops lowering what Git is ahead with.
+// It does not start the cooldown again, which would delay the next change. When that isn't
+// allowed, it returns what was done instead, to continue a message.
 func (e *Engine) correctOpenPullRequest(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	behind *behindGit,
 	logger logr.Logger,
 ) (*writeback.Result, string, error) {
 	s := &tailoring.Status
 	req, short, low, err := e.openTooLow(ctx, tailoring, atelier, live, logger)
-	if err != nil || !low {
+	if err != nil || !low && (behind == nil || !behind.lowers) {
 		return nil, "", err
 	}
-	req.Autoscaler = nil
 	message := "chore(sartor): raise %s %s/%s, which needs more now"
-	if short {
+	switch {
+	case !low:
+		req = behind.req
+		req.MinChangePercent = MinChangePercent(atelier)
+		message = "chore(sartor): stop lowering what Git has for %s %s/%s"
+	case short:
 		message = "chore(sartor): stop lowering %s %s/%s, which ran short of resources"
 	}
+	req.Autoscaler = nil
 	req.CommitMessage = fmt.Sprintf(message, req.Target.Kind, req.Target.Namespace, req.Target.Name)
 	if component := req.Workload.Component; component != "" {
 		req.CommitMessage += " (" + component + ")"
@@ -358,7 +371,7 @@ func correctedText(result *writeback.Result, providerType string) string {
 			text += ". What it still changes is less than minChangePercent, so it can be closed"
 		}
 	}
-	return text
+	return text + emptyText(result, wording)
 }
 
 // checkText says which low values were left as they are.

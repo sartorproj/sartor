@@ -265,7 +265,7 @@ func TestSettle(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{
 		"analysisWindow": "3d", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
 		"cooldownPeriod": "2d", "excludeContainers": ["sidecar"], "fitProfileMinConfidence": 61, "fitProfileMode": "auto",
-		"minChangePercent": 17, "recommendationPolicy": {
+		"keepHigherGitValues": false, "minChangePercent": 17, "recommendationPolicy": {
 			"memoryRequestPercentile": 91,
 			"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},
 			"runtimeMemoryCap": {"enabled": false, "minOverhead": "77Mi", "overheadPercent": 12}
@@ -305,6 +305,7 @@ func TestSettle(t *testing.T) {
 			assert.Equal(t, 72*time.Hour, durationOf(t, got.DefaultAnalysisWindow))
 			assert.Equal(t, 48*time.Hour, durationOf(t, got.PRSettings.CooldownPeriod))
 			assert.Equal(t, int32(17), *got.PRSettings.MinChangePercent)
+			assert.False(t, *got.PRSettings.KeepHigherGitValues)
 			assert.Equal(t, want, got.RecommendationPolicy)
 			assert.Equal(t, "Policies", d.PolicySource)
 

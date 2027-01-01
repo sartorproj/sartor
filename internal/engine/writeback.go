@@ -150,7 +150,7 @@ func (e *Engine) WriteBack(
 	if len(plan.Skipped) > 0 {
 		message = skippedMessage(plan)
 	}
-	e.setReady(tailoring, "Ready", message, result, req.Provider)
+	e.setWritten(tailoring, message, result, req.Provider)
 	return result.Autoscalers
 }
 
@@ -252,14 +252,16 @@ func (e *Engine) prepareWriteBack(
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
+	req.KeepHigher = KeepHigherGitValues(atelier)
 	fix := openFix(tailoring) != nil
 	req.Body = fixReason(tailoring, plan) + buildPRBody(tailoring, plan, req.TargetName(), req.Provider, fix)
-	if fix {
-		target, git := req.TargetName(), req.Provider
-		req.Describe = func(p writeback.Plan) string {
-			p.Notes = plan.Notes
-			return fixReason(tailoring, p) + buildPRBody(tailoring, p, target, git, true)
+	target, git := req.TargetName(), req.Provider
+	req.Describe = func(p writeback.Plan) string {
+		p.Notes = plan.Notes
+		if !fix {
+			p.Notes, p.Skipped = notesOf(plan.Notes, p), plan.Skipped
 		}
+		return fixReason(tailoring, p) + buildPRBody(tailoring, p, target, git, true)
 	}
 	return req, plan, nil
 }
@@ -337,7 +339,16 @@ func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.A
 func (e *Engine) RecordWritten(t *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
 	e.RecordWriteBack(t, req, result)
 	RecordPRMessage(t, req, result)
-	e.setReady(t, "Ready", "Recommendations calculated", result, req.Provider)
+	e.setWritten(t, "Recommendations calculated", result, req.Provider)
+}
+
+// setWritten sets the Ready condition after a write, with the values that stay as they are in Git.
+func (e *Engine) setWritten(t *autoscalingv1alpha1.Tailoring, message string, result *writeback.Result, providerType string) {
+	reason := "Ready"
+	if result.PR == nil && len(result.Kept) > 0 {
+		reason = ReasonWriteBackSkipped
+	}
+	e.setReady(t, reason, message+KeptText(result.Kept), result, providerType)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
@@ -363,6 +374,9 @@ func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req w
 		tailoring.Status.PRState = autoscalingv1alpha1.PRStateOpen
 		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
 			fmt.Sprintf("%s: %s", provider.Sentence(provider.WordingFor(req.Provider).Numbered(result.PR.Number)), result.PR.URL))
+	}
+	if req.KeepHigher && req.Raise == nil {
+		e.setKept(tailoring, result.Kept)
 	}
 	recordWrittenChange(&tailoring.Status, req, result, e.Clock())
 }

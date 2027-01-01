@@ -348,8 +348,10 @@
       ]
     },
     "git": [
+      "GetFileContent main:deploy/web.yaml",
       "FindOpenPullRequest sartor/apps/web",
       "GetFileContent sha-1:deploy/web.yaml",
+      "GetFileContent main:deploy/web.yaml",
       "GetFileContent main:deploy/web.yaml",
       "Commit sartor/apps/web",
       "UpdatePullRequest 1"
@@ -637,8 +639,10 @@
       ]
     },
     "git": [
+      "GetFileContent main:deploy/web.yaml",
       "FindOpenPullRequest sartor/apps/web",
       "GetFileContent sha-2:deploy/web.yaml",
+      "GetFileContent main:deploy/web.yaml",
       "GetFileContent main:deploy/web.yaml",
       "Commit sartor/apps/web",
       "UpdatePullRequest 1"

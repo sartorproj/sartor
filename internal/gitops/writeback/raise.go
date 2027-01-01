@@ -213,7 +213,7 @@ func copied(v *writer.ResourceValues) *writer.ResourceValues {
 }
 
 func (r Request) raised() []writer.ResourceUpdate {
-	if r.Raise == nil && !r.onlyRaise {
+	if r.Raise == nil && !r.onlyRaise && !r.trimmed {
 		return nil
 	}
 	return r.Updates
@@ -231,7 +231,7 @@ func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
 	if r.Raise != nil {
 		describe = r.Raise.Describe
 	}
-	if describe == nil || r.Raise == nil && !r.onlyRaise {
+	if describe == nil || r.Raise == nil && !r.onlyRaise && !r.trimmed {
 		return r
 	}
 	change := &autoscalingv1alpha1.ChangeRecord{}
