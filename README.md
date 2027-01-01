@@ -36,11 +36,12 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **Careful by design**: workloads with OOM kills or CPU throttling are never made smaller, each recommendation has a [confidence](docs/configuration.md#confidence), and values respect runtime heap limits, LimitRanges and your own [limits](docs/policies.md#guardrails).
 - **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods.
 
-**Changes through Git**
+**Changes**
 
 - **[Pull requests](docs/configuration.md#writebackconfig)** on GitHub and GitLab, for raw YAML, Helm values, Kustomize patches, and the HelmReleases and Kustomizations of Flux.
 - **Autoscalers** stay consistent: Sartor knows [HPAs, VPAs and KEDA](docs/controller.md#autoscalers), and can [convert percentage targets](docs/configuration.md#converting-targets) so that scaling doesn't shift.
 - **[Approvals](docs/policies.md#approvals)**: a person has to approve a change before it is written to Git.
+- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs Kubernetes 1.36 or newer and [sign-in](docs/sign-in.md). You can undo, pause and stop these changes.
 - **Verified savings**: after a merge, Sartor watches the workload for 72 hours, and only counts the saving if it runs well.
 
 **One server for many clusters**
@@ -54,7 +55,7 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 
 ### What is released
 
-These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Scaling ahead with KEDA, causes, messages and fixes for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
+These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Changes without Git, scaling ahead with KEDA, causes, messages and fixes for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
 
 ## Quick Start
 
@@ -235,4 +236,4 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) describes how to s
 
 [Apache License 2.0](LICENSE)
 
-Built with [Kubebuilder](https://kubebuilder.io/). Inspired by [VPA](https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler), [Goldilocks](https://github.com/FairwindsOps/goldilocks) and [Crane](https://gocrane.io).
+Built with [Kubebuilder](https://kubebuilder.io/). Inspired by [VPA](https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler), [Goldilocks](https://github.com/FairwindsOps/goldilocks) and [Crane](https://github.com/gocrane/crane).
