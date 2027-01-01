@@ -450,8 +450,9 @@ func readRecoveryKey(dir string) ([]byte, error) {
 	return key, err
 }
 
-// chosen are texts that people write, and that no random key has.
-var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "123456", "abcdef"}
+// chosen are texts that people write, and that no random key has. Shorter ones from the characters of
+// hex, such as 123456, are in one of many random keys by chance.
+var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "1234567890", "abcdefgh"}
 
 // random is false for a key that somebody has obviously made up.
 func random(key string) bool {

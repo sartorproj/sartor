@@ -1,0 +1,44 @@
+{
+  "receiver": "sartor",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "KubePodCrashLooping",
+        "cluster": "east",
+        "container": "web",
+        "namespace": "shop",
+        "pod": "web-6d5f7c9b8d-x2x4z",
+        "severity": "warning"
+      },
+      "annotations": {
+        "description": "Pod shop/web-6d5f7c9b8d-x2x4z (web) is in waiting state (reason: \"CrashLoopBackOff\").",
+        "summary": "Pod is crash looping."
+      },
+      "startsAt": "2026-01-02T03:04:05.678Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "https://prometheus.example.com/graph?g0.expr=up",
+      "fingerprint": "5a1b2c3d4e5f6071"
+    },
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "KubePodCrashLooping",
+        "severity": "page"
+      },
+      "annotations": {},
+      "startsAt": "2026-01-02T03:05:05Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus-0:9090/graph",
+      "fingerprint": "5a1b2c3d4e5f6072"
+    }
+  ],
+  "groupLabels": {"alertname": "KubePodCrashLooping"},
+  "commonLabels": {"alertname": "KubePodCrashLooping"},
+  "commonAnnotations": {},
+  "externalURL": "https://alertmanager.example.com",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"KubePodCrashLooping\"}",
+  "truncatedAlerts": 0
+}

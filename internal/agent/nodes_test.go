@@ -145,38 +145,59 @@ func TestAgent_NodesAfterAnotherRegistration(t *testing.T) {
 type nodesScript struct {
 	capabilities []string
 	ends         int
-	confirm      bool
-	reports      []*agentv1.Report
+	// waits is true when the connection stays until the end of a snapshot arrives.
+	waits   bool
+	confirm bool
+	reports []*agentv1.Report
 }
 
+// quiet is how long the agent has to send something that it shouldn't.
+const quiet = 300 * time.Millisecond
+
 func (n *nodesScript) connect(stream serverStream) error {
-	w := welcome(nil, 20*time.Millisecond)
+	// With a short interval, the agent would take a busy machine for a silent server.
+	w := welcome(nil, time.Hour)
 	w.GetWelcome().Capabilities = n.capabilities
 	if err := stream.Send(w); err != nil {
 		return err
 	}
-	ended := false
-	for beats := 0; ; {
-		m, err := stream.Recv()
+	received := make(chan *agentv1.ConnectRequest)
+	go func() {
+		defer close(received)
+		for {
+			m, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			select {
+			case received <- m:
+			case <-stream.Context().Done():
+				return
+			}
+		}
+	}()
+	var over <-chan time.Time
+	if !n.waits {
+		over = time.After(quiet)
+	}
+	for {
+		var m *agentv1.ConnectRequest
+		select {
+		case <-over:
+			return nil
+		case m = <-received:
+		}
 		switch {
-		case err != nil:
-			return err
-		case m.GetHeartbeat() != nil:
-			if beats++; beats > 5 && (ended || beats > 15) {
-				return nil
-			}
-			if err := stream.Send(&agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_HeartbeatReply{HeartbeatReply: &agentv1.HeartbeatReply{}}}); err != nil {
-				return err
-			}
-			continue
+		case m == nil:
+			return errors.New("the agent has gone")
 		case m.GetReport() != nil:
 			n.reports = append(n.reports, m.GetReport())
 		case m.GetNodeSnapshot().GetLast():
 			n.ends++
-			ended = true
 			if !n.confirm {
 				return nil
 			}
+			over = time.After(quiet)
 		}
 		if err := stream.Send(ack(m.GetNumber())); err != nil {
 			return err
@@ -210,7 +231,7 @@ func TestSession_Nodes(t *testing.T) {
 		assert.Empty(t, r.GetCollectors())
 	}
 
-	server.capabilities = []string{agentlink.CapabilityNodes}
+	server.capabilities, server.waits = []string{agentlink.CapabilityNodes}, true
 	attempt()
 	assert.Equal(t, 1, server.ends)
 	require.NotEmpty(t, server.reports)
@@ -221,6 +242,7 @@ func TestSession_Nodes(t *testing.T) {
 	server.confirm = true
 	attempt()
 	assert.Equal(t, 2, server.ends, "the end was not confirmed")
+	server.waits = false
 	attempt()
 	assert.Equal(t, 2, server.ends, "it has it now")
 	assert.Len(t, api.Requests(), before, "it isn't read again for that")

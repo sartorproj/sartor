@@ -1,0 +1,22 @@
+{
+  "receiver": "sartor",
+  "status": "resolved",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {"alertname": "TargetDown", "cluster": "west", "namespace": "shop", "severity": "none"},
+      "annotations": {"message": "Half of the targets are down.", "title": "Targets are down"},
+      "startsAt": "2026-01-02T03:04:05Z",
+      "endsAt": "2026-01-02T04:04:05Z",
+      "generatorURL": "",
+      "fingerprint": "5a1b2c3d4e5f6073"
+    }
+  ],
+  "groupLabels": {"alertname": "TargetDown"},
+  "commonLabels": {"alertname": "TargetDown"},
+  "commonAnnotations": {},
+  "externalURL": "https://alertmanager.example.com",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"TargetDown\"}",
+  "truncatedAlerts": 0
+}

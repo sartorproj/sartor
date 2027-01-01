@@ -104,6 +104,8 @@ type Container struct {
 	CPU, Memory []prometheus.TimeSeriesPoint
 	// OOMKills is the number of OOM kills over that window; nil when unknown.
 	OOMKills *int32
+	// OOMKillsAtLeast is true when there can be more.
+	OOMKillsAtLeast bool
 	// ThrottledPercent is the share of CPU periods that were throttled, from
 	// 0 to 100; nil when unknown. A container without a CPU limit is never
 	// throttled, so callers should pass 0 for it.
@@ -149,6 +151,22 @@ func classify(in Input) Result {
 	return r
 }
 
+// Times says how often something happened. More than that can have happened when
+// atLeast is true.
+func Times(n int32, atLeast bool) string {
+	text := fmt.Sprintf("%d times", n)
+	switch n {
+	case 0:
+		text = "not at all"
+	case 1:
+		text = "once"
+	}
+	if atLeast {
+		text = "at least " + text
+	}
+	return text
+}
+
 // constrained reports whether a container was OOM killed or throttled.
 func constrained(containers []Container) (Result, bool) {
 	var facts []string
@@ -156,12 +174,12 @@ func constrained(containers []Container) (Result, bool) {
 	for _, c := range containers {
 		var what []string
 		if c.OOMKills != nil && *c.OOMKills > 0 {
-			times := "once"
-			if *c.OOMKills > 1 {
-				times = fmt.Sprintf("%d times", *c.OOMKills)
+			what = append(what, "OOM killed "+Times(*c.OOMKills, c.OOMKillsAtLeast))
+			value := fmt.Sprint(*c.OOMKills)
+			if c.OOMKillsAtLeast {
+				value = "at least " + value
 			}
-			what = append(what, "OOM killed "+times)
-			evidence = append(evidence, Evidence{EvidenceOOMKills, "OOM kills of container " + c.Name, fmt.Sprint(*c.OOMKills)})
+			evidence = append(evidence, Evidence{EvidenceOOMKills, "OOM kills of container " + c.Name, value})
 		}
 		if c.ThrottledPercent != nil && *c.ThrottledPercent >= policy.ThrottledPercent {
 			what = append(what, fmt.Sprintf("throttled in %.0f%% of its CPU periods", *c.ThrottledPercent))

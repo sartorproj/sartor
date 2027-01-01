@@ -35,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -84,7 +85,9 @@ type Options struct {
 	Webhooks *webhook.Store
 	// Integrations are those that this server has settings for, or nil if none are known.
 	Integrations *checks.Checks
-	Version      string
+	// Alerts are those that the receivers got, or nil without a database.
+	Alerts  *alerts.Alerts
+	Version string
 	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
 	SecretKeys bool
 	// SignIn is nil when people can't sign in.
@@ -118,6 +121,9 @@ func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
 	if h.Integrations == nil {
 		h.Integrations = checks.New(&integration.Set{}, o.Database, logr.Discard())
+	}
+	if h.Alerts == nil && o.Database != nil {
+		h.Alerts = alerts.New(alerts.Options{DB: o.Database, Integrations: h.Integrations.Set, Log: logr.Discard()})
 	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)

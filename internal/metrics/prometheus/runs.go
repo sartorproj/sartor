@@ -411,6 +411,10 @@ func runSignalQueries(sel runSelector) []string {
 	// A container that was killed and not started again has no restart.
 	ended := highest(reason, oom) + " > 0"
 	restarted := fmt.Sprintf(`clamp_min(%s, 1) and on (namespace, pod, container) (%s > 0)`, restarts, highest(lastReason, oom))
+	// Which of several restarts were because of memory isn't known when there is
+	// another reason too.
+	unclear := fmt.Sprintf(`(%s > 1) and on (namespace, pod, container) (%s > 0) and on (namespace, pod, container) (%s > 0)`,
+		restarts, highest(lastReason, oom), highest(lastReason, `reason!="OOMKilled"`))
 	events := highest("container_oom_events_total") + " > 0"
 	anyOOM := fmt.Sprintf(`((%s) or (%s) or (%s))`, ended, restarted, events)
 	memory := fmt.Sprintf(`(%s or %s) and on (namespace, pod, container) %s`,
@@ -431,7 +435,8 @@ func runSignalQueries(sel runSelector) []string {
 		}, " or "),
 		strings.Join([]string{
 			tag(by("sum", ended), signalLabel, sigOOMKills),
-			tag(by("sum", restarted), signalLabel, sigOOMRestarts),
+			tag(by("sum", fmt.Sprintf(`((%s) unless on (namespace, pod, container) (%s)) or ((%s) * 0 + 1)`, restarted, unclear, unclear)), signalLabel, sigOOMRestarts),
+			tag(by("max", unclear), signalLabel, sigOOMUnclear),
 			tag(by("max", memory), signalLabel, sigOOMMemory),
 			tag(by("max", killedAt), signalLabel, sigOOMLast),
 		}, " or "),
