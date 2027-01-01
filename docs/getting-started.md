@@ -6,7 +6,7 @@ This guide will help you get Sartor up and running in your Kubernetes cluster.
 
 Before installing Sartor, ensure you have:
 
-- **Kubernetes Cluster** (v1.11.3 or later)
+- **Kubernetes Cluster**. The chart is tested with 1.29 and 1.37
 - **Prometheus** with container metrics exposed
 - **GitHub or GitLab repository** access (only needed for Git write-back)
 - **kubectl** configured to access your cluster
@@ -142,11 +142,18 @@ kubectl get tailoring my-app -n production -o jsonpath='{.status.prState} {.stat
 
 ## Next Steps
 
-- Learn about [Intent Profiles](intent-profiles.md)
+- Choose how much headroom workloads get, with [intent profiles](intent-profiles.md)
 - Choose the [write-back type](configuration.md#writebackconfig) for your files
 - Let [Flux or Argo CD pick up merges at once](gitops-webhooks.md)
 - Explore the [API Reference](api-reference.md)
 
 ## Troubleshooting
 
-See the [Troubleshooting Guide](troubleshooting.md) for common issues.
+The conditions in the status of the Atelier and of each Tailoring say what is wrong, such as metrics or a Git provider that can't be reached:
+
+```bash
+kubectl describe atelier default
+kubectl describe tailoring my-app -n production
+```
+
+The [configuration reference](configuration.md#status-fields) explains them. If that doesn't help, open an [issue](https://github.com/sartorproj/sartor/issues).

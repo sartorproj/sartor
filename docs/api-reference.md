@@ -4,7 +4,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 
 ## Conventions
 
-**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`, and so does one that is limited to some clusters or namespaces, except for the [API v2](api-v2.md).
+**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting a client](mcp.md#connecting-a-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`, and so does one that is limited to some clusters or namespaces, except for the [API v2](api-v2.md).
 
 Without API keys, every request is accepted. Without a database, that is only the case when the Secret has the default name and doesn't exist, when it is empty, or with `--api-key-secret-name=""`. In every other case the server retries for 30 seconds and then stops with an error instead of serving without authentication:
 
@@ -1182,7 +1182,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 - Init containers and pod overhead are not counted. Old and new pods both count while they overlap in a rollout.
 - Several replicas of kube-state-metrics or Prometheus count once.
 - Scope `managed` uses the current Tailorings for the whole window, so adding a Tailoring does not look like a jump in requests. It counts the containers of each Tailoring's last analysis. A container that had no usage samples then is missing, and so are injected sidecars that the analysis does not cover.
-- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner, except with ClickHouse where the k8sattributes processor adds the owner. By name, it can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
+- Scope `managed` finds the pods of a workload by their name, as described under [pod matching](controller.md#pod-matching), and not by owner, except with ClickHouse where the k8sattributes processor adds the owner. By name, it can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
 
 ### Recommendations and Merges
 
