@@ -71,10 +71,10 @@ helm install sartor oci://ghcr.io/sartorproj/charts/sartor --version 0.3.12 \
   --set metrics.url=http://prometheus.monitoring.svc:9090 \
   --set server.autoDiscover.enabled=true \
   --set ui.enabled=true \
-  --set-string server.image.tag=6d8e6e5 --set-string agent.image.tag=6d8e6e5 --set-string ui.image.tag=96e1dfd
+  --set-string server.image.tag=6d8e6e5 --set-string agent.image.tag=6d8e6e5 --set-string ui.image.tag=1fcffcf
 ```
 
-The image tags are needed until there is a release with these modes. **This image of the UI is only for amd64 nodes**; the server and the agent also run on arm64. In a cluster without amd64 nodes, leave out the two values that start with `ui.` and use the [API](docs/api-v2.md).
+The image tags are needed until there is a release with these modes. All of them run on amd64 and arm64.
 
 Open <http://localhost:5173>. The first recommendations are there about a minute after the install:
 

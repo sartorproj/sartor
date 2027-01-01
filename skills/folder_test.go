@@ -297,7 +297,7 @@ func TestSmallestInstallationNamesBuilds(t *testing.T) {
 	fence := fencePattern.FindStringSubmatch(section(t, "Smallest installation"))
 	require.NotNil(t, fence)
 	assert.Contains(t, fence[2], "6d8e6e5")
-	assert.Contains(t, fence[2], "96e1dfd")
+	assert.Contains(t, fence[2], "1fcffcf")
 }
 
 // The scripts run from a copy of the folder alone, from any directory.

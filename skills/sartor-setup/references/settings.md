@@ -27,7 +27,7 @@ agent:
   image: {tag: "6d8e6e5"}
 ui:
   enabled: true
-  image: {tag: "96e1dfd"}
+  image: {tag: "1fcffcf"}
 ```
 
 It only reads. Quote every image tag: a tag of only digits, or like `12e4567`, becomes a number in YAML without quotes.

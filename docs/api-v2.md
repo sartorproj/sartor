@@ -121,7 +121,7 @@ Everything works, except for `/alerts`, `/alert-routes`, `/cluster-changes`, `/i
 
 The API v1 was removed. Its routes answer `410 Gone` with the code `gone`, and `detail` names the route that replaces them, if there is one. That needs no key, so it also reaches a client whose key is wrong.
 
-**Update the UI together with the server.** The UI images `0.1.0` and `0.2.0` only know the API v1, so with this server their pages stay empty or show that the request failed. Use the UI of the same release as the server, or any later one. A newer UI needs a server with the API v2.
+**Update the UI together with the server.** Use the UI of the same release as the server. A UI that is newer than its server says so when the server is too old for it.
 
 | API v1, below `/api/v1` | Now, below `/api/v2` |
 |-------------------------|----------------------|
