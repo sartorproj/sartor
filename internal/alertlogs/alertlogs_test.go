@@ -452,6 +452,43 @@ func TestStore_Again(t *testing.T) {
 	assert.Equal(t, NotRecorded, f.get("old").Status)
 }
 
+// The pod and the containers of a workload that was just created are known a moment later.
+func TestStore_NewWorkload(t *testing.T) {
+	f := newFixture(t)
+	f.alert("a", time.Minute, labels("", ""))
+	due := func() { f.exec("UPDATE jobs SET run_at = now()") }
+	f.work()
+	assert.Equal(t, NotSupported, f.get("a").Status)
+	assert.Contains(t, f.get("a").Message, "names no pod")
+	assert.Equal(t, 1, f.count("jobs"), "tried again")
+	f.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name)
+		VALUES ($1, gen_random_uuid(), now(), 'kubernetesEvent', '', 'Pod', 'default', $2, 'apps', 'Deployment', 'web')`, f.id, pod)
+	due()
+	f.work()
+	assert.Contains(t, f.get("a").Message, "names no container")
+	assert.Equal(t, 1, f.count("jobs"), "tried again")
+	f.template("app")
+	f.cluster.set(pod+"/app", []string{"one"})
+	due()
+	f.work()
+	assert.Equal(t, Ready, f.get("a").Status)
+	assert.Equal(t, "one", f.get("a").Items[0].Lines[0].Text)
+	assert.Zero(t, f.count("jobs"))
+
+	// It isn't looked for forever.
+	f.exec("DELETE FROM cluster_changes")
+	f.alert("b", 58*time.Minute, labels("", ""))
+	f.work()
+	assert.Equal(t, 1, f.count("jobs"))
+	f.exec("UPDATE alert_signals SET starts_at = now() - interval '1 hour' WHERE alert_id = 'b'")
+	due()
+	f.work()
+	assert.Zero(t, f.count("jobs"))
+	assert.Equal(t, NotSupported, f.get("b").Status)
+	f.work()
+	assert.Zero(t, f.count("jobs"))
+}
+
 // A container can restart between two reads, and then its log is the previous one.
 func TestStore_Restarts(t *testing.T) {
 	f := newFixture(t)

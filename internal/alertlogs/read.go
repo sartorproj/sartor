@@ -68,7 +68,10 @@ var (
 	reasonOften     = &reason{Unavailable, "the agent was asked for too many logs in a short time", true, time.Minute, soon}
 	reasonStrange   = &reason{NotSupported, "the agent didn't answer with a log", false, 0, 0}
 	reasonNoTime    = &reason{Unavailable, "there was no time left", true, time.Minute, soon}
-	reasonNoRoom    = &reason{Partial, "that would be too much", false, 0, 0}
+	// reasonUnknown is for a workload whose pods or containers aren't known. Those of a new one
+	// are a moment later. result.why has the text.
+	reasonUnknown = &reason{status: NotSupported, again: time.Minute, within: soon}
+	reasonNoRoom  = &reason{Partial, "that would be too much", false, 0, 0}
 )
 
 func reasonOf(ctx context.Context, err error) *reason {
@@ -358,7 +361,7 @@ func (n name) String() string {
 // outcome says in one status and message what is there and what isn't.
 func (r *result) outcome() outcome {
 	if r.why != "" {
-		return outcome{Status: NotSupported, Message: r.why}
+		return outcome{Status: reasonUnknown.status, Message: r.why}
 	}
 	var parts []string
 	var worst *reason
@@ -428,7 +431,11 @@ func list(names []string) string {
 
 // again returns after how long it can make sense to try again, or 0.
 func (r *result) again(sinceStart time.Duration) (next time.Duration) {
-	for _, p := range r.problems {
+	problems := r.problems
+	if r.why != "" {
+		problems = []problem{{reason: reasonUnknown}}
+	}
+	for _, p := range problems {
 		if p.reason.again > 0 && sinceStart+p.reason.again < p.reason.within && (next == 0 || p.reason.again < next) {
 			next = p.reason.again
 		}
