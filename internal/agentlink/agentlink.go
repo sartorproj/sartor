@@ -43,6 +43,12 @@ const ControllerLease = "fd3f361c.sartorproj.io"
 // in the status of a Tailoring. They have the name of the Tailoring.
 const KindTailoringStatus = "TailoringStatus"
 
+// ManagedByLabel has the value ManagedByAgent on the objects that an agent keeps for itself.
+const (
+	ManagedByLabel = "app.kubernetes.io/managed-by"
+	ManagedByAgent = "sartor-agent"
+)
+
 // KindPodStarts is the kind of the objects with how long new pods of a workload took to
 // be ready.
 const KindPodStarts = "PodStarts"
