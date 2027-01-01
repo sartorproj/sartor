@@ -383,7 +383,7 @@ func recordEntry(
 		}
 		inheritBaseline(c, earlier)
 		c.Verification = &autoscalingv1alpha1.ChangeVerification{
-			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "New pods get the values. Waiting until all pods have them.",
+			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Waiting until all pods have the values.",
 		}
 	}
 	if c.State == provider.StateClosed {
