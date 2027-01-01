@@ -98,6 +98,9 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 			return &GitError{err}
 		}
 		if result.PR == nil {
+			if len(result.Kept) > 0 {
+				return &NotLiveError{"Nothing was written to Git" + engine.KeptText(result.Kept)}
+			}
 			return &NotLiveError{"Git has these values already"}
 		}
 		return w.Save(ctx, key, func(t *autoscalingv1alpha1.Tailoring) {
@@ -114,7 +117,7 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 	case id != "" && errors.As(err, &refused):
 		return id, nil
 	case errors.As(err, &refused):
-		return "", &NotLiveError{refused.Message}
+		return "", &NotLiveError{refused.Message + engine.KeptText(refused.Kept)}
 	}
 	return id, err
 }
