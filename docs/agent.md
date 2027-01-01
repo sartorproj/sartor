@@ -408,7 +408,7 @@ server clusters metrics shop --source central --label shop-production
 
 If the usage can't be read, or the central metrics have none for the label, the cluster has the problem `metricsUnavailable`. Central metrics are checked every 10 minutes, and every minute while something is wrong.
 
-**The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
+**The cluster of the server** can have an agent too. It is then analyzed like the others, and the API and MCP show the results from the database. That starts once no controller runs there any more.
 
 **If the servers can't keep up** with `--analysis-interval`, `/server-info` of the API v2 has the problem `analysesLate`, and the log says so when it begins and ends. That is when an analysis has been due for more than a tenth of the interval, and at least 2 minutes. Set a longer interval or run more replicas. New and edited Tailorings are analyzed first even then.
 

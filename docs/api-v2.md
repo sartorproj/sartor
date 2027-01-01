@@ -1,8 +1,8 @@
 # API v2
 
-The API v2 reads what Sartor knows about the workloads of one or several clusters, and manages clusters, [policies](policies.md) and [webhooks](webhooks.md). It works with and without a [database](database.md). The [API v1](api-reference.md) stays as it is.
+The API v2 reads what Sartor knows about the workloads of one or several clusters, and manages clusters, [policies](policies.md) and [webhooks](webhooks.md). It works with and without a [database](database.md). The API v1 was removed; see [Upgrading from the API v1](#upgrading-from-the-api-v1).
 
-The reference is the OpenAPI document, which every server also serves at `/api/v2/openapi.yaml`: [`api/openapi/v2.yaml`](../api/openapi/v2.yaml).
+The reference is the OpenAPI document, which every server also serves at `/api/v2/openapi.yaml`: [`api/openapi/v2.yaml`](../api/openapi/v2.yaml). How the numbers in the reports are calculated is in the [reference of the fields](api-reference.md).
 
 ## Endpoints
 
@@ -30,9 +30,9 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/policies`, `/policies/{policy}` | [Policies](policies.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /policies:preview` | What a policy would change |
 | `/policy-presets` | The presets of policies |
-| `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
+| `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The [savings](api-reference.md#savings), the containers with the [most to save](api-reference.md#top-gains), what [merged changes saved](api-reference.md#verified-savings), and [requests, limits and usage over time](api-reference.md#fleet-overview), for all or some clusters and namespaces |
 | `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
-| `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/discovery/workloads`, `/discovery/skipped` | The workloads of the [scans](api-reference.md#discovery-report) with their usage, and those that could not be analyzed |
 | `/consolidation`, `/consolidation/blockers`, `/consolidation/nodes` | [What keeps nodes from being removed](consolidation.md), and what they cost, for clusters whose agent has `--collect-nodes` |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
@@ -100,6 +100,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
 | 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`, `too_many_personal_tokens`. `last_admin`: nobody could manage access any more. `change_differs`, `already_decided`, `approval_ended`, `approvals_unavailable`: see [approvals](policies.md#approvals). `requester_unknown`, `not_applied`, `changes_stopped`, `brake_differs`, `pull_request_refused`: see [changes without Git](policies.md#changes-without-git). `agents_required`: no agent can connect to this server |
+| 410 | `gone`: the route was part of the API v1. `detail` names the one that replaces it |
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
@@ -115,3 +116,42 @@ When the database is away, `/clusters` still answers, but without what the datab
 ## Without a database
 
 Everything works, except for `/alerts`, `/alert-routes`, `/cluster-changes`, `/incidents`, `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+
+## Upgrading from the API v1
+
+The API v1 was removed. Its routes answer `410 Gone` with the code `gone`, and `detail` names the route that replaces them, if there is one. That needs no key, so it also reaches a client whose key is wrong.
+
+**Update the UI together with the server.** The UI images `0.1.0` and `0.2.0` only know the API v1, so with this server their pages stay empty or show that the request failed. Use the UI of the same release as the server, or any later one. A newer UI needs a server with the API v2.
+
+| API v1, below `/api/v1` | Now, below `/api/v2` |
+|-------------------------|----------------------|
+| `tailorings`, `dashboard/stats` | `/workloads`, which also has the totals, and `/changes` |
+| `tailorings/{namespace}/{name}` | `…` of the workload. `/workloads` has the name of the Tailoring of each |
+| `tailorings/{namespace}/{name}/explanation`, `recommendations/{namespace}/{name}`, `metrics/{namespace}/{name}` | `…/recommendation` |
+| `atelier` | `/settings` |
+| `analytics/savings`, `analytics/top-gains`, `analytics/verified-savings`, `analytics/fleet` | The same path |
+| `analytics/savings/workloads` | `/workloads` |
+| `discovery/report` | `/discovery`, `/discovery/workloads` and `/discovery/skipped` |
+| `fitprofiles` | `/fit-profiles` |
+| `fitprofiles/{namespace}/{name}` | `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` |
+| `strategies`, `strategies/{name}` | The same path |
+| `prometheus/metrics`, `prometheus/forecast` | `…/metrics`, `…/forecast` |
+| `opencost/allocations`, `opencost/summary` | `/costs` |
+| `opencost/namespaces`, `opencost/controllers` | `/costs?groupBy=namespace`, `/costs?groupBy=controller` |
+| `opencost/health` | `/settings` |
+| `opencost/analytics/…`, `opencost/namespace/…` | `/costs/current` |
+| `opencost/metrics` | Nothing. Ask OpenCost |
+| `argocd/…` | Nothing. Ask Argo CD. Which applications deploy a workload is in `gitOps` of the workload |
+
+What else is different:
+
+- **Answers** have no envelope with `success` and `data`. Errors are [problems](#errors), and an unknown key gets `401` instead of `403`.
+- **Keys** aren't taken from the query parameter `api_key` any more, except by MCP.
+- **Workloads** have an address with their cluster, which is `local` for the one the server runs in, or what `--cluster-name` says. The API v1 left it empty.
+- **Prices** can't be given in the request. Set them in [`spec.pricing`](configuration.md#pricingconfig) of the Atelier.
+- **Lists** have `pageToken` instead of `offset`, and can be sorted by name, cpu, memory and cost.
+- **Forecasts** always select their model. Its orders can't be given in the request any more, but still in a [FitProfile](arima-strategy.md#parameters).
+- **Costs** are grouped by namespace or controller, without usage per pod or a step of your own.
+- **The discovery report in one file** is what [`sartor scan -o json`](scan.md) prints.
+
+The MCP tools have the same names and arguments as before. The Prometheus API at `/api/v1/query` that Sartor reads metrics from belongs to your metrics backend and is not affected.

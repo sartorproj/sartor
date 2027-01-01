@@ -176,7 +176,7 @@ The collector's service account needs `get`, `list` and `watch` on `nodes` and `
 
 Whether the counters are usable is checked for every container. They must cover at least 90% of the time in which the container used memory under a CPU limit, over all its pods. Time counts as not covered when one of the two counters is missing, when they have stopped, and when they stand still although the container uses CPU. Below 90% the throttling is unknown, unless what was measured already shows at least 25% throttled periods, which is enough to act on. The same check applies to `prometheus-names`.
 
-**Fleet overview.** `GET /api/v1/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
+**Fleet overview.** `GET /api/v2/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
 
 | Preset | Requests and limits | Containers | Pending or running pods |
 |--------|---------------------|------------|-------------------------|
@@ -363,11 +363,11 @@ gitProvider:
 
 `type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`. For `gitlab` see below.
 
-When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition, and in `gitProviderReason` and `gitProviderMessage` of [`GET /api/v1/atelier`](api-reference.md#atelier-summary). Neither contains credentials.
+When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition, and in `gitProvider` of [`GET /api/v2/settings`](api-reference.md#atelier-summary). Neither contains credentials.
 
 #### Without a controller
 
-When the server analyzes (`--enable-analysis`) and opens pull requests, it checks the connection itself: every 10 minutes, every minute after a failure, and soon after the Secret changes. GitHub doesn't count these requests, and GitLab gets one each time. Pull requests also tell whether it works. `gitProvider` in `/settings` of the [API v2](api-v2.md) and `gitProviderReason` in the API v1 have one of these reasons:
+When the server analyzes (`--enable-analysis`) and opens pull requests, it checks the connection itself: every 10 minutes, every minute after a failure, and soon after the Secret changes. GitHub doesn't count these requests, and GitLab gets one each time. Pull requests also tell whether it works. `gitProvider` in `/settings` of the [API v2](api-v2.md) has one of these reasons:
 
 | Reason | Connected | Meaning |
 |--------|-----------|---------|

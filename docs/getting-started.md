@@ -186,7 +186,7 @@ kubectl get tailoring my-app -n production -o jsonpath='{.status.prState} {.stat
 - Choose how much headroom workloads get, with [intent profiles](intent-profiles.md)
 - Choose the [write-back type](configuration.md#writebackconfig) for your files
 - Let [Flux or Argo CD pick up merges at once](gitops-webhooks.md)
-- Explore the [API Reference](api-reference.md)
+- Explore the [API](api-v2.md)
 
 ## Troubleshooting
 

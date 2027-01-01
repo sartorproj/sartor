@@ -222,7 +222,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 - [Sign-in](docs/sign-in.md) - OpenID Connect, SAML and SCIM
 - [Audit Events and Webhooks](docs/webhooks.md)
 - [MCP Server](docs/mcp.md)
-- [API v2](docs/api-v2.md) and [API v1](docs/api-reference.md)
+- [API v2](docs/api-v2.md), and what its [fields](docs/api-reference.md) mean
 
 **Connections**
 
