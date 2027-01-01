@@ -254,9 +254,11 @@ func (w *world) analyze() {
 	done := make(chan struct{})
 	go func() { defer close(done); w.Fleet.Run(ctx) }()
 	require.Eventually(w, func() bool {
+		// When the status has changed meanwhile, it starts over a second later, or fails and is
+		// tried again after 10 seconds. What follows the pull request changes it too.
+		w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze' AND failures > 0 AND leased_until IS NULL")
 		return w.number("SELECT coalesce(max(revision), 0) FROM tailoring_status") > before &&
-			// It starts over a second later when the status has changed meanwhile.
-			w.number("SELECT count(*) FROM jobs WHERE kind = 'analyze' AND run_at > now() + interval '5 seconds' AND leased_until IS NULL") == 1
+			w.number("SELECT count(*) FROM jobs WHERE kind = 'analyze' AND run_at > now() + interval '5 seconds' AND failures = 0 AND leased_until IS NULL") == 1
 	}, 20*time.Second, 5*time.Millisecond, "no analysis")
 	cancel()
 	<-done

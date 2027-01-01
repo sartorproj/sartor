@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/pattern"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
@@ -660,7 +661,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 	opts := writer.PRDescriptionOptions{
 		Provider:         providerType,
 		Confidence:       confidenceText(last.Confidence),
-		AnalysisWindow:   last.AnalysisWindow.Duration.String(),
+		AnalysisWindow:   metricsapi.WindowText(last.AnalysisWindow.Duration),
 		TargetName:       target.Name,
 		TargetKind:       target.Kind,
 		TargetGroup:      target.Group,

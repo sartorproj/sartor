@@ -422,3 +422,26 @@ func TestLogs_Multiline(t *testing.T) {
 		assert.NotContains(t, line.Text, secret)
 	}
 }
+
+// A message that is too long to be cleaned is a note, and doesn't hide the other lines.
+func TestLogs_TooLong(t *testing.T) {
+	const secret = "Zq7unlikely9Kw3"
+	for _, size := range []int{255 << 10, 257 << 10, 900 << 10} {
+		f := newFakeDatadog(t)
+		long := "password=" + secret + " " + strings.Repeat("ordinary text ", size/14)
+		for i, message := range []string{long, "before"} {
+			f.logs = append(f.logs, fakeLog{at: integrationtest.Now.Add(-time.Duration(i+1) * time.Second), message: message, tags: logTags("web-1", tagCluster+":one")})
+		}
+		i, _ := newLogs(t, f, nil)
+		got, err := i.Logs(t.Context(), logQuery())
+		require.NoError(t, err)
+		require.Len(t, got.Lines, 2)
+		assert.Equal(t, "before", got.Lines[0].Text)
+		assert.NotContains(t, got.Lines[1].Text, secret)
+		if size > 256<<10 {
+			assert.Equal(t, fmt.Sprintf("[A line of %d KiB was left out, because it is too long to be cleaned]", len(long)>>10), got.Lines[1].Text)
+		} else {
+			assert.Contains(t, got.Lines[1].Text, "ordinary text")
+		}
+	}
+}

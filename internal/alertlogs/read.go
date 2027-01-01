@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/server/agents"
@@ -424,6 +425,83 @@ func (i Item) with(earlier Item) Item {
 		i.Lines = slices.Concat(older, i.Lines, newer)
 		i.Truncated, i.BeforeStart = i.Truncated || earlier.Truncated, i.BeforeStart && earlier.BeforeStart
 		i.Redacted = max(i.Redacted, earlier.Redacted)
+	}
+	return i
+}
+
+// after returns the lines of i and of an earlier read, in this room. Those of the earlier one
+// come first, and then the newest. left is true if there was no room for others. What both
+// have is as in i, which knows better what is part of a secret.
+func (i Item) after(earlier Item, lines, size int) (out Item, left bool) {
+	// wanted are the lines of i that were there already, whatever they look like now.
+	wanted := make([]bool, len(i.Lines))
+	find := func(l Line, is func(Line) bool) bool {
+		at := slices.IndexFunc(i.Lines, func(n Line) bool { return n.at().Equal(l.at()) })
+		for ; at >= 0 && at < len(i.Lines) && i.Lines[at].at().Equal(l.at()); at++ {
+			if !wanted[at] && is(i.Lines[at]) {
+				wanted[at] = true
+				return true
+			}
+		}
+		return false
+	}
+	gone := slices.DeleteFunc(slices.Clone(earlier.Lines), func(l Line) bool {
+		return find(l, func(n Line) bool { return n.Text == l.Text })
+	})
+	gone = slices.DeleteFunc(gone, func(l Line) bool {
+		return find(l, func(n Line) bool { return podlogs.IsNote(n.Text) || podlogs.IsNote(l.Text) })
+	})
+	if podlogs.InKey(i.Lines[0].Text) {
+		// What was read before can be the beginning of that key.
+		left, gone = len(gone) > 0, nil
+	}
+	out = i
+	out.Lines = gone
+	room, space := lines-len(gone), size-out.size()
+	for n, l := range i.Lines {
+		if wanted[n] {
+			room, space = room-1, space-len(l.Text)
+		}
+	}
+	for n, l := range slices.Backward(i.Lines) {
+		if wanted[n] {
+			continue
+		}
+		if room < 1 || space < len(l.Text) {
+			left = true
+			break
+		}
+		wanted[n] = true
+		room, space = room-1, space-len(l.Text)
+	}
+	for n, l := range i.Lines {
+		if wanted[n] {
+			out.Lines = append(out.Lines, l)
+		}
+	}
+	slices.SortStableFunc(out.Lines, func(a, b Line) int { return a.at().Compare(b.at()) })
+	out.Redacted, out.Truncated = max(i.Redacted, earlier.Redacted), i.Truncated || left
+	// What is there instead of a line can be longer than it was.
+	return out.newest(lines, size), left
+}
+
+// at is the time of a line, or zero.
+func (l Line) at() (at time.Time) {
+	if l.Time != nil {
+		at = *l.Time
+	}
+	return at
+}
+
+// newest returns i with only its last lines that fit.
+func (i Item) newest(lines, size int) Item {
+	first := len(i.Lines)
+	for first > 0 && len(i.Lines)-first < lines && size >= len(i.Lines[first-1].Text) {
+		first--
+		size -= len(i.Lines[first].Text)
+	}
+	if first > 0 {
+		i.Lines, i.Truncated = slices.Clone(i.Lines[first:]), true
 	}
 	return i
 }

@@ -95,7 +95,13 @@ func (r *reading) askOutside(ctx context.Context, sources []source, last outside
 	now := r.now()
 	since := now.Sub(r.a.started)
 	o := &outsiders{reading: r, sources: sources, down: map[string]bool{}, lacks: map[string][]string{}}
-	o.again(ctx)
+	// What was read too early also waits until the services can be asked again. Without a time
+	// for that, it was tried already, and trying again won't help.
+	early := slices.ContainsFunc(r.there, r.early)
+	due := !last.Next.IsZero() && !now.Before(last.Next)
+	if early && due {
+		o.again(ctx)
+	}
 
 	var open, known []name
 	for _, p := range r.problems {
@@ -120,7 +126,7 @@ func (r *reading) askOutside(ctx context.Context, sources []source, last outside
 	}
 	r.problems = slices.DeleteFunc(r.problems, func(p problem) bool { return found[name{p.pod, p.container, false}] })
 
-	if len(known) > 0 {
+	if len(known) > 0 || early && !due {
 		r.outside = outside{Next: last.Next, Asked: append(last.Asked, r.outside.Asked...), Notes: last.Notes}
 		if !last.Next.IsZero() {
 			r.sooner(last.Next.Sub(now))
@@ -180,7 +186,7 @@ func (o *outsiders) said() []string {
 	return notes
 }
 
-// again reads the logs once more that were read too early. Nothing is lost if that fails.
+// again reads the logs once more that were read too early. No line of them is lost.
 func (o *outsiders) again(ctx context.Context) {
 	if o.now().Sub(o.a.started) < settled {
 		return
@@ -200,16 +206,22 @@ func (o *outsiders) again(ctx context.Context) {
 		if at < 0 || o.down[i.Source] {
 			continue
 		}
-		items, err := o.read(ctx, o.sources[at], name{i.Pod, container, false}, len(early)-n, i)
+		lines, size := o.lines/(len(early)-n)+len(i.Lines), o.size/(len(early)-n)+i.size()
+		items, err := o.read(ctx, o.sources[at], name{i.Pod, container, false}, lines, size)
 		if err != nil {
 			o.failed(ctx, o.sources[at], err)
 			continue
 		}
 		for _, newer := range items {
-			if newer.name() == i.name() && len(newer.Lines) > 0 {
-				o.drop(i.name())
-				o.add(newer)
+			if newer.name() != i.name() || len(newer.Lines) == 0 {
+				continue
 			}
+			merged, left := newer.after(i, lines, size)
+			if left {
+				o.note("There was no room for all lines of " + i.name().String() + " that came later")
+			}
+			o.drop(i.name())
+			o.add(merged)
 		}
 	}
 }
@@ -238,7 +250,12 @@ func (o *outsiders) ask(ctx context.Context, n name, parts int) (has bool) {
 		if end, ok := ctx.Deadline(); ok {
 			limited, cancel = context.WithTimeout(ctx, time.Until(end)/time.Duration(len(o.sources)-at))
 		}
-		items, err := o.read(limited, s, n, parts, Item{})
+		lines, size := o.lines/parts, o.size/parts
+		if o.background && o.now().Sub(o.a.started) < settled {
+			// The rest is for the lines that come later.
+			lines, size = lines*3/4, size*3/4
+		}
+		items, err := o.read(limited, s, n, lines, size)
 		cancel()
 		switch {
 		case err != nil:
@@ -284,10 +301,9 @@ func (o *outsiders) add(i Item) {
 	o.lines, o.size = o.lines-len(i.Lines), o.size-i.size()
 }
 
-// read asks a service for the log of a container, or those of all in the pod. There is also
-// room for what the answer replaces.
-func (o *outsiders) read(ctx context.Context, s source, n name, parts int, replaces Item) ([]Item, error) {
-	lines, size := o.lines/parts+len(replaces.Lines), o.size/parts+replaces.size()
+// read asks a service for the log of a container, or those of all in the pod, which
+// together have no more than these lines and bytes.
+func (o *outsiders) read(ctx context.Context, s source, n name, lines, size int) ([]Item, error) {
 	got, err := o.logs(ctx, s, n, lines, size)
 	if err != nil {
 		return nil, err
@@ -301,22 +317,29 @@ func (o *outsiders) read(ctx context.Context, s source, n name, parts int, repla
 	}
 	// One that writes a lot would leave no room for the others, and how many values were
 	// removed is only known for all of them together.
-	left := got.Redacted
+	left, room, space := got.Redacted, max(lines, 1), max(size, 1)
+	share, part := max(room/len(items), 1), max(space/len(items), 1)
 	for at := range items {
 		if items[at].Container == unnamed {
 			continue
 		}
 		one := name{n.pod, items[at].Container, false}
-		if got, err = o.logs(ctx, s, one, lines/len(items), size/len(items)); err != nil {
+		if got, err = o.logs(ctx, s, one, share, part); err != nil {
 			return nil, err
 		}
 		if again := o.itemsOf(got, one, s); len(again) > 0 {
 			items[at] = again[0]
 		}
-		left -= items[at].Redacted
+		items[at] = items[at].newest(min(share, room), min(part, space))
+		left, room, space = left-items[at].Redacted, room-len(items[at].Lines), space-items[at].size()
 	}
 	if at := slices.IndexFunc(items, func(i Item) bool { return i.Container == unnamed }); at >= 0 {
 		items[at].Redacted = max(left, 0)
+		items[at] = items[at].newest(room, space)
+	}
+	all := len(items)
+	if items = slices.DeleteFunc(items, func(i Item) bool { return len(i.Lines) == 0 }); len(items) < all {
+		o.note("There was no room for all containers of " + n.pod)
 	}
 	return items, nil
 }

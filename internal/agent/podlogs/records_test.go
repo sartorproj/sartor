@@ -159,3 +159,50 @@ func TestClean_Limits(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, integration.LogResult{}, got)
 }
+
+// A line that is too long to be cleaned doesn't hide the others, and nothing of it is shown:
+// a secret at the edge of a part of it wouldn't be recognized.
+func TestClean_LongerThanIsCleaned(t *testing.T) {
+	const secret = "Zq7unlikely9Kw3"
+	fill := strings.Repeat("ordinary text ", maxCleanBytes/14+1)
+	for _, size := range []int{maxWhole + 1, maxCleanBytes, maxCleanBytes + 1, 2 << 20} {
+		text := (fill + strings.Repeat(fill, size/len(fill)))[:size]
+		got, err := Clean(t.Context(), records("app", "before", text, "may be the rest", "after"), false, 200, 64<<10)
+		require.NoError(t, err)
+		require.NotEmpty(t, got.Lines)
+		assert.Equal(t, "after", got.Lines[len(got.Lines)-1].Text)
+		if size > maxCleanBytes {
+			assert.Equal(t, []string{"before", leftOutLong(size), leftOutRest, "after"}, textsOf(got.Lines))
+			assert.False(t, got.Truncated, "a note says it")
+		}
+		got, err = Clean(t.Context(), records("app", text), false, 200, 64<<10)
+		require.NoError(t, err)
+		require.Len(t, got.Lines, 1)
+	}
+
+	// Wherever the secret is in it, also where its name ends the line.
+	pair := "password=" + secret
+	for _, edge := range []int{maxLineSize, maxWhole, maxCleanBytes} {
+		for shift := 0; shift <= len(pair); shift += 3 {
+			text := fill[:edge-shift] + pair + fill
+			got, err := Clean(t.Context(), records("app", text, "after"), false, 200, 64<<10)
+			require.NoError(t, err)
+			require.Len(t, got.Lines, 2)
+			for _, part := range []string{secret, secret[:5], secret[len(secret)-5:]} {
+				assert.NotContains(t, strings.Join(textsOf(got.Lines), "\n"), part)
+			}
+		}
+	}
+	got, err := Clean(t.Context(), records("app", fill+"\npassword:", secret, "done"), false, 200, 64<<10)
+	require.NoError(t, err)
+	assert.NotContains(t, strings.Join(textsOf(got.Lines), "\n"), secret)
+	assert.Equal(t, "done", got.Lines[2].Text)
+	key := strings.Repeat("aB3", 21) + "a"
+	got, err = Clean(t.Context(), records("app", fill+"\n-----BEGIN PRIVATE KEY-----", key, "-----END PRIVATE KEY-----", "done"), false, 200, 64<<10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{leftOutLong(len(fill) + 28), leftOutKey, leftOutKey, "done"}, textsOf(got.Lines))
+	for _, line := range got.Lines[:3] {
+		assert.True(t, IsNote(line.Text), line.Text)
+	}
+	assert.False(t, IsNote("done"))
+}
