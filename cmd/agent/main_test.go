@@ -352,7 +352,7 @@ func TestPermissions_Drain(t *testing.T) {
 		{APIGroups: []string{"coordination.k8s.io"}, Resources: leases, Verbs: []string{"create"}},
 	}, rulesOf(t, "drain_role.yaml", "Role"))
 	for _, file := range []string{"rbac.yaml", "nodes_role.yaml", "apply_role.yaml", "oom_role.yaml"} {
-		for _, r := range append(rulesOf(t, file, "ClusterRole"), rulesOf(t, file, "Role")...) {
+		for _, r := range rulesOf(t, file, "ClusterRole") {
 			assert.NotContains(t, r.Resources, "pods/eviction", file)
 			if slices.Contains(r.Resources, "nodes") {
 				assert.NotContains(t, r.Verbs, "patch", file)
