@@ -37,6 +37,8 @@ const (
 	logPage = 100
 	// maxLogPages is enough for all lines, unless most are dropped.
 	maxLogPages = 5
+	// maxAgain is how much is cleaned more than once. Lines with colours take longer.
+	maxAgain = 1 << 20
 )
 
 var errLogsPartial = fmt.Errorf("failed to ask Datadog for logs: %w", errPartial)
@@ -196,6 +198,8 @@ type logResult struct {
 	query              integration.LogQuery
 	maxLines, maxBytes int
 	full               bool
+	// again is how much was cleaned more than once, because of colours.
+	again int
 }
 
 func newLogResult(q integration.LogQuery) *logResult {
@@ -235,7 +239,12 @@ func (r *logResult) add(got *logAnswer) {
 			r.Truncated, r.full = true, true
 			return
 		}
-		text, removed := redact.Log(line.Text)
+		if r.again > maxAgain {
+			r.Truncated, r.full = true, true
+			return
+		}
+		text, removed, times := redact.Line(line.Text)
+		r.again += max(0, times-1) * len(line.Text)
 		line.Text = cut(text, integration.MaxLogLine)
 		if len(line.Text) > r.maxBytes {
 			// Half a line is better than none.
