@@ -154,8 +154,9 @@ func TestResult(t *testing.T) {
 // TestKEDA checks that the paths find the files of the forecast and its trigger.
 func TestKEDA(t *testing.T) {
 	keda, _ := read(t, "keda.yml")
-	var patterns []*regexp.Regexp
-	for _, path := range keda.On["pull_request"].(map[string]any)["paths"].([]any) {
+	paths := keda.On["pull_request"].(map[string]any)["paths"].([]any)
+	patterns := make([]*regexp.Regexp, 0, len(paths))
+	for _, path := range paths {
 		expression := regexp.QuoteMeta(path.(string))
 		expression = strings.ReplaceAll(expression, `\*\*`, ".*")
 		expression = strings.ReplaceAll(expression, `\*`, "[^/]*")
