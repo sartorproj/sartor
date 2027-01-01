@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -268,6 +269,80 @@ func TestAttack_ApproveElsewhere(t *testing.T) {
 	operator := a.member("operators", "operator", "shop")
 	assert.Equal(t, auth.CodeForbidden, codeOf(decide(operator, shop, "approve", ofShop)))
 	assert.Equal(t, http.StatusOK, decide(a.approver, shop, "approve", ofShop).Code)
+}
+
+// into ends an approved change as a write does that updated the open pull request of this number,
+// and returns the id of the change of that.
+func (a *asking) into(namespace, id string, number int) (opened string) {
+	a.Helper()
+	at := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	url := fmt.Sprintf("https://github.com/acme/apps/pull/%d", number)
+	pr := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "web"}}
+	pr.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}
+	pr.Status.Changes = []autoscalingv1alpha1.ChangeRecord{{
+		PRNumber: number, PRUrl: url, State: "open", CreatedAt: at,
+		Written: []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app"}},
+	}}
+	opened = history.ChangesOf(pr, "east")[0].ID
+	require.NoError(a, a.db.InTx(a.Context(), func(tx pgx.Tx) error {
+		if err := history.RecordTailoring(a.Context(), tx, pr, "east", nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(a.Context(), "UPDATE approvals SET state = 'used', ended_at = now() WHERE change_id = $1", id); err != nil {
+			return err
+		}
+		if err := approval.Moved(a.Context(), tx, id, opened); err != nil {
+			return err
+		}
+		return history.Finish(a.Context(), tx, history.JobRef{Kind: "analyze", Key: "1/" + namespace + "/web"}, opened)
+	}))
+	return opened
+}
+
+// TestChange_FormerID asks for changes that went into an open pull request with the ids they had
+// when somebody approved them.
+func TestChange_FormerID(t *testing.T) {
+	a := newAsking(t)
+	shop, bank := a.change("shop", nobodyAsked), a.change("bank", nobodyAsked)
+	digest := a.read(a.approver, shop).Approval.Digest
+	for _, id := range []string{shop, bank} {
+		require.Equal(t, http.StatusOK, decide(a.alice, id, "approve", a.read(a.alice, id).Approval.Digest).Code)
+	}
+	opened, ofBank := a.into("shop", shop, 1), a.into("bank", bank, 2)
+
+	c := a.read(a.approver, shop)
+	assert.Equal(t, opened, c.ID)
+	assert.Equal(t, 1, *c.Number)
+	assert.Equal(t, apiv2.ApprovalUsed, c.Approval.State)
+	assert.Equal(t, a.read(a.approver, opened), c)
+	assert.Equal(t, ofBank, a.read(a.alice, bank).ID)
+	for _, how := range []string{"approve", "reject"} {
+		rec := decide(a.approver, shop, how, digest)
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Equal(t, codeOf(decide(a.approver, opened, how, digest)), codeOf(rec))
+	}
+
+	// It's the same answer as for an id that never was one.
+	missing := a.approver.Send(http.MethodGet, "/api/v2/changes/chg_none", "")
+	for _, id := range []string{bank, ofBank} {
+		hidden := a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, "")
+		assert.Equal(t, http.StatusNotFound, hidden.Code)
+		assert.Equal(t, strings.ReplaceAll(missing.Body.String(), "chg_none", id), hidden.Body.String())
+		assert.Equal(t, http.StatusNotFound, decide(a.approver, id, "approve", digest).Code)
+	}
+
+	var list apiv2.ChangeList
+	require.NoError(t, json.Unmarshal(a.alice.Send(http.MethodGet, "/api/v2/changes", "").Body.Bytes(), &list))
+	ids := make([]string, 0, len(list.Items))
+	for _, c := range list.Items {
+		ids = append(ids, c.ID)
+	}
+	assert.ElementsMatch(t, []string{opened, ofBank}, ids)
+	events := a.events(audit.Query{Action: "approval.approve"})
+	require.Len(t, events, 2)
+	for _, e := range events {
+		assert.Contains(t, []string{opened, ofBank}, a.read(a.alice, e.OperationID).ID, "links in the audit log")
+	}
 }
 
 // TestAttack_ApproveOwnRequest shows to people whether they asked for a change.

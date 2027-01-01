@@ -474,7 +474,9 @@ paths:
 
         Changes without a pull request are only in the list when `phase` asks for
         them. A change keeps its id when its pull request is opened. One that
-        only updates an open pull request is gone once that is done.
+        only updates an open pull request becomes a part of the change of that
+        once it is written, and isn't in the list any more. Its id still leads
+        there, see `/changes/{change}`.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - name: namespace
@@ -545,6 +547,10 @@ paths:
       operationId: getChange
       tags: [changes]
       summary: One change, with everything that happened to it
+      description: |
+        When the change went into a pull request that was open already, the answer is the
+        change of that pull request, with another `id`. Events in the audit log and for
+        webhooks keep the id from before.
       parameters:
         - $ref: "#/components/parameters/ChangePath"
       responses:

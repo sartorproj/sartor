@@ -42,6 +42,10 @@ type savedRecord struct {
 	Ignored bool `json:"ignored,omitempty"`
 }
 
+// formerIDs is a field of the saved record that only Finish writes: the ids of the changes that
+// were proposed on their own, and whose values then went into the pull request of this one.
+const formerIDs = "formerIds"
+
 // saveChange saves c, and records what happened to it since it was saved last.
 func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error {
 	encoded, err := json.Marshal(savedRecord{c.Record, c.Ignored})
@@ -65,8 +69,9 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
 			ON CONFLICT (id) DO UPDATE SET requested_by = COALESCE(old.requested_by, excluded.requested_by), workload_id = excluded.workload_id,
 				tailoring_cluster = excluded.tailoring_cluster, tailoring_namespace = excluded.tailoring_namespace, tailoring_name = excluded.tailoring_name, state = excluded.state,
-				created_at = excluded.created_at, record = excluded.record
-			WHERE (old.workload_id, old.record, old.tailoring_namespace, old.tailoring_name)
+				created_at = excluded.created_at,
+				record = excluded.record || jsonb_strip_nulls(jsonb_build_object('`+formerIDs+`', old.record->'`+formerIDs+`'))
+			WHERE (old.workload_id, old.record - '`+formerIDs+`', old.tailoring_namespace, old.tailoring_name)
 				IS DISTINCT FROM (excluded.workload_id, excluded.record, excluded.tailoring_namespace, excluded.tailoring_name)
 			RETURNING id, requested_by
 		)

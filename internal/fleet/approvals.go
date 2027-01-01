@@ -586,26 +586,25 @@ func (g *gitLog) postpone(ctx context.Context, tx pgx.Tx) error {
 }
 
 // finish ends the proposal after it was written. What was approved belongs to the change of the
-// pull request then.
+// pull request then, and the id of the proposal leads there.
 func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error {
 	r, p, err := g.request(ctx, tx)
-	if err != nil {
+	if err != nil || p == nil {
 		return err
 	}
-	if r != nil {
-		for i, c := range t.Status.Changes {
-			if c.PRNumber != t.Status.PRNumber || c.PRUrl != t.Status.PRUrl {
-				continue
-			}
-			if id := history.ChangesOf(t, g.home)[i].ID; id != p.ID {
-				if err := approval.Moved(ctx, tx, p.ID, id); err != nil {
-					return err
-				}
-			}
+	into := p.ID
+	for _, c := range history.ChangesOf(t, g.home) {
+		if c.Record.PRNumber == t.Status.PRNumber && c.Record.PRUrl == t.Status.PRUrl {
+			into = c.ID
 			break
 		}
 	}
-	return history.Finish(ctx, tx, g.job)
+	if r != nil && into != p.ID {
+		if err := approval.Moved(ctx, tx, p.ID, into); err != nil {
+			return err
+		}
+	}
+	return history.Finish(ctx, tx, g.job, into)
 }
 
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this

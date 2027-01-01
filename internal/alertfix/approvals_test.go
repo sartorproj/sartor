@@ -935,3 +935,28 @@ func TestFix_LessInGitAfterFailedWrite(t *testing.T) {
 		})
 	}
 }
+
+// TestFix_ApprovedIntoItsOwn asks for more while the pull request with the fix is open. It is merged
+// before the fix is worked out again.
+func TestFix_ApprovedIntoItsOwn(t *testing.T) {
+	a := newApproving(t)
+	opened := a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	a.mu.Lock()
+	a.signals["oom_memory"] = 615 << 20
+	a.mu.Unlock()
+	waiting := a.ask(person(ann))
+	require.NotEqual(t, opened.ID, waiting.ID)
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	require.Len(t, a.git.PullRequests(), 1)
+	assert.Contains(t, limitOf(a.file()), "memory: 738Mi")
+	a.git.MergePR(1, time.Now(), "abc")
+	a.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	a.track("merged")
+	x := a.again()
+	assert.Equal(t, NotPossible, x.State, x.Message)
+	assert.Equal(t, "FixMerged", x.Reason)
+	assert.Equal(t, opened.ID, x.Change)
+}

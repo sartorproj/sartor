@@ -536,7 +536,14 @@ func outcomeOf(c *autoscalingv1alpha1.ChangeRecord, after []autoscalingv1alpha1.
 }
 
 func (f *Fixer) change(ctx context.Context, id string) (*history.Change, error) {
-	list, err := history.NewReader(f.DB).Changes(ctx, history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, ID: id, Limit: 1})
+	reader, query := history.NewReader(f.DB), history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, ID: id, Limit: 1}
+	list, err := reader.Changes(ctx, query)
+	if err == nil && len(list) == 0 {
+		// Its values went into a pull request that was open already.
+		if query.ID, err = reader.Current(ctx, id); err == nil && query.ID != "" {
+			list, err = reader.Changes(ctx, query)
+		}
+	}
 	if err != nil || len(list) == 0 {
 		return nil, err
 	}
