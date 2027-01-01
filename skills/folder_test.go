@@ -132,6 +132,19 @@ func TestOutside(t *testing.T) {
 	}
 }
 
+// No name of a service in the skill may be missing its trailing dot: with the search
+// domains of a resolver, that name can go to a server outside the cluster.
+func TestServiceAddress(t *testing.T) {
+	files := []string{"../docs/getting-started.md", "../docs/alertmanager.md"}
+	for file := range skillFiles(t) {
+		files = append(files, file)
+	}
+	for _, file := range files {
+		content := read(t, file)
+		assert.False(t, strings.Contains(strings.ReplaceAll(content, "svc.cluster.local.", ""), "svc.cluster.local"), file)
+	}
+}
+
 // The scripts run from a copy of the folder alone, from any directory.
 func TestRunsFromACopy(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "with a space", skill)

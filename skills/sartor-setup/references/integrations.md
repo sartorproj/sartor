@@ -42,7 +42,7 @@ bash scripts/set-secret.sh --context CONTEXT -n sartor-system --random --copy-to
 bash scripts/set-secret.sh --context CONTEXT -n sartor-system sartor-integrations SARTOR_ALERTMANAGER_CLUSTER
 ```
 
-3. Apply it in Sartor first, then change Alertmanager. Find out who manages its configuration (a Helm chart, an operator, Git, or a ConfigMap that somebody applied by hand). The [receiver and the route](https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md#setup) are in the documentation. In the cluster, the address is `http://sartor-server.sartor-system.svc.cluster.local:8080/api/v2/alert-receivers/alertmanager` — with the full name, because some resolvers answer unknown names with a wrong address outside the cluster.
+3. Apply it in Sartor first, then change Alertmanager. Find out who manages its configuration (a Helm chart, an operator, Git, or a ConfigMap that somebody applied by hand). The [receiver and the route](https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md#setup) are in the documentation. In the cluster, the address is `http://sartor-server.sartor-system.svc.cluster.local.:8080/api/v2/alert-receivers/alertmanager` — with a dot at the end, so that the name is used exactly as written. Without it, resolvers try their search domains first, and a wildcard domain there can send the alerts, with their token, to a server outside the cluster.
 
 4. **This is the configuration that wakes people up.** It can also hold secrets, such as URLs of webhooks, so don't print it. If it is only in the cluster, save a copy to a local file first, outside Git. Add this, and mount the Secret `sartor-alertmanager` at the path of `credentials_file`:
 
@@ -58,7 +58,7 @@ route:
 receivers:
   - name: sartor
     webhook_configs:
-      - url: http://sartor-server.sartor-system.svc.cluster.local:8080/api/v2/alert-receivers/alertmanager
+      - url: http://sartor-server.sartor-system.svc.cluster.local.:8080/api/v2/alert-receivers/alertmanager
         max_alerts: 500
         http_config:
           authorization:
