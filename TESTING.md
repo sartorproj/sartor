@@ -121,7 +121,7 @@ Without `SARTOR_TEST_KUBECONFIG` they are skipped. CI runs them with the oldest 
 
 ### Emptying Nodes
 
-The tests in `internal/consolidation`, `internal/agent/drain` and `cmd/server` cover each reason that keeps a node, and every step of a drain, with envtest. `TestReal_Drain` starts the real server and agent for a cluster with several nodes. It empties a node, kills the agent and the server on the way, adds pods, changes budgets, and runs a second server with its own agent. It removes node objects and deletes the namespaces `shop` and `sartor-agent`, so only use a cluster that can be thrown away. It also needs a database, as above:
+The tests in `internal/consolidation`, `internal/agent/drain` and `cmd/server` cover each reason that keeps a node, and every step of a drain, with envtest. `TestReal_Drain` starts the real server and agent for a cluster with several nodes. It empties a node, kills the agent and the server on the way, adds pods, changes budgets, and runs a second server with its own agent. It removes node objects and deletes the namespaces `shop`, `sartor-agent` and `sartor-test-other`, so only use a cluster that can be thrown away. It also needs a database, as above:
 
 ```bash
 kind create cluster --config test/drain/kind.yaml --kubeconfig /tmp/kubeconfig
