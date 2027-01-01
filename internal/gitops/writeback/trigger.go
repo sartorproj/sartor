@@ -123,6 +123,7 @@ func ApplyTrigger(ctx context.Context, p provider.Provider, req Request) (*Resul
 		return nil, errors.New("no trigger in the request")
 	}
 	// Only the trigger file is read and written here.
+	req.CommitMessage = req.Trigger.CommitMessage
 	req.Updates, req.Autoscaler = nil, &AutoscalerEdit{Kind: req.Trigger.Kind, Name: req.Trigger.Name}
 	return retryMoved(func() (*Result, error) { return applyTrigger(ctx, p, req) })
 }
@@ -157,10 +158,7 @@ func applyTrigger(ctx context.Context, p provider.Provider, req Request) (*Resul
 		}
 		result := &Result{Outcome: OutcomeUpdated, PR: open}
 		if string(res.Content) != string(files[path]) {
-			sha, err := p.Commit(ctx, provider.CommitRequest{
-				Repository: req.Repository, Branch: req.Branch, Message: edit.CommitMessage,
-				Changes: []provider.FileChange{{Path: path, Content: res.Content}}, ParentSHA: open.HeadSHA,
-			})
+			sha, err := commit(ctx, p, req, files, []provider.FileChange{{Path: path, Content: res.Content}}, provider.CommitRequest{ParentSHA: open.HeadSHA})
 			if err != nil {
 				return nil, err
 			}
@@ -189,10 +187,7 @@ func applyTrigger(ctx context.Context, p provider.Provider, req Request) (*Resul
 	if string(res.Content) == string(files[path]) {
 		return &Result{Outcome: OutcomeUnchanged}, nil
 	}
-	sha, err := p.Commit(ctx, provider.CommitRequest{
-		Repository: req.Repository, Branch: req.Branch, Message: edit.CommitMessage,
-		Changes: []provider.FileChange{{Path: path, Content: res.Content}}, StartSHA: base,
-	})
+	sha, err := commit(ctx, p, req, files, []provider.FileChange{{Path: path, Content: res.Content}}, provider.CommitRequest{StartSHA: base})
 	if err != nil {
 		return nil, err
 	}

@@ -49,6 +49,14 @@ const (
 
 	ReasonWriteBackFailed = "WriteBackFailed"
 
+	// ReasonWaitingForApproval, ReasonSignInRequired and ReasonRejected are the reasons of the
+	// Ready condition when a policy requires an approval that there isn't.
+	ReasonWaitingForApproval = "WaitingForApproval"
+	ReasonSignInRequired     = "SignInRequired"
+	ReasonRejected           = "Rejected"
+	// ReasonPullRequestCurrent is that of one whose open pull request has about the same values.
+	ReasonPullRequestCurrent = "PullRequestCurrent"
+
 	// ReasonIgnored is the reason of the Ready and PRMerged conditions of a
 	// Tailoring whose pull request was closed with the SartorIgnoreLabel.
 	ReasonIgnored = "Ignored"
@@ -113,7 +121,7 @@ func (e *Engine) WriteBack(
 		return nil
 	}
 
-	result, err := e.ApplyToGit(ctx, tailoring, atelier, req)
+	result, err := e.ApplyToGit(ctx, tailoring, atelier, &req)
 	if e.recordNotAllowed(tailoring, err) {
 		return nil
 	}
@@ -219,7 +227,10 @@ func (e *Engine) prepareWriteBack(
 	guard := e.WriteBackGuard(ctx, tailoring, atelier, logger)
 	guard.Hold = hold
 	plan := writeback.BuildPlan(recommendations, live, guard)
-	req.NoShrink = guard.NoShrink
+	if !KillsUnread(tailoring) {
+		// Only what is approved is written until then, which this would take for too low.
+		req.NoShrink = guard.NoShrink
+	}
 	req.Change = findChange(tailoring.Status.Changes, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
 	if c := req.Change; c != nil && c.Provider != "" && c.Provider != req.Provider {
 		// Another provider can have an open one with the same number.
@@ -310,6 +321,13 @@ func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.A
 		reader = e.Cluster
 	}
 	return NewGitProvider(ctx, reader, atelier, e.ControllerNamespace, e.NewGitProvider)
+}
+
+// RecordWritten is what the end of an analysis records after req was written to Git.
+func (e *Engine) RecordWritten(t *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
+	e.RecordWriteBack(t, req, result)
+	RecordPRMessage(t, req, result)
+	e.setReady(t, "Ready", "Recommendations calculated", result, req.Provider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring

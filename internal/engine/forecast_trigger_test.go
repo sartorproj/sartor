@@ -38,6 +38,7 @@ import (
 	gfake "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -75,7 +76,7 @@ type recordingLog struct {
 }
 
 func (l *recordingLog) Begin(
-	_ context.Context, _ *autoscalingv1alpha1.Tailoring, _ writeback.Request, correction bool,
+	_ context.Context, _ *autoscalingv1alpha1.Tailoring, _ *writeback.Request, correction bool,
 ) (Begun, error) {
 	l.begins++
 	l.corrections = append(l.corrections, correction)
@@ -992,7 +993,7 @@ type refusingLog struct {
 	unfinished time.Time
 }
 
-func (l *refusingLog) Begin(context.Context, *autoscalingv1alpha1.Tailoring, writeback.Request, bool) (Begun, error) {
+func (l *refusingLog) Begin(context.Context, *autoscalingv1alpha1.Tailoring, *writeback.Request, bool) (Begun, error) {
 	return Begun{Unfinished: l.unfinished}, l.err
 }
 
@@ -1001,7 +1002,7 @@ func TestForecastTriggerStep_NotWritten(t *testing.T) {
 		err    error
 		reason string
 	}{
-		"refused":              {&NotAllowedError{Blocked{Reason: "Paused", Message: "a policy pauses it"}}, "Paused"},
+		"refused":              {&NotAllowedError{Blocked: Blocked{Reason: "Paused", Message: "a policy pauses it"}}, "Paused"},
 		"another pull request": {fmt.Errorf("#3: %w", writeback.ErrOtherTarget), ReasonOtherTargetPullRequest},
 		"failed":               {errors.New("no database"), "WriteFailed"},
 	} {
@@ -1014,6 +1015,56 @@ func TestForecastTriggerStep_NotWritten(t *testing.T) {
 			assert.Empty(t, tl.Status.ForecastTrigger.State)
 		})
 	}
+}
+
+// A request for approval doesn't show the trigger, so it is never written past the policy.
+func TestForecastTriggerStep_Held(t *testing.T) {
+	approval := func(e *Engine, _ *autoscalingv1alpha1.Tailoring) { e.decided = &Decided{NeedsApproval: true} }
+	unread := func(_ *Engine, tl *autoscalingv1alpha1.Tailoring) {
+		tl.Status.LastAnalysis.Explanation = &autoscalingv1alpha1.RecommendationExplanation{
+			Containers: []autoscalingv1alpha1.ContainerExplanation{{Name: "api", Guards: []autoscalingv1alpha1.AppliedGuard{
+				{Guard: autoscalingv1alpha1.GuardOOMHistory, Message: "the container " + strategy.OOMText(true)},
+			}}},
+		}
+	}
+	old := func(w *TriggerWish) {
+		w.NoFallback, w.DropFallback, w.FallbackProblem = true, true, "KEDA 2.16.1 is too old"
+	}
+	for name, tt := range map[string]struct {
+		hold   func(*Engine, *autoscalingv1alpha1.Tailoring)
+		change func(*TriggerWish)
+		reason string
+	}{
+		"approval, take it out":      {approval, func(w *TriggerWish) { w.Want, w.LiveHas = TriggerRemove, true }, ReasonNeedsApproval},
+		"approval, old KEDA":         {approval, old, ReasonNeedsApproval},
+		"approval, nothing to write": {approval, func(*TriggerWish) {}, ""},
+		"unread OOM kills":           {unread, old, ReasonSignalsUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wish := addWish()
+			p, e, tl, c := inBase(t, wish)
+			log := &recordingLog{}
+			e.GitLog = log
+			tt.change(wish)
+			tt.hold(e, tl)
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Zero(t, p.Commits())
+			assert.Zero(t, log.begins, "a request for other values stays as it is")
+			assert.Equal(t, tt.reason, tl.Status.ForecastTrigger.Reason)
+			assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+		})
+	}
+	t.Run("approval, add it", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		approval(e, tl)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Zero(t, p.Commits())
+		assert.Equal(t, ReasonNeedsApproval, tl.Status.ForecastTrigger.Reason)
+		e.decided = nil
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, tl.Status.ForecastTrigger.State, "without the policy it is written")
+	})
 }
 
 // The server was killed after it opened the pull request, which was merged since then.

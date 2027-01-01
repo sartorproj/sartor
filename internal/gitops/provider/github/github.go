@@ -448,6 +448,26 @@ func (p *Provider) UpdatePullRequest(ctx context.Context, repository string, num
 	return convertPullRequest(pr), nil
 }
 
+// ClosePullRequest closes a pull request and then comments on it.
+func (p *Provider) ClosePullRequest(ctx context.Context, repository string, number int, comment string) (_ *provider.PullRequest, err error) {
+	defer p.sent.clean(&err)
+	owner, repo, err := parseRepository(repository)
+	if err != nil {
+		return nil, err
+	}
+	pr, _, err := p.client.PullRequests.Edit(ctx, owner, repo, number, &github.PullRequest{State: new("closed")})
+	if err != nil {
+		return nil, fmt.Errorf("failed to close pull request: %w", asRateLimit(err))
+	}
+	closed := convertPullRequest(pr)
+	if _, _, err := p.client.Issues.CreateComment(ctx, owner, repo, number, github.IssueCommentRequest{Body: comment}); err != nil {
+		err = fmt.Errorf("could not comment on it: %w", err)
+		p.sent.clean(&err)
+		closed.Warning = err.Error()
+	}
+	return closed, nil
+}
+
 // GetPullRequest retrieves a pull request by number.
 func (p *Provider) GetPullRequest(ctx context.Context, repository string, number int) (_ *provider.PullRequest, err error) {
 	defer p.sent.clean(&err)

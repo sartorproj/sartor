@@ -180,8 +180,8 @@ func TestCorrectOpen_KeepsForecastSection(t *testing.T) {
 	assert.NotContains(t, updated, "can be closed")
 }
 
-// failing is a provider whose calls fail while a test says so.
-type failing struct {
+// failingCalls is a provider whose calls fail while a test says so.
+type failingCalls struct {
 	*fake.Provider
 	commit, create, update error
 	branch, read, find     error
@@ -189,35 +189,35 @@ type failing struct {
 	beforeCreate func()
 }
 
-func (f *failing) GetBranchSHA(ctx context.Context, repo, branch string) (string, error) {
+func (f *failingCalls) GetBranchSHA(ctx context.Context, repo, branch string) (string, error) {
 	if f.branch != nil {
 		return "", f.branch
 	}
 	return f.Provider.GetBranchSHA(ctx, repo, branch)
 }
 
-func (f *failing) GetFileContent(ctx context.Context, repo, path, ref string) ([]byte, error) {
+func (f *failingCalls) GetFileContent(ctx context.Context, repo, path, ref string) ([]byte, error) {
 	if f.read != nil {
 		return nil, f.read
 	}
 	return f.Provider.GetFileContent(ctx, repo, path, ref)
 }
 
-func (f *failing) FindOpenPullRequest(ctx context.Context, repo, head, base string) (*provider.PullRequest, error) {
+func (f *failingCalls) FindOpenPullRequest(ctx context.Context, repo, head, base string) (*provider.PullRequest, error) {
 	if f.find != nil {
 		return nil, f.find
 	}
 	return f.Provider.FindOpenPullRequest(ctx, repo, head, base)
 }
 
-func (f *failing) Commit(ctx context.Context, req provider.CommitRequest) (string, error) {
+func (f *failingCalls) Commit(ctx context.Context, req provider.CommitRequest) (string, error) {
 	if f.commit != nil {
 		return "", f.commit
 	}
 	return f.Provider.Commit(ctx, req)
 }
 
-func (f *failing) CreatePullRequest(ctx context.Context, req provider.CreatePRRequest) (*provider.PullRequest, error) {
+func (f *failingCalls) CreatePullRequest(ctx context.Context, req provider.CreatePRRequest) (*provider.PullRequest, error) {
 	if f.beforeCreate != nil {
 		f.beforeCreate()
 	}
@@ -227,7 +227,7 @@ func (f *failing) CreatePullRequest(ctx context.Context, req provider.CreatePRRe
 	return f.Provider.CreatePullRequest(ctx, req)
 }
 
-func (f *failing) UpdatePullRequest(ctx context.Context, repo string, number int, title, body string) (*provider.PullRequest, error) {
+func (f *failingCalls) UpdatePullRequest(ctx context.Context, repo string, number int, title, body string) (*provider.PullRequest, error) {
 	if f.update != nil {
 		return nil, f.update
 	}
@@ -262,7 +262,7 @@ func TestApplyTrigger_Fails(t *testing.T) {
 		assert.Empty(t, p.PullRequests())
 	})
 	t.Run("a new pull request", func(t *testing.T) {
-		p := &failing{Provider: fake.New("main", files), commit: down}
+		p := &failingCalls{Provider: fake.New("main", files), commit: down}
 		_, err := ApplyTrigger(t.Context(), p, triggerRequest())
 		require.ErrorIs(t, err, down)
 		p.commit, p.create = nil, down
@@ -274,12 +274,12 @@ func TestApplyTrigger_Fails(t *testing.T) {
 		assert.Equal(t, OutcomeCreated, res.Outcome, "the next try goes on")
 	})
 	t.Run("somebody else opened it", func(t *testing.T) {
-		p, req := &failing{Provider: fake.New("main", files)}, triggerRequest()
+		p, req := &failingCalls{Provider: fake.New("main", files)}, triggerRequest()
 		p.create = provider.ErrAlreadyExists
 		_, err := ApplyTrigger(t.Context(), p, req)
 		require.ErrorIs(t, err, provider.ErrAlreadyExists, "but it isn't there")
 
-		p = &failing{Provider: fake.New("main", files)}
+		p = &failingCalls{Provider: fake.New("main", files)}
 		p.beforeCreate = func() {
 			p.beforeCreate = nil
 			_, err := p.Provider.CreatePullRequest(t.Context(), provider.CreatePRRequest{
@@ -294,7 +294,7 @@ func TestApplyTrigger_Fails(t *testing.T) {
 		assert.Contains(t, p.Body(res.PR.Number), "It can only add pods.")
 	})
 	t.Run("the open pull request", func(t *testing.T) {
-		p, req := &failing{Provider: fake.New("main", files)}, triggerRequest()
+		p, req := &failingCalls{Provider: fake.New("main", files)}, triggerRequest()
 		_, err := ApplyTrigger(t.Context(), p, req)
 		require.NoError(t, err)
 		req.Trigger.Change.URL = "http://new.agent.svc:8082/v1/default/api"
@@ -322,7 +322,7 @@ func TestApplyTrigger_Fails(t *testing.T) {
 func TestApplyTrigger_CantRead(t *testing.T) {
 	down := errors.New("down")
 	for _, open := range []bool{false, true} {
-		p, req := &failing{Provider: fake.New("main", map[string]string{correctionPath: scaledFile})}, triggerRequest()
+		p, req := &failingCalls{Provider: fake.New("main", map[string]string{correctionPath: scaledFile})}, triggerRequest()
 		if open {
 			_, err := ApplyTrigger(t.Context(), p, req)
 			require.NoError(t, err)
@@ -340,7 +340,7 @@ func TestApplyTrigger_CantRead(t *testing.T) {
 		}
 		assert.Equal(t, commits, p.Commits())
 	}
-	p := &failing{Provider: fake.New("main", nil), read: down}
+	p := &failingCalls{Provider: fake.New("main", nil), read: down}
 	_, err := ReadTriggerAt(t.Context(), p, triggerRequest(), "main", autoscalingv1alpha1.AutoscalerKindScaledObject, "api", "sartor-forecast")
 	require.ErrorIs(t, err, down)
 }

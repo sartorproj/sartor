@@ -17,6 +17,7 @@ limitations under the License.
 package policy
 
 import (
+	"cmp"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -45,6 +46,9 @@ type Safety struct {
 	// OOMKilled is what is known about OOM kills, for example "was OOM-killed
 	// 3 times in the last 7 days"; empty without any.
 	OOMKilled string
+	// MaybeOOMKilled is true when that could not be read. The memory is then kept,
+	// but not raised.
+	MaybeOOMKilled bool
 	// OOMMemory is the highest memory limit, or request without a limit, the
 	// container had when it was OOM-killed; nil when unknown.
 	OOMMemory *resource.Quantity
@@ -64,9 +68,10 @@ type Safety struct {
 // does not raise the limit again at every analysis.
 func (c *container) oomHistory() {
 	s := c.ci.Safety
-	if s == nil || s.OOMKilled == "" || c.rec.Requests.Memory == nil {
+	if s == nil || (s.OOMKilled == "" && !s.MaybeOOMKilled) || c.rec.Requests.Memory == nil {
 		return
 	}
+	killed := cmp.Or(s.OOMKilled, strategy.OOMText(true))
 	before := *c.rec
 	curReq, curLim := memoryOf(s.Current.Requests), memoryOf(s.Current.Limits)
 	c.oomFloor(strategy.MemoryRequest, curReq)
@@ -89,7 +94,9 @@ func (c *container) oomHistory() {
 		}
 	}
 	strategy.EnsureLimitsCoverRequests(c.rec)
-	c.followLimit()
+	if s.OOMKilled != "" {
+		c.followLimit()
+	}
 	c.oomLimit = copyQ(c.rec.Limits.Memory)
 
 	raised := c.earlierFloor(strategy.MemoryRequest, "oomFloor") ||
@@ -100,7 +107,18 @@ func (c *container) oomHistory() {
 	}
 	c.guard(autoscalingv1alpha1.GuardOOMHistory, ResourceMemory, raised,
 		"The container %s: the memory request and limit are never lowered below the current values and %s %s and %s.",
-		s.OOMKilled, verb, quantityText(c.rec.Requests.Memory), quantityText(c.rec.Limits.Memory))
+		killed, verb, quantityText(c.rec.Requests.Memory), quantityText(c.rec.Limits.Memory))
+}
+
+// onlyKept reports whether the memory request is the current one only because the OOM kills
+// could not be read. That is no reason to raise the limit to fit it, or it to fit the limit.
+func (c *container) onlyKept() bool {
+	s := c.ci.Safety
+	if s == nil || s.OOMKilled != "" || !s.MaybeOOMKilled || !c.earlierFloor(strategy.MemoryRequest, "oomFloor") {
+		return false
+	}
+	now := memoryOf(s.Current.Requests)
+	return now != nil && c.rec.Requests.Memory.Cmp(*now) <= 0
 }
 
 func (c *container) oomFloor(v strategy.Value, current *resource.Quantity) {
@@ -108,7 +126,7 @@ func (c *container) oomFloor(v strategy.Value, current *resource.Quantity) {
 	if current == nil || (q != nil && q.Cmp(*current) >= 0) {
 		return
 	}
-	c.rec.Explanation.Add(v, strategy.OOMFloorStep(v, q, current))
+	c.rec.Explanation.Add(v, strategy.OOMFloorStep(v, q, current, c.ci.Safety.OOMKilled == ""))
 	setValue(c.rec, v, copyQ(current))
 }
 
@@ -203,7 +221,7 @@ func (c *container) checkSafety() {
 				what, quantityText(now), quantityText(final))
 		}
 	}
-	if s.OOMKilled != "" {
+	if s.OOMKilled != "" || s.MaybeOOMKilled {
 		check("memory request", memoryOf(s.Current.Requests), c.rec.Requests.Memory)
 		check("memory limit", memoryOf(s.Current.Limits), c.rec.Limits.Memory)
 	}

@@ -184,12 +184,21 @@ func TestMaxChange_OutOfMemory(t *testing.T) {
 			s.policy("all", `{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": `+tt.parameters+`}}`)
 			healthy := s.metrics.Before
 			s.metrics.Before = func(w http.ResponseWriter, query string) bool {
-				if !strings.Contains(query, `"oom_kills"`) {
+				if strings.Contains(query, `"oom_kills"`) {
+					_, _ = w.Write([]byte(`{"status": "success", "data": {"resultType": "vector", "result": [
+						{"metric": {"container": "app", "sartor_signal": "oom_kills"}, "value": [0, "2"]}]}}`))
+					return true
+				}
+				if !strings.Contains(query, `"oom_possible"`) {
 					return healthy(w, query)
 				}
 				answer := httptest.NewRecorder()
 				healthy(answer, query)
-				_, _ = w.Write([]byte(strings.Replace(answer.Body.String(), `"oom_kills"}, "value": [0, "0"]`, `"oom_kills"}, "value": [0, "2"]`, 1)))
+				_, _ = w.Write([]byte(strings.NewReplacer(
+					`"oom_possible"}, "value": [0, "0"]`, `"oom_possible"}, "value": [0, "2"]`,
+					`"restarts"}, "value": [0, "0"]`, `"restarts"}, "value": [0, "2"]`,
+					`"requests"}, "value": [0, "1"]}`, `"requests"}, "value": [0, "1"]}, {"metric": {"container": "app", "sartor_signal": "termination_reasons"}, "value": [0, "1"]}`,
+				).Replace(answer.Body.String())))
 				return true
 			}
 			res := &s.workload.Spec.Template.Spec.Containers[0].Resources

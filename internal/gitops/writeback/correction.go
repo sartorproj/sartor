@@ -137,9 +137,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	if err != nil {
 		return nil, err
 	}
-	sha, err := p.Commit(ctx, provider.CommitRequest{
-		Repository: req.Repository, Branch: req.Branch, Message: req.CommitMessage, Changes: r.changes, ParentSHA: open.HeadSHA,
-	})
+	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
 		return nil, err
 	}

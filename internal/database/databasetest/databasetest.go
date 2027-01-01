@@ -162,6 +162,13 @@ func (p *Proxy) count() bool {
 	return false
 }
 
+// IsCut tells whether it is cut.
+func (p *Proxy) IsCut() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cut
+}
+
 // Restore lets new connections through again.
 func (p *Proxy) Restore() {
 	p.mu.Lock()

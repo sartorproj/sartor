@@ -90,7 +90,9 @@ type Source interface {
 type SafetySignalReader interface {
 	// GetSafetySignals returns, by container, the CPU throttling, OOM kills
 	// and restarts of the workload's pods over window. A container without
-	// an entry has no signals.
+	// an entry has no signals. When only a part could be read, it returns that
+	// together with the error: OOMKills is then nil or OOMKillsAtLeast is true for a
+	// container that can have been killed more often.
 	GetSafetySignals(ctx context.Context, namespace string, w Workload, window time.Duration) (map[string]SafetySignals, error)
 }
 
@@ -116,7 +118,12 @@ type SafetySignals struct {
 	CPULimit *float64
 	// OOMKills is the number of OOM kills, over all pods.
 	OOMKills *int32
-	// LastOOMKill is the time of the latest one, to within five minutes.
+	// OOMKillsAtLeast is true when there can be more than OOMKills: a container
+	// restarted several times in a short time and not each time because of memory,
+	// or a part could not be read.
+	OOMKillsAtLeast bool
+	// LastOOMKill is the time of the latest one, to within five minutes, or exact
+	// if the source knows it.
 	LastOOMKill *time.Time
 	// OOMKillMemory is the highest memory limit (or request, without a
 	// limit) in bytes a pod had when it was OOM-killed. Without it the memory

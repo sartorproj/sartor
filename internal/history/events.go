@@ -102,7 +102,8 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 	return nil
 }
 
-func (c *Change) object() audit.Object {
+// Object is c for an audit event.
+func (c *Change) Object() audit.Object {
 	w := c.Workload
 	return audit.Object{
 		Type: audit.TypeChange, ID: c.ID, Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
@@ -143,7 +144,7 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 		}
 		e := audit.Event{
 			Actor: by, Action: action,
-			Object:  c.object(),
+			Object:  c.Object(),
 			Details: map[string]any{},
 		}
 		if action == audit.ChangeOpened && !c.left {

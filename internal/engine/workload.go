@@ -67,6 +67,8 @@ const (
 	// ReasonPodsDisagree is set when a workload's pods report different
 	// requests or limits; write-back is skipped until the next analysis.
 	ReasonPodsDisagree = "PodsDisagree"
+	// ReasonSignalsUnavailable is set when the OOM kills could not be read.
+	ReasonSignalsUnavailable = "SignalsUnavailable"
 )
 
 func (e *Engine) metricsOnly() bool {

@@ -355,6 +355,35 @@ func TestResolve_Guardrails(t *testing.T) {
 	assert.Empty(t, Resolve(in).Blocks, "without a policy nothing changes")
 }
 
+func TestResolve_Approval(t *testing.T) {
+	assert.Nil(t, ApprovalFor(nil))
+	for _, tt := range []struct {
+		high, low string
+		self      bool
+		validFor  time.Duration
+	}{
+		{high: `{"required": true}`, low: `{"required": false}`, validFor: 24 * time.Hour},
+		{high: `{"required": false}`, low: `{"required": true}`, validFor: 24 * time.Hour},
+		{high: `{"required": true, "allowSelf": true}`, low: `{"required": true}`, validFor: 24 * time.Hour},
+		{high: `{"required": true, "allowSelf": true, "expiresAfter": "7d"}`, low: `{"required": true, "allowSelf": true, "expiresAfter": "2h"}`, self: true, validFor: 2 * time.Hour},
+	} {
+		matching := []Policy{
+			policy(t, "high", `{"priority": 2, "guardrails": {"approval": `+tt.high+`}}`), policy(t, "low", `{"priority": 1, "guardrails": {"approval": `+tt.low+`}}`),
+		}
+		assert.Equal(t, &Approval{AllowSelf: tt.self, ValidFor: tt.validFor}, ApprovalFor(matching), "the strictest wins: %s and %s", tt.high, tt.low)
+		r := Resolve(Input{Workload: web, Tailoring: tailoring(), Policies: matching})
+		assert.Equal(t, true, find(t, r.Guardrails, "approval.required").Value.Value)
+	}
+	r := Resolve(Input{Workload: web, Tailoring: tailoring(), Policies: []Policy{policy(t, "none", `{"priority": 2, "guardrails": {"approval": {"required": false}}}`)}})
+	assert.Equal(t, false, find(t, r.Guardrails, "approval.required").Value.Value)
+}
+
+// TestApprovalFor_Unreadable has a time that nobody could save. It doesn't make approvals last longer.
+func TestApprovalFor_Unreadable(t *testing.T) {
+	p := Policy{Content: Content{Guardrails: Guardrails{Approval: &ApprovalRule{Required: true, ExpiresAfter: "soon"}}}}
+	assert.Equal(t, time.Hour, ApprovalFor([]Policy{p}).ValidFor)
+}
+
 func TestResolve_Writes(t *testing.T) {
 	codes := func(in Input) (out []string) {
 		in.Workload = web
@@ -577,4 +606,11 @@ func TestResolve_MaxChangePercentDefaultAndUnlimited(t *testing.T) {
 	in.Policies = []Policy{policy(t, "unbounded", `{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": 100}}}`)}
 	r = Resolve(in)
 	assert.Equal(t, int32(100), find(t, r.Guardrails, "maxChangePercent").Value.Value)
+}
+
+// TestApprovalRule_NotRequired has rules for an approval that nobody asks for.
+func TestApprovalRule_NotRequired(t *testing.T) {
+	require.NoError(t, (&ApprovalRule{}).check())
+	require.ErrorContains(t, (&ApprovalRule{AllowSelf: true}).check(), "only for required")
+	require.ErrorContains(t, (&ApprovalRule{ExpiresAfter: "2h"}).check(), "only for required")
 }

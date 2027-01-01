@@ -22,6 +22,7 @@ import (
 	"slices"
 	"time"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/history"
@@ -114,8 +115,12 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		phases = append(phases, history.Phase(phase))
 	}
 	// One more tells whether there is another page.
+	var approvals []string
+	for _, state := range value(p.Approval, nil) {
+		approvals, pullRequests = append(approvals, string(state)), false
+	}
 	changes, counts, err := h.changes(ctx, history.ChangeQuery{
-		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests,
+		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests, Approval: approvals,
 		Since: p.Since, Before: p.Before, After: last, Limit: size + 1,
 	})
 	if err != nil {
@@ -137,7 +142,11 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 	for _, c := range changes {
 		list.Items = append(list.Items, h.changeOf(c))
 	}
-	return list, nil
+	shown := make([]*Change, len(list.Items))
+	for i := range list.Items {
+		shown[i] = &list.Items[i]
+	}
+	return list, h.addApprovals(ctx, shown)
 }
 
 // changes returns the changes that q selects in the status of the Tailorings and, if there is a
@@ -212,33 +221,33 @@ func (h *handler) setRequestedBy(ctx context.Context, changes []history.Change) 
 }
 
 func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetChangeResponseObject, error) {
-	scope, err := scopeOf(ctx, nil, nil)
+	one, err := h.oneChange(ctx, r.Change)
 	if err != nil {
 		return nil, err
 	}
-	changes, _, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Scope: scope}, ID: r.Change, Limit: 1})
-	if err != nil {
+	c := h.changeOf(*one)
+	if err := h.addApprovals(ctx, []*Change{&c}); err != nil {
 		return nil, err
 	}
-	if len(changes) == 0 {
-		return nil, notFound("There is no such change")
-	}
-	c := h.changeOf(changes[0])
 	var turns []history.Turn
 	var proposed time.Time
-	if h.history != nil && !changes[0].Proposed && changes[0].Withdrawn == nil {
-		if proposed, err = h.history.ProposedAt(ctx, changes[0].ID); err != nil {
+	if h.history != nil && !one.Proposed && one.Withdrawn == nil {
+		if proposed, err = h.history.ProposedAt(ctx, one.ID); err != nil {
 			return nil, err
 		}
-		if turns, err = h.history.Turns(ctx, &changes[0]); err != nil {
+		if turns, err = h.history.Turns(ctx, one); err != nil {
 			return nil, err
 		}
 	}
+	events := eventsOf(*one, proposed, turns)
+	if a := c.Approval; a != nil && a.State == ApprovalRejected && a.Decision != nil {
+		events[len(events)-1].Actor = a.Decision.By
+	}
 	return GetChange200JSONResponse{
-		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
+		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, Approval: c.Approval, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Trigger: c.Trigger, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
+		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Trigger: c.Trigger, Baseline: c.Baseline, BaselineWindow: c.BaselineWindow, Verification: c.Verification, Events: events,
 	}, nil
 }
 
@@ -250,7 +259,7 @@ func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []Chan
 	if w := c.Withdrawn; c.Proposed || w != nil {
 		events = append(events, ChangeEvent{Time: r.CreatedAt.UTC(), Phase: PhaseProposed})
 		if w != nil {
-			events = append(events, ChangeEvent{Time: w.Time.UTC(), Phase: PhaseWithdrawn, Message: optional(w.Reason)})
+			events = append(events, ChangeEvent{Time: w.Time.UTC(), Phase: ChangePhase(c.Phase()), Message: optional(w.Reason)})
 		}
 	} else {
 		if !proposed.IsZero() {
@@ -283,6 +292,17 @@ func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []Chan
 	return events
 }
 
+func changedTargets(a *autoscalingv1alpha1.ChangeAutoscaling) *ChangeAutoscaling {
+	if a == nil {
+		return nil
+	}
+	out := &ChangeAutoscaling{Path: a.Path, Targets: make([]AutoscalingTarget, 0, len(a.Targets)), LiveAt: timeOf(a.LiveAt)}
+	for i := range a.Targets {
+		out.Targets = append(out.Targets, targetOf(&a.Targets[i]))
+	}
+	return out
+}
+
 func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
 	change := Change{
@@ -302,12 +322,7 @@ func (h *handler) changeOf(c history.Change) Change {
 	if !c.Proposed && c.Withdrawn == nil {
 		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))
 	}
-	if a := r.Autoscaling; a != nil {
-		change.Autoscaling = &ChangeAutoscaling{Path: a.Path, Targets: make([]AutoscalingTarget, 0, len(a.Targets)), LiveAt: timeOf(a.LiveAt)}
-		for i := range a.Targets {
-			change.Autoscaling.Targets = append(change.Autoscaling.Targets, targetOf(&a.Targets[i]))
-		}
-	}
+	change.Autoscaling = changedTargets(r.Autoscaling)
 	if r.Trigger != nil {
 		change.Trigger = &ChangeTrigger{
 			ScaledObject: r.Trigger.ScaledObject, Action: ChangeTriggerAction(r.Trigger.Action),

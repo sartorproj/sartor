@@ -103,6 +103,9 @@ type TriggerSeen struct {
 // ReasonKedaTooOld is for a trigger that can't be next to the fallback of a ScaledObject.
 const ReasonKedaTooOld = "KedaTooOld"
 
+// ReasonNeedsApproval is for a trigger that isn't written because a policy requires approvals.
+const ReasonNeedsApproval = "NeedsApproval"
+
 // Reasons for a trigger that has to go.
 const (
 	ReasonRemovalProposed = "RemovalProposed"
@@ -189,6 +192,20 @@ func (e *Engine) leavesTriggerAlone(t *autoscalingv1alpha1.Tailoring) (reason, m
 	case t.Status.Ignored:
 		return ReasonIgnored, "The last " + PullRequestWording(&t.Status).Name +
 			" was closed with the " + SartorIgnoreLabel + " label, so the trigger isn't changed"
+	}
+	return "", ""
+}
+
+// holdsTrigger returns why a change of the trigger that Git needs isn't written now, or "".
+func (e *Engine) holdsTrigger(t *autoscalingv1alpha1.Tailoring) (reason, message string) {
+	switch {
+	case e.decided != nil && e.decided.NeedsApproval:
+		// A request for approval shows only requests, limits and scaling targets.
+		return ReasonNeedsApproval, "A policy requires an approval for changes of this workload, and Sartor can't ask for one " +
+			"for the trigger yet. So it doesn't add, change or take out the trigger or its fallback. Do it in Git by hand, or " +
+			"leave the workload out of the policy"
+	case KillsUnread(t):
+		return ReasonSignalsUnavailable, "The OOM kills could not be read, so nothing new is written to Git until they can be read again"
 	}
 	return "", ""
 }
@@ -706,6 +723,10 @@ func (e *Engine) writeTrigger(
 	wish *TriggerWish, change writer.TriggerChange, state writer.TriggerState, onOpen bool,
 	setReason func(reason, message string), logger logr.Logger,
 ) (ok bool) {
+	if reason, message := e.holdsTrigger(t); reason != "" {
+		setReason(reason, message)
+		return false
+	}
 	edit := triggerEdit(req, wish, change, state)
 	req.Trigger = edit
 	result, err := e.applyTriggerToGit(ctx, t, c.atelier, req, onOpen)
@@ -784,7 +805,7 @@ func (e *Engine) applyTriggerToGit(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
 	req writeback.Request, correction bool,
 ) (*writeback.Result, error) {
-	return e.writeToGit(ctx, t, atelier, req, correction, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
+	return e.writeToGit(ctx, t, atelier, &req, correction, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
 		if err := e.checkController(ctx, p, t, atelier, req); err != nil {
 			return nil, err
 		}

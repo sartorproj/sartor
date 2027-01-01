@@ -51,6 +51,9 @@ type Decided struct {
 	Policies []string
 	// Blocked says why nothing may be written to Git; nil when it may.
 	Blocked *Blocked
+	// NeedsApproval is true when somebody has to approve what is written. The GitLog makes sure
+	// of it.
+	NeedsApproval bool
 	// SupersededBy says which other Tailoring opens the pull requests, or "".
 	SupersededBy string
 	// Forecast is the mode that was decided for the forecast of the load.

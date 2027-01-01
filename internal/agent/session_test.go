@@ -214,7 +214,8 @@ func TestSession_UnconfirmedSnapshot(t *testing.T) {
 	var snapshots atomic.Int32
 	confirmEnd := false
 	a := scripted(t, authority, c, func(s serverStream) error {
-		if err := s.Send(welcome(digest, 20*time.Millisecond)); err != nil {
+		// With a shorter interval, the agent would take a busy machine for a silent server.
+		if err := s.Send(welcome(digest, 500*time.Millisecond)); err != nil {
 			return err
 		}
 		began, ended := false, false

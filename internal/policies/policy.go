@@ -117,6 +117,7 @@ func (c *Content) guardrails() Guardrails {
 		MaxForecastExtraPodHoursPercent: cmp.Or(c.Guardrails.MaxForecastExtraPodHoursPercent,
 			p.Guardrails.MaxForecastExtraPodHoursPercent),
 		MaxForecastAgeHours: cmp.Or(c.Guardrails.MaxForecastAgeHours, p.Guardrails.MaxForecastAgeHours),
+		Approval:            cmp.Or(c.Guardrails.Approval, p.Guardrails.Approval),
 	}
 }
 

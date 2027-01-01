@@ -42,19 +42,25 @@ import (
 )
 
 // decide returns what the policies and the override of its workload make of t, a
-// Tailoring in the cluster home.
+// Tailoring in the cluster home, and which they are.
 func (f *Fleet) decide(
 	ctx context.Context, from store.Store, objects client.Reader, home string,
 	t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
-) (*engine.Decided, error) {
+) (*engine.Decided, policies.Rules, error) {
+	var rules policies.Rules
 	in, known, err := f.policyInput(ctx, from, objects, home, t, atelier, object)
 	if err != nil {
-		return nil, err
+		return nil, rules, err
 	}
 	without := store.WithoutTailoring(t)
 
+	matching := policies.Matching(in.Policies, in.Workload)
+	rules = policies.RulesOf(matching, in.Override)
 	resolved := policies.Resolve(in)
-	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast()}
+	d := &engine.Decided{
+		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(),
+		NeedsApproval: policies.ApprovalFor(matching) != nil,
+	}
 	decided := resolved.Decided()
 	settle(d, decided)
 	if without {
@@ -85,7 +91,7 @@ func (f *Fleet) decide(
 	if d.SupersededBy, err = f.supersededBy(ctx, home, t); d.SupersededBy != "" && d.Blocked == nil {
 		d.Blocked = &engine.Blocked{Reason: engine.ReasonSuperseded, Message: d.SupersededBy}
 	}
-	return d, err
+	return d, rules, err
 }
 
 // policyInput returns what the policies and the override of the workload of t are resolved
