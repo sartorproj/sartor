@@ -268,8 +268,8 @@ func release(ctx context.Context, tx pgx.Tx, id int64) error {
 	_, err := tx.Exec(ctx, `WITH free AS (
 			UPDATE alert_notices n SET storm_id = NULL, state = 'firing' FROM alerts a
 			WHERE n.storm_id = $1 AND a.id = n.alert_id AND (a.state = 'firing' OR n.state = 'firing') RETURNING n.alert_id
-		)
-		UPDATE alert_watches w SET due_at = now() FROM free WHERE w.alert_id = free.alert_id`, id)
+		), again AS (SELECT alert_id FROM alert_watches WHERE alert_id IN (SELECT alert_id FROM free) ORDER BY alert_id FOR UPDATE)
+		UPDATE alert_watches w SET due_at = now() FROM again WHERE w.alert_id = again.alert_id`, id)
 	return err
 }
 

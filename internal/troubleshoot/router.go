@@ -100,8 +100,12 @@ func lookAgain(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, lockSQL); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE alert_watches w SET due_at = now() FROM alerts a WHERE a.id = w.alert_id AND (a.ended_at IS NULL
-		OR a.id IN (SELECT n.alert_id FROM alert_notices n JOIN alert_storms s ON s.id = n.storm_id WHERE s.refresh_at IS NOT NULL))`)
+	_, err := tx.Exec(ctx, `WITH again AS (
+			SELECT w.alert_id FROM alert_watches w JOIN alerts a ON a.id = w.alert_id WHERE a.ended_at IS NULL
+				OR a.id IN (SELECT n.alert_id FROM alert_notices n JOIN alert_storms s ON s.id = n.storm_id WHERE s.refresh_at IS NOT NULL)
+			ORDER BY w.alert_id FOR UPDATE OF w
+		)
+		UPDATE alert_watches w SET due_at = now() FROM again WHERE w.alert_id = again.alert_id`)
 	return err
 }
 
@@ -150,6 +154,11 @@ func (t *Troubleshooter) route(ctx context.Context) (more bool, err error) {
 // look does what is due for one alert.
 func (t *Troubleshooter) look(ctx context.Context, tx pgx.Tx, id string) error {
 	if _, err := tx.Exec(ctx, lockSQL); err != nil {
+		return err
+	}
+	// It can't turn out to be about something else before the messages are written. Else they
+	// could have the evidence of one workload and go to the destinations of another.
+	if _, err := placeOf(ctx, tx, id, "FOR SHARE"); err != nil {
 		return err
 	}
 	var seen, place string

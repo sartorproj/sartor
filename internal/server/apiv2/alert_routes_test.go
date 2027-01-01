@@ -329,3 +329,48 @@ func TestAlertRoutes_Away(t *testing.T) {
 	exec(t, db, "ALTER TABLE alerts RENAME TO away")
 	assert.GreaterOrEqual(t, c.send(http.MethodGet, "/alerts/a/evidence", admin...).Code, 500)
 }
+
+// The evidence of an alert is for those who see what it was about when it was collected.
+func TestAlertEvidence_Moves(t *testing.T) {
+	db := databasetest.New(t)
+	exec(t, db, "INSERT INTO clusters (name) VALUES ('east')")
+	c := alertTester(t, db, senderToken)
+	body := delivery("a", "east", "firing")
+	c.deliver(body)
+	var list AlertList
+	c.get("/alerts", &list, newKey(t, db, access.Admin)...)
+	require.Len(t, list.Items, 1)
+	path := "/alerts/" + list.Items[0].ID + "/evidence"
+	in := func(namespace string) []string {
+		return keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{namespace}})
+	}
+	shop, bank, admin := in("shop"), in("bank"), newKey(t, db, access.Admin)
+	is := func(namespace string) {
+		t.Helper()
+		exec(t, db, "UPDATE alerts SET namespace = $1, api_group = 'apps', kind = 'Deployment', name = 'web', unmatched = ''", namespace)
+	}
+	save := func(message string) {
+		t.Helper()
+		exec(t, db, "INSERT INTO alert_evidence (alert_id, kind, generation, status, message, data) SELECT id, 'usage', generation, 'partial', $1, '{}' FROM alerts", message)
+	}
+	is("shop")
+	save("It is about shop")
+	read := func(key []string) string {
+		t.Helper()
+		var e AlertEvidence
+		c.get(path, &e, key...)
+		return value(e.Usage.Message, "")
+	}
+	assert.Equal(t, "It is about shop", read(shop))
+	c.problem(path, http.StatusNotFound, auth.CodeNotFound, bank...)
+
+	c.deliver(strings.Replace(body, `"namespace": "shop"`, `"namespace": "bank"`, 1))
+	c.problem(path, http.StatusNotFound, auth.CodeNotFound, shop...)
+	is("bank") // Its workload becomes known.
+	for _, key := range [][]string{bank, admin} {
+		assert.NotContains(t, read(key), "shop")
+	}
+	save("It is about bank")
+	assert.Equal(t, "It is about bank", read(bank))
+	c.problem(path, http.StatusNotFound, auth.CodeNotFound, shop...)
+}

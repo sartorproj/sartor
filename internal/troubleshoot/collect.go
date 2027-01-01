@@ -34,6 +34,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -50,7 +51,7 @@ import (
 )
 
 const (
-	evidenceKind = "collect-evidence"
+	evidenceKind = alerts.EvidenceJob
 
 	workers     = 20
 	perCluster  = 2
@@ -214,7 +215,11 @@ func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to ke
 		return err
 	}
 	return t.DB.InTx(ctx, func(tx pgx.Tx) error {
-		// What is about an earlier workload or start is of no use any more.
+		// What is about an earlier workload or start is of no use any more, and maybe not for
+		// those who see the alert now.
+		if is, err := placeOf(ctx, tx, a.id, "FOR SHARE"); err != nil || is != a.version() {
+			return err
+		}
 		var same bool
 		err := tx.QueryRow(ctx, "SELECT generation = $2 AND place = $3 FROM alert_watches WHERE alert_id = $1 FOR UPDATE", a.id, a.generation, a.place).Scan(&same)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !same {
