@@ -144,6 +144,28 @@ What the API describes but Sartor doesn't have yet is skipped: the cause, the lo
 
 `test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
 
+### Scaling on the Forecast with KEDA
+
+`test/keda` runs the server, the agent and a real KEDA, and `.github/workflows/keda.yml` runs it with the oldest supported KEDA and the newest, and the outages also with 2.17.0, the first version where Sartor adds a fallback:
+
+| Test | What it tests |
+|------|---------------|
+| `TestBeforeTheLoad` | Pods start before a load that comes every day, and go away afterwards |
+| `TestOutages` | The server, the agent, the metrics, the API server or KEDA is away, a forecast is too old, or a clock is wrong |
+| `TestBlockedAndOff` | A NetworkPolicy keeps KEDA from the agent, and the forecast is turned off while the trigger is still there |
+| `TestVersions` | An agent or a server from before the forecasts |
+| `TestTwoClusters` | Two clusters with the same workloads don't get each other's forecasts |
+
+A workload with the forecast never may have fewer pods than the same workload without it. The past load in Prometheus is made up, and `TestOutages` writes its forecasts to the database, because a real one doesn't change when a test needs it. No Git provider takes part: the test applies the ScaledObject that Sartor would write to Git.
+
+```bash
+make keda-clusters KEDA_VERSION=2.21.2
+SARTOR_TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres?sslmode=disable make test-keda KEDA_TEST=TestOutages
+make keda-clusters-down
+```
+
+The tests use the same ports and namespaces, so run one at a time. `pods.csv` in `bin/keda-artifacts` has the pods of all workloads over time. `TestBlockedAndOff` needs a kernel with `nfnetlink_queue`, with which kind enforces a NetworkPolicy.
+
 ### Live Tests
 
 `test/live` is for tests against real accounts. `.github/workflows/live.yml` runs it every night, only on `main`. A failure doesn't block pull requests. **Before a release, start it by hand:** Actions, "Live tests", "Run workflow". The page of the run says for each provider whether it passed, failed or wasn't tested.

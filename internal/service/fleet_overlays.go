@@ -144,7 +144,7 @@ func fleetChanges(items []autoscalingv1alpha1.Tailoring, q FleetQuery, start tim
 			if at := c.CreatedAt.Time; len(c.Written) > 0 && (oldest.IsZero() || at.Before(oldest)) {
 				oldest = at
 			}
-			if c.State != provider.StateMerged || c.MergedAt == nil || c.MergedAt.Time.Before(start) {
+			if c.State != provider.StateMerged || c.OnlyTrigger() || c.MergedAt == nil || c.MergedAt.Time.Before(start) {
 				continue
 			}
 			e := FleetEvent{

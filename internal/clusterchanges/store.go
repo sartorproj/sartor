@@ -394,10 +394,12 @@ func (g *Unwatched) long() time.Duration {
 }
 
 // isAhead tells whether g is the stored one, but by a clock that is ahead. One that began
-// in the future was stored with another time, so it is only known by how long it was.
+// in the future was stored with another time, so it is only known by how long it was. It is
+// only matched while that time is still in the future and at most maxAhead after the stored
+// one: a later one of the same length is a gap of its own, even if it looks the same.
 func (g *Unwatched) isAhead(stored *Unwatched, received time.Time) bool {
 	return g.long() > 0 && stored.long() == g.long() && g.From.After(stored.From) &&
-		(g.From.After(received) || g.From.Sub(stored.From) <= maxAhead)
+		g.From.After(received) && g.From.Sub(stored.From) <= maxAhead
 }
 
 // placed returns g with times that aren't in the future. from is where it begins in the

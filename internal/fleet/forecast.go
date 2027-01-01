@@ -74,6 +74,8 @@ type forecastBasis struct {
 	Limits    forecast.Limits `json:"limits"`
 	Target    forecast.Target `json:"target"`
 	Container string          `json:"container,omitempty"`
+	// Inputs are the agentlink.ScalingInputs that the usage per pod at the target is for.
+	Inputs string `json:"inputs,omitempty"`
 }
 
 func (b forecastBasis) equal(o forecastBasis) bool {
@@ -85,6 +87,12 @@ func (b forecastBasis) equal(o forecastBasis) bool {
 // forecastData is what a forecast keeps besides its report.
 type forecastData struct {
 	Basis *forecastBasis `json:"basis,omitempty"`
+	// ScaledObject scales the workload.
+	ScaledObject string `json:"scaledObject,omitempty"`
+	// Inputs are the agentlink.ScalingInputs now, and InputsSince when they were seen
+	// first after others. Only an analysis after that knows the usage per pod with them.
+	Inputs      string     `json:"inputs,omitempty"`
+	InputsSince *time.Time `json:"inputsSince,omitempty"`
 	// Check is the last one that tested the load.
 	Check *forecast.Result `json:"check,omitempty"`
 	// Missing is what Check waits for, and is looked for at every run.
@@ -101,6 +109,7 @@ type forecastData struct {
 type madeForecast struct {
 	report forecast.Report
 	data   forecastData
+	served *servedForecast
 }
 
 func (f *Fleet) forecasts() jobs.Pool {
@@ -115,14 +124,19 @@ func (f *Fleet) forecasts() jobs.Pool {
 func (f *Fleet) syncForecasts(ctx context.Context) error {
 	err := f.syncKind(ctx, forecastKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
-			encode(o.hash, 'hex') || ' ' || s.revisions || ' ' || COALESCE(w.revisions, '') AS version, now() AS run_at
+			encode(o.hash, 'hex') || ' ' || s.revisions || ' ' || COALESCE(w.revisions, '') || ' ' || COALESCE(a.changed, '') AS version,
+			now() AS run_at
 		FROM tailorings o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
 			CROSS JOIN (SELECT COALESCE(md5(string_agg(revision::text, ',' ORDER BY revision)), '') AS revisions,
-				COALESCE(bool_or(enabled AND settings->'autoscaling'->>'forecast' = 'show'), false) AS show FROM policies) s
+				COALESCE(bool_or(enabled AND settings->'autoscaling'->>'forecast' IN ('show', 'write')), false) AS show FROM policies) s
 			LEFT JOIN (SELECT name, string_agg(revision::text, ',' ORDER BY revision) AS revisions,
-				bool_or(settings->'autoscaling'->>'forecast' = 'show') AS show FROM workload_overrides GROUP BY name) w
+				bool_or(settings->'autoscaling'->>'forecast' IN ('show', 'write')) AS show FROM workload_overrides GROUP BY name) w
 				ON w.name = o.content->'spec'->'target'->>'name'
-		WHERE (s.show OR w.show OR o.content->'spec'->'autoscaling'->>'forecast' = 'show')
+			LEFT JOIN (SELECT cluster_id, namespace, content->>'kind' AS kind, content->>'name' AS name, string_agg(content->>'changed', ',' ORDER BY name) AS changed
+				FROM cluster_objects WHERE api_group = 'autoscaling.sartorproj.io' AND kind = '`+agentlink.KindForecastAnswer+`' GROUP BY 1, 2, 3, 4) a
+				ON a.cluster_id = COALESCE(p.id, o.cluster_id) AND a.namespace = COALESCE(NULLIF(o.content->'spec'->'target'->>'namespace', ''), o.namespace)
+					AND a.kind = o.content->'spec'->'target'->>'kind' AND a.name = o.content->'spec'->'target'->>'name'
+		WHERE (s.show OR w.show OR o.content->'spec'->'autoscaling'->>'forecast' IN ('show', 'write'))
 			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
 		return err
@@ -165,7 +179,12 @@ type forecastJob struct {
 	now       time.Time
 
 	last   *madeForecast
+	mode   autoscalingv1alpha1.ForecastMode
 	limits forecast.Limits
+	maxAge time.Duration
+	// seen is what the job found out about the ScaledObject.
+	seen   forecastData
+	object agentlink.Scaled
 }
 
 // do returns when to do it again.
@@ -194,10 +213,14 @@ func (j *forecastJob) do(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	resolved := policies.Resolve(in)
-	if resolved.Forecast() == autoscalingv1alpha1.ForecastOff {
+	if j.mode = resolved.Forecast(); j.mode == autoscalingv1alpha1.ForecastOff {
 		return lookAgain, j.remove(ctx)
 	}
-	maxError, maxExtra := resolved.ForecastLimits()
+	maxError, maxExtra, maxAge := resolved.ForecastLimits()
+	j.maxAge = forecast.Horizon
+	if maxAge != nil {
+		j.maxAge = time.Duration(*maxAge) * time.Hour
+	}
 	j.limits = forecast.Limits{
 		MaxErrorPercent:         ptr.Deref(maxError, forecast.DefaultLimits.MaxErrorPercent),
 		MaxExtraPodHoursPercent: ptr.Deref(maxExtra, forecast.DefaultLimits.MaxExtraPodHoursPercent),
@@ -209,6 +232,9 @@ func (j *forecastJob) do(ctx context.Context) (time.Duration, error) {
 		if err := j.save(ctx, j.report(forecast.Result{State: forecast.StateChecking}), forecastData{}, untested); err != nil {
 			return 0, err
 		}
+	}
+	if err := j.changeMode(ctx); err != nil {
+		return 0, err
 	}
 	if target != nil && j.tailoring.Status.LastAnalysis == nil {
 		return forecastAgain, nil
@@ -234,7 +260,7 @@ func (j *forecastJob) do(ctx context.Context) (time.Duration, error) {
 
 // forecast tests the forecast when that is due, and makes the next one.
 func (j *forecastJob) forecast(ctx context.Context, src metrics.Source, w metrics.Workload, basis forecastBasis) (time.Duration, error) {
-	data := forecastData{Basis: &basis}
+	data := forecastData{Basis: &basis, ScaledObject: j.seen.ScaledObject, Inputs: j.seen.Inputs, InputsSince: j.seen.InputsSince}
 	var checkedAt *time.Time
 	due := true
 	if j.last != nil {
@@ -375,12 +401,70 @@ func (j *forecastJob) scaled(ctx context.Context) (*forecastBasis, *forecast.Res
 	case object.min >= object.max:
 		return not(forecast.FixedReplicas, "The ScaledObject %s has the same minimum and maximum", keda[0])
 	}
+	if ok, err := j.compareInputs(ctx, keda[0]); err != nil {
+		return nil, nil, err
+	} else if !ok {
+		return nil, new(forecast.Not(forecast.StateWaiting, forecast.RequestNotConfirmed,
+			"The cpu requests or the cpu target have changed. The next analysis has to confirm the usage per pod at the target")), nil
+	}
 	basis := &forecastBasis{Limits: j.limits, Target: forecast.Target{Min: object.min, Max: object.max, Behavior: object.behavior}}
-	return j.withTarget(basis, keda[0])
+	return j.withTarget(ctx, basis, keda[0])
+}
+
+// changeMode applies another mode to what was forecast last, so that it doesn't depend on
+// the metrics how soon KEDA gets it, or gets nothing any more.
+func (j *forecastJob) changeMode(ctx context.Context) error {
+	if j.last == nil || j.last.report.Mode == j.mode {
+		return nil
+	}
+	report := j.last.report
+	report.Mode = j.mode
+	if err := j.save(ctx, report, j.last.data, untested); err != nil {
+		return err
+	}
+	if j.mode == autoscalingv1alpha1.ForecastWrite || j.tailoring.Status.ForecastTrigger != nil {
+		// The wish changed with the mode; the next analysis takes it out or puts it in.
+		_ = j.fleet.analyzeNow(ctx, j.lease.Key, j.now)
+	}
+	return nil
+}
+
+// confirmFor is how long analyses are made due for new requests or another target. A
+// rollout that takes longer waits for the normal ones.
+const confirmFor = time.Hour
+
+// compareInputs reports whether the last analysis knows the usage per pod with the
+// requests and targets there are now. Otherwise it makes the next one due.
+func (j *forecastJob) compareInputs(ctx context.Context, scaledObject string) (bool, error) {
+	scaled, inputs, err := j.run.scalingInputs(ctx, j.workload.Namespace, scaledObject)
+	if err != nil {
+		return false, err
+	}
+	j.object = scaled
+	j.seen = forecastData{ScaledObject: scaledObject, Inputs: inputs}
+	switch last := j.last; {
+	case last != nil && last.data.ScaledObject == scaledObject && last.data.Inputs != "" && (last.data.Inputs == inputs || inputs == ""):
+		j.seen.InputsSince = last.data.InputsSince
+	case inputs != "":
+		// The first time counts too: nobody knows whether the last analysis was with these.
+		j.seen.InputsSince = &j.now
+	}
+	since, analyzed := j.seen.InputsSince, j.tailoring.Status.LastAnalysis
+	if since == nil || analyzed != nil && !analyzed.Timestamp.Time.Before(since.Truncate(time.Second)) {
+		return true, nil
+	}
+	return false, j.confirmSoon(ctx)
+}
+
+func (j *forecastJob) confirmSoon(ctx context.Context) error {
+	if since := j.seen.InputsSince; since == nil || j.now.Sub(*since) > confirmFor {
+		return nil
+	}
+	return j.fleet.analyzeNow(ctx, j.lease.Key, j.now)
 }
 
 // withTarget adds the cpu target. With several, the one for all containers counts.
-func (j *forecastJob) withTarget(basis *forecastBasis, name string) (*forecastBasis, *forecast.Result, error) {
+func (j *forecastJob) withTarget(ctx context.Context, basis *forecastBasis, name string) (*forecastBasis, *forecast.Result, error) {
 	var t *autoscalingv1alpha1.ConversionTarget
 	if s := j.tailoring.Status.Scaling; s != nil && s.Conversion != nil {
 		for i := range s.Conversion.Targets {
@@ -392,7 +476,7 @@ func (j *forecastJob) withTarget(basis *forecastBasis, name string) (*forecastBa
 	if t == nil {
 		return nil, new(forecast.Not(forecast.StateNotCovered, forecast.NoCPUTrigger, "The ScaledObject %s has no cpu trigger", name)), nil
 	}
-	basis.Container = t.Container
+	basis.Container, basis.Inputs = t.Container, j.seen.Inputs
 	perPod := t.Before.AverageValue
 	if t.After != nil && t.After.AverageValue != nil {
 		perPod = t.After.AverageValue
@@ -409,9 +493,12 @@ func (j *forecastJob) withTarget(basis *forecastBasis, name string) (*forecastBa
 	case t.State == autoscalingv1alpha1.TargetWaiting:
 		// The request is only unknown until the pods are replaced.
 		if last := j.last; (t.Reason == sizing.ReasonRolloutInProgress || t.Reason == sizing.ReasonNoRunningPods) &&
-			last != nil && last.data.Basis != nil && last.data.Basis.Container == t.Container {
+			last != nil && last.data.Basis != nil && last.data.Basis.Container == t.Container && last.data.Basis.Inputs == basis.Inputs {
 			basis.Target.CPUPerPod, basis.Target.CPURequest = last.data.Basis.Target.CPUPerPod, last.data.Basis.Target.CPURequest
 			return basis, nil, nil
+		}
+		if err := j.confirmSoon(ctx); err != nil {
+			return nil, nil, err
 		}
 		return nil, new(forecast.Not(forecast.StateWaiting, forecast.RequestNotConfirmed, "%s", t.Message)), nil
 	}

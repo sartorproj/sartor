@@ -51,6 +51,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/nodes"
@@ -102,6 +103,10 @@ func TestFlags(t *testing.T) {
 	o, err = parse(t, server, "--measure-pod-starts").options()
 	require.NoError(t, err)
 	assert.True(t, slices.ContainsFunc(o.Collectors, measuresStarts))
+	assert.False(t, parse(t, server).servesForecasts())
+	_, err = parse(t, server, "--forecast-bind-address=:8082",
+		"--forecast-address=http://sartor-forecast.other.svc:8082").options()
+	require.NoError(t, err)
 	assert.False(t, parse(t, server).collectNodes)
 	assert.True(t, parse(t, server, "--collect-nodes").collectNodes)
 	without, err := parse(t, server).options()
@@ -117,6 +122,12 @@ func TestFlags(t *testing.T) {
 	assert.NotNil(t, o.Queries)
 	assert.NotNil(t, o.OuterCAs)
 	assert.True(t, o.OOMPatching)
+
+	f := parse(t, server, "--allow-pod-logs", "--pod-log-namespaces=shop,bank")
+	_, err = f.options()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"shop", "bank"}, f.logNamespaces)
+	assert.False(t, parse(t, server).podLogs)
 
 	clickhouse := filepath.Join(dir, "clickhouse.yaml")
 	require.NoError(t, os.WriteFile(clickhouse, []byte("url: http://clickhouse:8123"), 0o600))
@@ -137,7 +148,16 @@ func TestFlags(t *testing.T) {
 		"no identity":         {[]string{server, "--identity-secret="}, "--identity-secret is empty"},
 		"target kinds":        {[]string{server, "--" + targetkind.ConfigFlag + "=" + broken}, "--" + targetkind.ConfigFlag},
 		"prometheus":          {[]string{server, "--prometheus-url=prometheus:9090"}, "--prometheus-url: "},
+		"only namespaces":     {[]string{server, "--pod-log-namespaces=shop"}, "needs --allow-pod-logs"},
+		"no namespaces":       {[]string{server, "--allow-pod-logs", "--pod-log-namespaces=,"}, "it names no namespace"},
 		"clickhouse":          {[]string{server, "--clickhouse-config=" + broken}, "--clickhouse-config: "},
+		"address of nothing": {
+			[]string{server, "--forecast-address=http://a:8082"}, "--forecast-address needs --forecast-bind-address",
+		},
+		"forecast address": {
+			[]string{server, "--forecast-bind-address=:8082", "--forecast-address=sartor-forecast:8082"},
+			"--forecast-address must look like",
+		},
 		"both": {
 			[]string{server, "--clickhouse-config=" + clickhouse, "--prometheus-url=http://prometheus:9090"},
 			"can't both be set",
@@ -246,11 +266,35 @@ func TestPermissions_Nodes(t *testing.T) {
 	}}, rulesOf(t, "nodes_role.yaml", "Role"))
 }
 
+// With --allow-pod-logs, the agent can read logs, and nothing else of a pod.
+func TestPermissions_Logs(t *testing.T) {
+	assert.Equal(t, []rbacv1.PolicyRule{{
+		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"},
+	}}, rulesOf(t, "logs_role.yaml", "ClusterRole"))
+}
+
 // With --measure-pod-starts, the agent can only read pods.
 func TestPermissions_PodStarts(t *testing.T) {
 	assert.Equal(t, []rbacv1.PolicyRule{{
 		APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "watch"},
 	}}, rulesOf(t, "pod_starts_role.yaml", "ClusterRole"))
+}
+
+// With --forecast-bind-address, the agent can only read and change its own ConfigMaps.
+func TestPermissions_Forecasts(t *testing.T) {
+	rules := rulesOf(t, "forecast.yaml", "Role")
+	assert.Equal(t, []rbacv1.PolicyRule{
+		{
+			APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "update"},
+			ResourceNames: forecast.ConfigMaps(),
+		},
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create"}},
+	}, rules)
+	service := manifests(t, "forecast.yaml")[2]
+	assert.Equal(t, forecast.ServiceName, service.GetName())
+	ports, _, err := unstructured.NestedSlice(service.Object, "spec", "ports")
+	require.NoError(t, err)
+	assert.EqualValues(t, forecast.Port, ports[0].(map[string]any)["port"])
 }
 
 // testNodes reads the nodes without and then with the permissions for it.
@@ -358,9 +402,9 @@ func TestRun(t *testing.T) {
 	t.Cleanup(func() { _ = env.Stop() })
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
-	for _, file := range []string{"namespace.yaml", "rbac.yaml", "recorder_role.yaml", "config_role.yaml"} {
+	for _, file := range []string{"namespace.yaml", "rbac.yaml", "forecast.yaml", "recorder_role.yaml", "config_role.yaml"} {
 		for _, u := range manifests(t, file) {
-			if slices.Contains([]string{"ServiceAccount", "Role", "RoleBinding"}, u.GetKind()) {
+			if slices.Contains([]string{"ServiceAccount", "Role", "RoleBinding", "Service"}, u.GetKind()) {
 				u.SetNamespace(namespace)
 			}
 			require.NoError(t, admin.Create(t.Context(), u))
@@ -374,7 +418,8 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte("sbt_a_b"), 0o600))
 	require.NoError(t, os.WriteFile(hash, []byte("sha256:"+strings.Repeat("ab", 32)), 0o600))
 	f := parse(t, "--server=grpcs://127.0.0.1:1", "--token-file="+token, "--server-ca-hash-file="+hash,
-		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes", "--record-changes", "--record-config")
+		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes", "--record-changes", "--record-config",
+		"--forecast-bind-address=127.0.0.1:0")
 	o, err := f.options()
 	require.NoError(t, err)
 
@@ -408,6 +453,22 @@ func TestRun(t *testing.T) {
 		require.NoError(t, admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "settings-", Namespace: namespace}}))
 		assert.Positive(t, recordedChanges(t, "config"))
 	}, 30*time.Second, 200*time.Millisecond)
+	settled := func() float64 {
+		last := -1.0
+		require.Eventually(t, func() bool {
+			now := recordedChanges(t, "config")
+			same := now == last
+			last = now
+			return same
+		}, 30*time.Second, time.Second)
+		return last
+	}
+	before := settled()
+	for _, name := range append(forecast.ConfigMaps(), "after-them") {
+		require.NoError(t, admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}))
+	}
+	require.Eventually(t, func() bool { return recordedChanges(t, "config") > before }, 30*time.Second, 200*time.Millisecond)
+	assert.InDelta(t, before+1, settled(), 0, "the agent's own ConfigMaps aren't changes in the cluster")
 	cancel()
 	select {
 	case err := <-done:

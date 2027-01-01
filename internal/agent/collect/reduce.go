@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -274,6 +275,9 @@ func scaledObject(obj *unstructured.Unstructured) reduced {
 			copyFields(kept, t, "type", "name", "metricType", "useCachedMetrics")
 			if t["type"] == "cpu" || t["type"] == "memory" {
 				copyFields(kept, t, "metadata.type", "metadata.value", "metadata.containerName")
+			}
+			if t["name"] == agentlink.ForecastTrigger {
+				copyFields(kept, t, "metadata.url") // It is Sartor's.
 			}
 			list = append(list, kept)
 		}

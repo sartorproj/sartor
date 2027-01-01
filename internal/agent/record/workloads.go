@@ -18,6 +18,7 @@ package record
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -64,7 +65,14 @@ type workload struct {
 	rolling string
 	// ruledBy is the version of the ControllerRevision that began it, or empty.
 	ruledBy string
-	late    bool
+	// template is a hash of that of its pods, and ruled the one of that ControllerRevision.
+	template, ruled uint64
+	// done is whether the last version seen was finished rolling out, and available
+	// how many were available in it. A ControllerRevision that arrives later can
+	// end the rollout with them.
+	done      bool
+	available int64
+	late      bool
 }
 
 // early is the rollout of a workload that wasn't seen yet, because its ControllerRevision
@@ -81,7 +89,7 @@ const waitFor = time.Hour
 // join gives a workload that is seen for the first time the rollout that waits for it.
 func (r *Recorder) join(k agentlink.Key, o *unstructured.Unstructured, w *workload) {
 	if first, ok := r.waiting[k]; ok && first.uid == o.GetUID() {
-		w.rolledOut, w.rolling, w.ruledBy = first.rolledOut, first.rolling, first.ruledBy
+		w.rolledOut, w.rolling, w.ruledBy, w.ruled = first.rolledOut, first.rolling, first.ruledBy, first.ruled
 	}
 	delete(r.waiting, k)
 }
@@ -127,10 +135,12 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 	if old == nil || o.GetGeneration() == 0 || o.GetGeneration() != old.generation {
 		next.generation = o.GetGeneration()
 		next.fields = w.fieldsOfSpec(o)
+		next.template = w.templateOf(mapAt(o.Object, "spec"))
 		next.configs = configsOf(o.Object["spec"])
 	}
 	manager, touched := managerOf(o)
 	next.touched = touched
+	next.done, next.available, _ = finished(k, o)
 	w.workloads[k] = next
 	switch {
 	case old == nil:
@@ -140,6 +150,11 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 			updated, _, _ := unstructured.NestedInt64(o.Object, "status", "updatedReplicas")
 			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && (all > updated || unfinished(o)) {
 				next.rolling = next.revision
+				// A failure that was already there at the first list isn't recorded
+				// at the next status change, with that time.
+				if conditionOf(o, "Progressing")["reason"] == deadlineExceeded {
+					next.late = true
+				}
 			}
 			// The images can be those of a rollout that has not started yet. Which ones it
 			// replaces isn't known then.
@@ -188,6 +203,21 @@ func (r *Recorder) fieldsOfSpec(o *unstructured.Unstructured) []field {
 		return []field{{path: unique.Make("spec"), hash: r.hasher.sumOf(o.Object["spec"])}}
 	}
 	return fields
+}
+
+// templateOf returns a hash of the template in the spec of a workload, which is the same
+// for its ControllerRevision.
+func (r *Recorder) templateOf(spec map[string]any) uint64 {
+	template := maps.Clone(mapAt(spec, "template"))
+	delete(template, "$patch")
+	if metadata := maps.Clone(mapAt(template, "metadata")); metadata != nil {
+		// Some versions of Kubernetes write it, and others leave it out.
+		if metadata["creationTimestamp"] == nil {
+			delete(metadata, "creationTimestamp")
+		}
+		template["metadata"] = metadata
+	}
+	return r.hasher.sumOf(template)
 }
 
 // timeOf returns at, unless it can't be when something happened that was seen just now.
@@ -331,10 +361,35 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 	}
 	// The controller makes the revision before it writes the status of the rollout, and
 	// they are watched on their own. In an older object everything can still be ready.
-	if w.ruledBy != "" && !newer(o.GetResourceVersion(), w.ruledBy) {
+	if w.ruledBy != "" && (!newer(o.GetResourceVersion(), w.ruledBy) || !w.shows()) {
 		return
 	}
-	wanted, done, message := number("spec", "replicas"), false, ""
+	done, _, message := finished(k, o)
+	switch {
+	case done:
+		r.endRollout(k, o.GetUID(), w, "Completed", "")
+		w.rolling = ""
+	case message != "" && !w.late:
+		w.late = true
+		r.endRollout(k, o.GetUID(), w, deadlineExceeded, message)
+	}
+}
+
+// shows tells whether the last version seen is of the revision that is being rolled out.
+// The next revision can already have taken its place, and its status is then of that one.
+func (w *workload) shows() bool { return w.template == w.ruled }
+
+// finished tells whether o shows its rollout finished, how many are available in it,
+// and why it failed, or "".
+func finished(k agentlink.Key, o *unstructured.Unstructured) (done bool, available int64, message string) {
+	number := func(path ...string) int64 {
+		n, _, _ := unstructured.NestedInt64(o.Object, path...)
+		return n
+	}
+	if number("status", "observedGeneration") < o.GetGeneration() {
+		return false, number("status", availableOf(k)), ""
+	}
+	wanted := number("spec", "replicas")
 	switch k.Kind {
 	case kindDeployment:
 		done = number("status", "updatedReplicas") == wanted && number("status", "replicas") == wanted && number("status", "availableReplicas") == wanted
@@ -349,26 +404,25 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 		wanted = number("status", "desiredNumberScheduled")
 		done = number("status", "updatedNumberScheduled") == wanted && number("status", "numberAvailable") == wanted
 	}
-	end := func(reason string) {
-		c := changeOf(rollout, r.now(), k, &k)
-		c.Id, c.Revision, c.Reason, c.Message = rolloutID(o.GetUID(), w.rolling, reason), w.rolling, reason, textOf(message)
-		available := "availableReplicas"
-		if k.Kind == kindDaemonSet {
-			available = "numberAvailable"
-		}
-		value := strconv.FormatInt(number("status", available), 10)
-		c.Fields = withReplicas([]*agentv1.FieldChange{{Path: "status." + available, After: &value}}, w.fields)
-		r.put(c)
+	return done, number("status", availableOf(k)), message
+}
+
+// availableOf is the status field that tells how many of a workload are available.
+func availableOf(k agentlink.Key) string {
+	if k.Kind == kindDaemonSet {
+		return "numberAvailable"
 	}
-	switch {
-	case done:
-		message = ""
-		end("Completed")
-		w.rolling = ""
-	case message != "" && !w.late:
-		w.late = true
-		end(deadlineExceeded)
-	}
+	return "availableReplicas"
+}
+
+// endRollout records how the rollout that w is rolling out ended, with what the last
+// version seen had available.
+func (r *Recorder) endRollout(k agentlink.Key, uid types.UID, w *workload, reason, message string) {
+	c := changeOf(rollout, r.now(), k, &k)
+	c.Id, c.Revision, c.Reason, c.Message = rolloutID(uid, w.rolling, reason), w.rolling, reason, textOf(message)
+	value := strconv.FormatInt(w.available, 10)
+	c.Fields = withReplicas([]*agentv1.FieldChange{{Path: "status." + availableOf(k), After: &value}}, w.fields)
+	r.put(c)
 }
 
 // unfinished tells whether a Deployment is in a rollout. Its pods can also be unavailable
@@ -420,9 +474,15 @@ func (w revisions) seen(o *unstructured.Unstructured, live bool) {
 		}
 		w.waiting[owner] = early{of, uid, w.now()}
 	}
-	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", mapAt(o.Object, "data", "spec")))
+	data := mapAt(o.Object, "data", "spec")
+	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", data))
 	w.rollout(owner, uid, of, strconv.FormatInt(revision, 10), images, w.now())
-	of.ruledBy = o.GetResourceVersion()
+	of.ruledBy, of.ruled = o.GetResourceVersion(), w.templateOf(data)
+	// The workload can already be finished, before this revision was seen.
+	if of.done && newer(of.version, of.ruledBy) && of.shows() && w.relisting.IsZero() {
+		w.endRollout(owner, uid, of, "Completed", "")
+		of.rolling = ""
+	}
 }
 
 func mapAt(o map[string]any, path ...string) map[string]any {
@@ -538,8 +598,6 @@ var wholeConfig = unique.Make("data")
 // the time.
 var ownConfigs = map[string]bool{"kube-root-ca.crt": true, "openshift-service-ca.crt": true, "cluster-autoscaler-status": true}
 
-const leaderAnnotation = "control-plane.alpha.kubernetes.io/leader"
-
 func (w configMaps) known(fn func(agentlink.Key)) {
 	for k := range w.configMaps {
 		fn(k)
@@ -557,7 +615,7 @@ func (w configMaps) deleted(k agentlink.Key) {
 
 func (w configMaps) seen(o *unstructured.Unstructured, live bool) {
 	k := keyOf(o)
-	if _, elects := o.GetAnnotations()[leaderAnnotation]; elects || ownConfigs[k.Name] {
+	if ownConfigs[k.Name] || w.ignored[k] {
 		return
 	}
 	old, known := w.configMaps[k]

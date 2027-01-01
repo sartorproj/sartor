@@ -1044,6 +1044,30 @@ func TestHub_SendStatus(t *testing.T) {
 	require.ErrorIs(t, r.hub.SendStatus(t.Context(), "shop", &agentv1.TailoringStatus{}), ErrNotConnected)
 }
 
+// Forecasts are only for the connection they were made for: another one needs all of them.
+func TestHub_SendForecasts(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	_, err := r.hub.Session("shop", agentlink.CapabilityForecast)
+	require.ErrorIs(t, err, ErrNotConnected)
+	require.ErrorIs(t, r.hub.SendForecasts(t.Context(), "shop", 1, &agentv1.Forecasts{}), ErrNotConnected)
+
+	a := f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityForecast))
+	a.welcome()
+	session, err := r.hub.Session("shop", agentlink.CapabilityForecast)
+	require.NoError(t, err)
+	require.ErrorIs(t, r.hub.SendForecasts(t.Context(), "shop", session+1, &agentv1.Forecasts{}), ErrNotConnected)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.hub.SendForecasts(t.Context(), "shop", session, &agentv1.Forecasts{Complete: true})
+	}()
+	m := a.receive().GetForecasts()
+	assert.True(t, m.GetComplete())
+	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: &agentv1.CommandResult{Id: m.GetId()}}})
+	require.NoError(t, <-done)
+}
+
 func TestCalls_AfterTheEnd(t *testing.T) {
 	s := &session{over: make(chan struct{}), out: make(chan *agentv1.ConnectResponse)}
 	s.calls.init()

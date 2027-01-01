@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
@@ -43,6 +44,7 @@ import (
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/service"
@@ -1573,4 +1575,26 @@ func TestAttack_ApproveBeside(t *testing.T) {
 		assert.NotContains(t, string(status), "hidden")
 		assert.NotContains(t, string(status), "billing")
 	})
+}
+
+// TestApproval_Trigger has a policy that the analysis didn't know yet when it wanted to write the
+// trigger of the forecast, which no request shows.
+func TestApproval_Trigger(t *testing.T) {
+	a := newApproving(t, askFirst)
+	r := a.pending()
+	results := NewStore(a.db, a.east.ID, nil, a.server.Own)
+	key := types.NamespacedName{Namespace: appNamespace, Name: "api"}
+	tl, err := results.Tailoring(t.Context(), key)
+	require.NoError(t, err)
+	g := &gitLog{fleet: a.server, results: results, home: "east", job: history.JobRef{Kind: analysisKind, Key: keyOf(a.east.ID, key)}}
+	req := writeback.Request{Workload: autoscalingv1alpha1.TargetIdentity(r.Content.Workload), Trigger: &writeback.TriggerEdit{Name: "api"}}
+	for _, correction := range []bool{false, true} {
+		_, err = g.pass(t.Context(), tl, &req, correction, nil)
+		require.Error(t, err)
+		assert.True(t, outdated(err), "the next analysis knows the policy: %v", err)
+	}
+	after := a.request()
+	assert.Equal(t, r.ID, after.ID)
+	assert.Equal(t, approval.Pending, after.State, "the request for the sizes stays")
+	assert.Zero(t, a.git.Commits())
 }

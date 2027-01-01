@@ -87,7 +87,13 @@ const (
 	CapabilityPodLogs = "query.pod-logs/v1"
 	// CapabilityKargo is that of the collectors for the promotions of Kargo.
 	CapabilityKargo = "collector.kargo/v1"
+	// CapabilityForecast is that of an agent that answers KEDA with forecasts.
+	CapabilityForecast = "forecast.serve/v1"
 )
+
+// PodLogsNotStarted is the message of an agent for a container that has no log, because
+// it hasn't started. The server doesn't show other messages of agents about logs.
+const PodLogsNotStarted = "the container hasn't started"
 
 const (
 	// MaxMessage is the largest message that is accepted.

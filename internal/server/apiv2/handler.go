@@ -35,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -83,6 +84,8 @@ type Options struct {
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
+	// AlertLogs is nil without a database too.
+	AlertLogs *alertlogs.Store
 	// Integrations are those that this server has settings for, or nil if none are known.
 	Integrations *checks.Checks
 	// Alerts are those that the receivers got, or nil without a database.

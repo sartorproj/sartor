@@ -52,7 +52,7 @@ import (
 func TestNotYet(t *testing.T) {
 	c := newTesterWithKey(t, Options{Database: databasetest.New(t)}, atelier(prometheus(t)))
 	for _, path := range []string{
-		"/alerts/a/evidence", "/alerts/a/logs",
+		"/alerts/a/evidence",
 		"/alert-routes", "/alert-routes/a",
 	} {
 		c.problem(path, http.StatusNotImplemented, auth.CodeInternal)

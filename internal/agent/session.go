@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -79,6 +80,9 @@ type session struct {
 	marks    chan *agentv1.SetMark
 	results  chan *agentv1.TailoringStatus
 
+	// forecasts are those that the server has sent. Only receiveAll uses them.
+	forecasts forecast.Seen
+
 	mu      sync.Mutex
 	queries map[uint64]context.CancelFunc
 }
@@ -95,8 +99,8 @@ func (a *Agent) serve(
 		unacknowledged: make(chan struct{}, agentlink.MaxUnacknowledged),
 		resync:         make(chan struct{}, 1), settings: make(chan *agentv1.Settings, 1),
 		issued: make(chan *agentv1.CertificateIssued, 1), marks: make(chan *agentv1.SetMark, 1),
-		results:     make(chan *agentv1.TailoringStatus, maxResults),
-		queries:     map[uint64]context.CancelFunc{},
+		results: make(chan *agentv1.TailoringStatus, maxResults),
+		queries: map[uint64]context.CancelFunc{}, forecasts: forecast.Seen{},
 		withNodes:   a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
 		withChanges: slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityChanges),
 	}
@@ -184,6 +188,14 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 			cancel()
 		}
 		s.mu.Unlock()
+	case *agentv1.ConnectResponse_HeartbeatReply:
+		if t := m.HeartbeatReply.GetTime(); t != nil && s.options.Forecasts != nil {
+			s.options.Forecasts.SetServerTime(t.AsTime())
+		}
+	case *agentv1.ConnectResponse_Forecasts:
+		if s.options.Forecasts != nil {
+			s.answerCommand(m.Forecasts.GetId(), s.options.Forecasts.Take(s.ctx, m.Forecasts, s.forecasts))
+		}
 	case *agentv1.ConnectResponse_TailoringStatus:
 		select {
 		case s.results <- m.TailoringStatus:
@@ -252,7 +264,16 @@ func (s *session) query(q *agentv1.Query) {
 		queries.WithLabelValues("refused").Inc()
 		go func() { _ = s.sendResult(query.Failed(q.GetId(), reason, message)) }()
 	}
-	if s.options.Queries == nil {
+	var run func(context.Context, *agentv1.Query, func(*agentv1.QueryResult) error)
+	switch {
+	case q.GetPodLogs() != nil && s.options.Logs == nil:
+		refuse(agentv1.QueryError_QUERY_ERROR_DISABLED, "reading logs is turned off in the agent")
+		return
+	case q.GetPodLogs() != nil:
+		run = s.options.Logs.Run
+	case s.options.Queries != nil:
+		run = s.options.Queries.Run
+	default:
 		refuse(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the agent has no address for metrics: set --prometheus-url or --clickhouse-config")
 		return
 	}
@@ -270,7 +291,7 @@ func (s *session) query(q *agentv1.Query) {
 	}
 	go func() {
 		defer cancel()
-		s.options.Queries.Run(ctx, q, func(r *agentv1.QueryResult) error {
+		run(ctx, q, func(r *agentv1.QueryResult) error {
 			if r.GetLast() {
 				s.forget(q.GetId()) // before the server can send the next one
 				result := "answered"

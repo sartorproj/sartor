@@ -18,13 +18,16 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -47,6 +50,8 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
+	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/controller"
@@ -76,9 +81,14 @@ type flags struct {
 	clickhouseConfig, clickhouseCreds            string
 	prometheusInsecure, oomPatching              bool
 	collectNodes, measurePodStarts, collectKargo bool
+	forecastAddr, forecastURL                    string
 	recordChanges, recordConfig                  bool
-	metricsAddr, probeAddr                       string
-	metricsSecure                                bool
+	podLogs                                      bool
+	podLogNamespaces                             string
+	// logNamespaces are those of podLogNamespaces, once options has checked it.
+	logNamespaces          []string
+	metricsAddr, probeAddr string
+	metricsSecure          bool
 }
 
 func (f *flags) bind(fs *flag.FlagSet) {
@@ -121,6 +131,12 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
 		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
 			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
+	fs.StringVar(&f.forecastAddr, "forecast-bind-address", "0",
+		"The address where KEDA reads how many pods workloads need soon, such as :8082, or 0 to turn it off. "+
+			"Requires the permissions and the Service in forecast.yaml.")
+	fs.StringVar(&f.forecastURL, "forecast-address", "",
+		"The address of that Service, which pull requests put into ScaledObjects. "+
+			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
 	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
 		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
 			"Requires the permissions in kargo_role.yaml.")
@@ -130,6 +146,11 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.recordConfig, "record-config", false,
 		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and "+
 			"the permissions in config_role.yaml.")
+	fs.BoolVar(&f.podLogs, "allow-pod-logs", false,
+		"If set, the server can read the last lines of the pods that an alert is about. What looks like a credential or "+
+			"like personal data is removed first, but nothing finds all of it. Requires the permissions in logs_role.yaml.")
+	fs.StringVar(&f.podLogNamespaces, "pod-log-namespaces", "",
+		"The only namespaces whose logs can be read, separated by commas, or empty for all. Requires --allow-pod-logs.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -165,11 +186,20 @@ func (f *flags) options() (agent.Options, error) {
 			return o, fmt.Errorf("--server-ca-file: %s has no certificates", f.serverCAFile)
 		}
 	}
+	if err := f.checkForecasts(); err != nil {
+		return o, err
+	}
 	if f.identitySecret == "" {
 		return o, errors.New("--identity-secret is empty")
 	}
 	if f.recordConfig && !f.recordChanges {
 		return o, errors.New("--record-config needs --record-changes")
+	}
+	if f.logNamespaces, err = podlogs.ParseNamespaces(f.podLogNamespaces); err != nil {
+		return o, fmt.Errorf("--pod-log-namespaces: %w", err)
+	}
+	if len(f.logNamespaces) > 0 && !f.podLogs {
+		return o, errors.New("--pod-log-namespaces needs --allow-pod-logs")
 	}
 	kinds, err := targetkind.Load(f.targetKinds)
 	if err != nil {
@@ -200,6 +230,43 @@ func (f *flags) options() (agent.Options, error) {
 	o.TokenFile, o.PinFile, o.OOMPatching = f.tokenFile, f.caHashFile, f.oomPatching
 	o.Version, o.Log = version, ctrl.Log.WithName("agent")
 	return o, nil
+}
+
+func (f *flags) servesForecasts() bool { return f.forecastAddr != "0" && f.forecastAddr != "" }
+
+func (f *flags) checkForecasts() error {
+	if f.forecastURL == "" {
+		return nil
+	}
+	if !f.servesForecasts() {
+		return errors.New("--forecast-address needs --forecast-bind-address")
+	}
+	u, err := url.Parse(f.forecastURL)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(u.Path, "/") {
+		return errors.New("--forecast-address must look like http://host:port")
+	}
+	return nil
+}
+
+// addForecasts lets KEDA read forecasts from this pod.
+func addForecasts(mgr manager.Manager, cfg *rest.Config, namespace string, f flags, o *agent.Options) error {
+	o.Forecasts = forecast.New(forecast.Options{
+		Namespace: namespace, Collectors: o.Collectors, Elected: mgr.Elected(),
+		Log: ctrl.Log.WithName("forecast"),
+	})
+	cfg = rest.CopyConfig(cfg)
+	cfg.Wrap(o.Forecasts.ReadClock)
+	var err error
+	if o.Forecasts.Client, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		return err
+	}
+	o.ForecastAddress = cmp.Or(f.forecastURL, forecast.Address(namespace))
+	o.Collectors = append(slices.Clone(o.Collectors), o.Forecasts.Answers)
+	if err := mgr.Add(o.Forecasts); err != nil {
+		return err
+	}
+	return mgr.Add(forecast.Server{Store: o.Forecasts, Address: f.forecastAddr})
 }
 
 func main() {
@@ -277,9 +344,21 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
 	}
 
+	if f.servesForecasts() {
+		if err := addForecasts(mgr, cfg, namespace, f, &o); err != nil {
+			return err
+		}
+	}
+	if f.podLogs {
+		if o.Logs, err = podlogs.New(cfg, f.logNamespaces, ctrl.Log.WithName("logs")); err != nil {
+			return err
+		}
+	}
+
 	collectors := o.Collectors
 	if f.recordChanges {
 		o.Recorder = record.New(dyn, o.Collectors, f.recordConfig, ctrl.Log.WithName("record"))
+		o.Recorder.IgnoreConfigMaps(namespace, forecast.ConfigMaps()...)
 		collectors = slices.Concat(o.Collectors, o.Recorder.Collectors())
 		err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 			o.Recorder.Run(ctx)

@@ -101,6 +101,13 @@ type Engine struct {
 	// those of the Store.
 	Others func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error)
 
+	// ForecastTrigger says what to do in Git about the trigger that lets KEDA
+	// scale on the forecast. Only a server sets it; without it, the trigger
+	// step does nothing.
+	ForecastTrigger ForecastTriggerFunc
+	// TriggerSeen tells what came of the trigger in a ScaledObject of the
+	// workload of t. It is nil where ForecastTrigger is.
+	TriggerSeen func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, scaledObject string) (TriggerSeen, error)
 	// OtherWriters adds to status.gitOps what else writes to the files that the
 	// Tailoring changes. Nil means that nobody knows.
 	OtherWriters func(context.Context, *autoscalingv1alpha1.Tailoring, *autoscalingv1alpha1.Atelier) error
