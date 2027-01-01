@@ -707,6 +707,21 @@ func TestHub_AgentThatDoesNotRead(t *testing.T) {
 	stream, err := agentv1.NewAgentServiceClient(c).Connect(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, stream.Send(helloOf("shop", "1.4.0")))
+	// Before the first connection of a cluster, the database says that it is closed.
+	var open *session
+	eventually(t, func() bool {
+		r.hub.mu.Lock()
+		defer r.hub.mu.Unlock()
+		open = r.hub.sessions["shop"]
+		return open != nil
+	})
+	// One is more than fits between the two. Answers to heartbeats alone would take
+	// thousands of them.
+	for range 2 {
+		require.NoError(t, open.send(t.Context(), &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_Settings{
+			Settings: &agentv1.Settings{CertificateAuthorities: [][]byte{make([]byte, 2*window)}},
+		}}))
+	}
 	go func() {
 		a := &agent{}
 		for stream.Send(a.heartbeat()) == nil {
