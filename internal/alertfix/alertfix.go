@@ -367,7 +367,7 @@ func (f *Fixer) sayWritten(ctx context.Context, x *Fix, p *proposal) {
 	if !x.opened {
 		return // The message is about what became of it.
 	}
-	for _, old := range []string{costMore, costNothing, costUnknown} {
+	for _, old := range []string{costMore, costLess, costNothing, costUnknown} {
 		x.Message, _, _ = strings.Cut(x.Message, ". "+old)
 	}
 	for _, more := range []string{engine.Higher(p.After, x.Before, x.After), text} {
@@ -460,7 +460,7 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		return link(AlreadyOpen, "Waiting", text)
 	case history.Opened:
 		if !carries(&c.Record, r.proposal.After) {
-			return link(AlreadyOpen, alreadyInGit, "The open pull request has these values already, or higher ones that somebody else set there")
+			return link(AlreadyOpen, alreadyInGit, "The open pull request has these values already, or higher ones")
 		}
 		message := r.message
 		if why, rest, ok := strings.Cut(message, ". "+wouldLower); ok {
@@ -499,6 +499,32 @@ func onlyIn(records, by []autoscalingv1alpha1.ContainerResourcesRecord) (out []a
 		if r.Requests != nil || r.Limits != nil {
 			out = append(out, r)
 		}
+	}
+	return out
+}
+
+// without returns the values of records that by has no values for.
+func without(records, by []autoscalingv1alpha1.ContainerResourcesRecord) (out []autoscalingv1alpha1.ContainerResourcesRecord) {
+	only := func(v, by *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+		if v == nil || by == nil {
+			return v
+		}
+		left := *v
+		if by.CPU != nil {
+			left.CPU = nil
+		}
+		if by.Memory != nil {
+			left.Memory = nil
+		}
+		return &left
+	}
+	for _, r := range records {
+		for _, b := range by {
+			if b.Name == r.Name {
+				r.Requests, r.Limits = only(r.Requests, b.Requests), only(r.Limits, b.Limits)
+			}
+		}
+		out = append(out, r)
 	}
 	return out
 }

@@ -162,6 +162,9 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 	return w
 }
 
+// lowersGit is a world where normal pull requests lower values of Git that aren't live yet.
+func lowersGit(w *world) { w.atelier.Spec.PRSettings.KeepHigherGitValues = new(false) }
+
 func deployment(memory string) *appsv1.Deployment {
 	values := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse(memory)}
 	return &appsv1.Deployment{

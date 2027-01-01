@@ -45,6 +45,7 @@ type Settings struct {
 	ExcludeContainers       []string                            `json:"excludeContainers,omitempty"`
 	RecommendationPolicy    RecommendationPolicy                `json:"recommendationPolicy,omitzero"`
 	Autoscaling             Autoscaling                         `json:"autoscaling,omitzero"`
+	KeepHigherGitValues     *bool                               `json:"keepHigherGitValues,omitempty"`
 	MinChangePercent        *int32                              `json:"minChangePercent,omitempty"`
 	CooldownPeriod          *string                             `json:"cooldownPeriod,omitempty"`
 	// ApplyWith is how a change gets to the workload. Only a policy can choose the agent.

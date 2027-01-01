@@ -485,7 +485,7 @@ func TestDifferences(t *testing.T) {
 const everything = `{
 	"analysisWindow": "3d", "applyWith": "pullRequest", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
 	"cooldownPeriod": "2d", "excludeContainers": ["sidecar", "proxy"], "fitProfileMinConfidence": 61,
-	"fitProfileMode": "auto", "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
+	"fitProfileMode": "auto", "keepHigherGitValues": false, "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
 	"recommendationPolicy": {
 		"memoryRequestPercentile": 91,
 		"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},

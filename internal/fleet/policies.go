@@ -232,11 +232,14 @@ func settle(d *engine.Decided, s policies.Settings) {
 	if v := duration(s.AnalysisWindow); v != nil {
 		a.DefaultAnalysisWindow = v
 	}
-	if a.PRSettings == nil && (s.MinChangePercent != nil || s.CooldownPeriod != nil) {
+	if a.PRSettings == nil && (s.MinChangePercent != nil || s.CooldownPeriod != nil || s.KeepHigherGitValues != nil) {
 		a.PRSettings = &autoscalingv1alpha1.PRSettingsConfig{}
 	}
 	if s.MinChangePercent != nil {
 		a.PRSettings.MinChangePercent = s.MinChangePercent
+	}
+	if s.KeepHigherGitValues != nil {
+		a.PRSettings.KeepHigherGitValues = s.KeepHigherGitValues
 	}
 	if v := duration(s.CooldownPeriod); v != nil {
 		a.PRSettings.CooldownPeriod = v

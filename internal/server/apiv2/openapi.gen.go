@@ -4458,8 +4458,13 @@ type Recommendation struct {
 	EstimatedSaving EstimatedSaving `json:"estimatedSaving"`
 
 	// Explanation How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring.
-	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
-	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
+	Explanation *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
+
+	// KeptInGit Which requests and limits Sartor leaves alone because Git has higher ones than what
+	// is running, with each value in Git, the recommended and the running one. Absent
+	// when there are none, and when `keepHigherGitValues` is off.
+	KeptInGit            *string `json:"keptInGit,omitempty"`
+	NotApplicableMessage *string `json:"notApplicableMessage,omitempty"`
 
 	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster and was
 	// started without the flag that allows changes. What stopped the last analysis from writing is also
@@ -5037,7 +5042,12 @@ type Workload struct {
 	GitOps *GitOps `json:"gitOps,omitempty"`
 
 	// Group The API group of the kind, empty for the core group.
-	Group        string     `json:"group"`
+	Group string `json:"group"`
+
+	// KeptInGit Which requests and limits Sartor leaves alone because Git has higher ones than what
+	// is running, with each value in Git, the recommended and the running one. Absent
+	// when there are none, and when `keepHigherGitValues` is off.
+	KeptInGit    *string    `json:"keptInGit,omitempty"`
 	Kind         string     `json:"kind"`
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`
 	Name         string     `json:"name"`
@@ -5144,7 +5154,12 @@ type WorkloadDetail struct {
 	GitOps *GitOps `json:"gitOps,omitempty"`
 
 	// Group The API group of the kind, empty for the core group.
-	Group        string     `json:"group"`
+	Group string `json:"group"`
+
+	// KeptInGit Which requests and limits Sartor leaves alone because Git has higher ones than what
+	// is running, with each value in Git, the recommended and the running one. Absent
+	// when there are none, and when `keepHigherGitValues` is off.
+	KeptInGit    *string    `json:"keptInGit,omitempty"`
 	Kind         string     `json:"kind"`
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`
 	Name         string     `json:"name"`

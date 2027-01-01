@@ -419,7 +419,7 @@ kind: ConfigMap
 metadata: {name: api-values, namespace: payments}
 data:
   sizes.yaml: |
-    resources: {requests: {cpu: 500m}}
+    resources: {requests: {cpu: 100m}}
     agent: {resources: {requests: {cpu: 100m}}}
 `
 	const kustomization = `apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -429,7 +429,7 @@ spec:
   patches:
   - target: {kind: Deployment, name: api}
     patch: |
-      - {op: add, path: /spec/template/spec/containers/0/resources, value: {requests: {cpu: 500m}}}
+      - {op: add, path: /spec/template/spec/containers/0/resources, value: {requests: {cpu: 100m}}}
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -449,7 +449,7 @@ metadata: {name: other}
 		f.reconciler.reconcileGitOps(context.Background(), tl, atelier, live, logr.Discard())
 		require.Equal(t, "Ready", reason(tl, ConditionTypeReady), "%v", tl.Status.Conditions)
 		content, _ := f.git.File("sartor/payments/api", wbValuesPath)
-		assert.Equal(t, strings.NewReplacer("500m", "150m", "100m", "60m").Replace(release), content)
+		assert.Equal(t, strings.NewReplacer("resources: {requests: {cpu: 100m}}\n", "resources: {requests: {cpu: 150m}}\n", "cpu: 100m}}}", "cpu: 60m}}}").Replace(release), content)
 	})
 
 	// The index in a JSON patch is only certain when the workload has one
@@ -475,10 +475,10 @@ metadata: {name: other}
 			require.Equal(t, "Ready", reason(tl, ConditionTypeReady), "%v", tl.Status.Conditions)
 			content, _ := f.git.File("sartor/payments/api", wbValuesPath)
 			if tt.inPlace {
-				assert.Equal(t, strings.Replace(kustomization, "500m", "150m", 1), content)
+				assert.Equal(t, strings.Replace(kustomization, "100m", "150m", 1), content)
 				return
 			}
-			assert.Contains(t, content, "{cpu: 500m}")
+			assert.Contains(t, content, "{cpu: 100m}")
 			assert.Contains(t, content, "cpu: 150m\n    target:\n      kind: Deployment\n      name: api\n      namespace: payments|default\n---\n")
 			assert.Contains(t, f.git.PullRequests()[0].Body, "`payments|default`")
 		})

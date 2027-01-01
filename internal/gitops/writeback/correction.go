@@ -66,8 +66,12 @@ type Shortfall struct {
 	// that it wrote them.
 	Kept []string
 	// Restored are the values that were raised to what the base branch has or what is live,
-	// because the pull request has a fix.
+	// because the pull request has a fix, or with notLive because what the base branch has isn't
+	// running yet.
 	Restored []Restored
+	notLive  bool
+	// Empty is set when the pull request changes nothing any more after that.
+	Empty bool
 }
 
 // OpenLowers reports whether the recorded values of an open pull request are
@@ -125,8 +129,8 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	}
 	var r *rendered
 	var short *Shortfall
-	if req.carriesFix(open) {
-		req, r, short, _, err = renderOpen(ctx, p, files, req, open)
+	if req.carriesFix(open) || req.KeepHigher {
+		req, r, short, _, err = renderOpen(ctx, p, files, req, open, true)
 	} else {
 		short, err = inspect(files[req.Path], req, open)
 	}
@@ -166,6 +170,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 		// requests, so the texts below must not say it can be closed.
 		text = withForecastSection(text, section)
 	} else if noop && req.converted() == nil && !req.hasFix() {
+		short.Empty = short.notLive && len(short.Restored) > 0
 		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
 	} else if short.CanClose {
 		text += fmt.Sprintf("What this %s still changes is less than %d%%, so it can be closed.\n", req.wording().Name, req.MinChangePercent)
@@ -471,6 +476,9 @@ func within(update, before *writer.ResourceValues, percent int32) bool {
 
 func overlay(base, over *writer.ResourceValues) *writer.ResourceValues {
 	out := *base
+	if over == nil {
+		return &out
+	}
 	if over.CPU != nil {
 		out.CPU = over.CPU
 	}
@@ -510,7 +518,11 @@ func shortfallSection(short *Shortfall, wording provider.Wording) string {
 		}
 	}
 	list("Set back to the running values. This "+wording.Name+" no longer lowers:", short.Corrected)
-	list("Set back to what Git has or what is running, because a fix for an alert doesn't lower anything. This "+wording.Name+" no longer lowers:", short.NoLonger())
+	why := "Set back to what Git has or what is running, because a fix for an alert doesn't lower anything."
+	if short.notLive {
+		why = "Set back to what Git has, because that isn't running yet."
+	}
+	list(why+" This "+wording.Name+" no longer lowers:", short.NoLonger())
 	list("Raised, because the workload needs more now than when this "+wording.Name+" was last updated:", short.Raised)
 	list("Check before merging. Somebody else changed these values, so Sartor left them. This "+wording.Name+" sets:", short.Edited)
 	list("Check before merging. This "+wording.Name+" still lowers these values of containers that ran short, and Sartor cannot tell that it wrote them:", short.Kept)

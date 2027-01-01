@@ -1738,6 +1738,11 @@ func (in *PRSettingsConfig) DeepCopyInto(out *PRSettingsConfig) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.KeepHigherGitValues != nil {
+		in, out := &in.KeepHigherGitValues, &out.KeepHigherGitValues
+		*out = new(bool)
+		**out = **in
+	}
 	if in.Labels != nil {
 		in, out := &in.Labels, &out.Labels
 		*out = make([]string, len(*in))

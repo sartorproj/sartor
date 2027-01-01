@@ -86,6 +86,13 @@ func MinChangePercent(atelier *autoscalingv1alpha1.Atelier) int32 {
 	return minChangePercent
 }
 
+// KeepHigherGitValues tells whether a pull request leaves values alone that are higher in Git than
+// what is running.
+func KeepHigherGitValues(atelier *autoscalingv1alpha1.Atelier) bool {
+	ps := atelier.Spec.PRSettings
+	return ps == nil || ps.KeepHigherGitValues == nil || *ps.KeepHigherGitValues
+}
+
 // DefaultCooldown applies when the Atelier has no readable cooldownPeriod.
 const DefaultCooldown = 7 * 24 * time.Hour
 

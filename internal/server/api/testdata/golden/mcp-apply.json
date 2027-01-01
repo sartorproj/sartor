@@ -697,6 +697,7 @@
   "CreatePullRequest sartor/example-namespace/web",
   "FindOpenPullRequest sartor/example-namespace/web",
   "GetFileContent sha-1:/web.yaml",
+  "GetFileContent main:/web.yaml",
   "FindOpenPullRequest sartor/example-namespace/api-example-cluster-a",
   "GetBranchSHA main",
   "GetFileContent base:example-cluster-a/api.yaml",

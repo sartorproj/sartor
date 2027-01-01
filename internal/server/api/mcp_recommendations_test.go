@@ -1026,6 +1026,20 @@ func TestMCP_ApplyRecommendations_WarnsAboutLoweredValues(t *testing.T) {
 	assert.Contains(t, got.Workloads[0].Warning, "Check pull request #1 before merging it: it lowers the memory request of container sidecar from 512Mi to 128Mi")
 }
 
+func TestMCP_ApplyRecommendations_KeepsHigherGitValues(t *testing.T) {
+	env := newRecEnv(t, recAtelier(), recSecret(), recTailoring(recClusterA, "web"))
+	path := recPath(recClusterA, "web")
+	env.git.SetFile("main", path, strings.Replace(recManifest("web"), "memory: 1Gi", "memory: 2Gi", 1))
+	got := env.connect(t).apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+	require.Len(t, got.Workloads, 1)
+	item := got.Workloads[0]
+	assert.Equal(t, service.ResultApplied, item.Result, item.Message)
+	assert.Equal(t, "The memory limit of container app stays at 2Gi in Git and isn't lowered to 512Mi, because Git is ahead of the 1Gi that is running", item.Warning)
+	file, _ := env.git.File(item.PullRequest.Branch, path)
+	assert.Contains(t, file, "memory: 2Gi")
+	assert.Contains(t, file, "memory: 256Mi")
+}
+
 // TestMCP_Confidence: the tools report the confidence, and an explicit request
 // writes the decreases the controller holds back while it is low.
 func TestMCP_Confidence(t *testing.T) {

@@ -3655,6 +3655,12 @@ components:
               $ref: "#/components/schemas/Autoscaling"
             pullRequest:
               $ref: "#/components/schemas/PullRequest"
+            keptInGit:
+              type: string
+              description: |
+                Which requests and limits Sartor leaves alone because Git has higher ones than what
+                is running, with each value in Git, the recommended and the running one. Absent
+                when there are none, and when `keepHigherGitValues` is off.
             gitOps:
               $ref: "#/components/schemas/GitOps"
             signals:
@@ -4338,6 +4344,12 @@ components:
             `controllerPullRequest`.
         notApplicableMessage: {type: string}
         pullRequest: {$ref: "#/components/schemas/PullRequest"}
+        keptInGit:
+          type: string
+          description: |
+            Which requests and limits Sartor leaves alone because Git has higher ones than what
+            is running, with each value in Git, the recommended and the running one. Absent
+            when there are none, and when `keepHigherGitValues` is off.
         explanation:
           type: object
           description: How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring.
@@ -5271,6 +5283,12 @@ components:
           items: {type: string}
         recommendationPolicy: {$ref: "#/components/schemas/RecommendationPolicy"}
         autoscaling: {$ref: "#/components/schemas/AutoscalingSettings"}
+        keepHigherGitValues:
+          type: boolean
+          description: |
+            Whether a request or limit stays that is higher in Git than the one that is
+            running, for example because it isn't rolled out yet. On by default. Turn it
+            off where the cluster never follows Git.
         minChangePercent:
           type: integer
           format: int32
@@ -6694,6 +6712,11 @@ components:
           properties:
             cooldownPeriod: {type: string}
             minChangePercent: {type: integer, format: int32}
+            keepHigherGitValues:
+              type: boolean
+              description: |
+                Whether a pull request leaves values alone that are higher in Git than what
+                is running. Absent means true.
             maxChangePercent:
               type: integer
               format: int32

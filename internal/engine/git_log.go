@@ -72,6 +72,9 @@ type NotAllowedError struct {
 	// Outdated means that Git has something else than when the write was decided, so the next
 	// analysis has to decide again at once.
 	Outdated bool
+	// Compared means that it is known which values stay as they are in Git. Kept says which.
+	Compared bool
+	Kept     []string
 }
 
 func (e *NotAllowedError) Error() string { return e.Message }
@@ -305,7 +308,10 @@ func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) b
 	if !errors.As(err, &refused) {
 		return false
 	}
-	e.setCondition(t, ConditionTypeReady, metav1.ConditionTrue, refused.Reason, refused.Message)
+	if refused.Compared {
+		e.setKept(t, refused.Kept)
+	}
+	e.setCondition(t, ConditionTypeReady, metav1.ConditionTrue, refused.Reason, refused.Message+KeptText(refused.Kept))
 	return true
 }
 

@@ -351,7 +351,7 @@ func TestExplain(t *testing.T) {
 			other := ran{container: "proxy", throttled: 90}
 			text := strings.Join(explain(&shortage{containers: []ran{tt.ran, other}}, &tt.basis, &engine.Raised{
 				Before: limits("500m", "512Mi"), After: tt.after, Notes: map[string][]string{"app": {"A note"}},
-			}), ". ")
+			}, nil), ". ")
 			for _, says := range append(tt.says, "A note") {
 				assert.Contains(t, text, says)
 			}
@@ -422,4 +422,36 @@ func TestCostOf(t *testing.T) {
 func TestAgo(t *testing.T) {
 	now := time.Now()
 	assert.Contains(t, ago(now.Add(-time.Minute), now), "at about the same time")
+}
+
+// A value that Git has isn't one of the fix, so there is nothing to compare it with.
+func TestExplain_SetBack(t *testing.T) {
+	record := func(cpu, memory string) []autoscalingv1alpha1.ContainerResourcesRecord {
+		v := &autoscalingv1alpha1.ResourceValues{}
+		if cpu != "" {
+			v.CPU = new(resource.MustParse(cpu))
+		}
+		if memory != "" {
+			v.Memory = new(resource.MustParse(memory))
+		}
+		return []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Limits: v}}}
+	}
+	at := map[string]*resource.Quantity{"app": new(resource.MustParse("77Mi"))}
+	basis := engine.Basis{Analysis: &autoscalingv1alpha1.AnalysisResult{}, KilledAt: at, ThrottledAt: map[string]*resource.Quantity{"app": new(resource.MustParse("500m"))}}
+	s := &shortage{containers: []ran{{container: "app", killed: time.Now(), throttled: 60}}}
+	after := record("1", "256Mi")
+	text := func(back []autoscalingv1alpha1.ContainerResourcesRecord) string {
+		return strings.Join(explain(s, &basis, &engine.Raised{Before: record("500m", "77Mi"), After: after}, back), ". ")
+	}
+
+	both := text(after)
+	assert.Contains(t, both, "The fix sets the memory limit back to 256Mi, which Git has")
+	assert.Contains(t, both, "The fix sets the CPU limit back to 1, which Git has")
+	for _, no := range []string{"% more", "based on what it had", "proposes more"} {
+		assert.NotContains(t, both, no)
+	}
+
+	one := text(without(after, record("", "1Gi")))
+	assert.Contains(t, one, "The fix gives it a memory limit of 256Mi, which is 232% more than when it was killed", "the fix raises it above what Git has")
+	assert.Contains(t, one, "The fix sets the CPU limit back to 1")
 }

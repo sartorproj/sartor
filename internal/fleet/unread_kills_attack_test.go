@@ -17,6 +17,7 @@ limitations under the License.
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -174,36 +175,42 @@ func TestAttack_UnreadMeanwhile(t *testing.T) {
 		do      func(*approving)
 		state   approval.State
 		commits int
+		// stays is the CPU request in Git when it isn't lowered.
+		stays string
 	}{
 		"by hand, pending": {false, func(a *approving) {
 			item := apply(a)
 			assert.Equal(a.t, service.SkipKillsUnread, item.Reason)
-		}, approval.Pending, 0},
+		}, approval.Pending, 0, ""},
 		"by hand, approved": {true, func(a *approving) {
 			item := apply(a)
 			assert.Equal(a.t, service.SkipKillsUnread, item.Reason)
-		}, approval.Used, 1},
-		"rejected": {false, func(a *approving) { require.NoError(a.t, a.decide(bob, a.request(), false)) }, approval.Rejected, 0},
+		}, approval.Used, 1, ""},
+		"rejected": {false, func(a *approving) { require.NoError(a.t, a.decide(bob, a.request(), false)) }, approval.Rejected, 0, ""},
 		"expired": {true, func(a *approving) {
 			a.exec("UPDATE approvals SET expires_at = now()")
 			require.NoError(a.t, approval.Sweep(a.t.Context(), a.db))
-		}, approval.Expired, 0},
-		"no policy any more":           {false, func(a *approving) { a.exec("DELETE FROM policies") }, approval.Ended, 0},
-		"no policy any more, approved": {true, func(a *approving) { a.exec("DELETE FROM policies") }, approval.Ended, 0},
+		}, approval.Expired, 0, ""},
+		"no policy any more":           {false, func(a *approving) { a.exec("DELETE FROM policies") }, approval.Ended, 0, ""},
+		"no policy any more, approved": {true, func(a *approving) { a.exec("DELETE FROM policies") }, approval.Ended, 0, ""},
 		"other policy, approved": {true, func(a *approving) {
 			a.replaced(`{"priority": 6, "guardrails": {"approval": {"required": true}}}`)
 			require.NoError(a.t, a.server.renewRequests(a.t.Context()))
-		}, approval.Ended, 0},
-		"override, approved": {true, func(a *approving) { a.override(`{"settings": {"minChangePercent": 1}}`) }, approval.Ended, 0},
-		"restart, approved":  {true, func(a *approving) { a.server = a.another() }, approval.Used, 1},
+		}, approval.Ended, 0, ""},
+		"override, approved": {true, func(a *approving) { a.override(`{"settings": {"minChangePercent": 1}}`) }, approval.Ended, 0, ""},
+		"restart, approved":  {true, func(a *approving) { a.server = a.another() }, approval.Used, 1, ""},
 		"file moved on, approved": {true, func(a *approving) {
 			content, _ := a.git.File("main", "east.yaml")
 			a.git.SetFile("main", "east.yaml", "# more\n"+content)
-		}, approval.Used, 1},
+		}, approval.Used, 1, ""},
 		"file has other values, approved": {true, func(a *approving) {
 			content, _ := a.git.File("main", "east.yaml")
+			a.git.SetFile("main", "east.yaml", strings.Replace(content, "cpu: 200m", "cpu: 180m", 1))
+		}, approval.Pending, 0, ""},
+		"file has a higher value, approved": {true, func(a *approving) {
+			content, _ := a.git.File("main", "east.yaml")
 			a.git.SetFile("main", "east.yaml", strings.Replace(content, "cpu: 200m", "cpu: 250m", 1))
-		}, approval.Pending, 0},
+		}, approval.Used, 1, "250m"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -224,7 +231,7 @@ func TestAttack_UnreadMeanwhile(t *testing.T) {
 			assert.Equal(t, tt.state, a.request().State, a.request().Message)
 			require.Equal(t, tt.commits, a.git.Commits())
 			if tt.commits > 0 {
-				assert.Contains(t, a.branchFile(), "cpu: 120m")
+				assert.Contains(t, a.branchFile(), "cpu: "+cmp.Or(tt.stays, "120m"))
 				assert.Contains(t, a.branchFile(), "memory: 512Mi")
 			}
 

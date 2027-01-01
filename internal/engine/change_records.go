@@ -52,6 +52,9 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 		}
 	}
 	record.State = provider.StateOpen
+	if result.Partial {
+		req.Autoscaler = result.Autoscaler
+	}
 	if req.Autoscaler != nil {
 		record.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}
@@ -62,7 +65,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	if result.Shortfall != nil {
 		writeback.Restore(record, result.Shortfall.Restored)
 	}
-	if req.Raise != nil || result.OnlyRaised {
+	if req.Raise != nil || result.OnlyRaised || result.Partial {
 		updates = result.Raised
 	}
 	if result.Shortfall != nil {

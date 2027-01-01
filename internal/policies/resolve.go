@@ -194,6 +194,7 @@ var fields = []field{
 	}},
 	pointer("fitProfileMinConfidence", func(s *Settings) *int32 { return s.FitProfileMinConfidence }),
 	pointer("fitProfileMode", func(s *Settings) *autoscalingv1alpha1.FitProfileMode { return s.FitProfileMode }),
+	pointer("keepHigherGitValues", func(s *Settings) *bool { return s.KeepHigherGitValues }),
 	pointer("minChangePercent", func(s *Settings) *int32 { return s.MinChangePercent }),
 	pointer("recommendationPolicy.limits.cpu", func(s *Settings) *autoscalingv1alpha1.CPULimitPolicy {
 		return s.RecommendationPolicy.Limits.CPU
@@ -310,6 +311,7 @@ func (in *Input) layers(policies []Policy) []layer {
 		}
 		if pr := in.Atelier.Spec.PRSettings; pr != nil {
 			s.MinChangePercent, s.CooldownPeriod = pr.MinChangePercent, readable(pr.CooldownPeriod)
+			s.KeepHigherGitValues = pr.KeepHigherGitValues
 		}
 		out = append(out, layer{in.atelierSource(), s})
 	}
@@ -353,6 +355,7 @@ func defaults() Settings {
 		Strategy: new(strategy.StrategyNamePercentile), FitProfileMode: new(autoscalingv1alpha1.FitProfileModeRecommend),
 		FitProfileMinConfidence: new(int32(autoscalingv1alpha1.DefaultFitProfileMinConfidence)),
 		AnalysisWindow:          new(fmt.Sprintf("%dd", analysis.DefaultWindow/day)),
+		KeepHigherGitValues:     new(true),
 		MinChangePercent:        new(int32(analysis.DefaultMinChangePercent)),
 		ApplyWith:               new(ApplyWithPullRequest),
 		CooldownPeriod:          new(fmt.Sprintf("%dd", DefaultCooldown/day)),

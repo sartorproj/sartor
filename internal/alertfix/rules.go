@@ -436,19 +436,24 @@ func ago(at, until time.Time) string {
 
 // explain says where the values come from, by how much they are higher, and why that is
 // enough, or may not be. The parts are for people to read.
-func explain(s *shortage, b *engine.Basis, r *engine.Raised) []string {
+// back are the values that the fix only sets back to what Git has.
+func explain(s *shortage, b *engine.Basis, r *engine.Raised, back []autoscalingv1alpha1.ContainerResourcesRecord) []string {
 	var out []string
 	for i := range r.After {
 		after, was := &r.After[i], &r.Before[i]
+		has := autoscalingv1alpha1.ContainerResourcesRecord{}
+		if i := slices.IndexFunc(back, func(b autoscalingv1alpha1.ContainerResourcesRecord) bool { return b.Name == after.Name }); i >= 0 {
+			has = back[i]
+		}
 		for _, c := range s.containers {
 			if c.container != after.Name {
 				continue
 			}
 			if !c.killed.IsZero() {
-				out = append(out, explainMemory(&c, b, was, after)...)
+				out = append(out, explainMemory(&c, b, was, after, &has)...)
 			}
 			if c.throttled > 0 {
-				out = append(out, explainCPU(&c, b, after)...)
+				out = append(out, explainCPU(&c, b, after, &has)...)
 			}
 		}
 		out = append(out, r.Notes[after.Name]...)
@@ -480,19 +485,22 @@ func inGit(all, changes []autoscalingv1alpha1.ContainerResourcesRecord) (out []s
 	return out
 }
 
-func explainMemory(c *ran, b *engine.Basis, was, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
+func explainMemory(c *ran, b *engine.Basis, was, after, back *autoscalingv1alpha1.ContainerResourcesRecord) []string {
 	at := b.KilledAt[c.container]
 	text := "The container " + c.container + " was killed around " + c.killed.UTC().Format("2006-01-02 15:04 UTC") + ", because it needed more memory than it was allowed"
 	if at != nil {
 		text += " (" + at.String() + ")"
 	}
 	out := []string{text}
-	to, what := memory(after.Limits), memoryLimit
+	to, what, inGit := memory(after.Limits), memoryLimit, memory(back.Limits)
 	if to == nil {
-		to, what = memory(after.Requests), "memory request"
+		to, what, inGit = memory(after.Requests), "memory request", memory(back.Requests)
 	}
 	if to == nil {
 		return out
+	}
+	if inGit != nil {
+		return append(out, fmt.Sprintf("The fix sets the %s back to %s, which Git has", what, to))
 	}
 	more := what + " of " + to.String()
 	if at != nil && at.Sign() > 0 {
@@ -509,7 +517,7 @@ func explainMemory(c *ran, b *engine.Basis, was, after *autoscalingv1alpha1.Cont
 		"If that isn't enough either, it is killed again, and Sartor proposes more")
 }
 
-func explainCPU(c *ran, b *engine.Basis, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
+func explainCPU(c *ran, b *engine.Basis, after, back *autoscalingv1alpha1.ContainerResourcesRecord) []string {
 	at := b.ThrottledAt[c.container]
 	text := fmt.Sprintf("The container %s was slowed down in %.0f%% of the time around the alert", c.container, c.throttled)
 	if at != nil {
@@ -520,6 +528,9 @@ func explainCPU(c *ran, b *engine.Basis, after *autoscalingv1alpha1.ContainerRes
 		return out
 	}
 	to := after.Limits.CPU
+	if cpu(back.Limits) != nil {
+		return append(out, fmt.Sprintf("The fix sets the CPU limit back to %s, which Git has", to))
+	}
 	more := "The fix raises the CPU limit to " + to.String()
 	if at != nil && at.Sign() > 0 {
 		more += fmt.Sprintf(", which is %.0f%% more", (to.AsApproximateFloat64()/at.AsApproximateFloat64()-1)*100)
