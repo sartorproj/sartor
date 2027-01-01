@@ -196,6 +196,8 @@ type row struct {
 	compared bool
 	// refused is why Git can't get the fix until somebody changes something there, or "".
 	refused string
+	// lowered is set when the open pull request has something lower than Git, so that it isn't the fix.
+	lowered bool
 }
 
 // alert is what matters here of one.
@@ -368,7 +370,7 @@ func (f *Fixer) sayWritten(ctx context.Context, x *Fix, p *proposal) {
 	for _, old := range []string{costMore, costNothing, costUnknown} {
 		x.Message, _, _ = strings.Cut(x.Message, ". "+old)
 	}
-	for _, more := range []string{engine.Higher(p.After, x.After), text} {
+	for _, more := range []string{engine.Higher(p.After, x.Before, x.After), text} {
 		if more != "" {
 			x.Message += ". " + more
 		}
@@ -409,16 +411,22 @@ func over() *Fix {
 	return &Fix{State: NotPossible, Reason: "AlertOver", Message: "The alert was over more than a day ago"}
 }
 
+// What a fix says about the open pull request goes between these.
+const (
+	wouldLower = "The open pull request would lower "
+	setsBack   = ", and the fix sets that back"
+)
+
 // follow makes x say what became of the change c. It returns false when that was given up
 // and what was worked out counts again.
 func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 	link := func(state State, reason, message string) bool {
 		x.State, x.Reason, x.Message, x.Change = state, reason, message, c.ID
-		// The pull request can have less, because Git had the rest.
-		// It can also have more by now, and is compared with what was running when Sartor opened it,
+		// The pull request can have less, because Git had the rest. It can also have more by now, also
+		// of what the fix isn't about, and is compared with what was running when Sartor opened it,
 		// like in its description.
-		if after := onlyIn(c.Record.Written, r.proposal.After); c.Phase() != history.Proposed && len(after) > 0 {
-			x.Before, x.After = beforeChange(c, r.proposal.Before, after), after
+		if c.Phase() != history.Proposed && len(onlyIn(c.Record.Written, r.proposal.After)) > 0 {
+			x.Before, x.After = changesIn(c, r.proposal.After)
 		}
 		return true
 	}
@@ -454,7 +462,12 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		if !carries(&c.Record, r.proposal.After) {
 			return link(AlreadyOpen, alreadyInGit, "The open pull request has these values already, or higher ones that somebody else set there")
 		}
-		link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), r.message)
+		message := r.message
+		if why, rest, ok := strings.Cut(message, ". "+wouldLower); ok {
+			_, rest, _ = strings.Cut(rest, setsBack)
+			message = why + rest // It has been set back.
+		}
+		link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), message)
 		x.opened = true
 		return true
 	case history.Withdrawn:
@@ -490,6 +503,27 @@ func onlyIn(records, by []autoscalingv1alpha1.ContainerResourcesRecord) (out []a
 	return out
 }
 
+// withBack returns records with the values of back as well.
+func withBack(records, back []autoscalingv1alpha1.ContainerResourcesRecord) []autoscalingv1alpha1.ContainerResourcesRecord {
+	set := func(v, by *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+		if by == nil {
+			return v
+		}
+		out := cmp.Or(v, &autoscalingv1alpha1.ResourceValues{}).DeepCopy()
+		out.CPU, out.Memory = cmp.Or(by.CPU, out.CPU), cmp.Or(by.Memory, out.Memory)
+		return out
+	}
+	for _, b := range back {
+		i := slices.IndexFunc(records, func(r autoscalingv1alpha1.ContainerResourcesRecord) bool { return r.Name == b.Name })
+		if i < 0 {
+			records = append(records, b)
+			continue
+		}
+		records[i].Requests, records[i].Limits = set(records[i].Requests, b.Requests), set(records[i].Limits, b.Limits)
+	}
+	return records
+}
+
 // beforeOf returns what was there before for each of after.
 func beforeOf(before, after []autoscalingv1alpha1.ContainerResourcesRecord) []autoscalingv1alpha1.ContainerResourcesRecord {
 	out := make([]autoscalingv1alpha1.ContainerResourcesRecord, len(after))
@@ -504,9 +538,40 @@ func beforeOf(before, after []autoscalingv1alpha1.ContainerResourcesRecord) []au
 	return out
 }
 
-// beforeChange returns what was running before the change c for each of after.
-func beforeChange(c *history.Change, fix, after []autoscalingv1alpha1.ContainerResourcesRecord) []autoscalingv1alpha1.ContainerResourcesRecord {
-	return beforeOf(slices.Concat(fix, c.Record.Before), after)
+// changesIn returns what c changes, and what was running before it. What stays the same is only among
+// it when the fix is about that.
+func changesIn(c *history.Change, fix []autoscalingv1alpha1.ContainerResourcesRecord) (before, after []autoscalingv1alpha1.ContainerResourcesRecord) {
+	for _, w := range c.Record.Written {
+		var was, asked autoscalingv1alpha1.ContainerResourcesRecord
+		for _, b := range c.Record.Before {
+			if b.Name == w.Name {
+				was = b
+			}
+		}
+		for _, a := range fix {
+			if a.Name == w.Name {
+				asked = a
+			}
+		}
+		if w.Requests, w.Limits = changed(w.Requests, was.Requests, asked.Requests), changed(w.Limits, was.Limits, asked.Limits); w.Requests != nil || w.Limits != nil {
+			after = append(after, w)
+		}
+	}
+	return beforeOf(c.Record.Before, after), after
+}
+
+// changed returns the values of v that aren't those of was, or that asked has too.
+func changed(v, was, asked *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+	differs := func(of func(*autoscalingv1alpha1.ResourceValues) *resource.Quantity) *resource.Quantity {
+		if now, before := of(v), of(was); now != nil && (of(asked) != nil || before == nil || now.Cmp(*before) != 0) {
+			return now
+		}
+		return nil
+	}
+	if out := (&autoscalingv1alpha1.ResourceValues{CPU: differs(cpu), Memory: differs(memory)}); out.CPU != nil || out.Memory != nil {
+		return out
+	}
+	return nil
 }
 
 func valuesIn(v, by *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {

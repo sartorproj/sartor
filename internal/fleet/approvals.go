@@ -266,9 +266,17 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, message, 0), message)
 	}
 	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low && p.req.InOpen(p.minChange) {
-		return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
-			"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
-			"The open pull request has about these values already")
+		// It isn't the fix of an alert while it lowers something else in Git that isn't live yet.
+		if p.req.Raise != nil {
+			if unknown, err := p.changes(content); err != nil || unknown != nil {
+				return gate{unknown: unknown}, err
+			}
+		}
+		if p.req.Raise == nil || !p.known.SetsBack {
+			return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
+				"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
+				"The open pull request has about these values already")
+		}
 	}
 	rejected, err := approval.RecentlyRejected(ctx, p.tx, content, p.minChange, p.cooldown)
 	if err != nil {

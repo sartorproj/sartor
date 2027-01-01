@@ -1514,8 +1514,10 @@ type AlertEvidence struct {
 
 // AlertFix What Sartor would change in Git, to read before it is sent.
 type AlertFix struct {
-	// After What they would get. When `change` has an open pull request, it is what that
-	// has by now, which can be more than the fix asked for.
+	// After What they would get. When `change` has an open pull request, it is everything
+	// that this changes by now. That can be more than the fix asked for, and values
+	// that it isn't about. Values that are still to be set back, because the pull
+	// request has them below Git, are also here while the fix is `ready`.
 	After *[]NamedResources `json:"after,omitempty"`
 
 	// Before What the containers that would change run with now. When `change` has an open
@@ -1551,7 +1553,8 @@ type AlertFix struct {
 	// - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
 	// - `alreadyOpen`: somebody asked for it, or there is a pull request with these
 	//   values. `change` names the change, which can still wait for its pull request.
-	//   `message` says so then.
+	//   `message` says so then. A pull request that lowers something in Git which isn't
+	//   live yet doesn't count: the fix is `ready`, and sets that back.
 	// - `blocked`: Sartor knows what to change, but can't, for example because a
 	//   policy forbids it or nobody said where the values are in Git.
 	// - `notPossible`: Sartor knows no change of requests or limits that helps, or
@@ -1595,7 +1598,8 @@ type AlertFixRequest struct {
 //   - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
 //   - `alreadyOpen`: somebody asked for it, or there is a pull request with these
 //     values. `change` names the change, which can still wait for its pull request.
-//     `message` says so then.
+//     `message` says so then. A pull request that lowers something in Git which isn't
+//     live yet doesn't count: the fix is `ready`, and sets that back.
 //   - `blocked`: Sartor knows what to change, but can't, for example because a
 //     policy forbids it or nobody said where the values are in Git.
 //   - `notPossible`: Sartor knows no change of requests or limits that helps, or

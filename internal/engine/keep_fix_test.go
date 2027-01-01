@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
@@ -103,4 +104,35 @@ func TestRestoredRecord(t *testing.T) {
 	// What a later normal analysis wants isn't what was written.
 	recordWrittenChange(&tl.Status, writeback.Request{Updates: normal}, &writeback.Result{PR: pr, OnlyRaised: true}, time.Now())
 	assert.Equal(t, "64Mi", tl.Status.Changes[0].Written[0].Requests.Memory.String())
+}
+
+func TestHigher(t *testing.T) {
+	record := func(name, cpu, memory, limit string) autoscalingv1alpha1.ContainerResourcesRecord {
+		value := func(v string) *resource.Quantity {
+			if v == "" {
+				return nil
+			}
+			return q(v)
+		}
+		r := autoscalingv1alpha1.ContainerResourcesRecord{Name: name}
+		r.Requests = &autoscalingv1alpha1.ResourceValues{CPU: value(cpu), Memory: value(memory)}
+		r.Limits = &autoscalingv1alpha1.ResourceValues{Memory: value(limit)}
+		return r
+	}
+	type records = []autoscalingv1alpha1.ContainerResourcesRecord
+	const more = "The pull request has more than this fix asked for by now: "
+	for name, tt := range map[string]struct {
+		fix, before, now records
+		want             string
+	}{
+		"the same":         {records{record("app", "", "64Mi", "64Mi")}, records{record("app", "20m", "32Mi", "32Mi")}, records{record("app", "20m", "64Mi", "64Mi")}, ""},
+		"more of it":       {records{record("app", "", "", "64Mi")}, nil, records{record("app", "", "", "80Mi")}, more + "a memory limit of 80Mi instead of 64Mi for the container app"},
+		"something else":   {records{record("app", "", "", "64Mi")}, records{record("app", "20m", "", "32Mi")}, records{record("app", "30m", "", "64Mi")}, more + "a CPU request of 30m, up from 20m, for the container app"},
+		"lower":            {records{record("app", "", "", "64Mi")}, records{record("app", "20m", "", "32Mi")}, records{record("app", "10m", "", "64Mi")}, ""},
+		"another one":      {records{record("app", "", "", "64Mi")}, records{record("proxy", "20m", "", "")}, records{record("proxy", "30m", "", "")}, more + "a CPU request of 30m, up from 20m, for the container proxy"},
+		"a new request":    {records{record("app", "", "", "64Mi")}, nil, records{record("app", "30m", "", "64Mi")}, more + "a CPU request of 30m, which wasn't set, for the container app"},
+		"a new limit only": {records{record("app", "30m", "", "")}, nil, records{record("app", "30m", "", "64Mi")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) { assert.Equal(t, tt.want, Higher(tt.fix, tt.before, tt.now)) })
+	}
 }

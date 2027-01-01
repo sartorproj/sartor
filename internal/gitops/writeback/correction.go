@@ -147,6 +147,10 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 			return nil, err
 		}
 	}
+	base, err := readBase(ctx, p, req)
+	if err != nil {
+		return nil, err
+	}
 	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
 		return nil, err
@@ -156,7 +160,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	plan, noop, small := pullRequestPlan(req.Change, short.Corrections, req.MinChangePercent)
 	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil && !req.hasFix()
 	req.Updates, req.Current = plan.Updates, plan.Current
-	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	text := req.describeGit(body(plan), base, files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	if section := forecastSection(open.Body); section != "" {
 		// While the trigger is in it, this pull request can do more than change
 		// requests, so the texts below must not say it can be closed.

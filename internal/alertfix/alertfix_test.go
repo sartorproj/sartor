@@ -89,7 +89,8 @@ spec:
 // world has a Deployment whose container was killed at 512Mi, an alert about that, and a
 // repository with its file.
 type world struct {
-	metrics string // The address of the Prometheus.
+	metrics string // The address of usage.
+	usage   *fleettest.Prometheus
 	*testing.T
 	url    string
 	db     *database.DB
@@ -146,8 +147,8 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 		c(w)
 	}
 	w.east = fleettest.NewCluster(t, w.db, "east", w.objects()...)
-	metrics := &fleettest.Prometheus{Containers: w.measured, CPU: 0.1, Memory: 400 << 20, Before: w.answer}
-	w.metrics = metrics.Start(t)
+	w.usage = &fleettest.Prometheus{Containers: w.measured, CPU: 0.1, Memory: 400 << 20, Before: w.answer}
+	w.metrics = w.usage.Start(t)
 	w.agents.Connect("east", w.metrics)
 	w.exec("INSERT INTO recorders (cluster_id, recording_since) SELECT id, now() - interval '1 day' FROM clusters WHERE name = 'east'")
 	w.exec("UPDATE agents SET capabilities = array_append(capabilities, 'recorder.changes/v1')")
@@ -1299,6 +1300,52 @@ func TestOutcome(t *testing.T) {
 			got, text := outcomeOf(&autoscalingv1alpha1.ChangeRecord{Verification: tt.v}, after)
 			assert.Equal(t, tt.want, got)
 			assert.NotEmpty(t, text)
+		})
+	}
+}
+
+// TestFix_MoreThanItIsAbout has a CPU request that a normal analysis raises in the same pull request.
+func TestFix_MoreThanItIsAbout(t *testing.T) {
+	const noCPULimit = "limits:\n              memory: 512Mi"
+	for name, first := range map[string]bool{"before the fix": true, "after the fix": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(w *world) {
+				values := &w.workload.Spec.Template.Spec.Containers[0].Resources
+				values.Limits = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}
+				w.git.SetFile("main", "web.yaml", strings.Replace(manifest, "limits:\n              cpu: 500m\n              memory: 512Mi", noCPULimit, 1))
+			})
+			busy := func() {
+				w.usage.CPU = 0.55
+				w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+				w.analyze()
+			}
+			if first {
+				w.signal(map[string]float64{"oom_kills": 0, "oom_events": 0})
+				busy()
+				w.signal(map[string]float64{"oom_kills": 1, "oom_events": 1})
+			}
+			x := w.ready()
+			assert.Nil(t, x.After[0].Requests.CPU, "the fix isn't about it")
+			_, err := w.propose(w.Fixer, "somebody", x.Version)
+			require.NoError(t, err)
+			if !first {
+				busy()
+			}
+			require.Len(t, w.git.PullRequests(), 1)
+			cpu := regexp.MustCompile(`cpu: (\w+)`).FindStringSubmatch(w.file())[1]
+			require.NotEqual(t, "500m", cpu)
+			more := "The pull request has more than this fix asked for by now: a CPU request of " + cpu + ", up from 500m, for the container app"
+			assert.Contains(t, w.git.Body(1), "\n- "+more+"\n")
+			for _, x := range []*Fix{w.fix(), w.again()} {
+				assert.Equal(t, AlreadyOpen, x.State, x.Message)
+				require.Len(t, x.After, 1)
+				assert.Equal(t, cpu, x.After[0].Requests.CPU.String())
+				assert.Equal(t, "500m", x.Before[0].Requests.CPU.String())
+				assert.Equal(t, "615Mi", x.After[0].Limits.Memory.String())
+				assert.Contains(t, x.Message, ". "+more)
+				now := x.After[0].Requests.CPU.AsApproximateFloat64()
+				assert.InDelta(t, 2*730*((now-0.5)*0.04+float64(615-512)/1024*0.005), x.Cost.Difference, 0.01, "it costs something too")
+			}
 		})
 	}
 }

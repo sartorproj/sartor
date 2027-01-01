@@ -1065,3 +1065,170 @@ func TestFix_ApprovedIntoItsOwn(t *testing.T) {
 	assert.Equal(t, "FixMerged", x.Reason)
 	assert.Equal(t, opened.ID, x.Change)
 }
+
+// TestFix_LowerThanGit has a pull request of a normal analysis that lowers a limit in Git that isn't
+// live, and opens before the alert has a fix, or after.
+func TestFix_LowerThanGit(t *testing.T) {
+	requests, rest, _ := strings.Cut(manifest, "limits:")
+	limits := "limits:" + strings.ReplaceAll(rest, "memory: 512Mi", "memory: 2Gi")
+	alias := strings.ReplaceAll(limits, "memory: 2Gi", "memory: *large")
+	for name, tt := range map[string]struct {
+		file string
+		// enough is set when Git has enough of everything.
+		enough bool
+		// killed is set when the container was killed before the analysis, which then writes enough for the fix.
+		killed bool
+	}{
+		"a limit":                 {requests + limits, false, false},
+		"a limit, killed before":  {requests + limits, false, true},
+		"an alias":                {strings.Replace(requests, "spec:\n", "spec:\n  x-memory: &large 2Gi\n", 1) + alias, false, false},
+		"an alias, killed before": {strings.Replace(requests, "spec:\n", "spec:\n  x-memory: &large 2Gi\n", 1) + alias, false, true},
+		"everything":              {strings.ReplaceAll(requests, "memory: 512Mi", "memory: 1Gi") + limits, true, false},
+	} {
+		low := "520Mi"
+		if tt.killed {
+			low = "615Mi"
+		}
+		opens := func(t *testing.T, w *world) {
+			t.Helper()
+			w.git.SetFile("main", "web.yaml", tt.file)
+			if !tt.killed {
+				w.signal(map[string]float64{"oom_kills": 0, "oom_events": 0})
+			}
+			w.analyze()
+			require.Len(t, w.git.PullRequests(), 1)
+			require.Contains(t, limitOf(w.file()), "memory: "+low, "a normal analysis lowers it")
+			assert.Contains(t, w.git.Body(1), "> [!WARNING]\n> **This pull request lowers values in Git.**")
+			assert.Contains(t, w.git.Body(1), "> - the memory limit of container `app` from 2Gi to "+low+"\n")
+			assert.NotContains(t, w.git.Body(1), "> - the cpu", "the table shows that")
+			w.signal(map[string]float64{"oom_kills": 1, "oom_events": 1})
+		}
+		offered := func(t *testing.T, w *world) *Fix {
+			t.Helper()
+			x := w.ready()
+			assert.Empty(t, x.Change)
+			assert.Equal(t, "2Gi", x.After[0].Limits.Memory.String())
+			assert.Contains(t, x.Message, "The open pull request would lower ")
+			assert.Contains(t, x.Message, "the memory limit of container app from 2Gi in Git to "+low)
+			assert.NotContains(t, x.Message, "memory limit of the container app is high enough")
+			return x
+		}
+		right := func(t *testing.T, w *world) {
+			t.Helper()
+			back := func() {
+				t.Helper()
+				assert.NotContains(t, limitOf(w.file()), low)
+				assert.Contains(t, []string{limitOf(tt.file), strings.ReplaceAll(limitOf(tt.file), "*large", "2Gi")}, limitOf(w.file()))
+			}
+			back()
+			assert.Equal(t, 2, strings.Count(w.file(), "cpu: 500m"))
+			for range 2 {
+				x := w.again()
+				assert.Equal(t, AlreadyOpen, x.State, x.Message)
+				assert.NotContains(t, x.Message, "would lower")
+				w.analyze()
+			}
+			back()
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			opens(t, w)
+			c, err := w.propose(w.Fixer, "somebody", offered(t, w).Version)
+			require.NoError(t, err)
+			require.Len(t, w.git.PullRequests(), 1)
+			assert.Equal(t, w.git.PullRequests()[0].URL, c.Record.PRUrl)
+			assert.Contains(t, w.git.Body(1), "no longer lowers:**\n\n")
+			assert.NotContains(t, w.git.Body(1), "lowers values in Git")
+			assert.NotContains(t, w.fix().Message, "would lower")
+			right(t, w)
+		})
+		t.Run(name+", fix first", func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.git.SetFile("main", "web.yaml", tt.file)
+			old := w.again()
+			opens(t, w)
+			assert.NotEqual(t, old.Version, offered(t, w).Version)
+		})
+		t.Run(name+", fires again", func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.git.SetFile("main", "web.yaml", tt.file)
+			w.again()
+			opens(t, w)
+			w.refire()
+			offered(t, w)
+		})
+		t.Run(name+", approved", func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t)
+			a.exec("DELETE FROM policies")
+			opens(t, a.world)
+			a.policy(askFirst)
+			x := offered(t, a.world)
+			if tt.enough {
+				_, err := a.Propose(actor.Into(t.Context(), person(ann)), visible.Everything(), alertID, x.Version)
+				var not *NotPossibleError
+				require.ErrorAs(t, err, &not)
+				assert.Contains(t, not.Message, "Sartor closed pull request #1, whose values are too low by now")
+				assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+				assert.Equal(t, alreadyInGit, a.again().Reason)
+				return
+			}
+			a.ask(person(ann))
+			assert.Contains(t, changesOf(a.request()), "spec.template.spec.containers[name=app].resources.limits.memory "+low+" 2Gi")
+			if tt.killed { // Otherwise the pull request is too low, and is closed.
+				assert.Equal(t, "2Gi", a.request().Content.Written[0].Limits.Memory.String())
+			}
+			assert.Equal(t, "WaitingForApproval", a.again().Reason)
+			require.Contains(t, limitOf(a.file()), "memory: "+low, "nobody has approved it")
+			require.NoError(t, a.decide(bob, true))
+			a.apply()
+			right(t, a.world)
+		})
+	}
+}
+
+// TestFix_LowersSomethingElse has an open pull request with enough for the alert that lowers in Git
+// what the fix isn't about, or whose values are below Git only since it was opened.
+func TestFix_LowersSomethingElse(t *testing.T) {
+	t.Run("the CPU request", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		w.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "cpu: 500m", "cpu: 1"))
+		w.analyze()
+		require.Contains(t, w.file(), "cpu: 250m")
+		require.Contains(t, limitOf(w.file()), "memory: 615Mi")
+		assert.Contains(t, w.git.Body(1), "> - the cpu request of container `app` from 1 to 250m\n")
+		x := w.ready()
+		assert.Contains(t, x.Message, "The open pull request would lower the cpu request of container app from 1 in Git to 250m, and the fix sets that back")
+		_, err := w.propose(w.Fixer, "somebody", x.Version)
+		require.NoError(t, err)
+		assert.Equal(t, 2, strings.Count(w.file(), "cpu: 1\n"), w.file())
+		assert.Equal(t, AlreadyOpen, w.again().State)
+		assert.Len(t, w.git.PullRequests(), 1)
+	})
+	t.Run("only what is running too", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		w.analyze()
+		require.Contains(t, w.file(), "cpu: 250m")
+		x := w.again()
+		assert.Equal(t, AlreadyOpen, x.State, "it is a normal pull request with enough memory")
+		assert.NotContains(t, w.git.Body(1), "lowers values in Git")
+	})
+	t.Run("since Git has more", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		_, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+		require.NoError(t, err)
+		w.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
+		x := w.ready()
+		assert.Contains(t, x.Message, "the memory limit of container app from 2Gi in Git to 615Mi")
+		_, err = w.propose(w.Fixer, "somebody", x.Version)
+		require.NoError(t, err)
+		assert.Contains(t, limitOf(w.file()), "memory: 2Gi")
+		assert.Equal(t, AlreadyOpen, w.again().State)
+	})
+}

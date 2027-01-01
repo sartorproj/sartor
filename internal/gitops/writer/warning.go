@@ -18,6 +18,7 @@ package writer
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sartorproj/sartor/internal/gitops/provider"
@@ -76,4 +77,31 @@ func WithThrottlingWarning(body string, containers []string, providerType string
 		return body
 	}
 	return body[:start] + want + rest[end:]
+}
+
+// GitValue is a change of a value in Git that isn't the one that is running.
+type GitValue struct {
+	Text  string
+	Lower bool
+}
+
+// WithGitValues returns body, a new description of a pull request, with what it does to all in front of
+// its tables, which compare with what is running.
+func WithGitValues(body string, all []GitValue, providerType string) string {
+	if len(all) == 0 {
+		return body
+	}
+	name := provider.WordingFor(providerType).Name
+	kind, title := "NOTE", "Git has other values than what is running"
+	if slices.ContainsFunc(all, func(v GitValue) bool { return v.Lower }) {
+		kind, title = "WARNING", "This "+name+" lowers values in Git"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "> [!%s]\n> **%s.** The tables compare with what is running, and these values are others in Git:\n", kind, title)
+	for _, v := range all {
+		fmt.Fprintf(&b, "> - %s\n", v.Text)
+	}
+	b.WriteString("\n")
+	at := max(strings.Index(body, changesHeading), 0)
+	return body[:at] + b.String() + body[at:]
 }

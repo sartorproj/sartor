@@ -223,9 +223,10 @@ func describeRaise(t *autoscalingv1alpha1.Tailoring, req *writeback.Request) {
 		return
 	}
 	raise, target, git := req.Raise, req.TargetName(), req.Provider
+	_, asked := RecordsOf(req.Updates, nil)
 	raise.Describe = func(p writeback.Plan) string {
 		p.Notes = raise.Notes
-		return raise.Why + buildPRBody(t, p, target, git, true)
+		return withHigher(raise.Why, asked, p) + buildPRBody(t, p, target, git, true)
 	}
 }
 

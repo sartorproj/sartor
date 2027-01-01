@@ -359,7 +359,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.describe().Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
+		Body:       req.describeGit(req.describe().Body, files[req.Path], files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -440,12 +440,16 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
 	}
+	base, err := readBase(ctx, p, req)
+	if err != nil {
+		return nil, err
+	}
 	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
 		return nil, err
 	}
 	req = req.describeWhole(short.Corrections)
-	text := req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	text := req.describeGit(req.Body, base, files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	// The trigger step wrote its section here; a new description must keep it.
 	text = withForecastSection(text, forecastSection(open.Body))
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)

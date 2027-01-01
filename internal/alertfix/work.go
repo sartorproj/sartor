@@ -208,19 +208,8 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 	}
 	r, unavailable, err := f.compute(ctx, a, e)
 	if why := asNoRaise(err); why != nil {
-		// What was worked out before is better than nothing.
-		if unavailable && a.current() && (a.row.proposal.Higher || a.row.state != NotPossible && a.row.state != Pending) {
-			if why.Reason == engine.ReasonSignalsUnavailable && !a.row.proposal.Unread {
-				return soon, f.settle(ctx, a.id, a.row.version, func(old *row) {
-					old.proposal.Unread = old.proposal.Asked == nil && old.proposal.Place == a.place
-				})
-			}
-			return soon, nil
-		}
-		// The fix can be live before Sartor has seen that it was merged. After a new start, only
-		// what can be over soon, says the same or that Sartor can't tell leaves the fix of the last one there.
-		if open && (a.current() || unavailable || slices.Contains([]string{"TooEarly", alreadyInGit, "Unavailable", notRecorded, tooManyChanges, usageUnknown}, why.Reason)) {
-			return soon, nil
+		if kept, err := f.keepsEarlier(ctx, a, why, open, unavailable); kept || err != nil {
+			return soon, err
 		}
 		r, err = &row{state: NotPossible, reason: why.Reason, message: why.Message}, nil
 	}
@@ -252,6 +241,23 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 	}
 	r.proposal.end(ended, a)
 	return next, f.keep(ctx, a, r)
+}
+
+// keepsEarlier tells whether what was worked out before stays although there is no fix now because of why.
+func (f *Fixer) keepsEarlier(ctx context.Context, a *alert, why *engine.NoRaise, open, unavailable bool) (bool, error) {
+	// What was worked out before is better than nothing.
+	if unavailable && a.current() && (a.row.proposal.Higher || a.row.state != NotPossible && a.row.state != Pending) {
+		if why.Reason == engine.ReasonSignalsUnavailable && !a.row.proposal.Unread {
+			return true, f.settle(ctx, a.id, a.row.version, func(old *row) {
+				old.proposal.Unread = old.proposal.Asked == nil && old.proposal.Place == a.place
+			})
+		}
+		return true, nil
+	}
+	// The fix can be live before Sartor has seen that it was merged. After a new start, only
+	// what can be over soon, says the same or that Sartor can't tell leaves the fix of the last one there.
+	return open && (a.current() || unavailable ||
+		slices.Contains([]string{"TooEarly", alreadyInGit, "Unavailable", notRecorded, tooManyChanges, usageUnknown}, why.Reason)), nil
 }
 
 // end notes what became of an earlier fix of a, and since when that is known.
@@ -293,7 +299,7 @@ func (old *row) stays(r *row, open, decision bool) bool {
 		return true
 	}
 	// Git had as much as was sent before, or more.
-	if r.state == Ready && (open || old.reason == alreadyInGit && live && !r.compared) && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
+	if r.state == Ready && !r.lowered && (open || old.reason == alreadyInGit && live && !r.compared) && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
 		return true
 	}
 	return r.state == old.state && r.version != "" && old.version != "" && r.change == old.change && alike(p.seen(), was.seen()) && live
@@ -303,7 +309,7 @@ func (old *row) stays(r *row, open, decision bool) bool {
 // where somebody else wrote that.
 func (r *row) goOnFrom(last *row) {
 	p, was := &r.proposal, &last.proposal
-	if r.state == Ready && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
+	if r.state == Ready && !r.lowered && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
 		r.state, r.change, p.Higher, p.Written = AlreadyOpen, last.change, true, was.Written
 	}
 }
@@ -351,7 +357,7 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	changes, shown := *fix.Raised, []autoscalingv1alpha1.ContainerResourcesRecord(nil)
 	switch {
 	case fix.Raising != nil:
-		shown = onlyIn(fix.After, *fix.Raising)
+		shown = withBack(onlyIn(fix.After, *fix.Raising), onlyIn(fix.SetBack, fix.After))
 	case a.current():
 		shown = onlyIn(fix.After, a.row.proposal.Shown)
 	}
@@ -366,7 +372,11 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	cost, text := f.costOf(ctx, fix, &changes)
 	// Git can have something else by the time that this is written, so only the alert says what it has now.
 	why := strings.Join(append(slices.Clone(parts), text), "\n- ")
-	parts = append(append(parts, inGit(fix.After, changes.After)...), text)
+	parts = append(parts, inGit(fix.After, changes.After)...)
+	if len(fix.Lowered) > 0 {
+		parts = append(parts, wouldLower+strings.Join(fix.Lowered, " and ")+setsBack)
+	}
+	parts = append(parts, text)
 	r = &row{state: Ready, reason: s.reason, message: strings.Join(parts, ". "), proposal: proposal{
 		Before: fix.Before, After: fix.After, Shown: shown, Cost: cost, Target: targetOf(&fix.Request), Reason: s.reason,
 	}}
@@ -379,12 +389,12 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	if r.version, err = versionOf(a.place, fix.Raised, p.Target, p.Why, p.Shown); err != nil {
 		return nil, false, err
 	}
-	r.compared, r.refused = fix.Raising != nil && fix.PullRequest == nil, fix.Refused
+	r.compared, r.refused, r.lowered = fix.Raising != nil && fix.PullRequest == nil, fix.Refused, len(fix.Lowered) > 0
 	if nothing {
 		r.state, r.reason, r.message, r.version, p.Higher = NotPossible, alreadyInGit, higherInGit, "", true
 		return r, false, nil
 	}
-	if c := fix.PullRequest; c != nil && c.ID != "" && covers(c.Written, changes.After) {
+	if c := fix.PullRequest; c != nil && c.ID != "" && len(fix.Lowered) == 0 && covers(c.Written, changes.After) {
 		r.state, r.change = AlreadyOpen, c.ID
 		return r, false, nil
 	}

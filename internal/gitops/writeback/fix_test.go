@@ -514,7 +514,7 @@ func TestFix_LimitOfRestoredRequest(t *testing.T) {
 			for _, v := range result.Shortfall.Restored {
 				if v.low.limit {
 					limits++
-					assert.Equal(t, !tt.kept, v.inBase)
+					assert.Equal(t, !tt.kept, v.inBase())
 				}
 			}
 			assert.Equal(t, 1, limits)
@@ -639,7 +639,7 @@ func TestFix_SharedAnchorElsewhere(t *testing.T) {
 						require.NoError(t, err)
 					}
 					_, previewed := Preview(t.Context(), p, req, false)
-					checked := Check(t.Context(), p, req)
+					_, checked := Check(t.Context(), p, req)
 					_, err := Apply(t.Context(), p, req)
 					for _, err := range []error{previewed, checked, err} {
 						if !tt.stopped {

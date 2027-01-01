@@ -45,7 +45,6 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
-	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/nodes"
 	"github.com/sartorproj/sartor/internal/redact"
@@ -77,6 +76,10 @@ type Fix struct {
 	GitError error
 	// Refused is why Git can't get the fix until somebody changes something there, or "".
 	Refused string
+	// Lowered are the values that the open pull request has below those in Git, and SetBack what the
+	// fix makes of them. They are empty while that only lowers what is running too.
+	Lowered []string
+	SetBack []autoscalingv1alpha1.ContainerResourcesRecord
 }
 
 // readTimeout is how long a fix waits for what Git has.
@@ -172,7 +175,7 @@ func (f *Fleet) AnalyzeFix(ctx context.Context, x FixFor) (fix *Fix, unavailable
 		return nil, false, err
 	}
 	if raised.Blocked == nil {
-		if fix.Raising, err = run.raising(ctx, atelier, raised.Request, true); err != nil {
+		if err = run.raising(ctx, atelier, fix, true); err != nil {
 			if ctx.Err() == nil && run.git.refuses(err) {
 				fix.Refused = err.Error()
 				return fix, false, nil
@@ -191,32 +194,32 @@ func (g *gitLog) refuses(err error) bool {
 	return !away && g.waitFor(err).Code == history.WaitRefused
 }
 
-// raising returns the values of req that Git doesn't have yet. With check, it also returns an error
-// when they are known but can't be written.
-func (a *analysis) raising(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, check bool) (*[]autoscalingv1alpha1.ContainerResourcesRecord, error) {
+// raising sets the values of fix that Git doesn't have yet. With check, it also looks at the open pull
+// request, and returns an error when the values are known but can't be written.
+func (a *analysis) raising(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, fix *Fix, check bool) error {
+	req := fix.Request
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	var updates []writer.ResourceUpdate
-	known := false
-	err := a.git.Read(ctx, func() error {
+	return a.git.Read(ctx, func() error {
 		p, err := engine.NewGitProvider(ctx, a.fleet.Kubernetes, atelier, a.fleet.Namespace, a.fleet.watchedGit(func() string { return a.git.pause.check }))
 		if err != nil {
 			return err
 		}
-		if updates, err = writeback.Raising(ctx, p, req); err != nil {
+		updates, err := writeback.Raising(ctx, p, req)
+		if err != nil {
 			return err
 		}
-		known = true
-		if check && len(updates) > 0 {
-			return writeback.Check(ctx, p, req)
+		_, written := engine.RecordsOf(updates, nil)
+		if fix.Raising = &written; !check || len(updates) == 0 && fix.PullRequest == nil {
+			return nil
 		}
-		return nil
+		low, err := writeback.Check(ctx, p, req)
+		for _, v := range low {
+			fix.Lowered = append(fix.Lowered, v.Lowered())
+		}
+		_, fix.SetBack = engine.RecordsOf(writeback.BackTo(low), nil)
+		return err
 	})
-	if !known {
-		return nil, err
-	}
-	_, written := engine.RecordsOf(updates, nil)
-	return &written, err
 }
 
 // Written is what became of a fix.
@@ -279,7 +282,7 @@ func (f *Fleet) writeFix(
 		}
 		now := &Fix{Raised: raised, Basis: basis, Live: live}
 		if raised.Blocked == nil && log.gitLog != nil {
-			now.Raising, now.GitError = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, raised.Request, false)
+			now.GitError = (&analysis{fleet: f, git: log.gitLog}).raising(ctx, w.Atelier, now, false)
 		}
 		if err := check(ctx, now, last.LastAnalysis); err != nil {
 			if now.GitError != nil && errors.Is(err, now.GitError) {

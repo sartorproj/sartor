@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -63,32 +64,51 @@ func fixReason(t *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
 	if fix == nil {
 		return ""
 	}
-	_, now := RecordsOf(plan.Updates, nil)
-	more := Higher(fix.Values, now)
-	if more == "" {
-		return fix.Why
-	}
-	return strings.TrimRight(fix.Why, "\n") + "\n- " + more + "\n\n"
+	return withHigher(fix.Why, fix.Values, plan)
 }
 
-// Higher says which values of a fix its pull request has higher, or "". Sartor can have raised them
-// later, or they were there before.
-func Higher(fix, now []autoscalingv1alpha1.ContainerResourcesRecord) string {
+// withHigher returns why with what plan has higher than the fix.
+func withHigher(why string, fix []autoscalingv1alpha1.ContainerResourcesRecord, plan writeback.Plan) string {
+	_, now := RecordsOf(plan.Updates, nil)
+	before := make([]autoscalingv1alpha1.ContainerResourcesRecord, 0, len(now))
+	for _, r := range now {
+		before = append(before, autoscalingv1alpha1.ContainerResourcesRecord{Name: r.Name, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
+			Requests: mergeWritten(nil, plan.Current[r.Name]), Limits: mergeWritten(nil, plan.CurrentLimits[r.Name]),
+		}})
+	}
+	more := Higher(fix, before, now)
+	if more == "" {
+		return why
+	}
+	return strings.TrimRight(why, "\n") + "\n- " + more + "\n\n"
+}
+
+// Higher says what the pull request of a fix has higher than the fix, or "", also of what that isn't
+// about. Sartor can have raised it later, or it was there before. before is what ran before it.
+func Higher(fix, before, now []autoscalingv1alpha1.ContainerResourcesRecord) string {
 	var all []string
-	for i := range fix {
-		has := containerRecord(now, fix[i].Name)
-		if has == nil {
-			continue
-		}
+	record := func(list []autoscalingv1alpha1.ContainerResourcesRecord, name string) autoscalingv1alpha1.ContainerResourcesRecord {
+		return *cmp.Or(containerRecord(list, name), &autoscalingv1alpha1.ContainerResourcesRecord{})
+	}
+	for _, has := range now {
+		asked, had := record(fix, has.Name), record(before, has.Name)
 		for _, v := range []struct {
-			what     string
-			was, now *resource.Quantity
+			what            string
+			asked, had, now *resource.Quantity
 		}{
-			{"memory request", memoryIn(fix[i].Requests), memoryIn(has.Requests)}, {"memory limit", memoryIn(fix[i].Limits), memoryIn(has.Limits)},
-			{"CPU request", cpuIn(fix[i].Requests), cpuIn(has.Requests)}, {"CPU limit", cpuIn(fix[i].Limits), cpuIn(has.Limits)},
+			{"memory request", memoryIn(asked.Requests), memoryIn(had.Requests), memoryIn(has.Requests)},
+			{"memory limit", memoryIn(asked.Limits), memoryIn(had.Limits), memoryIn(has.Limits)},
+			{"CPU request", cpuIn(asked.Requests), cpuIn(had.Requests), cpuIn(has.Requests)},
+			{"CPU limit", cpuIn(asked.Limits), cpuIn(had.Limits), cpuIn(has.Limits)},
 		} {
-			if v.was != nil && v.now != nil && v.now.Cmp(*v.was) > 0 {
-				all = append(all, fmt.Sprintf("a %s of %s instead of %s for the container %s", v.what, v.now, v.was, fix[i].Name))
+			switch {
+			case v.now == nil:
+			case v.asked != nil && v.now.Cmp(*v.asked) > 0:
+				all = append(all, fmt.Sprintf("a %s of %s instead of %s for the container %s", v.what, v.now, v.asked, has.Name))
+			case v.asked == nil && v.had == nil && strings.HasSuffix(v.what, "request"):
+				all = append(all, fmt.Sprintf("a %s of %s, which wasn't set, for the container %s", v.what, v.now, has.Name))
+			case v.asked == nil && v.had != nil && v.now.Cmp(*v.had) > 0:
+				all = append(all, fmt.Sprintf("a %s of %s, up from %s, for the container %s", v.what, v.now, v.had, has.Name))
 			}
 		}
 	}

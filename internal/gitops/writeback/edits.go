@@ -155,9 +155,11 @@ type Previewed struct {
 	// Edits are all values that change in Git.
 	Edits []FileEdit
 	// Updates are the values of the request that are written, and Body describes them. A request
-	// that only raises values has fewer than it asks for.
+	// that only raises values has fewer than it asks for. What is set back is among them with SetsBack.
 	Updates []writer.ResourceUpdate
 	Body    string
+	// SetsBack is true when it sets back what the open pull request lowers in Git, like in Check.
+	SetsBack bool
 }
 
 // Preview returns what Apply would change in Git now, and writes nothing. With closing, the open
@@ -228,33 +230,6 @@ func renderNew(files map[string][]byte, req Request) (Request, *rendered, error)
 	return raising, r, raising.fitsAfter(files[req.Path], r)
 }
 
-// Check returns why Apply couldn't write req now. It is also right about files in which Preview
-// can't show every change.
-func Check(ctx context.Context, p provider.Provider, req Request) error {
-	open, err := findOpen(ctx, p, req)
-	if err != nil {
-		return err
-	}
-	if open != nil {
-		files, err := readOpen(ctx, p, req, open)
-		if err != nil {
-			return err
-		}
-		_, _, _, _, err = renderOpen(ctx, p, files, req, open)
-		return err
-	}
-	base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
-	if err != nil {
-		return err
-	}
-	files, err := readFiles(ctx, p, req, base, req.BaseBranch)
-	if err != nil {
-		return err
-	}
-	_, _, err = renderNew(files, req)
-	return err
-}
-
 func previewOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Previewed, error) {
 	files, err := readOpen(ctx, p, req, open)
 	if err != nil {
@@ -265,5 +240,8 @@ func previewOpen(ctx context.Context, p provider.Provider, req Request, open *pr
 		return nil, err
 	}
 	edits, err := req.editsOf(files, r.changes)
-	return &Previewed{Edits: edits, Updates: req.Updates, Body: req.describeWhole(short.Corrections).Body}, err
+	low := req.belowGit(short.Restored)
+	return &Previewed{
+		Edits: edits, Updates: together(req.Updates, BackTo(low)), Body: req.describeWhole(short.Corrections).Body, SetsBack: len(low) > 0,
+	}, err
 }

@@ -39,9 +39,12 @@ import (
 type Restored struct {
 	Container string
 	low       lowValue
-	// inBase means that the base branch has it too, so the pull request doesn't change it any more.
-	inBase bool
+	// base is what the base branch has, or nil. When it is set back to that, the pull request
+	// doesn't change it any more.
+	base *resource.Quantity
 }
+
+func (v Restored) inBase() bool { return v.base != nil && v.base.Cmp(*v.low.now) == 0 }
 
 // floors returns the values of a container below which nothing is written.
 type floors func(container string) (base, least writer.ResourceUpdate, err error)
@@ -114,7 +117,7 @@ func (r Request) tooLowIn(content []byte, least floors, open *provider.PullReque
 				if !less(git, now) || !r.wrote(open, name, v) {
 					return git
 				}
-				all = append(all, Restored{Container: name, low: v, inBase: base != nil && base.Cmp(*now) == 0})
+				all = append(all, Restored{Container: name, low: v, base: base})
 				return now
 			}
 			request := restored(false, resourceOf(file.Requests, res), resourceOf(floor.Requests, res), resourceOf(base.Requests, res))
@@ -122,9 +125,9 @@ func (r Request) tooLowIn(content []byte, least floors, open *provider.PullReque
 			if request != resourceOf(file.Requests, res) && less(limit, request) {
 				// The live request can be higher than the limit in Git.
 				all = slices.DeleteFunc(all, func(v Restored) bool { return v.Container == name && v.low.res == res && v.low.limit })
-				now, inBase := larger(request, resourceOf(floor.Limits, res)), resourceOf(base.Limits, res)
+				now := larger(request, resourceOf(floor.Limits, res))
 				all = append(all, Restored{
-					Container: name, low: lowValue{res: res, limit: true, git: resourceOf(file.Limits, res), now: now}, inBase: inBase != nil && inBase.Cmp(*now) == 0,
+					Container: name, low: lowValue{res: res, limit: true, git: resourceOf(file.Limits, res), now: now}, base: resourceOf(base.Limits, res),
 				})
 			}
 		}
@@ -157,7 +160,7 @@ func Restore(c *autoscalingv1alpha1.ChangeRecord, all []Restored) {
 		}
 		changed := cmp.Or(*of, &autoscalingv1alpha1.ResourceValues{}).DeepCopy()
 		now := v.low.now
-		if v.inBase {
+		if v.inBase() {
 			now = nil
 		}
 		if v.low.res == policy.ResourceCPU {
