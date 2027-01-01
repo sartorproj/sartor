@@ -1174,6 +1174,7 @@ var hostile = map[string]string{
 	"escaped": "password%3D", "entities": "&quot;token&quot;", "keys": "-----BEGIN PRIVATE KEY-----", "ends of keys": "-----END PRIVATE KEY-----",
 	"mail": "a@b.", "quotes": `"'`, "deeper quotes": `\\"\"'`, "phrases": "passphrase: a b c ", "strange words": "password=x aB3456789 ", "one name": "secret",
 	"JWT": "eyJa.b.", "Oracle": "a/b@", "wrong characters": "é\xff", "umlauts": "ä@ö.",
+	"tokens of one length": inventedTokens[5], "tokens of two lengths": inventedTokens[4] + inventedTokens[5], "written colours": "[36mtoken[0m ",
 }
 
 // Slow lines must not keep the agent busy for longer than a read may take.
