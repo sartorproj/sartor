@@ -52,17 +52,36 @@ func Line(raw string) (text string, n, times int) {
 		return LeftOutUnclear, 0, 0
 	}
 	text, n = Log(all[0])
+	separate := text // In the last reading, all parts are.
 	for i, reading := range all[1:] {
-		if other, m := Log(reading); m != n || withoutSpaces(other) != withoutSpaces(text) {
+		other, m := Log(reading)
+		if m != n || withoutSpaces(other) != withoutSpaces(text) {
 			return LeftOutUnclear, 0, i + 2
 		}
+		separate = other
 	}
-	if hasSeq {
-		if _, m := Log(WithoutControls(strings.ToValidUTF8(unwrapped, "\uFFFD"), " ")); m != n {
-			return LeftOutUnclear, 0, len(all) + 1
+	if !hasSeq {
+		return text, n, len(all)
+	}
+	with, _ := Log(WithoutControls(strings.ToValidUTF8(unwrapped, "\uFFFD"), " "))
+	if !hasWords(with, separate) {
+		return LeftOutUnclear, 0, len(all) + 1
+	}
+	return text, n, len(all) + 1
+}
+
+// hasWords reports whether all words of part are in s, in the same order. What the text of
+// a sequence says about the words after it can remove them. Equal numbers don't say that:
+// it can also keep another secret from being found.
+func hasWords(s, part string) bool {
+	for word := range strings.FieldsSeq(part) {
+		at := strings.Index(s, word)
+		if at < 0 {
+			return false
 		}
+		s = s[at+len(word):]
 	}
-	return text, n, len(all)
+	return true
 }
 
 // swallowsRE is an ESC that takes the first letter of a word with it in a terminal. It can
@@ -232,37 +251,6 @@ func MayHaveControls[T string | []byte](s T) bool {
 	return false
 }
 
-// HasControls reports whether s has real control characters or invisible Unicode
-// characters (other than tabs and line ends), or written escape sequences. Unlike
-// MayHaveControls, it is false for ordinary text with non-ASCII letters, ordinary emoji,
-// numbers in brackets, or comparisons.
-func HasControls(s string) bool {
-	for i := 0; i < len(s); {
-		if b := s[i]; b < utf8.RuneSelf {
-			if b < ' ' && b != '\t' && b != '\r' && b != '\n' || b == 0x7f {
-				return true
-			}
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if isInvisible(r) {
-			return true
-		}
-		i += size
-	}
-	if !hasEscaped(s) {
-		return false
-	}
-	return escapedRE.MatchString(s) || bareRE.MatchString(s) && withoutBare(s, "") != s
-}
-
-func isInvisible(r rune) bool {
-	return r < 0x20 && r != '\t' && r != '\r' && r != '\n' ||
-		r >= 0x7f && r <= 0x9f || r == 0x2028 || r == 0x2029 ||
-		unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
-}
-
 // stringSequence looks for OSC (ESC ]) and DCS/SOS/PM/APC (ESC P, X, ^, _) sequences.
 // It reports whether any is unfinished, and otherwise returns s with their delimiters
 // replaced by spaces so their content can be checked for secret names.
@@ -279,7 +267,7 @@ func stringSequence(s string) (unwrapped string, has, unfinished bool) {
 		}
 		kind := s[i+1]
 		if kind != ']' && kind != 'P' && kind != 'X' && kind != '^' && kind != '_' {
-			i += 2
+			i++ // The next one can be an ESC too.
 			continue
 		}
 		j := i + 2
@@ -301,7 +289,7 @@ func stringSequence(s string) (unwrapped string, has, unfinished bool) {
 		}
 		out.WriteString(s[start:i])
 		out.WriteByte(' ')
-		out.WriteString(s[i+2 : j])
+		out.WriteString(WithoutControls(s[i+2:j], ""))
 		out.WriteByte(' ')
 		i, start = end, end
 	}
@@ -433,4 +421,10 @@ func scanRange(s string, i int, lo, hi byte) int {
 		i++
 	}
 	return i
+}
+
+// Readings says how many times Line would look for secrets in the same text because of its
+// control characters, or 0 if there are too many of them. One is as fast as ordinary text.
+func Readings(s string) int {
+	return len(readings(strings.ToValidUTF8(s, "\uFFFD")))
 }

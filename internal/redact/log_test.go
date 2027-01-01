@@ -327,12 +327,12 @@ func TestLine_SeveralLines(t *testing.T) {
 	assert.Equal(t, 1, removed)
 }
 
-func TestHasControls_Unicode(t *testing.T) {
-	for _, s := range []string{"\u009b", "\u0085", "\u200b", "\u00ad", "\ufeff", "\ufe0f", "\u2028", "\u2029", "\u202e"} {
-		assert.True(t, HasControls("a"+s+"b"), "%q", s)
-	}
-	for _, s := range []string{"café", "日本語", "done ✓", "ready 🎉", "[5]", "a<1", "[31ms]"} {
-		assert.False(t, HasControls(s), "%q", s)
+func TestReadings(t *testing.T) {
+	for s, want := range map[string]int{
+		"ready": 1, "café 🎉 [5] a<1 [31ms]": 1, "❤️ ok": 1, "\ufeff{}": 1, "\x1b[32mINFO\x1b[0m ok": 1,
+		"a\u200bb": 2, "a\u200bb\u00adc\ufeffd\u202ee": 16, "a\u200bb\u200bc\u200bd\u200be\u200bf": 0,
+	} {
+		assert.Equal(t, want, Readings(s), "%q", s)
 	}
 }
 
@@ -345,12 +345,23 @@ func TestLine_StringSequences(t *testing.T) {
 		"\x1b_ password:\x07\n" + secret,
 		"\x1b]0;password:\x07 " + secret,
 		"\x1bPq password:\x1b\\ " + secret,
+		// The first ESC of two doesn't hide the second one.
+		"\x1b\x1b]0;password:\x07 " + secret,
+		"\x1b\x1b]0;password:\n\x1b[32m" + secret,
+		"\x1b\x1bPq password:\n\x1b[32m" + secret,
+		// As many secrets as without the sequences, but other ones.
+		"token\x1b]0;x\x07=Other5Value8x\n\x1b]0;password:\x07 " + secret,
+		"token=\x1b]0;is a\x07Other5Value8x\n\x1b]0;password:\x07 " + secret,
+		"\x1b]8;;http://docs/x\x1b\\token\x1b]8;;\x1b\\=Other5Value8x\n\x1b]0;password:\x07 " + secret,
+		"\x1b]0;pass\u200bword:\x07 " + secret,
 	} {
 		got, _, _ := Line(line)
 		assert.Equal(t, LeftOutUnclear, got, "%q", line)
 	}
 	got, _, _ := Line("a\x1b]0;title\x07b")
 	assert.Equal(t, "ab", got)
+	got, _, _ = Line("warning: x [\x1b]8;;https://gcc.gnu.org/Warning-Options.html#index-Wunused\x1b\\-Wunused\x1b]8;;\x1b\\]")
+	assert.Equal(t, "warning: x [-Wunused]", got)
 }
 
 func TestNext(t *testing.T) {
