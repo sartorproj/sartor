@@ -551,6 +551,26 @@ func TestInstall(t *testing.T) {
 		}
 	})
 
+	t.Run("an interruption between the two moves loses nothing", func(t *testing.T) {
+		for _, changed := range []bool{false, true} {
+			dir := filepath.Join(t.TempDir(), "skills")
+			out, err := run(t, "cp "+v1+` "$file"`, dir)
+			require.NoError(t, err, out)
+			if changed {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "notes.txt"), []byte("mine"), 0o644))
+			}
+			interrupt := map[string]string{"mv": realMv + ` "$@"; status=$?; kill -INT $PPID; sleep 0.1; exit $status`}
+			out, err = runWith(t, interrupt, "cp "+v2+` "$file"`, dir)
+			require.NoError(t, err, out)
+			assert.Equal(t, "new", read(t, filepath.Join(dir, skill, "SKILL.md")))
+			if changed {
+				kept := backups(t, filepath.Dir(dir))
+				require.Len(t, kept, 1)
+				assert.Equal(t, "mine", read(t, filepath.Join(kept[0], skill, "notes.txt")))
+			}
+		}
+	})
+
 	t.Run("an old folder survives in the working folder when keeping it aside fails", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "skills")
 		out, err := run(t, "cp "+v1+` "$file"`, dir)
@@ -575,7 +595,7 @@ func TestInstall(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		fakeTools(t, map[string]string{"curl": "exit 1"})
-		for _, end := range []int{len(script) / 3, len(script) / 2, strings.LastIndex(script, "{ main \"$@\"; }")} {
+		for _, end := range []int{len(script) / 3, len(script) / 2, strings.LastIndex(script, "{ main"), strings.LastIndex(script, "{ main") + len("{ main"), strings.LastIndex(script, "; }")} {
 			cmd := exec.Command("sh")
 			cmd.Stdin = strings.NewReader(script[:end])
 			_ = cmd.Run()

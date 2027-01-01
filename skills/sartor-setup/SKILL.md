@@ -68,7 +68,7 @@ done
 
    Without the right to do this, or for metrics outside the cluster, leave it to the check in step 4.
 
-2. **Write `sartor-values.yaml`** in the current working directory (not in the directory of this skill, which an update replaces) from the [smallest installation](references/settings.md#smallest-installation). It has no secrets and can be kept in Git.
+2. **Write `sartor-values.yaml`** in the current working directory (never in the directory of this skill: an update deletes what the user has there) from the [smallest installation](references/settings.md#smallest-installation). It has no secrets and can be kept in Git.
 3. **If the metrics need a login,** the user [stores it](#secrets) first.
 4. **Try it without changing anything:**
 

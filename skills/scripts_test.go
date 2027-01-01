@@ -190,3 +190,18 @@ func TestLook_MetricsAndAlertsServices(t *testing.T) {
 	assert.Contains(t, text, "metrics: http://prometheus.monitoring.svc:9090")
 	assert.NotContains(t, text, ":8080", "the port of the config reloader is not a metrics or alerts port")
 }
+
+// Builds before alerts went to chat answer 501, which says nothing to a user.
+func TestIntegration_ServerWithoutMessages(t *testing.T) {
+	fakeTools(t, map[string]string{
+		"kubectl": `case "$*" in
+  *port-forward*) echo "Forwarding from 127.0.0.1:1234 -> 8080"; exec sleep 20 ;;
+  *"keys create"*) echo sartor_abc_secret ;;
+esac`,
+		"curl": `cat >/dev/null; echo '{"title":"Not Implemented","status":501}'; exit 22`,
+	})
+	out, err := exec.CommandContext(t.Context(), "bash", "sartor-setup/scripts/test-integration.sh", "--context", "test", "slack", "--message", "C0123456789").CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "can't send messages about alerts yet")
+	assert.NotContains(t, string(out), "secret")
+}
