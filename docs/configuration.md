@@ -253,6 +253,8 @@ The fleet queries also get a table `workloads` with the columns `cluster`, `name
 
 `{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
 
+For logs in ClickHouse, see [Logs in ClickHouse](clickhouse-logs.md).
+
 ### Datadog
 
 Usage can be read from Datadog instead of Prometheus:

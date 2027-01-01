@@ -1,0 +1,64 @@
+# Loki with tenants, and otherwise as it comes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki
+  namespace: integration-env
+data:
+  loki.yaml: |
+    auth_enabled: true
+    server: {http_listen_port: 3100}
+    common:
+      path_prefix: /loki
+      replication_factor: 1
+      ring: {kvstore: {store: inmemory}}
+      storage: {filesystem: {chunks_directory: /loki/chunks, rules_directory: /loki/rules}}
+    schema_config:
+      configs:
+      - {from: "2024-01-01", store: tsdb, object_store: filesystem, schema: v13, index: {prefix: index_, period: 24h}}
+    # The tests send many long lines at once.
+    limits_config: {ingestion_rate_mb: 64, ingestion_burst_size_mb: 64, per_stream_rate_limit: 64MB, per_stream_rate_limit_burst: 64MB}
+    analytics: {reporting_enabled: false}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki
+  namespace: integration-env
+spec:
+  selector:
+    matchLabels: {app: loki}
+  template:
+    metadata:
+      labels: {app: loki}
+    spec:
+      securityContext: {fsGroup: 10001}
+      containers:
+      - name: loki
+        image: ${LOKI_IMAGE}
+        args: [-config.file=/etc/loki/loki.yaml]
+        ports:
+        - containerPort: 3100
+        readinessProbe:
+          httpGet: {path: /ready, port: 3100}
+          periodSeconds: 2
+        volumeMounts:
+        - {name: config, mountPath: /etc/loki}
+        - {name: data, mountPath: /loki}
+      volumes:
+      - name: config
+        configMap: {name: loki}
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: integration-env
+spec:
+  type: NodePort
+  selector: {app: loki}
+  ports:
+  - port: 3100
+    nodePort: 30310

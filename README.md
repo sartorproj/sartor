@@ -236,6 +236,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 - [incident.io](docs/incident-io.md) - Receive alerts and incidents
 - [PagerDuty](docs/pagerduty.md) - Receive incidents
 - [Datadog](docs/datadog.md) - Read usage from Datadog. Not tested with a real account yet
+- [Loki](docs/loki.md) and [ClickHouse](docs/clickhouse-logs.md) - Read logs. Alerts don't use them yet
 
 ## Contributing
 

@@ -1,6 +1,6 @@
 ---
 name: sartor-setup
-description: Installs Sartor in a Kubernetes cluster and connects it to Slack, Microsoft Teams, Alertmanager, Datadog, incident.io, PagerDuty, Kargo, GitHub or GitLab, one confirmed step at a time. Use when someone wants to install, set up, connect, check, change or remove Sartor or one of its integrations.
+description: Installs Sartor in a Kubernetes cluster and connects it to Slack, Microsoft Teams, Alertmanager, Datadog, Loki, incident.io, PagerDuty, Kargo, GitHub or GitLab, one confirmed step at a time. Use when someone wants to install, set up, connect, check, change or remove Sartor or one of its integrations.
 license: Apache-2.0
 compatibility: Needs kubectl and Helm 3.17 or later with access to the cluster, a POSIX system with bash, and curl for the tests of integrations.
 ---

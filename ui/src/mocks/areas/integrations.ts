@@ -41,7 +41,27 @@ function integrations({ scenario, ago }: MockContext): Integration[] {
           )
         : [],
     }),
-    make('loki', 'Loki', ['logs'], { settings: [setting('SARTOR_LOKI_URL', false, { required: true }), setting('SARTOR_LOKI_TOKEN', false, { secret: true })], rights: ['Read logs'] }),
+    make('clickhouse', 'ClickHouse', ['logs'], {
+      ...(used && { state: 'failed', message: 'The credential was refused: check SARTOR_CLICKHOUSE_USERNAME and SARTOR_CLICKHOUSE_PASSWORD', checkedAt: ago(0.4) }),
+      settings: [
+        setting('SARTOR_CLICKHOUSE_URL', used, { required: true, help: 'The address of the HTTP interface, such as https://clickhouse.example.com:8443' }),
+        setting('SARTOR_CLICKHOUSE_USERNAME', used, { help: 'A user that can read the table. Without one, it is the user default' }),
+        setting('SARTOR_CLICKHOUSE_PASSWORD', used, { secret: true, help: 'The password of the user' }),
+        setting('SARTOR_CLICKHOUSE_TABLE', false, { default: 'otel_logs', help: 'The table with the logs' }),
+        setting('SARTOR_CLICKHOUSE_POD_COLUMN', false, { default: "ResourceAttributes['k8s.pod.name']", help: 'The same for the name of the pod' }),
+      ],
+      rights: ['SELECT on the table with the logs'],
+    }),
+    make('loki', 'Loki', ['logs'], {
+      ...(used && { state: 'connected', checkedAt: ago(0.4) }),
+      settings: [
+        setting('SARTOR_LOKI_URL', used, { required: true, help: 'The address of Loki without /loki/api, such as https://loki.example.com' }),
+        setting('SARTOR_LOKI_TOKEN', false, { secret: true, help: 'A bearer token, instead of a username and password' }),
+        setting('SARTOR_LOKI_TENANT', used, { help: 'The tenant, which is sent as X-Scope-OrgID' }),
+        setting('SARTOR_LOKI_NAMESPACE_LABEL', false, { default: 'namespace', help: 'The label with the namespace. It has to be a label of the streams' }),
+      ],
+      rights: ['Read logs'],
+    }),
     make('prometheus', 'Prometheus', ['metrics'], { configuredBy: 'atelier', state: 'connected', checkedAt: ago(0.2), settings: [setting('metricsSource.url', true, { required: true })] }),
     make('slack', 'Slack', ['messaging'], {
       ...(used && { state: 'connected', checkedAt: ago(1.5) }),

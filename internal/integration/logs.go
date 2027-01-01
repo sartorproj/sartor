@@ -18,7 +18,11 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // The most that a LogReader returns, whatever it is asked for.
@@ -46,6 +50,39 @@ type LogQuery struct {
 	Previous bool
 	MaxLines int
 	MaxBytes int
+}
+
+// Validate returns an ErrRejected for what no LogReader has to answer. What a service can
+// use as the name of a cluster is up to its reader.
+func (q LogQuery) Validate() error {
+	rejected := func(what string) error { return fmt.Errorf("%w: %s", ErrRejected, what) }
+	switch {
+	case len(q.Pods) == 0 || len(q.Pods) > MaxLogPods:
+		return rejected(fmt.Sprintf("logs are for 1 to %d pods", MaxLogPods))
+	case !q.From.Before(q.To) || q.To.Sub(q.From) > MaxLogTime:
+		return rejected(fmt.Sprintf("logs are for up to %s", MaxLogTime))
+	case len(validation.IsDNS1123Label(q.Namespace)) > 0:
+		return rejected("the namespace is not valid")
+	case q.Container != "" && len(validation.IsDNS1123Label(q.Container)) > 0:
+		return rejected("the container is not valid")
+	case slices.ContainsFunc(q.Pods, func(pod string) bool { return len(validation.IsDNS1123Subdomain(pod)) > 0 }):
+		return rejected("the name of a pod is not valid")
+	case q.Cluster == "":
+		return rejected("logs need the cluster of the pods, because there can be pods with these names in others")
+	}
+	return nil
+}
+
+// Most returns how many lines and bytes are wanted, within the limits.
+func (q LogQuery) Most() (lines, bytes int) {
+	lines, bytes = MaxLogLines, MaxLogBytes
+	if q.MaxLines > 0 {
+		lines = min(q.MaxLines, lines)
+	}
+	if q.MaxBytes > 0 {
+		bytes = min(q.MaxBytes, bytes)
+	}
+	return lines, bytes
 }
 
 // LogResult has the last lines, oldest first.
