@@ -113,12 +113,12 @@ jobs:
     - name: Run image smoke test
       run: tests/image-smoke.sh sartor-ui:test
 
-  # Off: sartorproj/sartor-ui publishes this image, and two repositories must not push
-  # the same tags. To move it here, stop it there, give this repository write access to
-  # the package sartor-ui, and set the repository variable PUBLISH_UI_IMAGE to true.
+  # Only runs on main and for releases, and only with the repository variable
+  # PUBLISH_UI_IMAGE=true. Before setting it, give this repository write access to the
+  # package sartor-ui, and make sure that no other repository pushes the same tags.
   publish:
     name: UI Image Push
-    if: github.event_name == 'push' && vars.PUBLISH_UI_IMAGE == 'true'
+    if: vars.PUBLISH_UI_IMAGE == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [lint-and-typecheck, browser-tests, image]
     runs-on: ubuntu-latest
     permissions:
