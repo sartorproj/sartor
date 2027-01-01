@@ -301,7 +301,7 @@ func TestApplying_Blocks(t *testing.T) {
 	blocked()
 
 	a.agent.Change(t, "shop", func(r *autoscalingv1alpha1.AppliedResources) {
-		r.Paused, r.PausedBy = true, autoscalingv1alpha1.PausedByAgent
+		r.Paused, r.PausedBy, r.AgentPaused = true, autoscalingv1alpha1.PausedByAgent, true
 	})
 	a.agent.Report(t)
 	blocked(policies.BlockChangesPaused)

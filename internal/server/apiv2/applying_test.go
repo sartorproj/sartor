@@ -181,7 +181,7 @@ func TestBrake_Ended(t *testing.T) {
 	assert.Len(t, end(in("shop"), "agent").Brakes, 1, "the other one goes on")
 	end(in(hidden), secret)
 
-	_, err := db.Exec(t.Context(), `UPDATE cluster_objects SET content = content || '{"paused": true, "pausedBy": "agent"}' WHERE kind = 'AppliedResources'`)
+	_, err := db.Exec(t.Context(), `UPDATE cluster_objects SET content = content || '{"paused": true, "pausedBy": "agent", "agentPaused": true}' WHERE kind = 'AppliedResources'`)
 	require.NoError(t, err)
 	assert.Nil(t, end(in("shop"), "agent").AgentPausesEnded, "nothing else ended")
 	assert.Equal(t, []string{"shop"}, *end(in("shop"), set(in("shop"), "stop")).AgentPausesEnded)

@@ -94,7 +94,7 @@ func recordSeen(ctx context.Context, tx pgx.Tx, n namespaceOf) error {
 	if err != nil {
 		return err
 	}
-	pausedNow := now.Paused && now.PausedBy == autoscalingv1alpha1.PausedByAgent
+	pausedNow := now.Paused && now.AgentPaused
 	stoppedNow := now.Stopped && now.StoppedBy == ""
 	record := func(by actor.Actor, action audit.Action, reason string) error {
 		return audit.Record(ctx, tx, audit.Event{Actor: by, Action: action,
@@ -106,7 +106,7 @@ func recordSeen(ctx context.Context, tx pgx.Tx, n namespaceOf) error {
 	switch {
 	case pausedNow && !paused:
 		err = record(agent, audit.ChangesPause, "The agent had to undo several changes")
-	// With a later revision, it was the server that ended or replaced the pause.
+	// With a later revision, it was the server that ended the pause.
 	case paused && !pausedNow && now.BrakeRevision <= revision:
 		err = record(sartor, audit.ChangesResume, "Somebody ended the pause of the agent in the cluster")
 	}
@@ -122,8 +122,8 @@ func recordSeen(ctx context.Context, tx pgx.Tx, n namespaceOf) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "UPDATE seen_brakes SET hash = $3, paused = $4, stopped = $5, revision = $6, by_agent = $4 OR by_agent AND $7 WHERE cluster_id = $1 AND namespace = $2",
-		n.cluster, n.namespace, hash, pausedNow, stoppedNow, now.BrakeRevision, now.Paused)
+	_, err = tx.Exec(ctx, "UPDATE seen_brakes SET hash = $3, paused = $4, stopped = $5, revision = $6 WHERE cluster_id = $1 AND namespace = $2",
+		n.cluster, n.namespace, hash, pausedNow, stoppedNow, now.BrakeRevision)
 	return err
 }
 
@@ -135,8 +135,8 @@ func PausedByAgent(ctx context.Context, db *database.DB, cluster string) (namesp
 		err := rows.Scan(&name)
 		namespaces = append(namespaces, name)
 		return err
-	}, `SELECT o.namespace FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id LEFT JOIN seen_brakes s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
-		WHERE c.name = $1 AND o.kind = 'AppliedResources' AND o.api_group = $2 AND o.name = $3 AND o.content @> '{"paused": true}' AND (s.by_agent OR o.content->>'pausedBy' = $4)
-		ORDER BY o.namespace`, cluster, autoscalingv1alpha1.GroupVersion.Group, autoscalingv1alpha1.AppliedResourcesName, autoscalingv1alpha1.PausedByAgent)
+	}, `SELECT o.namespace FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id
+		WHERE c.name = $1 AND o.kind = 'AppliedResources' AND o.api_group = $2 AND o.name = $3 AND o.content @> '{"paused": true, "agentPaused": true}'
+		ORDER BY o.namespace`, cluster, autoscalingv1alpha1.GroupVersion.Group, autoscalingv1alpha1.AppliedResourcesName)
 	return namespaces, err
 }

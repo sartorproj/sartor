@@ -384,7 +384,7 @@ func TestInCluster_SeenBrakes(t *testing.T) {
 		return a.texts("SELECT action || ' ' || (actor->>'kind') FROM audit_events WHERE action LIKE 'changes.%' ORDER BY occurred_at, id")
 	}
 	pause := func(r *autoscalingv1alpha1.AppliedResources) {
-		r.Paused, r.PausedBy = true, autoscalingv1alpha1.PausedByAgent
+		r.Paused, r.PausedBy, r.AgentPaused = true, autoscalingv1alpha1.PausedByAgent, true
 	}
 	step(func(r *autoscalingv1alpha1.AppliedResources) { r.UndoneAt = nil })
 	assert.Empty(t, events())
@@ -432,16 +432,25 @@ func TestInCluster_SeenBrakes(t *testing.T) {
 	a.orders()
 	step(func(*autoscalingv1alpha1.AppliedResources) {})
 	assert.Empty(t, byAgent())
-	for _, first := range []string{"agent", "person"} {
-		if first == "agent" {
+	// The server can also see both at once.
+	for _, first := range []string{"agent", "person", "agent, unseen"} {
+		switch first {
+		case "agent":
 			step(pause)
 			assert.Equal(t, []string{appNamespace}, byAgent())
+		case "agent, unseen":
+			a.agent.Change(t, appNamespace, pause)
+			want = events()
 		}
 		require.NoError(t, a.brake(incluster.Pause, appNamespace))
 		a.orders()
 		step(func(*autoscalingv1alpha1.AppliedResources) {})
 		require.NotEqual(t, autoscalingv1alpha1.PausedByAgent, a.agent.Record(t, appNamespace).PausedBy)
-		assert.Equal(t, first == "agent", len(byAgent()) == 1, first)
+		assert.Equal(t, first != "person", len(byAgent()) == 1, first)
+		if first == "agent, unseen" {
+			got := events()
+			assert.ElementsMatch(t, []string{"changes.pause agent", "changes.pause person"}, got[len(want):])
+		}
 		require.NoError(t, a.brake(incluster.None, appNamespace))
 		a.orders()
 		step(func(*autoscalingv1alpha1.AppliedResources) {})
@@ -507,7 +516,7 @@ func TestInCluster_FollowDatabaseAway(t *testing.T) {
 			a.undo(ann)
 			require.NoError(t, a.brake(incluster.Pause, appNamespace))
 			a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
-				r.Paused, r.PausedBy = true, autoscalingv1alpha1.PausedByAgent
+				r.Paused, r.PausedBy, r.AgentPaused = true, autoscalingv1alpha1.PausedByAgent, true
 			})
 			a.agent.Report(t)
 			proxy := databasetest.NewProxy(t, a.url)
