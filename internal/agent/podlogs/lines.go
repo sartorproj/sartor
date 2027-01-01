@@ -351,7 +351,10 @@ var (
 
 // escapedRE are control characters and colours as others write them, such as in JSON or a
 // URL. Spaces and line ends aren't among them.
-var escapedRE = regexp.MustCompile(`(?i)(?:\\+(?:u001b|x1b|033|e)|%(?:25)*1b|&#(?:x0*1b|0*27);)(?:\[|\\+(?:u005b|x5b)|%(?:25)*5b)(?:[0-?]|%(?:25)*3b)*[ -/]*[@-~]` +
+var escapedRE = regexp.MustCompile(`(?i)(?:\\+(?:u001b|u\{0*1b\}|U0000001b|x1b|x\{0*1b\}|0{0,2}33|e)|%(?:25)*1b|&#(?:x0*1b|0*27);|#033|\^\[|␛|<(?:1b|esc)>)(?:(?:\[|\\+(?:u005b|x5b)|%(?:25)*5b)(?:[0-?]|%(?:25)*3b)*[ -/]*[@-~]|[()][0AB])` +
+	// What is left of a colour without its ESC, or with another character for it, and of
+	// what tput and grep write next to one. [5m] and [30m] are rather times.
+	`|(?-i:(?:[\x{FFFD}←]?\(B)?[\x{FFFD}←]?\[(?:0|0?[01](?:;\d{1,3})+|[39][1-7](?:;\d{1,3})*|[34]8;[25](?:;\d{1,3})+)m(?:[\x{FFFD}←]?\[K|\])?|(?:\(B|[\x{FFFD}←])\[m(?:[\x{FFFD}←]?\[K)?|\[m\[K)` +
 	`|\\+u(?:00(?:0[0-8bcef]|1[0-9a-f]|7f|8[0-9a-f]|9[0-9a-f]|ad)|200[b-f]|202[a-e]|20[67][0-9a-f]|feff|fe0[0-9a-f]|034f)` +
 	`|\\+x(?:0[0-8bcef]|1[0-9a-f]|7f)|%(?:25)*(?:0[0-8bcef]|1[0-9a-f]|7f)`)
 
@@ -362,7 +365,7 @@ func hasEscaped(s string) bool {
 		next := s[i+1]
 		switch s[i] {
 		case '\\':
-			if strings.IndexByte("uUxX0eE", next) >= 0 {
+			if strings.IndexByte("uUxX03eE", next) >= 0 {
 				return true
 			}
 		case '%':
@@ -373,6 +376,10 @@ func hasEscaped(s string) bool {
 			if next == '#' {
 				return true
 			}
+		case '[', '#', '^', '<', 0xe2:
+			if strings.IndexByte("0123456789m[eE\x90", next) >= 0 {
+				return true
+			}
 		}
 	}
 	return false
@@ -380,8 +387,21 @@ func hasEscaped(s string) bool {
 
 // withoutControls replaces what can't be seen, and what changes how the rest is shown.
 func withoutControls(s, with string) string {
+	// Sequences of terminals begin with ESC or with CSI, and are the only ones that
+	// explain what follows them.
+	if strings.IndexByte(s, '\x1b') >= 0 || strings.Contains(s, "\u009b") {
+		s = stripEscapes(s, with)
+	}
 	if hasEscaped(s) {
-		s = escapedRE.ReplaceAllLiteralString(s, with)
+		s = escapedRE.ReplaceAllStringFunc(s, func(found string) string {
+			if strings.HasSuffix(found, "m]") {
+				if found[0] == '[' && found != "[0m]" {
+					return found // A time, such as in rate(a[31m]).
+				}
+				return with + "]"
+			}
+			return with
+		})
 	}
 	printable := true
 	for i := range len(s) {
@@ -392,11 +412,6 @@ func withoutControls(s, with string) string {
 	}
 	if printable {
 		return s
-	}
-	// Sequences of terminals begin with ESC or with CSI, and are the only ones that
-	// explain what follows them.
-	if strings.IndexByte(s, '\x1b') >= 0 || strings.Contains(s, "\u009b") {
-		s = stripEscapes(s, with)
 	}
 	var out strings.Builder
 	out.Grow(len(s))
@@ -409,6 +424,8 @@ func withoutControls(s, with string) string {
 		case r < 0x20 || r >= 0x7f && r <= 0x9f || r == 0x2028 || r == 0x2029 ||
 			unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
 			out.WriteString(with)
+		case unicode.IsSpace(r):
+			out.WriteByte(' ')
 		default:
 			out.WriteRune(r)
 		}

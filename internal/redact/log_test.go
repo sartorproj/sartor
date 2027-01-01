@@ -21,6 +21,7 @@ import (
 	mrand "math/rand"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -282,6 +283,26 @@ func TestLog_Probes(t *testing.T) {
 		assert.NotContains(t, got, s, line)
 		assert.NotContains(t, got, strings.ToUpper(s), line)
 		assert.Positive(t, removed, line)
+	}
+}
+
+// Tokens with a fixed length and nothing between them are removed together. One by one, a
+// line of 32 KiB takes seconds.
+func TestLog_RowsOfTokens(t *testing.T) {
+	const chars = "Zq8Lw3Xn5Vb7Kt2Mr9Pd4Hs6Jf1Gc0YaUeIo"
+	upper := strings.ToUpper(chars)
+	tokens := []string{"AKIA" + upper[:16], "AIza" + chars[:35], "npm_" + chars, "AGE-SECRET-KEY-1" + (upper + upper)[:58], "xoxb-" + chars[:10]}
+	for _, first := range tokens {
+		for _, second := range tokens {
+			part := first + second
+			line := strings.Repeat(part, (32<<10)/len(part))
+			began := time.Now()
+			clean, removed := Log(line)
+			assert.Less(t, time.Since(began), 2*time.Second, part)
+			assert.Positive(t, removed, part)
+			assert.NotContains(t, clean, chars[2:12], part)
+			assert.NotContains(t, clean, upper[2:12], part)
+		}
 	}
 }
 

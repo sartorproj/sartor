@@ -544,6 +544,9 @@ func TestReader_ColoursAcrossLines(t *testing.T) {
 // leaked returns a part of a secret that is in text, also with something invisible in it.
 func leaked(text string, secrets ...string) string {
 	const part = 10
+	for _, s := range slices.Concat(written, invisible) {
+		text = strings.ReplaceAll(text, s, "")
+	}
 	text = withoutSpaces(withoutControls(text, ""))
 	for _, s := range secrets {
 		for i := 0; i+part <= len(s); i++ {
@@ -557,6 +560,15 @@ func leaked(text string, secrets ...string) string {
 
 var invisible = []string{
 	"\x1b[0m", "\x1b[1;31m", "\u009b32m", "\x1b]0;title\x07", "\u200b", "\u00ad", "\ufeff", "\x7f", "\x01", "\ufe0f", `\u001b[0m`, `\\u001b[31m`, `\x1b[0m`, `\033[1m`, "%1B%5B0m", `\u200b`,
+}
+
+// written are colours without an ESC, or with one as other programs write it or with
+// another character in its place.
+var written = []string{
+	"[36m", "[0m", "[1;36m", "[01;31m", "[38;5;208m", "[97m", "[36m[K", "[m[K", "(B[m", "(B[0m",
+	"^[[36m", "^[[0m", "^[(B", "#033[36m", `\33[36m`, `\033[36m`, `\e[36m`, `\E[1;36m`, `\u{1b}[36m`, `\u{001B}[36m`, `\x{1b}[36m`, `\U0000001b[36m`, `\\\u001b[36m`,
+	`\u001b\u005b36m`, `\x1b\x5b1;36m`, `\x1b(B`, `\u001b(B`, `\33[K`, "%1B(B", "%1B%5B1%3B36m", "␛[36m", "<ESC>[36m", "<1b>[36m", "&#27;[36m", "&#x1B;[1;36m",
+	"\uFFFD[36m", "←[36m", "\uFFFD[m", "←[0m", "\x1b(B", "\x1b(B\x1b[m",
 }
 
 // Whatever is between, in and around secrets, and however many there are: none gets out.
@@ -574,6 +586,7 @@ func TestCleanLine_NoSecretSurvives(t *testing.T) {
 	named := []string{"password=%s", `"password":"%s"`, "api_key: '%s'", `{\"client_secret\":\"%s\"}`, "--token %s", "Authorization: Bearer %s", "password%%3D%s", "https://user:%s@db.example/x", "&quot;secret&quot;:&quot;%s&quot;"}
 	words := []string{"INFO", "user", "é", "日本", "level=info", "REDACTED", "x", "{}", "[0000]", "a:b", "took 12ms", "-", "\"ok\"", "\\"}
 	between := []string{" ", " ", " ", ", ", "\t", " | ", "\r"}
+	all := slices.Concat(invisible, written)
 	hide := func(s string, most int) string {
 		end, out := len(s), ""
 		for range r.Intn(most + 1) {
@@ -582,7 +595,7 @@ func TestCleanLine_NoSecretSurvives(t *testing.T) {
 				at--
 			}
 			// One in another one would leave some of it in the text.
-			out, end = pick(invisible)+s[at:end]+out, at
+			out, end = pick(all)+s[at:end]+out, at
 		}
 		return s[:end] + out
 	}
@@ -607,7 +620,7 @@ func TestCleanLine_NoSecretSurvives(t *testing.T) {
 			}
 			b.WriteString(hide(part, 2))
 			if r.Intn(4) == 0 {
-				b.WriteString(pick(invisible))
+				b.WriteString(pick(all))
 			} else {
 				b.WriteString(pick(between))
 			}
@@ -621,6 +634,71 @@ func TestCleanLine_NoSecretSurvives(t *testing.T) {
 	assert.Greater(t, shown, total/4, "most lines must not only be left out")
 }
 
+// Each spelling in every place of a secret, and around it and its name.
+func TestCleanLine_Written(t *testing.T) {
+	const secret = "Zq7unlikely9Kw3"
+	github := inventedTokens[1]
+	for _, colour := range written {
+		for _, token := range inventedTokens {
+			for at := range len(token) + 1 {
+				text := token[:at] + colour + token[at:]
+				clean, _, _ := cleanLine(text)
+				require.Empty(t, leaked(clean, token), "%q became %q", text, clean)
+			}
+		}
+		for _, text := range []string{
+			"user" + colour + github, "x" + colour + github[:12] + colour + github[12:], colour + "password" + colour + "=" + colour + secret + colour,
+			"pass" + colour + "word=" + secret, "password=" + secret[:6] + colour + secret[6:], colour + "token" + colour + ": " + colour + secret,
+			"Authorization: Bearer " + colour + secret + secret, `{"msg":"` + colour + "api_key" + colour + "=" + secret + `"}`,
+		} {
+			clean, _, _ := cleanLine(text)
+			assert.Empty(t, leaked(clean, secret, github), "%q became %q", text, clean)
+		}
+		clean, n, _ := cleanLine(colour + "ready " + colour + "on port 8080" + colour)
+		assert.Equal(t, "ready on port 8080", clean, "%q", colour)
+		assert.Zero(t, n)
+	}
+}
+
+// What only looks like a colour stays.
+func TestCleanLine_NoColours(t *testing.T) {
+	for _, text := range []string{
+		"[main] INFO", "[Main] INFO", "[m-1] ok", "arr[m]", "rate(x[31m])", "rate(x[5m])", "max_over_time(up[30m])", "[5m] ok", "[30m] ok", "x[30m:1m]", "x[1m30s]",
+		`{"expr":"rate(x[5m])"}`, "[mysqld] ready", "[Kafka consumer] ready", "[0000] ok", "[2026-01-01 12:00:00] ok", "[1/3] ok", "^[a-z]+$", "&#39;x&#39;", "a=100%",
+	} {
+		clean, n, _ := cleanLine(text)
+		assert.Equal(t, text, clean)
+		assert.Zero(t, n, text)
+		clean, n, _ = cleanLine(text + " password=Zq7unlikely9")
+		assert.Equal(t, text+" password=REDACTED", clean)
+		assert.Equal(t, 1, n)
+	}
+	clean, _, _ := cleanLine("[[32mINFO[0m] ready")
+	assert.Equal(t, "[INFO] ready", clean)
+}
+
+// Nothing of a private key gets out with these colours around each of its lines.
+func TestReader_PrivateKeysWithWrittenColours(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))), "\n")
+	k := newKube(t)
+	k.reader.limiter.SetLimit(rate.Inf)
+	for _, colour := range written {
+		for part, from := range map[string][]string{"all": lines, "without its beginning": lines[1:], "without its end": lines[:len(lines)-1]} {
+			wrapped := []string{"before"}
+			for _, l := range from {
+				wrapped = append(wrapped, colour+l+colour)
+			}
+			k.says(logOf(append(wrapped, "after it")...))
+			got := strings.Join(texts(k.read()), "\n")
+			assert.Empty(t, leaked(got, lines[1:len(lines)-1]...), "%q, %s: %q", colour, part, got)
+		}
+	}
+}
+
 func FuzzCleanLine(f *testing.F) {
 	f.Add("x", "y", uint8(0), uint8(9), uint8(20), uint8(0))
 	f.Add(`{"msg":"`, `"}`, uint8(3), uint8(3), uint8(40), uint8(1))
@@ -629,16 +707,16 @@ func FuzzCleanLine(f *testing.F) {
 		secret := inventedTokens[int(which)%len(inventedTokens)]
 		places := []int{int(first) % 64, int(second) % 64, int(third) % 64}
 		slices.Sort(places)
-		hidden := secret
+		hidden, all := secret, slices.Concat(invisible, written)
 		for n, at := range slices.Backward(places) {
 			if at <= len(secret) {
-				hidden = hidden[:at] + invisible[(int(which)+n)%len(invisible)] + hidden[at:]
+				hidden = hidden[:at] + all[(int(which)+n)%len(all)] + hidden[at:]
 			}
 		}
 		if leaked(before, secret) != "" || leaked(after, secret) != "" {
 			t.Skip()
 		}
-		for _, edge := range []string{" ", "\x1b[0m"} {
+		for _, edge := range []string{" ", "\x1b[0m", "[36m", `\33[0m`} {
 			text := before + edge + hidden + edge + after
 			if withoutControls(before+edge+secret, "") != withoutControls(before, "")+withoutControls(edge, "")+secret {
 				continue // The secret is then the rest of a control character, and a part of it is gone.
@@ -1096,6 +1174,7 @@ var hostile = map[string]string{
 	"escaped": "password%3D", "entities": "&quot;token&quot;", "keys": "-----BEGIN PRIVATE KEY-----", "ends of keys": "-----END PRIVATE KEY-----",
 	"mail": "a@b.", "quotes": `"'`, "deeper quotes": `\\"\"'`, "phrases": "passphrase: a b c ", "strange words": "password=x aB3456789 ", "one name": "secret",
 	"JWT": "eyJa.b.", "Oracle": "a/b@", "wrong characters": "é\xff", "umlauts": "ä@ö.",
+	"tokens of one length": inventedTokens[5], "tokens of two lengths": inventedTokens[4] + inventedTokens[5], "written colours": "[36mtoken[0m ",
 }
 
 // Slow lines must not keep the agent busy for longer than a read may take.

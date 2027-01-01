@@ -57,7 +57,7 @@ var (
 	oracleRE = regexp.MustCompile(`(?i)jdbc:oracle:\w+:([^\s/@"']+/[^\s@]+)@|([^\s/@"'=:]+/[^\s/@]+)@//`)
 
 	secretNameRE = regexp.MustCompile(secretName +
-		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s+[\w:.-]+\s*=\s*\\*["'][^<>]*|\s+)?>)` +
+		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：|＝)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s+[\w:.-]+\s*=\s*\\*["'][^<>]*|\s+)?>)` +
 		`|(\s+(?:is|was)\s+)|\s+)` +
 		// The type and the kind of block in YAML, and the kind of string in Python.
 		`(?:!{1,2}\w+\s+|[|>][-+]?\s*)?(?:[bBrRuU]{0,2}(\\*["']))?`)
@@ -79,12 +79,12 @@ var (
 	objectValueRE  = regexp.MustCompile(`(?i)^\{[^{}]*?\bvalue(?:\\*["'])?\s*[:=]\s*(\\*["'])?`)
 
 	// A token can also follow what was removed right before it, or an escaped line end.
-	moreTokensRE = regexp.MustCompile(`((?:AKIA|ASIA)[A-Z0-9]{16})|` + edge + `(AIza[\w-]{35}|ya29\.[\w-]{20,}|GOCSPX-[\w-]{20,}` +
+	moreTokensRE = regexp.MustCompile(`((?:(?:AKIA|ASIA)[A-Z0-9]{16})+)|` + edge + `((?:AIza[\w-]{35}|ya29\.[\w-]{20,}|GOCSPX-[\w-]{20,}` +
 		`|xox[a-z]-[\w-]{10,}|xapp-[\w-]{10,}|[srp]k_(?:live|test)_\w{10,}|whsec_[\w+/=-]{16,}|sk-[\w-]{20,}` +
 		`|npm_[A-Za-z0-9]{36}|SG\.[\w-]{16,}\.[\w-]{16,}|hv[sbr]\.[\w-]{20,}|dckr_pat_[\w-]{20,}|hf_[A-Za-z0-9]{20,}` +
-		`|pypi-[\w-]{20,}|shp(?:at|ss|ca|pa)_\w{20,}|dop_v1_\w{20,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}` +
+		`|pypi-[\w-]{20,}|shp(?:at|ss|ca|pa)_\w{20,}|dop_v1_\w{20,}|AGE-SECRET-KEY-1(?:[A-Z0-9]{58}|[A-Z0-9]{20,})` +
 		// Keys in base64: of a PEM file, of the types PKCS #1 and #8, and of OpenSSH.
-		`|(?:LS0tLS1CRUdJTi|MII[A-Za-z0-9+/]{60}|MC4CAQAwBQYDK2Vw|b3BlbnNzaC1rZXktdjE)[A-Za-z0-9+/=]*)`)
+		`|(?:LS0tLS1CRUdJTi|MII[A-Za-z0-9+/]{60}|MC4CAQAwBQYDK2Vw|b3BlbnNzaC1rZXktdjE)[A-Za-z0-9+/=]*)+)`)
 	gitTokensRE = regexp.MustCompile(edge + `(` + strings.ReplaceAll(tokenRE.String(), `\b`, ``) + `)`)
 	emailRE     = regexp.MustCompile(`([\p{L}\p{N}_.%+-]+)@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.\p{L}{2,}`)
 	ibanRE      = regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?:[ -]?[A-Z0-9]){11,30}`)
@@ -665,7 +665,8 @@ func more(name, value, line string) (size int) {
 // isStrange reports whether a word is rather a secret than one of a sentence.
 func isStrange(word string) bool {
 	const shortest = 8
-	return len(word) >= shortest && !strings.HasPrefix(word, "/") && !strings.Contains(word, "://") && !strings.Contains(word, placeholder) &&
+	word = strings.ReplaceAll(word, placeholder, "")
+	return len(word) >= shortest && !strings.HasPrefix(word, "/") && !strings.Contains(word, "://") &&
 		strings.ContainsAny(word, "0123456789") && strings.ToLower(word) != word && strings.ToUpper(word) != word
 }
 
