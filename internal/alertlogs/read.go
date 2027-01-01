@@ -33,7 +33,8 @@ import (
 	"github.com/sartorproj/sartor/internal/server/agents"
 )
 
-// maxReads is how many logs are read for an alert, so that each has room for some lines.
+// maxReads is how many logs are read for an alert, so that each has room for some lines. It
+// is also how many there can be after several tries.
 const maxReads = 12
 
 // worthwhile is how many more lines are worth asking again.
@@ -144,8 +145,20 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 	for _, i := range there {
 		r.lines, r.size = r.lines-len(i.Lines), r.size-i.size()
 	}
+	// Those that are there count, also when the alert is about other pods now.
+	pods := map[string]bool{}
+	for _, i := range there {
+		pods[i.Pod] = true
+	}
 	var asks []name
 	for _, pod := range t.pods {
+		if !pods[pod] && len(pods) >= maxPods {
+			for _, container := range t.containers {
+				r.problems = append(r.problems, problem{name{pod, container, false}, reasonNoRoom})
+			}
+			continue
+		}
+		pods[pod] = true
 		for _, container := range t.containers {
 			// The container before a restart says why it ended. It is read last, because the
 			// log of one that restarts in between is then seen in both.
@@ -173,6 +186,10 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 		}
 		if reason := slow[ask.pod]; reason != nil {
 			r.problems = append(r.problems, problem{ask, reason})
+			continue
+		}
+		if len(r.items) >= maxReads && r.find(ask) < 0 {
+			r.problems = append(r.problems, problem{ask, reasonNoRoom})
 			continue
 		}
 		reason := r.ask(ctx, ask, len(asks)-n)

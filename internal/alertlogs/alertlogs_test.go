@@ -1075,6 +1075,64 @@ func TestStore_Limits(t *testing.T) {
 	assert.EqualValues(t, 64<<10, q.GetMaxBytes())
 }
 
+// What an earlier try read counts too, and stays.
+func TestStore_LimitsOverTries(t *testing.T) {
+	again := func(f *fixture) { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+	slow := refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT)
+	pods := func(items []Item) int {
+		found := map[string]bool{}
+		for _, i := range items {
+			found[i.Pod] = true
+		}
+		return len(found)
+	}
+	t.Run("logs", func(t *testing.T) {
+		f := newFixture(t)
+		f.template("a", "b", "c", "d", "e")
+		f.alert("a", time.Minute, labels(pod, ""), labels(other, ""))
+		for _, c := range "abcde" {
+			f.cluster.set(pod+"/"+string(c), []string{"one"})
+			f.cluster.set(pod+"/"+string(c)+"/previous", []string{"before"})
+			f.cluster.set(other+"/"+string(c), []string{"two"})
+			f.cluster.set(other+"/"+string(c)+"/previous", []string{"before"})
+		}
+		f.cluster.set(other+"/a/previous", slow)
+		f.work()
+		before := f.get("a").Items
+		require.Len(t, before, 11)
+		f.cluster.asked()
+		f.cluster.set(other+"/a/previous", []string{"before"})
+		again(f)
+		assert.Len(t, f.cluster.asked(), 1)
+		logs := f.get("a")
+		assert.Len(t, logs.Items, maxReads)
+		assert.Subset(t, names(logs.Items), names(before))
+		assert.Equal(t, Partial, logs.Status)
+		assert.Contains(t, logs.Message, "The reason: that would be too much")
+		assert.Zero(t, f.count("jobs"))
+	})
+	t.Run("pods", func(t *testing.T) {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels("", ""))
+		f.recorded(pod)
+		f.cluster.set(pod+"/app", []string{"one"})
+		f.cluster.set(pod+"/app/previous", slow)
+		f.work()
+		require.Len(t, f.get("a").Items, 1)
+		for _, c := range "bcd" {
+			f.recorded("web-6d5f7c9b8d-xxxx" + string(c))
+			f.cluster.set("web-6d5f7c9b8d-xxxx"+string(c)+"/app", []string{"two"})
+		}
+		again(f)
+		logs := f.get("a")
+		assert.Equal(t, maxPods, pods(logs.Items))
+		assert.Contains(t, names(logs.Items), pod+"/app/false")
+		assert.Equal(t, Partial, logs.Status)
+		assert.Contains(t, logs.Message, "web-6d5f7c9b8d-xxxxb/app. The reason: that would be too much")
+	})
+}
+
 // Lines that are all from before the alert are shown, and the message says so.
 func TestStore_BeforeStart(t *testing.T) {
 	f := newFixture(t)
