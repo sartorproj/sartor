@@ -233,11 +233,11 @@ When something is missing, `status` and `message` in the answer say why:
 | `pending` | The server hasn't asked yet |
 | `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
 | `notAllowed` | The agent lacks the permission |
-| `gone` | The pod was deleted before its log could be read, or the logs are older than 7 days |
+| `gone` | The pod was deleted before its log could be read, or the logs are older than 7 days. If the alert doesn't name the pod, the server looks every minute for one that came after it, until an hour after the alert began |
 | `unavailable` | The agent isn't connected, or Kubernetes didn't answer. The server tries again for an hour |
 | `agentTooOld` | The agent needs a newer version |
 | `notRecorded` | The alert ended before its logs were read, or began more than 6 hours before |
-| `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about. For a pod, the server looks again every minute until an hour after the alert began, because that of a new workload isn't known at once |
+| `notSupported`, `noWorkload` | There is no agent, or it isn't known which pod or workload the alert is about. For a pod, the server looks again every minute until an hour after the alert began, because that of a new workload isn't known at once. What was read before stays |
 
 After `off` or `notAllowed` is fixed, the server tries again within 10 minutes for alerts that began less than 6 hours ago.
 

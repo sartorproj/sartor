@@ -452,6 +452,124 @@ func TestStore_Again(t *testing.T) {
 	assert.Equal(t, NotRecorded, f.get("old").Status)
 }
 
+// recorded is a pod of web that the agent sent something about.
+func (f *fixture) recorded(pod string) {
+	f.Helper()
+	f.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name)
+		VALUES ($1, gen_random_uuid(), now(), 'kubernetesEvent', '', 'Pod', 'default', $2, 'apps', 'Deployment', 'web')`, f.id, pod)
+}
+
+// A workload can be created again with the same name. The pod before is known first.
+func TestStore_CreatedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels("", ""))
+	f.recorded(pod)
+	due := func() { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+	f.work()
+	assert.Equal(t, Gone, f.get("a").Status)
+	assert.Equal(t, []string{pod + "/app/false"}, f.cluster.asked())
+	require.Equal(t, 1, f.count("jobs"), "tried again")
+	f.recorded(other)
+	f.cluster.set(other+"/app", []string{"one"})
+	due()
+	assert.Equal(t, "one", f.get("a").Items[0].Lines[0].Text)
+	assert.Equal(t, Partial, f.get("a").Status)
+	assert.Zero(t, f.count("jobs"), "the other one doesn't come back")
+
+	f.cluster.set(other+"/app", nil)
+	f.alert("b", 58*time.Minute, labels("", ""))
+	f.work()
+	assert.Equal(t, 1, f.count("jobs"))
+	f.exec("UPDATE alert_signals SET starts_at = now() - interval '1 hour' WHERE alert_id = 'b'")
+	due()
+	assert.Zero(t, f.count("jobs"))
+	assert.Equal(t, Gone, f.get("b").Status)
+
+	// The pod that the alert names is the one that matters.
+	f.alert("c", time.Minute, labels(pod, ""))
+	f.work()
+	assert.Equal(t, Gone, f.get("c").Status)
+	assert.Zero(t, f.count("jobs"))
+}
+
+// What was read stays when a later try finds less.
+func TestStore_FindsLess(t *testing.T) {
+	slow := refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT)
+	text := func(f *fixture) (out []string) {
+		for _, i := range f.get("a").Items {
+			for _, l := range i.Lines {
+				out = append(out, fmt.Sprintf("%t %s", i.Previous, l.Text))
+			}
+		}
+		return out
+	}
+	start := func(t *testing.T) *fixture {
+		f := newFixture(t)
+		f.template("app")
+		f.alert("a", time.Minute, labels("", ""))
+		f.recorded(pod)
+		return f
+	}
+	due := func(f *fixture) { f.exec("UPDATE jobs SET run_at = now()"); f.work() }
+
+	t.Run("no pod is known any more", func(t *testing.T) {
+		f := start(t)
+		f.recorded(other)
+		f.cluster.set(pod+"/app", []string{"one"})
+		f.cluster.set(other+"/app", slow)
+		f.work()
+		before := f.get("a").Items
+		f.exec("DELETE FROM cluster_changes")
+		due(f)
+		logs := f.get("a")
+		assert.Equal(t, before, logs.Items, "also when they are deleted")
+		assert.Equal(t, Partial, logs.Status)
+		assert.Contains(t, logs.Message, "none is known")
+		assert.Equal(t, 1, f.count("jobs"))
+		f.exec("DELETE FROM cluster_objects")
+		f.recorded(other)
+		due(f)
+		assert.Equal(t, before, f.get("a").Items)
+		assert.Contains(t, f.get("a").Message, "names no container")
+	})
+	t.Run("pods are deleted", func(t *testing.T) {
+		f := start(t)
+		f.recorded(other)
+		f.cluster.set(pod+"/app", []string{"one"})
+		f.cluster.set(other+"/app", slow)
+		f.work()
+		f.cluster.set(pod+"/app", nil)
+		f.cluster.set(other+"/app", nil)
+		due(f)
+		assert.Equal(t, []string{"false one"}, text(f))
+		assert.Equal(t, Partial, f.get("a").Status)
+	})
+	t.Run("the log after a restart is shorter", func(t *testing.T) {
+		f := start(t)
+		f.cluster.set(pod+"/app", run{5 * time.Minute, []string{"1", "2", "3"}})
+		f.cluster.set(pod+"/app/previous", slow)
+		f.work()
+		assert.Equal(t, []string{"false 1", "false 2", "false 3"}, text(f))
+		f.cluster.set(pod+"/app/previous", run{5*time.Minute - time.Second, []string{"3", "4"}})
+		f.cluster.set(pod+"/app", run{time.Minute, []string{"5"}})
+		due(f)
+		assert.Equal(t, []string{"true 1", "true 2", "true 3", "true 4", "false 5"}, text(f))
+	})
+	t.Run("it restarts once more", func(t *testing.T) {
+		f := start(t)
+		f.cluster.set(pod+"/app", refused(agentv1.QueryError_QUERY_ERROR_TOO_LARGE))
+		f.cluster.set(pod+"/app/previous", run{5 * time.Minute, []string{"1", "2"}})
+		f.recorded(other)
+		f.cluster.set(other+"/app", slow)
+		f.work()
+		assert.Equal(t, []string{"true 1", "true 2"}, text(f))
+		f.cluster.set(pod+"/app/previous", run{2 * time.Minute, []string{"3"}})
+		due(f)
+		assert.Equal(t, []string{"true 1", "true 2", "true 3"}, text(f))
+	})
+}
+
 // The pod and the containers of a workload that was just created are known a moment later.
 func TestStore_NewWorkload(t *testing.T) {
 	f := newFixture(t)
@@ -461,8 +579,7 @@ func TestStore_NewWorkload(t *testing.T) {
 	assert.Equal(t, NotSupported, f.get("a").Status)
 	assert.Contains(t, f.get("a").Message, "names no pod")
 	assert.Equal(t, 1, f.count("jobs"), "tried again")
-	f.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name)
-		VALUES ($1, gen_random_uuid(), now(), 'kubernetesEvent', '', 'Pod', 'default', $2, 'apps', 'Deployment', 'web')`, f.id, pod)
+	f.recorded(pod)
 	due()
 	f.work()
 	assert.Contains(t, f.get("a").Message, "names no container")
