@@ -56,6 +56,8 @@ const (
 	reasonRejected        = "PodsRejected"
 	reasonUnschedulable   = "PodsUnschedulable"
 	reasonFirstPodUnclear = "NoPodStayed"
+	reasonNeedsNewPods    = "NeedsNewPods"
+	reasonIncomplete      = "Incomplete"
 )
 
 // timing is how long the steps take.
@@ -73,6 +75,8 @@ type timing struct {
 	blocked time.Duration
 	// unready is how long a pod can be not ready, and starting how long a new one.
 	unready, starting time.Duration
+	// stuck is how long a change that nobody watches waits for pods that can't get it.
+	stuck time.Duration
 	// missing is how long there can be too few pods.
 	missing time.Duration
 	// healthy is how long pods must have been without a problem.
@@ -87,7 +91,7 @@ type timing struct {
 var defaultTiming = timing{
 	first: 10 * time.Minute, firstMost: time.Hour, batch: 2 * time.Minute, watch: 72 * time.Hour,
 	deferred: 10 * time.Second, blocked: 30 * time.Minute, unready: 2 * time.Minute, starting: 10 * time.Minute,
-	missing: 2 * time.Minute, healthy: time.Hour, keep: 7 * 24 * time.Hour,
+	stuck: 24 * time.Hour, missing: 2 * time.Minute, healthy: time.Hour, keep: 7 * 24 * time.Hour,
 	busy: 5 * time.Second, idle: 30 * time.Second, check: time.Minute,
 }
 
@@ -104,6 +108,8 @@ type memory struct {
 	// missing is since when there are too few pods.
 	missing time.Time
 	blocked map[types.UID]block
+	// batch is when pods of a change that is over got its values last.
+	batch time.Time
 }
 
 // block is why a pod isn't tried again until some time.
@@ -126,6 +132,8 @@ type state struct {
 	slot bool
 	// limits are what the agent allows. They can be other ones than when it got the change.
 	limits podvalues.Limits
+	// onlyRunning is true when new pods come with what the workload has.
+	onlyRunning bool
 }
 
 // podWrite is a change of one running pod. The record is written before.
@@ -213,8 +221,14 @@ func (s *stepper) run() {
 			return
 		}
 	}
-	if g := s.worse(); g != nil {
+	g := s.worse()
+	if g != nil {
 		s.undo(g)
+	}
+	if s.onlyRunning && e.Active && (e.Phase == autoscalingv1alpha1.AppliedUndoing || e.Phase == autoscalingv1alpha1.AppliedUndone) {
+		deactivate(e) // New pods have what the workload has without that.
+	}
+	if g != nil {
 		return
 	}
 	switch e.Phase {
@@ -224,6 +238,10 @@ func (s *stepper) run() {
 		s.undoing()
 	case autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWaiting, autoscalingv1alpha1.AppliedWatching:
 		s.forward()
+	case autoscalingv1alpha1.AppliedDone, autoscalingv1alpha1.AppliedFailed:
+		if s.onlyRunning && e.Active {
+			s.upkeep()
+		}
 	}
 }
 
@@ -324,6 +342,9 @@ func (s *stepper) checking() {
 		}
 	}
 	o := s.obstacle()
+	if why := s.workload.needsNewPods(e.Containers); why != "" && s.onlyRunning {
+		o = &obstacle{final: true, reason: reasonNeedsNewPods, message: why}
+	}
 	switch {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
@@ -531,12 +552,10 @@ func (s *stepper) forward() {
 		s.set(autoscalingv1alpha1.AppliedChecking, reasonRollout, "A new version of the workload is being rolled out.")
 		return
 	}
-	if name := s.changedByOthers(); name != "" {
-		s.fail(reasonOthers, fmt.Sprintf(
-			"Somebody else has changed the resources of the pod %s. Sartor leaves all running pods as they are.", name))
+	if s.leave() {
 		return
 	}
-	p := s.progress()
+	p := s.progress(s.goals())
 	s.soon = p.busy || len(p.can) > 0
 	e.Wanted, e.Live, e.Notices = max(s.workload.wanted, 0), int32(p.live), p.notes.list()
 	if h := s.held(); h != nil {
@@ -547,14 +566,17 @@ func (s *stepper) forward() {
 	if len(s.pods) > 0 {
 		return // Something has to be taken back first.
 	}
+	if s.onlyRunning && s.workload.rolling {
+		s.set(e.Phase, reasonRollout, "A new version of the workload is being rolled out.")
+		return
+	}
 	if e.Phase == autoscalingv1alpha1.AppliedFirst {
 		s.first(&p)
 		return
 	}
 	if len(p.can) > 0 {
 		if !p.busy && s.now.Sub(e.Since.Time) >= s.batch {
-			n := min(max((int(s.workload.wanted)+3)/4, 1), maxBatch, len(p.can))
-			s.pods, e.Since = p.can[:n], metav1.NewTime(s.now)
+			s.pods, e.Since = s.group(p.can), metav1.NewTime(s.now)
 		}
 		return
 	}
@@ -571,9 +593,53 @@ func (s *stepper) forward() {
 		now := metav1.NewTime(s.now)
 		e.RolledOutAt = &now
 		s.set(autoscalingv1alpha1.AppliedWatching, "", "")
+	case e.Phase == autoscalingv1alpha1.AppliedWaiting && (e.Automatic || s.onlyRunning) && p.notes.stuck() && s.now.Sub(e.ActiveAt.Time) >= s.stuck:
+		s.fail(reasonIncomplete, fmt.Sprintf("%d of %d pods have the values. Sartor has stopped waiting for the others. %s", p.live, max(len(s.workload.pods), int(s.workload.wanted)), p.notes.first()))
 	default:
 		s.set(autoscalingv1alpha1.AppliedWaiting, "", "")
 	}
+}
+
+// leave ends a change when somebody else changes the pods too.
+func (s *stepper) leave() bool {
+	name := s.changedByOthers()
+	if name == "" {
+		return false
+	}
+	s.fail(reasonOthers, fmt.Sprintf("Somebody else has changed the resources of the pod %s. Sartor leaves all running pods as they are.", name))
+	if s.onlyRunning {
+		deactivate(&s.decision.entry)
+	}
+	return true
+}
+
+// upkeep gives the values of a change that is over to pods that have started since, when nothing
+// else does.
+func (s *stepper) upkeep() {
+	e := &s.decision.entry
+	if s.leave() {
+		return
+	}
+	goals := map[string]values{}
+	for name, c := range e.Containers {
+		goals[name] = *cmp.Or(c.NewPods, &c.Template)
+	}
+	p := s.progress(goals)
+	if e.Phase == autoscalingv1alpha1.AppliedFailed {
+		// It has stopped waiting for those that it has tried.
+		p.can = slices.DeleteFunc(p.can, func(w podWrite) bool { own, _ := resizedAt(w.pod); return !own.IsZero() })
+	}
+	s.soon = p.busy || len(p.can) > 0
+	e.Wanted, e.Live, e.Notices = max(s.workload.wanted, 0), int32(p.live), p.notes.list()
+	if len(s.pods) > 0 || p.busy || len(p.can) == 0 || s.held() != nil || s.workload.rolling || s.now.Sub(s.memory.batch) < s.batch {
+		return
+	}
+	s.pods, s.memory.batch = s.group(p.can), s.now
+}
+
+// group returns the pods that are changed at once.
+func (s *stepper) group(can []podWrite) []podWrite {
+	return can[:min(max((int(s.workload.wanted)+3)/4, 1), maxBatch, len(can))]
 }
 
 // first changes one pod, and lets new ones have the values when that went well.
@@ -590,6 +656,10 @@ func (s *stepper) first(p *progress) {
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
 		s.pods = p.can[:1]
+	case s.onlyRunning:
+		if s.now.Sub(e.StartedAt.Time) >= s.firstMost {
+			s.fail(reasonIncomplete, "No pod could get the values. "+p.notes.first())
+		}
 	default:
 		s.activate() // No running pod can be changed, so there is nothing to try.
 	}
@@ -606,19 +676,20 @@ func (s *stepper) activate() {
 	s.set(autoscalingv1alpha1.AppliedBatches, "", "")
 }
 
-func (s *stepper) progress() progress {
+func (s *stepper) progress(goals map[string]values) progress {
 	var out progress
 	less := lowers(s.decision.entry.Containers)
-	goals := s.goals()
 	for i := range s.workload.pods {
 		p := &s.workload.pods[i]
 		own, _ := resizedAt(p)
 		mine := !own.IsZero() && s.got(p)
-		if mine {
-			out.tried = append(out.tried, p)
-		}
 		next, reasons := plan(p, goals)
 		is, since := resizing(p)
+		if mine && is == resizeDone {
+			out.tried = append(out.tried, p)
+		}
+		b, blocked := s.memory.blocked[p.UID]
+		blocked = blocked && s.now.Before(b.until)
 		switch {
 		case !mine || is == resizeDone:
 			if is == resizeDone && len(next) == 0 && len(reasons) == 0 {
@@ -626,14 +697,22 @@ func (s *stepper) progress() progress {
 				continue
 			}
 		case is == resizeImpossible, is == resizeDeferred && s.now.Sub(since) >= s.deferred, is == resizeFailed && s.now.Sub(since) >= s.unready:
-			s.takeBack(p)
-			reasons, next = append(reasons, reasonNoRoom), nil
+			next = nil
+			if blocked && b.reason == reasonRefused {
+				reasons = append(reasons, reasonStays)
+				break
+			}
+			s.takeBack(p, reasonNoRoom)
+			reasons = append(reasons, reasonNoRoom)
 		case is == resizeGoing && s.now.Sub(own) >= s.starting:
 			reasons, next = append(reasons, reasonNoAnswer), nil
+			if !blocked {
+				s.takeBack(p, reasonNoAnswer)
+			}
 		default:
 			out.busy, next = true, nil
 		}
-		if b, ok := s.memory.blocked[p.UID]; ok && s.now.Before(b.until) && len(next) > 0 {
+		if blocked && len(next) > 0 {
 			out.notes.add(b.reason, b.message, p.Name)
 			next = nil
 		}
@@ -648,11 +727,11 @@ func (s *stepper) progress() progress {
 }
 
 // takeBack asks for what the pod has, so that a change doesn't happen later.
-func (s *stepper) takeBack(p *corev1.Pod) {
+func (s *stepper) takeBack(p *corev1.Pod, reason string) {
 	if back := actual(p, s.decision.entry.Containers); len(back) > 0 {
 		s.pods = append(s.pods, podWrite{pod: p, next: back, back: true})
 	}
-	s.memory.block(p, reasonNoRoom, "", s.now.Add(s.blocked))
+	s.memory.block(p, reason, "", s.now.Add(s.blocked))
 }
 
 func (m *memory) block(p *corev1.Pod, reason, message string, until time.Time) {
@@ -727,8 +806,10 @@ func (s *stepper) undoing() {
 			n.add(reasonRefused, b.message, p.Name)
 		case len(next) > 0:
 			can = append(can, podWrite{pod: p, next: next})
-		case is == resizeGoing && s.now.Sub(latest(e.Since.Time, own)) < s.starting:
+		case (is == resizeGoing || is == resizeDeferred) && s.now.Sub(latest(e.Since.Time, own)) < s.starting:
 			busy = true
+		case is == resizeDeferred && reached(p, goals):
+			n.add(reasonUndoNoRoom, "", p.Name)
 		case is != resizeDone || !reached(p, goals):
 			n.add(reasonUndoRestart, "", p.Name)
 		default:
@@ -760,13 +841,16 @@ type signal struct {
 	template bool
 	// rejected is true when new pods can't start with the values.
 	rejected bool
+	// full is true when running pods use up what new ones need, so that they have to give it back.
+	full bool
 }
 
-// undo takes values back that nobody asked it to. Running pods only get more by it.
+// undo takes values back that nobody asked it to. Running pods only get more by it, unless they keep
+// others from starting.
 func (s *stepper) undo(g *signal) {
 	e := &s.decision.entry
 	again := e.Phase == autoscalingv1alpha1.AppliedUndoing || e.Phase == autoscalingv1alpha1.AppliedUndone
-	takeBack(e, true, g.template || g.rejected, g.rejected)
+	takeBack(e, !g.full, g.template || g.rejected, g.rejected)
 	s.set(autoscalingv1alpha1.AppliedUndoing, g.reason, g.message)
 	e.Since = metav1.NewTime(s.now)
 	s.undone = !again
@@ -970,6 +1054,9 @@ var otherCauses = []string{"failed calling webhook", "error looking up service a
 // any time, for example with a new rule in the namespace.
 func (s *stepper) rejection() *signal {
 	w, e := s.workload, &s.decision.entry
+	if s.onlyRunning && !strings.Contains(w.rejectedReason, "exceeded quota") {
+		return nil // New pods come with what the workload has. Only a quota can be full because of the others.
+	}
 	newPods := func(c autoscalingv1alpha1.AppliedContainer) values { return *cmp.Or(c.NewPods, &c.Template) }
 	template := func(c autoscalingv1alpha1.AppliedContainer) values { return c.Template }
 	if o := s.outsideRange(newPods); o != nil && s.outsideRange(template) == nil {
@@ -988,7 +1075,7 @@ func (s *stepper) rejection() *signal {
 		since = latest(since, e.ActiveAt.Time)
 	}
 	if !w.rejected.IsZero() && !other && s.now.Sub(since) >= s.missing {
-		return &signal{rejected: true, reason: reasonRejected, message: "Kubernetes doesn't create new pods: " + w.rejectedReason}
+		return &signal{rejected: true, full: s.onlyRunning, reason: reasonRejected, message: "Kubernetes doesn't create new pods: " + w.rejectedReason}
 	}
 	switch {
 	case !w.missing || other:
@@ -1000,7 +1087,7 @@ func (s *stepper) rejection() *signal {
 		if w.rejectedReason != "" {
 			message += ": " + w.rejectedReason
 		}
-		return &signal{rejected: true, reason: reasonRejected, message: message}
+		return &signal{rejected: true, full: s.onlyRunning, reason: reasonRejected, message: message}
 	}
 	for i := range w.pods {
 		p := &w.pods[i]
@@ -1030,15 +1117,21 @@ type notes struct {
 	all []autoscalingv1alpha1.AppliedNotice
 }
 
-const reasonUndoRestart = "UndoNeedsRestart"
+const (
+	reasonUndoRestart = "UndoNeedsRestart"
+	reasonUndoNoRoom  = "UndoNeedsRoom"
+)
 
 var noteTexts = map[string]string{
 	reasonNextPod:      "Less memory comes with the next new pod, because taking it from a running one can end it.",
 	reasonNeedsRestart: "These values can't be changed without a restart. They come with the next new pod.",
 	reasonNoRoom:       "The node has no room for more. The values come with the next new pod, or when there is room.",
-	reasonNoAnswer:     "The node hasn't made the change yet.",
+	reasonNoAnswer:     "The node hasn't made the change in time.",
+	reasonOldNode:      "The node can't change a running pod.",
+	reasonStays:        "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
 	reasonNotRunning:   "The pod isn't running, so it can't be changed.",
 	reasonOthers:       "Somebody else has changed the resources of the pod, so Sartor leaves it as it is.",
+	reasonUndoNoRoom:   "The node has no room to give the pod back what it had. The pod gets it when there is room, or when it is replaced.",
 	reasonUndoRestart:  "The pod can't get back all it had while it runs. It gets it when it is restarted.",
 }
 
@@ -1057,4 +1150,20 @@ func (n *notes) add(reason, message, pod string) {
 func (n *notes) list() []autoscalingv1alpha1.AppliedNotice {
 	slices.SortFunc(n.all, func(a, b autoscalingv1alpha1.AppliedNotice) int { return cmp.Compare(a.Reason, b.Reason) })
 	return n.all
+}
+
+// stuck reports whether pods lack the values for another reason than that they wait for a restart,
+// which is how memory is taken away.
+func (n *notes) stuck() bool {
+	return slices.ContainsFunc(n.all, func(x autoscalingv1alpha1.AppliedNotice) bool {
+		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart
+	})
+}
+
+// first returns the message about the most pods.
+func (n *notes) first() string {
+	if len(n.all) == 0 {
+		return ""
+	}
+	return slices.MaxFunc(n.all, func(a, b autoscalingv1alpha1.AppliedNotice) int { return cmp.Compare(a.Count, b.Count) }).Message
 }

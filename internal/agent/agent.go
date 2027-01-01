@@ -87,6 +87,9 @@ type Options struct {
 	// Logs reads logs of pods. Nil means that this is turned off.
 	Logs   *podlogs.Reader
 	Status StatusWriter
+	// ClusterCapabilities says what the API of the cluster can do. It is asked again from time to
+	// time, because a cluster can be upgraded. Nil means that the server isn't told.
+	ClusterCapabilities func() ([]string, error)
 	// Changes is nil unless the agent may change pods.
 	Changes Changes
 	// ApplyLimits are those of Changes, for the server.
@@ -141,14 +144,15 @@ type timing struct {
 	renewAgain time.Duration
 	// away is after how long without a connection the Tailorings say so.
 	away time.Duration
-	// controller is how often the agent looks for a controller.
-	controller time.Duration
+	// controller is how often the agent looks for a controller, and cluster how often for what
+	// the API of the cluster can do.
+	controller, cluster time.Duration
 }
 
 var defaultTiming = timing{
 	dial: 10 * time.Second, start: 15 * time.Second, retry: time.Second, retryMax: 5 * time.Minute,
 	files: 5 * time.Second, refused: time.Minute, superseded: 5 * time.Minute, tooOld: 10 * time.Minute, sync: 10 * time.Second, volatile: 5 * time.Minute,
-	renew: time.Hour, renewAgain: 2 * time.Minute, away: 15 * time.Minute, controller: controllerCheck,
+	renew: time.Hour, renewAgain: 2 * time.Minute, away: 15 * time.Minute, controller: controllerCheck, cluster: 10 * time.Minute,
 }
 
 // Agent keeps a connection to the server.
@@ -161,6 +165,8 @@ type Agent struct {
 	presence presence
 	// controller is what is known about a controller in the cluster.
 	controller controllerWatch
+	// cluster is what the server was told about the API of the cluster.
+	cluster []string
 
 	// renewed is when the agent last asked for a new certificate.
 	renewed time.Time
@@ -199,6 +205,8 @@ var (
 		"set --server-ca-hash to what \"server agent-ca hash\" prints, or put it in the file of --server-ca-hash-file")
 	// errAgain ends a connection that worked, to connect again at once.
 	errAgain = errors.New("connecting again")
+	// errClusterChanged ends a connection to tell the server what the cluster can do now.
+	errClusterChanged = errors.New("the API of the cluster has changed")
 )
 
 // reconnectError is the request of the server to come back.
@@ -245,7 +253,7 @@ func (a *Agent) pause(err error, wait time.Duration) (pause, next time.Duration)
 	var again *reconnectError
 	var refused *refusal
 	switch {
-	case errors.Is(err, errAgain):
+	case errors.Is(err, errAgain), errors.Is(err, errClusterChanged):
 		return 0, a.timing.retry
 	case errors.As(err, &again):
 		return randomPart(min(again.spread, a.timing.retryMax)), a.timing.retry
@@ -457,6 +465,14 @@ func (a *Agent) describe() *agentv1.Agent {
 	}
 	if a.options.Changes != nil {
 		capabilities = append(capabilities, agentlink.CapabilityApply, collect.CapabilityApplied)
+	}
+	a.cluster = nil
+	if a.options.ClusterCapabilities != nil {
+		var err error
+		if a.cluster, err = a.options.ClusterCapabilities(); err != nil {
+			a.options.Log.Info("Can't find out what the API of the cluster can do", "error", err.Error())
+		}
+		capabilities = append(capabilities, a.cluster...)
 	}
 	address := ""
 	if a.options.Forecasts != nil {

@@ -130,7 +130,7 @@ func (a *Agent) serve(
 	defer a.presence.disconnected()
 
 	var wg sync.WaitGroup
-	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes, s.makeChanges} {
+	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes, s.makeChanges, s.watchCluster} {
 		wg.Go(func() {
 			if err := fn(); err != nil {
 				s.cancel(err)
@@ -143,6 +143,24 @@ func (a *Agent) serve(
 	a.sync.confirm(s.acknowledged)
 	a.nodes.confirm(s.acknowledged)
 	return context.Cause(s.ctx)
+}
+
+// watchCluster ends the connection when the API of the cluster can do something else than the server
+// was told.
+func (s *session) watchCluster() error {
+	if s.options.ClusterCapabilities == nil {
+		return nil
+	}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return nil
+		case <-time.After(s.timing.cluster):
+		}
+		if now, err := s.options.ClusterCapabilities(); err == nil && !slices.Equal(now, s.cluster) {
+			return errClusterChanged
+		}
+	}
 }
 
 func (s *session) receiveAll() error {

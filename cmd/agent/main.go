@@ -387,6 +387,13 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		Client: direct, Name: types.NamespacedName{Namespace: namespace, Name: f.identitySecret},
 	}
 	o.Status, o.Leases = agent.Tailorings{Client: direct}, direct
+	o.ClusterCapabilities = func() ([]string, error) {
+		s, err := apply.Discover(disco)
+		if err != nil {
+			return nil, err
+		}
+		return s.Capabilities(), nil
+	}
 
 	if f.collectNodes {
 		reader, err := nodescollect.NewReader(cfg)
@@ -430,7 +437,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	}
 	var held func(context.Context, string, string, string) (bool, error)
 	if applies {
-		applier, err := newApplier(cfg, applyOptions, &o)
+		applier, err := newApplier(cfg, disco, applyOptions, &o)
 		if err != nil {
 			return err
 		}
@@ -478,14 +485,14 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 
 // newApplier has a client of its own, so that a stop doesn't have to wait for anything
 // else that the agent asks Kubernetes.
-func newApplier(cfg *rest.Config, options apply.Options, o *agent.Options) (*apply.Applier, error) {
+func newApplier(cfg *rest.Config, disco apply.Discovery, options apply.Options, o *agent.Options) (*apply.Applier, error) {
 	cfg = rest.CopyConfig(cfg)
 	cfg.QPS, cfg.Burst, cfg.Timeout = 50, 100, 30*time.Second
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, err
 	}
-	options.Client, options.Log = c, ctrl.Log.WithName("apply")
+	options.Client, options.Discovery, options.Log = c, disco, ctrl.Log.WithName("apply")
 	options.ClusterUID, options.KubernetesVersion = o.ClusterUID, o.KubernetesVersion
 	return apply.New(options), nil
 }

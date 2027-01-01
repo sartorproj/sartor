@@ -24,6 +24,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	resourcehelper "k8s.io/component-helpers/resource"
+
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // fieldManager is the name under which pods are changed. It tells the agent's own changes
@@ -40,6 +42,10 @@ const (
 	reasonRefused      = "Refused"
 	reasonNotRunning   = "NotRunning"
 	reasonNoAnswer     = "NoAnswer"
+	reasonOldNode      = "NodeCannotResize"
+	// reasonStays is that of a request that the node can't grant and Kubernetes doesn't let
+	// the agent take back.
+	reasonStays = "RequestStays"
 )
 
 // podValues are what the containers of a pod should have now.
@@ -76,7 +82,7 @@ func plan(p *corev1.Pod, goals map[string]values) (next map[string]values, reaso
 		}
 		cpu, memory := cpuOf(have[c.Name]), memoryOf(have[c.Name])
 		if to := cpuOf(goal); !to.equal(cpu) {
-			if to.drops(cpu) || restarts(&c, corev1.ResourceCPU) {
+			if to.drops(cpu) || podvalues.RestartsFor(&c, corev1.ResourceCPU) {
 				wait(reasonNeedsRestart)
 			} else {
 				cpu = to
@@ -86,7 +92,7 @@ func plan(p *corev1.Pod, goals map[string]values) (next map[string]values, reaso
 			switch {
 			case to.lower(memory):
 				wait(reasonNextPod)
-			case restarts(&c, corev1.ResourceMemory):
+			case podvalues.RestartsFor(&c, corev1.ResourceMemory):
 				wait(reasonNeedsRestart)
 			default:
 				memory = to
@@ -100,39 +106,27 @@ func plan(p *corev1.Pod, goals map[string]values) (next map[string]values, reaso
 		next = nil
 		wait(reasonNeedsRestart)
 	}
+	if len(next) > 0 && oldNode(p) {
+		next = nil
+		wait(reasonOldNode)
+	}
 	if len(next) == 0 {
 		return nil, reasons
 	}
 	return next, reasons
 }
 
-func restarts(c *corev1.Container, name corev1.ResourceName) bool {
-	return slices.ContainsFunc(c.ResizePolicy, func(p corev1.ContainerResizePolicy) bool {
-		return p.ResourceName == name && p.RestartPolicy == corev1.RestartContainer
-	})
-}
-
 // qos returns the class of a pod with other values. Kubernetes never lets it change.
 func qos(p *corev1.Pod, other map[string]values) corev1.PodQOSClass {
-	set := func(q *resource.Quantity) bool { return q != nil && !q.IsZero() }
-	guaranteed, any := true, false
-	for _, c := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
-		v, ok := other[c.Name]
-		if !ok {
-			v = valuesOf(c.Resources)
-		}
-		for _, r := range []pair{cpuOf(v), memoryOf(v)} {
-			any = any || set(r.request) || set(r.limit)
-			guaranteed = guaranteed && set(r.limit) && same(r.request, r.limit)
-		}
-	}
-	switch {
-	case !any:
-		return corev1.PodQOSBestEffort
-	case guaranteed:
-		return corev1.PodQOSGuaranteed
-	}
-	return corev1.PodQOSBurstable
+	return podvalues.QoS(&p.Spec, other)
+}
+
+// oldNode reports whether the kubelet doesn't say what running containers have. One that can change
+// them always does, so this one is older than the API server, or has that turned off.
+func oldNode(p *corev1.Pod) bool {
+	return slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+		return s.State.Running != nil && s.Resources == nil
+	})
 }
 
 // resize is what the kubelet does with a change of a pod.
@@ -169,7 +163,55 @@ func resizing(p *corev1.Pod) (resize, time.Time) {
 	if state == resizeDone && p.Status.ObservedGeneration > 0 && p.Status.ObservedGeneration < p.Generation {
 		return resizeGoing, time.Time{}
 	}
+	if state == resizeDone && !settled(p) {
+		return resizeGoing, time.Time{}
+	}
 	return state, since
+}
+
+// settled reports whether the containers have what the pod asks for, as far as the kubelet says it.
+// Until it has looked at a change, no condition tells that there is one, and before Kubernetes 1.34
+// no generation does either.
+func settled(p *corev1.Pod) bool {
+	want := podValues(p)
+	for _, s := range p.Status.ContainerStatuses {
+		w, ok := want[s.Name]
+		if !ok || s.Resources == nil {
+			continue
+		}
+		given := valuesOf(corev1.ResourceRequirements{Requests: s.AllocatedResources})
+		has := valuesOf(*s.Resources)
+		if !about(given.CPURequest, w.CPURequest, cpuSlack) || !about(given.MemoryRequest, w.MemoryRequest, memorySlack) ||
+			!about(has.CPURequest, w.CPURequest, cpuSlack) || !about(has.CPULimit, w.CPULimit, cpuSlack) ||
+			!about(has.MemoryRequest, w.MemoryRequest, memorySlack) || !about(has.MemoryLimit, w.MemoryLimit, memorySlack) {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	// cpuSlack is in millicores. The kernel gives shares and not millicores, and the kubelet
+	// never sets a limit below 10m.
+	cpuSlack = 10
+	// memorySlack is a page, which can have up to 64 KiB. It is in thousandths of a byte.
+	memorySlack = 64 << 10 * 1000
+)
+
+// about reports whether a container has what it should, in thousandths. What the kubelet doesn't
+// say counts as right. Below the slack, only values that are as small are the same.
+func about(has, want *resource.Quantity, slack int64) bool {
+	if has == nil || want == nil {
+		return true
+	}
+	h, w := has.MilliValue(), want.MilliValue()
+	if h == w {
+		return true
+	}
+	if slack == cpuSlack {
+		return h <= slack && w <= slack || max(h-w, w-h) <= max(w/100, 1)
+	}
+	return max(h-w, w-h) < slack
 }
 
 // actual returns what the kubelet has given the containers, to take back a change that it
