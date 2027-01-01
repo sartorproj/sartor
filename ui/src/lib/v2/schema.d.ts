@@ -4065,18 +4065,18 @@ export interface components {
          */
         AppliedInGit: {
             /**
-             * @description `Waiting` until Sartor tries it again, `Opened`, `NotNeeded` when Git has the values or Sartor
-             *     doesn't know the file, or `Closed` when Sartor closed it because the change was undone before
+             * @description `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
+             *     the values, Sartor doesn't know the file or somebody rejected it, or `Closed` when Sartor closed it because the change was undone before
              *     the merge. There can be others.
              */
             state: string;
             /** @description Why. */
             message?: string;
-            /** @description The `id` of the change that has the pull request. */
+            /** @description The `id` of the change that has the pull request or waits for the approval. */
             change?: string;
             /**
              * Format: date-time
-             * @description When Sartor tries it again.
+             * @description When Sartor looks at it again, to open the pull request or to close it.
              */
             tryAt?: string;
         };

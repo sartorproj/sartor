@@ -130,9 +130,18 @@ describe('the page of one change', () => {
     expect(opened).not.toContain('The cluster differs from Git');
     const tryAt = '2026-12-30T14:10:00Z';
     expect(await page({ state: 'Waiting', message: 'the Git provider is busy', tryAt })).toContain(`did not work yet. the Git provider is busy. It tries again after ${when(tryAt)}.`);
+    const asked = await page({ state: 'WaitingForApproval', change: 'chg_1', tryAt });
+    expect(asked).toMatch(/waits for an approval\. .*Show what waits/);
+    expect(asked).not.toContain('It tries again');
+    expect(asked).not.toContain('The cluster differs from Git');
+    expect(await page({ state: 'Opened', change: 'chg_1', message: "It couldn't be closed yet: the Git provider is busy", tryAt })).toContain(`It couldn't be closed yet: the Git provider is busy. It tries again after ${when(tryAt)}.`);
     expect(await page({ state: 'NotNeeded', message: 'Git has these values already' })).toContain('There is no pull request. Git has these values already.');
     expect(await page({ state: 'SomethingNew' })).toContain('In Git: SomethingNew');
     expect(await page()).not.toContain('In Git:');
+    const undone = await show(<ChangeDetail />, 'applying', {
+      url: `/changes/${id}`, path: '/changes/:change', change: id, detail: { ...change, applied: { ...change.applied!, phase: 'Undone', inGit: { state: 'Waiting', tryAt } } },
+    });
+    expect(undone.text).not.toContain('In Git:');
   });
 
   test('while one pod is tried nothing differs from Git yet', async () => {

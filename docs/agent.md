@@ -96,7 +96,7 @@ The agent may not change the policy, so it can't give itself more namespaces. It
 | `--apply-floor` | `cpu=10m,memory=32Mi` | The least a change can give a container |
 | `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
 
-The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never changes the QoS class of a pod. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never changes the QoS class of a running pod, and Sartor applies nothing automatically that gives new pods another one. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
 
 If you start the agent again with stricter limits, they also count for changes that haven't begun: those end with the reason `AgentLimits`. A change that has begun goes on until somebody undoes it.
 

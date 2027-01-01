@@ -76,7 +76,8 @@ func RestartsFor(c *corev1.Container, name corev1.ResourceName) bool {
 }
 
 // QoS returns the class of a pod whose containers have other values, by name. Init containers count
-// too, also those that keep running. Kubernetes never lets the class of a pod change.
+// too, also those that keep running. Kubernetes never lets the class of a pod change, and takes a limit
+// as the request that isn't there.
 func QoS(spec *corev1.PodSpec, other map[string]autoscalingv1alpha1.AppliedValues) corev1.PodQOSClass {
 	set := func(q *resource.Quantity) bool { return q != nil && !q.IsZero() }
 	guaranteed, any := true, false
@@ -87,6 +88,9 @@ func QoS(spec *corev1.PodSpec, other map[string]autoscalingv1alpha1.AppliedValue
 		}
 		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 			r, l := request(v, name)
+			if r == nil {
+				r = l
+			}
 			any = any || set(r) || set(l)
 			guaranteed = guaranteed && set(l) && sameValue(r, l)
 		}

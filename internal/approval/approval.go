@@ -316,6 +316,11 @@ func (r *Request) ApproveItself(ctx context.Context, tx pgx.Tx, again time.Durat
 	}
 	details := r.details()
 	details["automatic"], details["expiresAt"] = true, r.ExpiresAt.UTC()
+	for _, p := range r.Content.Rules.Policies {
+		if p.Automatic {
+			details["automaticBy"] = p.Name
+		}
+	}
 	return r.record(actor.Into(ctx, by), tx, r.change(), audit.ApprovalApprove, details)
 }
 

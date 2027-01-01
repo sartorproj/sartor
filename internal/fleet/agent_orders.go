@@ -181,7 +181,7 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 	case err != nil:
 		return nil, &unconfirmedError{err}
 	}
-	return &writeback.Result{Outcome: writeback.OutcomeSent}, nil
+	return &writeback.Result{Outcome: writeback.OutcomeSent, Automatic: r.Automatic()}, nil
 }
 
 func messageOf(r autoscalingv1alpha1.ResourceRequirements) *agentv1.ResourceValues {
@@ -264,12 +264,12 @@ func (g *gitLog) findSent(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 		return err
 	}
 	entry := r.of(w.Kind, w.Name, p.ID)
+	requests, err := approval.Of(ctx, g.fleet.DB, []string{p.ID})
+	if err != nil {
+		return err
+	}
 	if entry == nil {
 		undos, err := incluster.Undos(ctx, g.fleet.DB, []string{p.ID})
-		if err != nil {
-			return err
-		}
-		requests, err := approval.Of(ctx, g.fleet.DB, []string{p.ID})
 		if err != nil {
 			return err
 		}
@@ -285,6 +285,9 @@ func (g *gitLog) findSent(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 		ctx = actor.Into(ctx, *p.RequestedBy)
 	}
 	p.Record.ID = p.ID
+	if a := requests[p.ID]; a != nil && p.Record.Applied != nil {
+		p.Record.Applied.Automatic = a.Automatic()
+	}
 	engine.InsertApplied(&t.Status, p.Record)
 	engine.RecordApplied(&t.Status, entry, false)
 	t.Status.LastPRUpdateTime = &metav1.Time{Time: g.fleet.Now()}

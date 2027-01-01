@@ -273,7 +273,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	}
 	p.change.Held = true
 	by := actor.From(ctx)
-	p.automatic = p.agent && p.terms.Automatic && approval.ByItself(by)
+	p.automatic = approval.ByItself(by) && p.mayBeAutomatic()
 	if approval.ByItself(by) && !p.automatic && p.old != nil && p.old.Held {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
@@ -311,6 +311,16 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		}
 	}
 	return p.askUnlessHeldUp(ctx, content, asking)
+}
+
+// mayBeAutomatic tells whether Sartor itself can approve the change. What somebody asked for after a
+// change was undone keeps waiting for a person, as long as Sartor applies nothing automatically.
+func (p *proposal) mayBeAutomatic() bool {
+	if !p.agent || !p.terms.Automatic {
+		return false
+	}
+	waits := p.last != nil && p.last.State == approval.Pending && p.old != nil && askedFor(p.old)
+	return !waits || !p.fleet.Now().Before(undoneUntil(&p.t.Status, p.cooldown))
 }
 
 func (p *proposal) askUnlessHeldUp(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
@@ -836,6 +846,9 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 	soon := []string{"CooldownActive", engine.ReasonPodsDisagree, engine.ReasonSignalsUnavailable}
 	if askedFor(p) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
+	}
+	if r.Open() && r.Automatic() {
+		soon = nil // Nobody has looked at it, so it counts only while each analysis still says so.
 	}
 	message := why.Message
 	if slices.Contains(soon, why.Reason) {

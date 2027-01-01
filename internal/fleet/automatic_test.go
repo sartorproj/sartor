@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -80,7 +81,7 @@ func TestAutomatic(t *testing.T) {
 	r := a.request()
 	assert.Equal(t, approval.Used, r.State)
 	assert.True(t, r.Automatic())
-	assert.Equal(t, 1, a.count("audit_events WHERE action = 'approval.approve' AND (details->>'automatic')::bool AND actor->>'kind' = 'system'"))
+	assert.Equal(t, 1, a.count("audit_events WHERE action = 'approval.approve' AND (details->>'automatic')::bool AND details->>'automaticBy' <> '' AND actor->>'kind' = 'system'"))
 
 	a.keep()
 	assert.Zero(t, a.git.Commits(), "the first pod hasn't shown yet that the values are good")
@@ -374,6 +375,270 @@ func TestAutomatic_GitAway(t *testing.T) {
 	a.keep()
 	assert.Len(t, a.git.PullRequests(), 1)
 	assert.Equal(t, autoscalingv1alpha1.InGitOpened, a.applied().InGit.State)
+
+	a.exec(`UPDATE tailoring_status SET status = (status::jsonb #- '{changes,1,applied,inGit}')::json`)
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	a.keep()
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State, "also when it is undone before the next look")
+}
+
+// shortly is automatically without a long cooldown.
+const shortly = `{"priority": 5, "settings": {"applyWith": "agent", "applyAutomatically": true, "cooldownPeriod": "1h"}}`
+
+// forget is an agent, or a CRD, of an earlier version: it doesn't know that the change is automatic.
+func (a *applying) forget() {
+	a.agent.Change(a.t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
+		e := r.Workloads["Deployment/api"]
+		e.Automatic = false
+		r.Workloads["Deployment/api"] = e
+	})
+}
+
+func TestAutomatic_EarlierAgent(t *testing.T) {
+	t.Run("done", func(t *testing.T) {
+		a := newAutomatic(t)
+		a.analyzeNow()
+		a.forget()
+		a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+		a.keep()
+		assert.True(t, a.applied().Automatic)
+		assert.Len(t, a.git.PullRequests(), 1)
+	})
+	t.Run("failed", func(t *testing.T) {
+		a := newAutomatic(t)
+		a.analyzeNow()
+		a.forget()
+		a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedFailed)
+		a.replaced(shortly)
+		for range 3 {
+			a.analyzeNow()
+			a.apply()
+		}
+		assert.Len(t, a.sent(), 1)
+		assert.Len(t, a.git.PullRequests(), 1)
+	})
+}
+
+// TestAutomatic_AskedAfterUndo has a person who asks for what was undone. Analyses leave that alone.
+func TestAutomatic_AskedAfterUndo(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	a.keep()
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	a.keep()
+	a.replaced(shortly)
+	a.analyzeNow()
+	a.ask(person(ann))
+	for range 3 {
+		a.analyzeNow()
+		a.apply()
+	}
+	r := a.request()
+	require.Equal(t, approval.Pending, r.State, r.Message)
+	assert.Len(t, a.sent(), 1)
+	require.ErrorIs(t, a.decide(ann, r, true), approval.ErrOwn)
+	require.NoError(t, a.decide(bob, r, true))
+	a.apply()
+	require.Len(t, a.sent(), 2)
+	assert.False(t, a.sent()[1].GetAutomatic())
+}
+
+// TestAttack_AutomaticStale has an approval of Sartor itself that waits while the metrics go away.
+func TestAttack_AutomaticStale(t *testing.T) {
+	a := newAutomatic(t)
+	require.NoError(t, a.brake(incluster.Pause, appNamespace))
+	a.analyzeNow()
+	require.Equal(t, approval.Approved, a.request().State)
+	a.killsOf(map[string]int{"app": 0}, `"oom_possible"`)
+	s := a.analyzeNow()
+	assert.Equal(t, engine.ReasonSignalsUnavailable, readyCondition(t, s).Reason)
+	assert.Equal(t, approval.Ended, a.request().State)
+	require.NoError(t, a.brake(incluster.None, appNamespace))
+	a.apply()
+	assert.Empty(t, a.sent())
+
+	a.killsOf(map[string]int{"app": 0}, "")
+	a.analyzeNow()
+	assert.Len(t, a.sent(), 1, "it goes on once they are back")
+}
+
+// gitOf lets a test see and change what Sartor asks the Git provider for.
+type gitOf struct {
+	provider.Provider
+	closes    int
+	failing   bool
+	elsewhere bool
+}
+
+func (g *gitOf) GetPullRequest(ctx context.Context, repository string, number int) (*provider.PullRequest, error) {
+	pr, err := g.Provider.GetPullRequest(ctx, repository, number)
+	if pr != nil && g.elsewhere {
+		pr.URL = "https://github.com/acme/other/pull/1"
+	}
+	return pr, err
+}
+
+func (g *gitOf) ClosePullRequest(ctx context.Context, repository string, number int, comment string) (*provider.PullRequest, error) {
+	g.closes++
+	if g.failing {
+		return nil, assert.AnError
+	}
+	return g.Provider.ClosePullRequest(ctx, repository, number, comment)
+}
+
+func (a *applying) through(g *gitOf) *gitOf {
+	working := a.server.NewGitProvider
+	a.server.NewGitProvider = func(c provider.Config) (provider.Provider, error) {
+		p, err := working(c)
+		g.Provider = p
+		return g, err
+	}
+	return g
+}
+
+// opened returns a fleet whose automatic change has its pull request.
+func opened(t *testing.T) *applying {
+	t.Helper()
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	a.keep()
+	require.Len(t, a.git.PullRequests(), 1)
+	return a
+}
+
+// TestAutomatic_SameAfterUndo has a pull request with the same values that somebody wanted after the undo.
+func TestAutomatic_SameAfterUndo(t *testing.T) {
+	for since, state := range map[string]string{"before": provider.StateClosed, "after": provider.StateOpen} {
+		t.Run(since, func(t *testing.T) {
+			a := opened(t)
+			a.exec(`UPDATE tailoring_status SET status = (status::jsonb #- '{changes,1,applied,inGit}')::json`)
+			if since == "before" {
+				a.later.Add(int64(time.Hour))
+			}
+			a.reach(autoscalingv1alpha1.AppliedUndone)
+			if since == "after" {
+				a.exec(`UPDATE tailoring_status SET status = jsonb_set(status::jsonb, '{changes,0,createdAt}', '"2099-01-01T00:00:00Z"')::json`)
+			}
+			a.keep()
+			assert.Equal(t, state, a.git.PullRequests()[0].State)
+		})
+	}
+}
+
+func TestAutomatic_CloseFails(t *testing.T) {
+	a := opened(t)
+	g := a.through(&gitOf{failing: true})
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	ctx := context.WithoutCancel(t.Context())
+	require.ErrorIs(t, inLanes(ctx, a.server, a.server.keepInGit), assert.AnError)
+	for range 3 {
+		a.keep()
+	}
+	assert.Equal(t, 1, g.closes, "it isn't tried all the time")
+	in := a.applied().InGit
+	assert.Equal(t, autoscalingv1alpha1.InGitOpened, in.State)
+	assert.Contains(t, in.Message, "It couldn't be closed yet: ")
+	require.NotNil(t, in.TryAt)
+	g.failing = false
+	a.later.Add(int64(time.Hour))
+	a.keep()
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+	assert.Equal(t, autoscalingv1alpha1.InGitClosed, a.applied().InGit.State)
+}
+
+func TestAttack_AutomaticOtherRepository(t *testing.T) {
+	a := opened(t)
+	g := a.through(&gitOf{elsewhere: true})
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	a.keep()
+	assert.Zero(t, g.closes, "it is somebody else's")
+	assert.Equal(t, autoscalingv1alpha1.InGitNotNeeded, a.applied().InGit.State)
+}
+
+// TestAutomatic_TwoServers has two that look at the same time, and the second is later.
+func TestAutomatic_TwoServers(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	row := inGitRow{home: "east"}
+	row.cluster, row.Namespace, row.Name = a.east.ID, appNamespace, "api"
+	due := a.server.dueInGit(row, a.status(a.east, "api").Changes)
+	require.Len(t, due, 1)
+	a.keep()
+	require.NoError(t, a.server.settleInGit(context.WithoutCancel(t.Context()), due[0]))
+	assert.Equal(t, autoscalingv1alpha1.InGitOpened, a.applied().InGit.State)
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	a.keep()
+	require.Len(t, a.git.PullRequests(), 1)
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+}
+
+// TestAutomatic_NeedsApproval has a policy that requires an approval once the change was sent.
+func TestAutomatic_NeedsApproval(t *testing.T) {
+	waiting := func(t *testing.T) (*applying, *approval.Request) {
+		t.Helper()
+		a := newAutomatic(t)
+		a.analyzeNow()
+		a.policy("ask-all", `{"priority": 1, "guardrails": {"approval": {"required": true}}}`)
+		a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+		a.keep()
+		r := a.request()
+		require.Equal(t, approval.Pending, r.State)
+		require.Empty(t, a.git.PullRequests())
+		in := a.applied().InGit
+		require.Equal(t, autoscalingv1alpha1.InGitWaitingForApproval, in.State)
+		require.Equal(t, r.ChangeID, in.Change)
+		return a, r
+	}
+	t.Run("approved and undone", func(t *testing.T) {
+		a, r := waiting(t)
+		require.NoError(t, a.decide(bob, r, true))
+		a.apply()
+		require.Len(t, a.git.PullRequests(), 1)
+		a.keep()
+		assert.Equal(t, autoscalingv1alpha1.InGitOpened, a.applied().InGit.State)
+		a.reach(autoscalingv1alpha1.AppliedUndone)
+		a.keep()
+		assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+	})
+	t.Run("undone before", func(t *testing.T) {
+		a, _ := waiting(t)
+		a.reach(autoscalingv1alpha1.AppliedUndone)
+		a.keep()
+		assert.Equal(t, approval.Ended, a.request().State)
+		assert.Equal(t, autoscalingv1alpha1.InGitNotNeeded, a.applied().InGit.State)
+		assert.Empty(t, a.git.PullRequests())
+	})
+	t.Run("rejected", func(t *testing.T) {
+		a, r := waiting(t)
+		require.NoError(t, a.decide(bob, r, false))
+		a.later.Add(int64(time.Hour))
+		a.keep()
+		a.keep()
+		assert.Equal(t, autoscalingv1alpha1.InGitNotNeeded, a.applied().InGit.State, a.applied().InGit.Message)
+		assert.Empty(t, a.git.PullRequests())
+	})
+}
+
+// TestAutomatic_Class has another container with only limits, which Kubernetes takes as its requests.
+func TestAutomatic_Class(t *testing.T) {
+	list := func(cpu, memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+	for name, requests := range map[string]corev1.ResourceList{"both": list("10m", "32Mi"), "only limits": nil} {
+		t.Run(name, func(t *testing.T) {
+			d := deployment("api")
+			d.Spec.Template.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: list("200m", "1Gi"), Limits: list("200m", "1Gi")}
+			d.Spec.Template.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "init", Resources: corev1.ResourceRequirements{Requests: requests, Limits: list("10m", "32Mi")}}}
+			a := newApplyingOf(t, `{"priority": 5, "settings": {"applyWith": "agent", "applyAutomatically": true,
+				"recommendationPolicy": {"limits": {"memory": "request-plus-headroom"}}}}`, d)
+			a.killsOf(map[string]int{"app": 0}, "")
+			a.analyzeNow()
+			assert.Empty(t, a.sent())
+		})
+	}
 }
 
 // TestAutomatic_EndLost loses what became of the pull request after it was opened.
@@ -387,4 +652,9 @@ func TestAutomatic_EndLost(t *testing.T) {
 	a.keep()
 	assert.Len(t, a.git.PullRequests(), 1)
 	assert.Equal(t, autoscalingv1alpha1.InGitOpened, a.applied().InGit.State)
+
+	a.exec(`UPDATE tailoring_status SET status = (status::jsonb #- '{changes,1,applied,inGit}')::json`)
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	a.keep()
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State, "also when it is undone before the next look")
 }

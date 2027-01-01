@@ -5010,12 +5010,12 @@ components:
         state:
           type: string
           description: |
-            `Waiting` until Sartor tries it again, `Opened`, `NotNeeded` when Git has the values or Sartor
-            doesn't know the file, or `Closed` when Sartor closed it because the change was undone before
+            `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
+            the values, Sartor doesn't know the file or somebody rejected it, or `Closed` when Sartor closed it because the change was undone before
             the merge. There can be others.
         message: {type: string, description: Why.}
-        change: {type: string, description: The `id` of the change that has the pull request.}
-        tryAt: {type: string, format: date-time, description: When Sartor tries it again.}
+        change: {type: string, description: The `id` of the change that has the pull request or waits for the approval.}
+        tryAt: {type: string, format: date-time, description: 'When Sartor looks at it again, to open the pull request or to close it.'}
     AppliedNotice:
       type: object
       required: [reason, message]

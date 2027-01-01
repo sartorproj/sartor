@@ -79,6 +79,7 @@ function DiffersFromGit({ change, canApply }: { change: Schemas['Change']; canAp
 
 const IN_GIT: Record<string, string> = {
   Waiting: 'Sartor opens a pull request with the values, but that did not work yet.',
+  WaitingForApproval: 'The pull request with the values waits for an approval. Until it is merged, Git has the old ones. A sync from Git changes nothing about the pods.',
   Opened: 'Sartor opened a pull request with the values. Until it is merged, Git has the old ones. A sync from Git changes nothing about the pods.',
   NotNeeded: 'There is no pull request.',
   Closed: 'Sartor closed the pull request with the values, because the change was undone.',
@@ -90,10 +91,10 @@ function InGit({ state, message, change, tryAt }: Schemas['AppliedInGit']) {
     <p className="[overflow-wrap:anywhere]">
       <span className="font-medium">In Git:</span> {Object.hasOwn(IN_GIT, state) ? IN_GIT[state] : state}
       {message && <span className="text-muted-foreground"> {sentence(message)}</span>}
-      {state === 'Waiting' && tryAt && <span className="text-muted-foreground"> It tries again after {when(tryAt)}.</span>}{' '}
+      {(state === 'Waiting' || state === 'Opened') && tryAt && <span className="text-muted-foreground"> It tries again after {when(tryAt)}.</span>}{' '}
       {change && (
         <Link to={`/changes/${encodeURIComponent(change)}`} className="text-primary underline underline-offset-2">
-          Show the pull request
+          {state === 'WaitingForApproval' ? 'Show what waits' : 'Show the pull request'}
         </Link>
       )}
     </p>
@@ -165,7 +166,7 @@ export function AppliedPanel({ change }: { change: Schemas['Change'] }) {
           </div>
           {paused && <Held cluster={workload.cluster} place={place} />}
           {place && !place.canApply && <p className="border-l-2 border-warn pl-3">The agent can&apos;t apply changes now, so it doesn&apos;t go on with this one. This is what it reported last.</p>}
-          {applied.inGit && <InGit {...applied.inGit} />}
+          {applied.inGit && !(over && applied.inGit.state === 'Waiting') && <InGit {...applied.inGit} />}
           {applied.undo && <Undo undo={applied.undo} over={over || (rest && applied.undo.onlyMore)} waits={place?.undoWaits} />}
           {!!applied.notices?.length && (
             <div className="grid gap-2">
@@ -175,7 +176,7 @@ export function AppliedPanel({ change }: { change: Schemas['Change'] }) {
           )}
         </div>
       </Panel>
-      {!loading && applied.inGit?.state !== 'Opened' && differsFromGit(change, { entry, stopped }) && <DiffersFromGit change={change} canApply={place?.canApply ?? true} />}
+      {!loading && !['Opened', 'WaitingForApproval'].includes(applied.inGit?.state ?? '') && differsFromGit(change, { entry, stopped }) && <DiffersFromGit change={change} canApply={place?.canApply ?? true} />}
     </>
   );
 }

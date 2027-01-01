@@ -55,15 +55,21 @@ func (e *GitError) Unwrap() error { return e.error }
 // WriteLive opens a pull request with the values that an agent gives to new pods for a change. It
 // returns the id of the change that has the pull request, or that waits for an approval.
 func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err error) {
+	id, _, err = f.writeLive(ctx, change)
+	return id, err
+}
+
+// writeLive is WriteLive. asked is true when the change with the id waits for an approval.
+func (f *Fleet) writeLive(ctx context.Context, change string) (id string, asked bool, err error) {
 	var cluster string
 	var key types.NamespacedName
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&cluster, &key.Namespace, &key.Name) },
 		"SELECT c.name, s.namespace, s.name FROM tailoring_status s JOIN clusters c ON c.id = s.cluster_id WHERE s.applied_change = $1", change)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if cluster == "" {
-		return "", &NotLiveError{Message: "This isn't the last change that an agent applied to the workload", Final: true}
+		return "", false, &NotLiveError{Message: "This isn't the last change that an agent applied to the workload", Final: true}
 	}
 	err = f.withAnalysis(ctx, cluster, key, writeOptions{write: true, toGit: true}, func(ctx context.Context, run *analysis, w *service.Writing) error {
 		template, live, err := run.liveValues(ctx, w.Tailoring, change)
@@ -120,11 +126,11 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 	var refused *engine.NotAllowedError
 	switch {
 	case id != "" && errors.As(err, &refused):
-		return id, nil
+		return id, true, nil
 	case errors.As(err, &refused):
-		return "", &NotLiveError{Message: refused.Message + engine.KeptText(refused.Kept)}
+		return "", false, &NotLiveError{Message: refused.Message + engine.KeptText(refused.Kept)}
 	}
-	return id, err
+	return id, false, err
 }
 
 // prepareApproved is Writing.Prepare for a request that somebody has approved.

@@ -169,6 +169,7 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 		record.ID = result.ChangeID
 		c = InsertApplied(&t.Status, record)
 	}
+	c.Applied.Automatic = result.Automatic
 	if result.Outcome == writeback.OutcomeRefused {
 		c.State = provider.StateClosed
 		c.Applied = &autoscalingv1alpha1.ChangeApplied{
@@ -376,7 +377,8 @@ func recordEntry(
 	before := c.DeepCopy()
 	c.Applied = &autoscalingv1alpha1.ChangeApplied{
 		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
-		Automatic: applied.Automatic, InGit: before.Applied.InGit,
+		Automatic: before.Applied.Automatic || applied.Automatic, // An older agent doesn't know it.
+		InGit:     before.Applied.InGit,
 	}
 	if applied.ActiveAt != nil {
 		c.MergedAt = applied.ActiveAt.DeepCopy()

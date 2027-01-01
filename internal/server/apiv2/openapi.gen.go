@@ -1880,18 +1880,18 @@ type APIKeyList struct {
 // change in Git doesn't bring the former values back. Absent until the first pod did well, and
 // for changes that somebody approved.
 type AppliedInGit struct {
-	// Change The `id` of the change that has the pull request.
+	// Change The `id` of the change that has the pull request or waits for the approval.
 	Change *string `json:"change,omitempty"`
 
 	// Message Why.
 	Message *string `json:"message,omitempty"`
 
-	// State `Waiting` until Sartor tries it again, `Opened`, `NotNeeded` when Git has the values or Sartor
-	// doesn't know the file, or `Closed` when Sartor closed it because the change was undone before
+	// State `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
+	// the values, Sartor doesn't know the file or somebody rejected it, or `Closed` when Sartor closed it because the change was undone before
 	// the merge. There can be others.
 	State string `json:"state"`
 
-	// TryAt When Sartor tries it again.
+	// TryAt When Sartor looks at it again, to open the pull request or to close it.
 	TryAt *time.Time `json:"tryAt,omitempty"`
 }
 

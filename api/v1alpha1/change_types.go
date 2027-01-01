@@ -165,17 +165,18 @@ type ChangeApplied struct {
 
 // AppliedInGit is the PR or MR for a change that an agent has applied automatically.
 type AppliedInGit struct {
-	// State is Waiting until Git can be asked again, Opened, NotNeeded when there is nothing to
-	// write or nowhere to write it, or Closed when Sartor closed it after the change was undone.
-	// +kubebuilder:validation:Enum=Waiting;Opened;NotNeeded;Closed
+	// State is Waiting until Git can be asked again, WaitingForApproval until somebody has approved
+	// it, Opened, NotNeeded when there is nothing to write or nowhere to write it, or Closed when
+	// Sartor closed it after the change was undone.
+	// +kubebuilder:validation:Enum=Waiting;WaitingForApproval;Opened;NotNeeded;Closed
 	State InGitState `json:"state"`
 	// Message says why.
 	// +optional
 	Message string `json:"message,omitempty"`
-	// Change is the id of the change that has the PR or MR.
+	// Change is the id of the change that has the PR or MR, or that waits for the approval.
 	// +optional
 	Change string `json:"change,omitempty"`
-	// TryAt is when it is tried again while it is waiting.
+	// TryAt is when Git is asked again, to open the PR or MR or to close it.
 	// +optional
 	TryAt *metav1.Time `json:"tryAt,omitempty"`
 }
@@ -185,10 +186,11 @@ type InGitState string
 
 // The values of InGitState.
 const (
-	InGitWaiting   InGitState = "Waiting"
-	InGitOpened    InGitState = "Opened"
-	InGitNotNeeded InGitState = "NotNeeded"
-	InGitClosed    InGitState = "Closed"
+	InGitWaiting            InGitState = "Waiting"
+	InGitWaitingForApproval InGitState = "WaitingForApproval"
+	InGitOpened             InGitState = "Opened"
+	InGitNotNeeded          InGitState = "NotNeeded"
+	InGitClosed             InGitState = "Closed"
 )
 
 // ChangeFix is a fix for an alert in a PR or MR.
