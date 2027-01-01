@@ -337,3 +337,30 @@ func TestUnreadKills_Closed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, w.git.PullRequests(), 2)
 }
+
+// TestUnreadKills_WaitsForGit has a fix that waits for Git, which is back before the kills can be
+// read again. No normal analysis has seen that they can't be.
+func TestUnreadKills_WaitsForGit(t *testing.T) {
+	var git *faulty
+	w := newWorld(t, withSide(true), func(w *world) { git = &faulty{Provider: w.git}; w.provider = git })
+	x := w.ready()
+	git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
+	c, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	w.failing(sideUnread)
+	git.set(nil)
+	for range 2 {
+		now := w.again()
+		assert.Equal(t, AlreadyOpen, now.State, "%s: %s", now.Reason, now.Message)
+		assert.Equal(t, "Waiting", now.Reason)
+		assert.Equal(t, c.ID, now.Change)
+		assert.Empty(t, w.git.PullRequests())
+		assert.Equal(t, 1, w.number("SELECT count(*) FROM jobs WHERE kind = $1 AND run_at BETWEEN now() AND now() + interval '10 minutes'", jobKind))
+	}
+
+	w.failing("")
+	now := w.again()
+	assert.Equal(t, AlreadyOpen, now.State, "%s: %s", now.Reason, now.Message)
+	assert.Len(t, w.git.PullRequests(), 1)
+	assert.Contains(t, limitOf(w.file()), "memory: 615Mi")
+}

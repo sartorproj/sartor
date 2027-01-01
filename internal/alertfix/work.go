@@ -504,7 +504,12 @@ func (f *Fixer) goOn(ctx context.Context, a *alert) (time.Duration, error) {
 			}
 		}
 	}
-	_, err := f.send(actor.Into(ctx, p.Asked.By), a.id, a.row)
+	// It can have waited for hours. What is approved is written by the server itself meanwhile.
+	_, _, err := f.Fleet.AnalyzeFix(ctx, *p.For)
+	if why := asNoRaise(err); why != nil && why.Reason == engine.ReasonSignalsUnavailable {
+		return 5 * time.Minute, nil
+	}
+	_, err = f.send(actor.Into(ctx, p.Asked.By), a.id, a.row)
 	switch {
 	case errors.Is(err, database.ErrUnavailable):
 		return 0, err
