@@ -86,6 +86,8 @@ type NoRaise struct{ Reason, Message string }
 
 func (e *NoRaise) Error() string { return e.Message }
 
+const reasonPaused = "Paused"
+
 // The reasons of NoRaise besides those of conditions.
 const (
 	ReasonEnoughAlready   = "EnoughAlready"
@@ -243,7 +245,7 @@ func (e *Engine) raiseBlocked(t *autoscalingv1alpha1.Tailoring) *Blocked {
 	}
 	switch s := &t.Status; {
 	case t.Spec.Paused:
-		return &Blocked{Reason: "Paused", Message: "The workload is paused, so Sartor opens no pull requests for it"}
+		return &Blocked{Reason: reasonPaused, Message: "The workload is paused, so Sartor opens no pull requests for it"}
 	case s.Ignored:
 		return &Blocked{Reason: ReasonIgnored, Message: fmt.Sprintf("The last %s of the workload was closed with the label %s, so Sartor opens no more",
 			PullRequestWording(s).Name, SartorIgnoreLabel)}

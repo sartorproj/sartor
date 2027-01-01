@@ -187,7 +187,7 @@ func (e *Engine) leavesTriggerAlone(t *autoscalingv1alpha1.Tailoring) (reason, m
 	case !e.EnableGitWriteBack:
 		return "WriteBackOff", "Write-back to Git is turned off, so the trigger isn't changed"
 	case t.Spec.Paused:
-		return "Paused", "The Tailoring is paused, so the trigger stays as it is"
+		return reasonPaused, "The Tailoring is paused, so the trigger stays as it is"
 	case e.blocked() != nil:
 		return e.blocked().Reason, e.blocked().Message
 	case t.Status.Ignored:

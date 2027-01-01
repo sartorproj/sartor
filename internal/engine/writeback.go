@@ -77,7 +77,7 @@ func (e *Engine) WriteBack(
 	logger logr.Logger,
 ) []writer.AutoscalerNote {
 	if tailoring.Spec.Paused {
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused",
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reasonPaused,
 			"Tailoring is paused, recommendations calculated but nothing written to Git")
 		return nil
 	}
