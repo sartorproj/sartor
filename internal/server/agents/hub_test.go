@@ -1090,9 +1090,9 @@ func TestHub_ApplyLimits(t *testing.T) {
 	}
 }
 
-// TestHub_Changes has the messages about changes without Git. An agent that refused one doesn't have
+// TestHub_ChangesWithoutGit has the messages about changes without Git. An agent that refused one doesn't have
 // it. After any other error, nobody knows.
-func TestHub_Changes(t *testing.T) {
+func TestHub_ChangesWithoutGit(t *testing.T) {
 	f := newFixture(t, databasetest.URL(t))
 	r := f.replica(testTiming)
 	config := f.register(r, "shop")
