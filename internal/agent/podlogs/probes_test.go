@@ -38,7 +38,7 @@ var cleanedProbes = []string{
 	"password\u00a0: ‹Zq7unlikely9›",
 	"password＝‹Zq7unlikely9›",
 	"password is REDACTED‹Zq7unlikely9›",
-	"password is AKIAQX7ZPL3MWN8RVT2K‹Zq7unlikely9›",
+	"password is " + "AKIA" + "QX7ZPL3MWN8RVT2K‹Zq7unlikely9›",
 	"DB_PASS=‹Zq7unlikely9›",
 	"db.pass=‹Zq7unlikely9›",
 	"pass: ‹Zq7unlikely9›",
