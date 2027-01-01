@@ -215,13 +215,6 @@ type Strategy interface {
 }
 ```
 
-Then register it:
-
-```go
-calculator := recommender.NewCalculator()
-calculator.RegisterStrategy(myCustomStrategy)
-```
-
 ## Preprocessing Options
 
 The DSP and ARIMA strategies prepare the usage history before they use it:

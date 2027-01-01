@@ -22,37 +22,11 @@ metrics:
 server:
   autoDiscover:
     enabled: true        # Shows what all workloads could save
-  image: {tag: "6d8e6e5"}   # Only for chart 0.3.12, see below
-agent:
-  image: {tag: "6d8e6e5"}
 ui:
   enabled: true
-  image: {tag: "1fcffcf"}
 ```
 
-It only reads. Quote every image tag: a tag of only digits, or like `12e4567`, becomes a number in YAML without quotes.
-
-**The three image tags are only for chart 0.3.12,** whose own images are too old for these modes. For every other version, use what the chart names. The install command in its README has a version and the tags for it:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/sartorproj/sartorproj-helm/main/README.md | grep -A 8 '^helm install sartor'
-```
-
-- **It names the version that you install:** take its tags. If it has none, leave them out.
-- **It names another version,** for example one that isn't published yet: leave the tags out and do the dry run. The chart refuses images that are too old. If it does, install 0.3.12 with the tags above.
-
-Propose the tags, and don't ask the user for a build.
-
-**With chart 0.3.12, some features need a newer build than `6d8e6e5`,** for the server and the agent. That server accepts the token for Slack or the URL for Teams, but sends nothing. It is simplest to upgrade to a newer chart, if there is one. Otherwise, the build needs at least this commit:
-
-| Feature | From commit |
-|---------|-------------|
-| Messages about alerts in Slack and Teams, and routes | `c7cbfe1` |
-| Logs of pods for alerts | `0df3c52` |
-| Promotions of Kargo | `647912d` |
-| Recorded changes | `388d1e4` |
-
-Not every commit has images. Take one of [main](https://github.com/sartorproj/sartor/commits/main) at or after these, and check with `docker manifest inspect ghcr.io/sartorproj/sartor-server:COMMIT`, and the same for `sartor-agent`, that both exist. COMMIT has 7 characters. If there is none yet, tell the user that the feature has to wait.
+It only reads. Chart `0.3.17` and newer already default to matching builds of the server, agent and UI, so leave image tags out unless the user asks for a specific build. If you do set an image tag, quote it: a tag of only digits, or like `12e4567`, becomes a number in YAML without quotes.
 
 ## Chart values
 

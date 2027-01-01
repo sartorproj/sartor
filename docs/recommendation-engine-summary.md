@@ -192,7 +192,6 @@ Strategies are automatically registered:
 - `PercentileStrategy` - Always registered
 - `DSPStrategy` - Always registered
 - `ARIMAStrategy` - Always registered
-- Custom strategies can be registered via `calculator.RegisterStrategy()`
 
 ### Backward Compatibility
 

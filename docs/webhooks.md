@@ -17,10 +17,10 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
   "actor": {"kind": "apiKey", "id": "abcdefghijkl", "name": "dashboard", "credentialId": "abcdefghijkl", "origin": "api"},
   "requestId": "req_c4wi1vdt6o2mbyrr7knh5lzq3e",
   "address": "192.0.2.7",
-  "action": "argocd.sync",
-  "object": {"type": "argocdApplication", "cluster": "local", "namespace": "argocd", "name": "shop"},
+  "action": "recommendation.apply",
+  "object": {"type": "workload", "cluster": "local", "namespace": "shop", "name": "Deployment/web"},
   "result": "succeeded",
-  "details": {"dryRun": false, "prune": false, "revision": ""}
+  "details": {"pullRequest": "https://github.com/example/infra/pull/42"}
 }
 ```
 
@@ -56,7 +56,6 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `settings.update` | The server was started with other options than the last time |
 | `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove`, `cluster_token.create` | `server clusters` did this |
 | `cluster.register` | An agent registered its cluster. With the result `failed`, it was refused, and `reason` says why: the bootstrap token was used already, or the cluster or the name is taken. Agents try again by themselves, so the same refusal is recorded again only after an hour without one |
-| `argocd.sync`, `argocd.refresh` | Argo CD was asked to do this over the API |
 | `recommendation.apply` | A recommendation was written to Git over MCP |
 | `integration.test` | Somebody checked whether an integration works. The result `failed` means that it doesn't |
 | `alert_route.create`, `alert_route.update`, `alert_route.delete` | Somebody changed where [messages about alerts](alerts.md#routes) go. `details` has the route before and after |

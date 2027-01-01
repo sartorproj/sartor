@@ -34,14 +34,14 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[GPUs](docs/gpu.md)**: how NVIDIA GPUs are used, and which nodes could go or be smaller. Report only.
 - **[Nodes that can't be removed](docs/consolidation.md)**: what keeps Karpenter or the Cluster Autoscaler from removing a node, and what the node costs. Report only.
 - **Careful by design**: workloads with OOM kills or CPU throttling are never made smaller, each recommendation has a [confidence](docs/configuration.md#confidence), and values respect runtime heap limits, LimitRanges and your own [limits](docs/policies.md#guardrails).
-- **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods. The chart has no values for scaling ahead yet.
+- **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods.
 
 **Changes**
 
 - **[Pull requests](docs/configuration.md#writebackconfig)** on GitHub and GitLab, for raw YAML, Helm values, Kustomize patches, and the HelmReleases and Kustomizations of Flux.
 - **Autoscalers** stay consistent: Sartor knows [HPAs, VPAs and KEDA](docs/controller.md#autoscalers), and can [convert percentage targets](docs/configuration.md#converting-targets) so that scaling doesn't shift.
 - **[Approvals](docs/policies.md#approvals)**: a person has to approve a change before it is written to Git.
-- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs Kubernetes 1.36 or newer and [sign-in](docs/sign-in.md). You can undo, pause and stop these changes. The chart has no values for this yet.
+- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs Kubernetes 1.36 or newer and [sign-in](docs/sign-in.md). You can undo, pause and stop these changes.
 - **Verified savings**: after a merge, Sartor watches the workload for 72 hours, and only counts the saving if it runs well.
 
 **One server for many clusters**
@@ -51,12 +51,12 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[Sign-in](docs/sign-in.md)** with OpenID Connect or SAML, people and groups over SCIM, and [roles](docs/database.md#access-rules) for clusters and namespaces.
 - **[Audit events and webhooks](docs/webhooks.md)**: who changed what, kept in the database and sent to other systems.
 - **[Alerts](docs/alerts.md)** from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md): what changed before one, what probably caused it and, if you allow it, the pod logs. Routes send a message to [Slack or Microsoft Teams](docs/messages.md). Incidents come from incident.io and [PagerDuty](docs/pagerduty.md).
-- **[Fixes for alerts](docs/alerts.md#fixes)** about memory and CPU: Sartor works out how much more a container needs, and opens a pull request when someone asks for it. This, and finding changes in the cluster, needs [recorded changes](docs/agent.md#recorded-changes). The chart has no values for these and for pod logs yet.
+- **[Fixes for alerts](docs/alerts.md#fixes)** about memory and CPU: Sartor works out how much more a container needs, and opens a pull request when someone asks for it. This, and finding changes in the cluster, needs [recorded changes](docs/agent.md#recorded-changes).
 - **[MCP server](docs/mcp.md)** for AI agents, read-only by default.
 
 ### What is released
 
-These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Changes without Git, scaling ahead with KEDA, causes, messages and fixes for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start. Chart 0.3.12 has no values for these, except for the [settings of integrations](https://github.com/sartorproj/sartorproj-helm/blob/main/docs/configuration.md#integrations) that receive alerts and send messages.
+These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. Chart 0.3.17 uses a newer build of Sartor (`a059f07`) by default, so you don't need to set image tags.
 
 ## Quick Start
 
@@ -65,16 +65,15 @@ You need a Kubernetes cluster, Helm 3.8 or later, and Prometheus or VictoriaMetr
 This installs the server, a database, an agent for this cluster and the web UI, and shows what each workload could save. It only reads. Set `metrics.url` to the address of your Prometheus:
 
 ```bash
-helm install sartor oci://ghcr.io/sartorproj/charts/sartor --version 0.3.12 \
+helm install sartor oci://ghcr.io/sartorproj/charts/sartor --version 0.3.17 \
   --namespace sartor-system --create-namespace --wait \
   --set mode=all-in-one \
   --set metrics.url=http://prometheus.monitoring.svc:9090 \
   --set server.autoDiscover.enabled=true \
-  --set ui.enabled=true \
-  --set-string server.image.tag=6d8e6e5 --set-string agent.image.tag=6d8e6e5 --set-string ui.image.tag=1fcffcf
+  --set ui.enabled=true
 ```
 
-The image tags are needed until there is a release with these modes. All of them run on amd64 and arm64.
+All images run on amd64 and arm64.
 
 Open <http://localhost:5173>. The first recommendations are there about a minute after the install:
 
