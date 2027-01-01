@@ -3609,6 +3609,13 @@ components:
             fitProfileNamespace:
               type: string
               description: The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
+            fitProfileFound:
+              type: boolean
+              description: |
+                Whether the cluster of the workload has the FitProfile. When it has none with
+                this name, the workload is analyzed with the percentile strategy and its
+                default parameters, also when another cluster has one. Absent without a
+                Tailoring, and while it isn't known.
             paused:
               type: boolean
               description: Whether the Tailoring is paused, or without one the override.
