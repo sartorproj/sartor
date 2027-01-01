@@ -222,7 +222,7 @@ To turn it off, remove both flags and delete what you applied: `logs_role.yaml`,
 
 **Who can read them.** Only those with the role `operator`, `approver` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
 
-**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again.
+**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again. When an alert turns out to be about another workload, its logs are deleted at once, and those of the other workload are read if the alert began less than 6 hours ago.
 
 When something is missing, `status` and `message` in the answer say why:
 
