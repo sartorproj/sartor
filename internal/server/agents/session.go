@@ -121,7 +121,7 @@ func (h *Hub) Connect(s stream) error {
 		Certificate: certificate, ClusterUID: clean(agent.GetClusterUid()), Address: address, Transport: transport,
 		Instance: clean(agent.GetInstance()), Version: clean(agent.GetVersion()), KubernetesVersion: clean(agent.GetKubernetesVersion()),
 		Capabilities: cleanAll(agent.GetCapabilities()), Server: h.options.Name, ServerVersion: h.options.Version,
-		Mark: clean(hello.GetMark()),
+		Mark: clean(hello.GetMark()), ForecastAddress: clean(agent.GetForecastAddress()),
 	}
 	log = log.WithValues("cluster", certificate.Subject.CommonName, "agentVersion", start.Version)
 	session, answer := h.open(s.Context(), start, log)
@@ -379,7 +379,7 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 		s.heard.Store(time.Now().UnixNano())
 		switch v := m.GetMessage().(type) {
 		case *agentv1.ConnectRequest_Heartbeat:
-			if s.send(s.ctx, &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_HeartbeatReply{HeartbeatReply: &agentv1.HeartbeatReply{}}}) != nil {
+			if s.send(s.ctx, &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_HeartbeatReply{HeartbeatReply: &agentv1.HeartbeatReply{Time: timestamppb.Now()}}}) != nil {
 				return
 			}
 			s.storeOptional(m) // There are others after this one.

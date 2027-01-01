@@ -1,0 +1,96 @@
+name: KEDA Forecast Trigger
+
+# Runs the trigger that reads forecasts from the agent against a real KEDA, at the
+# oldest supported version and the newest, on Kind. TestKEDAForecastTrigger checks how
+# KEDA treats each answer, with a stand-in for the agent. test/keda runs Sartor's
+# server and agent: pods before the load, outages, a NetworkPolicy, older versions and
+# two clusters.
+on:
+  pull_request:
+    paths:
+      - internal/agent/forecast/**
+      - internal/agentlink/forecast*.go
+      - internal/fleet/forecast*.go
+      - internal/forecast/**
+      - internal/gitops/writer/scalingtrigger.go
+      - config/agent/**
+      - test/keda/**
+      - test/integration-env/tools.sh
+      - test/integration-env/versions.env
+      - .github/workflows/keda.yml
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keda:
+    name: KEDA ${{ matrix.keda }}, ${{ matrix.test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that Sartor's trigger can be used with, and the newest.
+        keda: ["2.14.0", "2.21.2"]
+        test: [TestKEDAForecastTrigger, TestBeforeTheLoad, TestOutages, TestBlockedAndOff, TestVersions, TestTwoClusters]
+        include:
+          # The first version where Sartor adds a fallback.
+          - {keda: "2.17.0", test: TestOutages}
+          - {keda: "2.17.0", test: TestKEDAForecastTrigger}
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install KEDA in a cluster
+        run: |
+          make integration-tools
+          echo "$PWD/bin/integration" >>"$GITHUB_PATH"
+          PATH="$PWD/bin/integration:$PATH" ./test/keda/up.sh east ${{ matrix.keda }} "$RUNNER_TEMP/east"
+
+      - name: Install KEDA in a second cluster
+        if: matrix.test == 'TestTwoClusters'
+        run: ./test/keda/up.sh west ${{ matrix.keda }} "$RUNNER_TEMP/west"
+
+      - name: Scale on the answers of a stand-in
+        if: matrix.test == 'TestKEDAForecastTrigger'
+        env:
+          SARTOR_KEDA_TEST: "1"
+          SARTOR_REQUIRE_KEDA: "1"
+          KUBECONFIG: ${{ runner.temp }}/east
+        run: go test ./internal/agent/forecast -run '^${{ matrix.test }}$' -count=1 -v -timeout 30m
+
+      - name: Scale on the forecasts of the server and the agent
+        if: matrix.test != 'TestKEDAForecastTrigger'
+        env:
+          SARTOR_KEDA_KUBECONFIG: ${{ runner.temp }}/east
+          SARTOR_KEDA_KUBECONFIG_2: ${{ runner.temp }}/west
+          SARTOR_KEDA_ARTIFACTS: ${{ runner.temp }}/artifacts
+          SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+        run: go test ./test/keda -run '^${{ matrix.test }}$' -count=1 -v -timeout 65m
+
+      - name: Show the cluster when it failed
+        if: failure()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/east
+        run: |
+          kubectl get pods,scaledobject.keda.sh,horizontalpodautoscaler.autoscaling -A || true
+          kubectl logs -n keda deploy/keda-operator --tail=100 || true
+          kubectl logs -n sartor-agent deploy/sartor-agent --tail=100 || true
+          kubectl logs -n forecast-agent -l app=forecast-responder --tail=50 || true
+          tail -n 100 "$RUNNER_TEMP"/artifacts/*/server.log "$RUNNER_TEMP"/artifacts/*/pods.csv || true

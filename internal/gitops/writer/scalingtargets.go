@@ -92,6 +92,9 @@ type AutoscalerPlace struct {
 	Kustomization *FluxKustomization
 }
 
+// IsHelmValues reports whether the place is in Helm values.
+func (p AutoscalerPlace) IsHelmValues() bool { return p.ValuePath != "" }
+
 // ScalingTarget is a cpu or memory target of an autoscaler. It has either a
 // utilization in percent or a value.
 type ScalingTarget struct {

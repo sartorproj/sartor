@@ -45,15 +45,16 @@ func TestForecastIsOffByDefault(t *testing.T) {
 func TestForecastPrecedence(t *testing.T) {
 	show := policyWith(t, "show", `{"priority": 2, "settings": {"autoscaling": {"forecast": "show"}},
 		"guardrails": {"maxForecastErrorPercent": 12, "maxForecastExtraPodHoursPercent": 30}}`)
-	other := policyWith(t, "other", `{"priority": 1, "guardrails": {"maxForecastErrorPercent": 18, "maxForecastExtraPodHoursPercent": 5}}`)
+	other := policyWith(t, "other", `{"priority": 1, "guardrails": {"maxForecastErrorPercent": 18, "maxForecastExtraPodHoursPercent": 5, "maxForecastAgeHours": 6}}`)
 	in := Input{Policies: []Policy{show, other}, Tailoring: &autoscalingv1alpha1.Tailoring{}}
 
 	r := Resolve(in)
 	assert.Equal(t, autoscalingv1alpha1.ForecastShow, r.Forecast())
 	assert.Equal(t, autoscalingv1alpha1.ForecastShow, *r.Decided().Autoscaling.Forecast)
-	maxError, maxExtra := r.ForecastLimits()
+	maxError, maxExtra, maxAge := r.ForecastLimits()
 	assert.Equal(t, int32(12), *maxError, "the strictest one")
 	assert.Equal(t, int32(5), *maxExtra)
+	assert.Equal(t, int32(6), *maxAge)
 	assert.Nil(t, r.Limits(), "they must not change how requests are sized")
 
 	in.Tailoring.Spec.Autoscaling = &autoscalingv1alpha1.AutoscalingPolicy{Forecast: autoscalingv1alpha1.ForecastOff}
@@ -68,10 +69,11 @@ func TestForecastPrecedence(t *testing.T) {
 
 func TestForecastIsChecked(t *testing.T) {
 	for _, content := range []string{
-		`{"priority": 1, "settings": {"autoscaling": {"forecast": "write"}}}`,
+		`{"priority": 1, "settings": {"autoscaling": {"forecast": "always"}}}`,
 		`{"priority": 1, "guardrails": {"maxForecastErrorPercent": 0}}`,
 		`{"priority": 1, "guardrails": {"maxForecastErrorPercent": 51}}`,
 		`{"priority": 1, "guardrails": {"maxForecastExtraPodHoursPercent": 101}}`,
+		`{"priority": 1, "guardrails": {"maxForecastAgeHours": 25}}`,
 	} {
 		var c Content
 		err := json.Unmarshal([]byte(content), &c)

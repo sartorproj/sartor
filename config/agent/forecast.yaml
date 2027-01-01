@@ -1,0 +1,51 @@
+# What --forecast-bind-address=:8082 needs, so that KEDA can scale on forecasts.
+# KEDA also needs a NetworkPolicy that lets keda-operator (in namespace keda by default)
+# reach the service below on port 8082, and nobody else.
+#
+# The agent keeps the forecasts in these ConfigMaps in its own namespace. A permission
+# to create can't be limited to a name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sartor-agent-forecasts
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames:
+  - sartor-agent-forecasts-0
+  - sartor-agent-forecasts-1
+  - sartor-agent-forecasts-2
+  - sartor-agent-forecasts-3
+  - sartor-agent-forecasts-4
+  - sartor-agent-forecasts-5
+  - sartor-agent-forecasts-6
+  - sartor-agent-forecasts-7
+  verbs: [get, update]
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-agent-forecasts
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sartor-agent-forecasts
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+---
+# Pull requests put this name and port into ScaledObjects, so they must stay.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sartor-forecast
+spec:
+  selector:
+    app.kubernetes.io/name: sartor-agent
+  ports:
+  - name: forecast
+    port: 8082
+    targetPort: 8082

@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,6 +50,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -438,4 +440,55 @@ func TestTailorings_Connected(t *testing.T) {
 		},
 	})}
 	require.ErrorIs(t, away.Connected(ctx, true, ""), context.Canceled)
+}
+
+func TestSession_Forecasts(t *testing.T) {
+	authority, _ := newAuthority(t)
+	c := newCluster(t, "uid-1")
+	now := time.Now()
+	results := make(chan *agentv1.CommandResult, 2)
+	a := scripted(t, authority, c, func(s serverStream) error {
+		wrong := &agentv1.Forecast{Namespace: "shop", ScaledObject: "wrong"}
+		right := &agentv1.Forecast{
+			Namespace: "shop", ScaledObject: "api", Start: timestamppb.New(now), Step: durationpb.New(5 * time.Minute),
+			Runs: []*agentv1.PodRun{{Steps: 12, Pods: 7}}, ValidUntil: timestamppb.New(now.Add(time.Hour)),
+		}
+		for _, m := range []*agentv1.ConnectResponse{
+			welcome(nil, time.Hour),
+			{Message: &agentv1.ConnectResponse_HeartbeatReply{HeartbeatReply: &agentv1.HeartbeatReply{Time: timestamppb.New(now.Add(time.Hour))}}},
+			{Message: &agentv1.ConnectResponse_HeartbeatReply{HeartbeatReply: &agentv1.HeartbeatReply{}}}, // An older server.
+			{Message: &agentv1.ConnectResponse_Forecasts{Forecasts: &agentv1.Forecasts{Id: 5, Forecasts: []*agentv1.Forecast{wrong, right}, Complete: true}}},
+			{Message: &agentv1.ConnectResponse_Forecasts{Forecasts: &agentv1.Forecasts{Id: 6, Forecasts: []*agentv1.Forecast{right}}}},
+		} {
+			if err := s.Send(m); err != nil {
+				return err
+			}
+		}
+		for {
+			m, err := s.Recv()
+			if err != nil {
+				return err
+			}
+			if r := m.GetCommandResult(); r != nil {
+				if results <- r; r.GetId() == 6 {
+					return nil
+				}
+			}
+		}
+	})
+	elected := make(chan struct{})
+	close(elected)
+	store := forecast.New(forecast.Options{Client: c.client, Namespace: "sartor", Elected: elected, Log: logr.Discard(), Now: func() time.Time { return now }})
+	go func() { _ = store.Start(t.Context()) }()
+	a.options.Forecasts, a.options.ForecastAddress = store, "http://forecast:8082"
+	d := a.describe()
+	assert.Contains(t, d.GetCapabilities(), agentlink.CapabilityForecast)
+	assert.Equal(t, "http://forecast:8082", d.GetForecastAddress())
+	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")
+	assert.Contains(t, (<-results).GetError(), "shop/wrong")
+	assert.Empty(t, (<-results).GetError())
+	api := types.NamespacedName{Namespace: "shop", Name: "api"}
+	assert.EqualValues(t, "ClockWrong", store.Answer(api).Reason)
+	store.SetServerTime(now)
+	assert.EqualValues(t, 7, store.Answer(api).Pods)
 }

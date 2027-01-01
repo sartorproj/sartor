@@ -375,6 +375,51 @@ func (e ChangeState) Valid() bool {
 	}
 }
 
+// Defines values for ChangeTriggerAction.
+const (
+	ChangeTriggerAdded   ChangeTriggerAction = "added"
+	ChangeTriggerRemoved ChangeTriggerAction = "removed"
+	ChangeTriggerUpdated ChangeTriggerAction = "updated"
+)
+
+// Valid indicates whether the value is a known member of the ChangeTriggerAction enum.
+func (e ChangeTriggerAction) Valid() bool {
+	switch e {
+	case ChangeTriggerAdded:
+		return true
+	case ChangeTriggerRemoved:
+		return true
+	case ChangeTriggerUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChangeTriggerResult.
+const (
+	ChangeTriggerApplied    ChangeTriggerResult = "applied"
+	ChangeTriggerNotApplied ChangeTriggerResult = "notApplied"
+	ChangeTriggerNotRead    ChangeTriggerResult = "notRead"
+	ChangeTriggerRead       ChangeTriggerResult = "read"
+)
+
+// Valid indicates whether the value is a known member of the ChangeTriggerResult enum.
+func (e ChangeTriggerResult) Valid() bool {
+	switch e {
+	case ChangeTriggerApplied:
+		return true
+	case ChangeTriggerNotApplied:
+		return true
+	case ChangeTriggerNotRead:
+		return true
+	case ChangeTriggerRead:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ClusterChangeType.
 const (
 	ClusterChangeConfig          ClusterChangeType = "config"
@@ -594,6 +639,39 @@ func (e ForecastState) Valid() bool {
 	case ForecastStateReady:
 		return true
 	case ForecastStateWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForecastTriggerState.
+const (
+	LeftOver ForecastTriggerState = "leftOver"
+	NotAdded ForecastTriggerState = "notAdded"
+	NotRead  ForecastTriggerState = "notRead"
+	Proposed ForecastTriggerState = "proposed"
+	Read     ForecastTriggerState = "read"
+	Removed  ForecastTriggerState = "removed"
+	Starting ForecastTriggerState = "starting"
+)
+
+// Valid indicates whether the value is a known member of the ForecastTriggerState enum.
+func (e ForecastTriggerState) Valid() bool {
+	switch e {
+	case LeftOver:
+		return true
+	case NotAdded:
+		return true
+	case NotRead:
+		return true
+	case Proposed:
+		return true
+	case Read:
+		return true
+	case Removed:
+		return true
+	case Starting:
 		return true
 	default:
 		return false
@@ -1647,7 +1725,8 @@ type Autoscaling struct {
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
 
 	// Forecast Whether a forecast of the cpu load could start pods early enough. Absent while
-	// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+	// the setting `autoscaling.forecast` is `off`, unless the ScaledObject still has
+	// the trigger. `trigger` says whether KEDA scales on it.
 	Forecast *ScalingForecast `json:"forecast,omitempty"`
 
 	// Message Why nothing is converted although it is turned on, such as when write-back to Git is off.
@@ -1842,6 +1921,10 @@ type CallerSubject struct {
 
 // Change A change of the requests and limits of a workload in Git, usually a pull or
 // merge request. `number`, `url` and `state` are absent until that exists.
+// With `trigger` and an empty `written`, it changes only the trigger for the
+// forecast. It has no `verification` then, and never becomes `verified`,
+// `regressed` or `inconclusive`. Without both, it is from before Sartor
+// recorded the values.
 type Change struct {
 	// Approval The approval that a policy requires, or the last one there was. Absent when none was
 	// ever required. New values make a new request, with another digest.
@@ -1873,7 +1956,9 @@ type Change struct {
 	// - `proposed`: There is no pull request yet. `waitingFor` says why.
 	// - `opened`: The pull request is open.
 	// - `merged`: The new values aren't in the cluster yet.
-	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+	//   change of only the trigger for the forecast, the ScaledObject has it. That
+	//   is its last phase, and `trigger.result` says whether KEDA reads it.
 	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 	//   when the values never arrived.
 	// - `closed`, `ignored`: The pull request was closed without merging it.
@@ -1898,7 +1983,11 @@ type Change struct {
 
 	// Tailoring Absent when the workload has none.
 	Tailoring *TailoringRef `json:"tailoring,omitempty"`
-	URL       *string       `json:"url,omitempty"`
+
+	// Trigger What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+	// on the forecast. Absent when it changes none.
+	Trigger *ChangeTrigger `json:"trigger,omitempty"`
+	URL     *string        `json:"url,omitempty"`
 
 	// Verification What was seen after the rollout, as in `status.changes` of the Tailoring.
 	Verification *autoscalingv1alpha1.ChangeVerification `json:"verification,omitempty"`
@@ -2095,7 +2184,9 @@ type ChangeDetail struct {
 	// - `proposed`: There is no pull request yet. `waitingFor` says why.
 	// - `opened`: The pull request is open.
 	// - `merged`: The new values aren't in the cluster yet.
-	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+	//   change of only the trigger for the forecast, the ScaledObject has it. That
+	//   is its last phase, and `trigger.result` says whether KEDA reads it.
 	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 	//   when the values never arrived.
 	// - `closed`, `ignored`: The pull request was closed without merging it.
@@ -2120,7 +2211,11 @@ type ChangeDetail struct {
 
 	// Tailoring Absent when the workload has none.
 	Tailoring *TailoringRef `json:"tailoring,omitempty"`
-	URL       *string       `json:"url,omitempty"`
+
+	// Trigger What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+	// on the forecast. Absent when it changes none.
+	Trigger *ChangeTrigger `json:"trigger,omitempty"`
+	URL     *string        `json:"url,omitempty"`
 
 	// Verification What was seen after the rollout, as in `status.changes` of the Tailoring.
 	Verification *autoscalingv1alpha1.ChangeVerification `json:"verification,omitempty"`
@@ -2146,7 +2241,9 @@ type ChangeEvent struct {
 	// - `proposed`: There is no pull request yet. `waitingFor` says why.
 	// - `opened`: The pull request is open.
 	// - `merged`: The new values aren't in the cluster yet.
-	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+	//   change of only the trigger for the forecast, the ScaledObject has it. That
+	//   is its last phase, and `trigger.result` says whether KEDA reads it.
 	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 	//   when the values never arrived.
 	// - `closed`, `ignored`: The pull request was closed without merging it.
@@ -2201,7 +2298,9 @@ type ChangeList struct {
 //   - `proposed`: There is no pull request yet. `waitingFor` says why.
 //   - `opened`: The pull request is open.
 //   - `merged`: The new values aren't in the cluster yet.
-//   - `rolledOut`: The pods have the new values, and Sartor watches them.
+//   - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+//     change of only the trigger for the forecast, the ScaledObject has it. That
+//     is its last phase, and `trigger.result` says whether KEDA reads it.
 //   - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 //     when the values never arrived.
 //   - `closed`, `ignored`: The pull request was closed without merging it.
@@ -2223,6 +2322,44 @@ type ChangeRejectionInput struct {
 
 // ChangeState defines model for ChangeState.
 type ChangeState string
+
+// ChangeTrigger What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+// on the forecast. Absent when it changes none.
+type ChangeTrigger struct {
+	Action ChangeTriggerAction `json:"action"`
+
+	// AppliedAt When an analysis first saw the change in the cluster.
+	AppliedAt *time.Time `json:"appliedAt,omitempty"`
+
+	// FallbackReplicas The number of pods of the fallback that the change writes, 0 when it takes
+	// the fallback out. Absent when it doesn't change it.
+	FallbackReplicas *int32 `json:"fallbackReplicas,omitempty"`
+
+	// Result What the last analysis saw after the merge. Absent before the first one.
+	//
+	// - `notApplied`: the ScaledObject in the cluster isn't changed yet.
+	// - `applied`: it is changed. For `removed` this is the end, otherwise KEDA
+	//   hasn't read the trigger yet.
+	// - `read`: KEDA has read the trigger after the merge. This is the end too.
+	// - `notRead`: KEDA hasn't read it for 10 minutes after it was applied.
+	Result       *ChangeTriggerResult `json:"result,omitempty"`
+	ScaledObject string               `json:"scaledObject"`
+
+	// URL Where KEDA reads the forecast. Absent when the trigger is removed.
+	URL *string `json:"url,omitempty"`
+}
+
+// ChangeTriggerAction defines model for ChangeTrigger.Action.
+type ChangeTriggerAction string
+
+// ChangeTriggerResult What the last analysis saw after the merge. Absent before the first one.
+//
+//   - `notApplied`: the ScaledObject in the cluster isn't changed yet.
+//   - `applied`: it is changed. For `removed` this is the end, otherwise KEDA
+//     hasn't read the trigger yet.
+//   - `read`: KEDA has read the trigger after the merge. This is the end too.
+//   - `notRead`: KEDA hasn't read it for 10 minutes after it was applied.
+type ChangeTriggerResult string
 
 // ChangeWait What the change waits for, if Sartor can't go on at the moment.
 type ChangeWait struct {
@@ -3001,6 +3138,8 @@ type ForecastMethod string
 
 // ForecastMode `show` forecasts the cpu load of a workload that KEDA scales, and tests on
 // past load whether pods would have been ready earlier. Nothing scales on it.
+// `write` also lets KEDA scale on it: once the forecast is `ready`, a pull request
+// adds a trigger to the ScaledObject. The forecast can only add pods.
 type ForecastMode = autoscalingv1alpha1.ForecastMode
 
 // ForecastReason defines model for ForecastReason.
@@ -3009,8 +3148,13 @@ type ForecastReason struct {
 	// `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
 	// `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
 	// `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
-	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
-	// be new ones.
+	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. Those of a
+	// `trigger` are `ForecastNotReady`, `NoAddress`, `AgentTooOld`, `WriteBackOff`,
+	// `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
+	// `KedaTooOld`, `NotDeployed`, `NeverRead`, `NotReadAnyMore`, `RemovedByHand`,
+	// `RemovalProposed`, `OpenPullRequest`, `NeedsApproval`, `SignalsUnavailable`, `RecommendOnly`, `OptedOut`, `Paused` or
+	// `Ignored`. `KedaTooOld` and `SharedFile` can also come with `starting` and `read`,
+	// and `KedaTooOld` with `notRead`, where it comes before `NeverRead` and `NotReadAnyMore`. There can be new ones.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -3052,6 +3196,75 @@ type ForecastCost struct {
 // it is more than 10 percentage points above one of the `limits`. Then it is
 // `paused`, until all checks pass again.
 type ForecastState string
+
+// ForecastTrigger The trigger `sartor-forecast` that lets KEDA scale on the forecast. Absent for
+// `show`, unless the ScaledObject or an open pull request still has it.
+type ForecastTrigger struct {
+	// Answer What the agent answers KEDA now, as far as the server knows. Absent when it has no address.
+	Answer *struct {
+		// Pods At least 1, which leaves the decision to the other triggers.
+		Pods int32 `json:"pods"`
+
+		// Reason `Forecast`, or why it is 1: `NotReceived`, `Expired`, `Off`, `NotAccurate`,
+		// `TargetChanged`, `ClockWrong` or `ReadByAnother`, when the trigger of another
+		// ScaledObject reads the forecast of this one. There can be new ones.
+		Reason string `json:"reason"`
+
+		// ValidUntil Until when the agent uses this forecast without the server.
+		ValidUntil *time.Time `json:"validUntil,omitempty"`
+	} `json:"answer,omitempty"`
+
+	// Fallback Whether the ScaledObject has a `fallback`. Without one, no pods are removed
+	// while the agent is down. Absent until it is known.
+	Fallback *bool `json:"fallback,omitempty"`
+
+	// FallbackSupported Whether KEDA is 2.17 or newer, so that a `fallback` is safe. An older one scales
+	// to the fallback after a single failed read, however much load there is, so don't
+	// add one there. With `fallback: true` and this `false`, the workload can lose pods
+	// that it needs. Absent when the version isn't known; then treat it as `false`.
+	FallbackSupported *bool `json:"fallbackSupported,omitempty"`
+
+	// LastReadAt When KEDA last read it, at most 5 minutes late. Absent when it never did.
+	LastReadAt *time.Time      `json:"lastReadAt,omitempty"`
+	Reason     *ForecastReason `json:"reason,omitempty"`
+
+	// State - `notAdded`: Git doesn't have it. `reason` says why.
+	// - `proposed`: the pull request of the workload adds it. With the reason
+	//   `PullRequestClosed` it was closed.
+	// - `starting`: Git has it, but the ScaledObject doesn't yet (`reason` is `NotDeployed`), or
+	//   only for less than 10 minutes and KEDA has never read it.
+	// - `read`: KEDA has read it in the last 10 minutes.
+	// - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
+	// - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
+	//   the setting was changed to `show` or `off` in between.
+	// - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
+	//   request removes the trigger. `reason` says how far that is, or what prevents it:
+	//   `RemovalProposed` when the open pull request does it, `PullRequestClosed`,
+	//   `NotDeployed` when it is merged, `NotAnalyzed` before the next analysis,
+	//   `SharedFile` while another cluster wants the trigger, or why Sartor doesn't
+	//   write to Git, such as `RecommendOnly`, `WriteBackOff`, `Paused` or `Ignored`.
+	State ForecastTriggerState `json:"state"`
+
+	// URL The address in the cluster that KEDA reads. Absent when the agent has none.
+	URL *string `json:"url,omitempty"`
+}
+
+// ForecastTriggerState - `notAdded`: Git doesn't have it. `reason` says why.
+//   - `proposed`: the pull request of the workload adds it. With the reason
+//     `PullRequestClosed` it was closed.
+//   - `starting`: Git has it, but the ScaledObject doesn't yet (`reason` is `NotDeployed`), or
+//     only for less than 10 minutes and KEDA has never read it.
+//   - `read`: KEDA has read it in the last 10 minutes.
+//   - `notRead`: the ScaledObject has it, but KEDA doesn't read it. `reason` says what to check.
+//   - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
+//     the setting was changed to `show` or `off` in between.
+//   - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
+//     request removes the trigger. `reason` says how far that is, or what prevents it:
+//     `RemovalProposed` when the open pull request does it, `PullRequestClosed`,
+//     `NotDeployed` when it is merged, `NotAnalyzed` before the next analysis,
+//     `SharedFile` while another cluster wants the trigger, or why Sartor doesn't
+//     write to Git, such as `RecommendOnly`, `WriteBackOff`, `Paused` or `Ignored`.
+type ForecastTriggerState string
 
 // Freight What a stage of Kargo gets.
 type Freight struct {
@@ -3919,7 +4132,8 @@ type SavingsCounts = service.SavingsCounts
 type SavingsGroup = service.SavingsGroup
 
 // ScalingForecast Whether a forecast of the cpu load could start pods early enough. Absent while
-// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+// the setting `autoscaling.forecast` is `off`, unless the ScaledObject still has
+// the trigger. `trigger` says whether KEDA scales on it.
 type ScalingForecast = forecast.Report
 
 // ScalingForecastSeries defines model for ScalingForecastSeries.
