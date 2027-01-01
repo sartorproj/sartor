@@ -13,6 +13,7 @@ const LABELS: Record<string, string> = {
   clusterChanges: 'Changes in the clusters',
   consolidation: 'Node blockers',
   discovery: 'Search for workloads',
+  draining: 'Emptying nodes',
   gitWriteback: 'Pull requests',
   incidents: 'Incidents',
   integrations: 'Connections to other services',

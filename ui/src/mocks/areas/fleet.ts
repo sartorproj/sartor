@@ -30,7 +30,7 @@ const sizesOf = ({ savings: { cpu, memory } }: Schemas['Workload']) => ({
 
 const writeBackOf = (w: Schemas['Workload']): Schemas['WriteBack'] => ({ repository: REPOSITORY, path: `apps/${w.name}/values.yaml`, type: 'helm' });
 
-const FEATURES = ['alertEvidence', 'alertFixes', 'alertLogs', 'alertRoutes', 'alerts', 'clusterChanges', 'integrations', 'messages', 'promotions'];
+const FEATURES = ['alertEvidence', 'alertFixes', 'alertLogs', 'alertRoutes', 'alerts', 'clusterChanges', 'draining', 'integrations', 'messages', 'promotions'];
 
 export function serverInfo({ scenario }: MockContext): Schemas['ServerInfo'] {
   const reason = 'The server runs without a database';

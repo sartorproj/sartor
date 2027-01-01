@@ -1,6 +1,7 @@
 import { accessRoutes } from './areas/access.ts';
 import { alertsRoutes } from './areas/alerts.ts';
 import { applyingRoutes } from './areas/applying.ts';
+import { drainingRoutes } from './areas/draining.ts';
 import { fleetRoutes } from './areas/fleet.ts';
 import { integrationsRoutes } from './areas/integrations.ts';
 import { nodesRoutes } from './areas/nodes.ts';
@@ -10,7 +11,7 @@ import { makeFleet } from './fleet.ts';
 import { SCENARIOS, type ScenarioName } from './scenarios.ts';
 import { problem, type MockRoute } from './types.ts';
 
-export const ROUTES: MockRoute[] = [...applyingRoutes, ...fleetRoutes, ...savingsRoutes, ...setupRoutes, ...alertsRoutes, ...nodesRoutes, ...integrationsRoutes, ...accessRoutes];
+export const ROUTES: MockRoute[] = [...applyingRoutes, ...drainingRoutes, ...fleetRoutes, ...savingsRoutes, ...setupRoutes, ...alertsRoutes, ...nodesRoutes, ...integrationsRoutes, ...accessRoutes];
 
 const BASE = '/api/v2';
 

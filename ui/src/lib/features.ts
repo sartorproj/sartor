@@ -4,7 +4,7 @@ import type { Schemas } from './v2/client';
 type Info = Schemas['ServerInfo'] | undefined;
 
 /** As `/server-info` names them. Servers from before these features send no list at all. */
-export type Feature = 'integrations' | 'alerts' | 'messages' | 'alertEvidence' | 'alertLogs' | 'alertFixes' | 'alertRoutes' | 'clusterChanges' | 'promotions';
+export type Feature = 'integrations' | 'alerts' | 'messages' | 'alertEvidence' | 'alertLogs' | 'alertFixes' | 'alertRoutes' | 'clusterChanges' | 'promotions' | 'draining';
 
 /** Why a feature that the server knows is off. Undefined when it is on, and when the server doesn't know it. */
 export const offReason = (info: Info, feature: Feature): string | undefined => info?.missing.find((m) => m.feature === feature)?.reason;

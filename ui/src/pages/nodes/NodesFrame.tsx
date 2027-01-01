@@ -13,14 +13,14 @@ import { useSelectedClusters, useServer } from '@/lib/server';
 import { isFinal, isMissing, isUnavailable } from '@/lib/v2/client';
 import { consolidationQuery } from '@/lib/v2/queries';
 
-const PURPOSE = 'What keeps Karpenter and the Cluster Autoscaler from removing nodes. Sartor only reports it.';
+const PURPOSE = 'What keeps Karpenter and the Cluster Autoscaler from removing nodes.';
 
 function sentenceOf(items: ClusterNodes[]): string {
   const reports = items.flatMap(({ report }) => report ?? []);
   const nodes = reports.reduce((n, { totals }) => n + totals.nodes, 0);
   if (nodes === 0) return PURPOSE;
   const blocked = reports.reduce((n, { totals }) => n + totals.blocked, 0);
-  return `${blocked > 0 ? formatCount(blocked) : 'None'} of ${pluralCount(nodes, 'node')} ${blocked === 1 ? 'has' : 'have'} something that keeps the autoscaler from removing ${blocked === 1 ? 'it' : 'them'}. Sartor only reports it.`;
+  return `${blocked > 0 ? formatCount(blocked) : 'None'} of ${pluralCount(nodes, 'node')} ${blocked === 1 ? 'has' : 'have'} something that keeps the autoscaler from removing ${blocked === 1 ? 'it' : 'them'}.`;
 }
 
 /** The frame of both tabs. The lists come only where a report exists, because without one they say nothing. */

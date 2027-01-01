@@ -5,6 +5,7 @@ import { autoscalerName, blockerNodesPath, blockerTitle, effectOf, objectText, r
 import { formatCount, pluralCount } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Pill } from '../ops';
+import { FixInGit } from './FixInGit';
 
 /** What it is, which object to change, and whose pods it holds. */
 function BlockerWhat({ blocker: b, cluster, hidden }: { blocker: Blocker; cluster?: boolean; /** The search found a workload that isn't listed. */ hidden?: boolean }) {
@@ -62,7 +63,7 @@ function BlockerHolds({ blocker: b }: { blocker: Blocker }) {
   );
 }
 
-function BlockerFix({ fix, effect }: Pick<Blocker, 'fix' | 'effect'>) {
+function BlockerFix({ blocker: { fix, effect, cluster, code, object, resolvedAt } }: { blocker: Blocker }) {
   if (!fix) return <span className="text-muted-foreground">{effect === 'temporary' ? 'Goes by itself' : 'No fix known'}</span>;
   return (
     <div className="min-w-0 [overflow-wrap:anywhere]">
@@ -73,6 +74,7 @@ function BlockerFix({ fix, effect }: Pick<Blocker, 'fix' | 'effect'>) {
           <span>{fix.warning}</span>
         </p>
       )}
+      {!resolvedAt && <FixInGit cluster={cluster} code={code} object={object} fix={fix} />}
     </div>
   );
 }
@@ -130,7 +132,7 @@ export function BlockerList({ blockers, cluster, hidden }: { blockers: Blocker[]
               <BlockerHolds blocker={b} />
             </Part>
             <Part label={LABELS.fix}>
-              <BlockerFix fix={b.fix} effect={b.effect} />
+              <BlockerFix blocker={b} />
             </Part>
             <Part label={LABELS.saving}>
               <BlockerSaving blocker={b} />
