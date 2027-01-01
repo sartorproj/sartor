@@ -180,6 +180,9 @@ func (g *gitLog) gate(
 			return gate{}, err
 		}
 	}
+	if p.old != nil && p.usable() && askedFor(p.old) {
+		req.MinChangePercent = 0
+	}
 	if p.terms == nil && p.approved {
 		// These would be the values of the last analysis, and it can be incomplete.
 		return gate{}, g.policiesChanged()
@@ -442,7 +445,7 @@ func (p *proposal) changes(content approval.Content) (*unknownWrite, error) {
 	if err != nil {
 		return nil, err
 	}
-	digest = fmt.Sprint(digest, " ", closing)
+	digest = fmt.Sprint(digest, " ", closing, " ", p.req.MinChangePercent)
 	if p.known != nil && p.known.digest == digest {
 		return nil, nil
 	}
@@ -488,6 +491,9 @@ func (p *proposal) counts(content approval.Content) bool {
 // again goes on with the last request and its values, unless they would change more in Git by now
 // than it says.
 func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate, error) {
+	if p.last.State != approval.Pending {
+		p.req.MinChangePercent = 0 // What was approved is written, however little it is.
+	}
 	unknown, err := p.changes(p.last.Content)
 	if err != nil {
 		return gate{}, err
@@ -752,6 +758,11 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	return history.Finish(ctx, tx, g.job, into)
 }
 
+// askedFor tells whether somebody asked for the change, which counts however little it is.
+func askedFor(p *history.Proposal) bool {
+	return p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy)
+}
+
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this
 // reason. It returns true when both stay, because the reason goes away on its own or somebody
 // asked for the change. An approval whose write failed stays like an open request, so that the
@@ -767,7 +778,7 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 		return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: "The values in the open pull request aren't too low any more"})
 	}
 	soon := []string{"CooldownActive", engine.ReasonPodsDisagree, engine.ReasonSignalsUnavailable}
-	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
+	if askedFor(p) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}
 	message := why.Message

@@ -1661,10 +1661,10 @@ func TestApproval_Trigger(t *testing.T) {
 	assert.Zero(t, a.git.Commits())
 }
 
-// inGitWithMemory has a memory request in Git that is higher than the running 1Gi.
-func (a *approving) inGitWithMemory(memory string) {
+// inGitWithMoreMemory has a memory request in Git that is higher than the running 1Gi.
+func (a *approving) inGitWithMoreMemory() {
 	a.t.Helper()
-	a.git.SetFile("main", "east.yaml", strings.Replace(manifest, "memory: 1Gi", "memory: "+memory, 1))
+	a.git.SetFile("main", "east.yaml", strings.Replace(manifest, "memory: 1Gi", "memory: 2Gi", 1))
 }
 
 // TestApproval_KeptInGit has a memory request that stays as it is in Git. The open pull request can't
@@ -1681,7 +1681,7 @@ func TestApproval_KeptInGit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := newApproving(t, askFirst)
-			a.inGitWithMemory("2Gi")
+			a.inGitWithMoreMemory()
 			a.metrics.CPU = 0.125
 			a.approved()
 			a.apply()
@@ -1703,7 +1703,7 @@ func TestApproval_KeptInGit(t *testing.T) {
 // change than what is worth a pull request. Nobody is asked to approve that.
 func TestApproval_LittleLeft(t *testing.T) {
 	a := newApproving(t, askFirst)
-	a.inGitWithMemory("2Gi")
+	a.inGitWithMoreMemory()
 	a.metrics.CPU = 0.17
 	s := a.analyzeNow()
 	assert.Equal(t, engine.ReasonWriteBackSkipped, readyCondition(t, s).Reason)
@@ -1711,4 +1711,88 @@ func TestApproval_LittleLeft(t *testing.T) {
 	assert.Contains(t, readyCondition(t, s).Message, engine.SmallText)
 	assert.Zero(t, a.count("approvals"))
 	assert.Empty(t, a.git.PullRequests())
+}
+
+// TestApproval_LittleAskedFor has somebody who asks for that little change. An analysis that finds
+// the request neither ends it nor drops what was approved.
+func TestApproval_LittleAskedFor(t *testing.T) {
+	analyze := func(a *approving) { a.analyzeNow() }
+	for name, tt := range map[string]struct {
+		by   actor.Actor
+		then func(a *approving)
+	}{
+		"applied after the approval":     {person(ann), func(a *approving) { a.apply() }},
+		"analyzed after the approval":    {person(ann), analyze},
+		"asked with a key":               {actor.Actor{Kind: actor.APIKey, ID: "gone", Name: "ci"}, analyze},
+		"asked with the recovery key":    {actor.Actor{Kind: actor.Recovery, Name: "recovery"}, analyze},
+		"other values are found by then": {person(ann), nil},
+		"the policy is gone":             {person(ann), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			a.inGitWithMoreMemory()
+			a.metrics.CPU = 0.17
+			a.analyzeNow()
+			require.Zero(t, a.count("approvals"))
+			a.ask(tt.by)
+			r := a.request()
+
+			switch name {
+			case "the policy is gone":
+				a.exec("DELETE FROM policies")
+				a.analyzeNow()
+				assert.Equal(t, 1, a.git.Commits())
+				return
+			case "other values are found by then":
+				a.metrics.CPU = 0.14 // That is little too with the new policy, but the request is for other values.
+				a.replaced(`{"priority": 5, "settings": {"minChangePercent": 30}, "guardrails": {"approval": {"required": true}}}`)
+				a.analyzeNow()
+				next := a.request()
+				assert.NotEqual(t, r.ID, next.ID)
+				assert.Equal(t, approval.Pending, next.State, next.Message)
+				assert.Equal(t, []actor.Actor{tt.by}, next.Actors)
+				return
+			}
+			s := a.analyzeNow()
+			require.Equal(t, approval.Pending, a.request().State, a.request().Message)
+			assert.Equal(t, r.ID, a.request().ID)
+			assert.Equal(t, engine.ReasonWaitingForApproval, readyCondition(t, s).Reason)
+			require.NoError(t, a.decide(bob, a.request(), true))
+			tt.then(a)
+			assert.Equal(t, approval.Used, a.request().State, a.request().Message)
+			require.Equal(t, 1, a.git.Commits())
+			file, _ := a.git.File("sartor/east_payments_deployment_api", "east.yaml")
+			assert.Contains(t, file, "memory: 2Gi")
+			assert.NotContains(t, file, "cpu: 200m")
+		})
+	}
+}
+
+// TestApproval_LittleLeftByNow has a request that Sartor made on its own. It ends when Git gets a
+// higher value next to which little is left to change, unless somebody asked for the change too. What
+// was approved before is written.
+func TestApproval_LittleLeftByNow(t *testing.T) {
+	for name, tt := range map[string]struct {
+		then    func(a *approving)
+		state   approval.State
+		commits int
+	}{
+		"nobody did anything": {func(*approving) {}, approval.Ended, 0},
+		"somebody joined":     {func(a *approving) { a.ask(person(ann)) }, approval.Pending, 0},
+		"approved":            {func(a *approving) { require.NoError(t, a.decide(bob, a.request(), true)) }, approval.Used, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			a.metrics.CPU = 0.17
+			r := a.pending()
+			tt.then(a)
+			a.inGitWithMoreMemory()
+			a.analyzeNow()
+			assert.Equal(t, r.ID, a.request().ID)
+			assert.Equal(t, tt.state, a.request().State, a.request().Message)
+			assert.Equal(t, tt.commits, a.git.Commits())
+		})
+	}
 }
