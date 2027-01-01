@@ -291,7 +291,7 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	c.Items = important(list, maxChanges)
 	c.Status, c.Message = covered(c.Gaps, len(c.Items) > 0)
 	if more := len(list) - len(c.Items); more > 0 {
-		left = append(left, "Left out: "+plural(more, "change")+" that matter less or are further from the start")
+		left = append(left, "Left out: "+plural(more, "change")+" that matter less or are further from the "+a.edge())
 	}
 	if c.Message != "" {
 		left = append([]string{c.Message}, left...)
@@ -484,7 +484,7 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 		u.Until = a.now
 	}
 	if a.now.Sub(a.started) > maxAge {
-		u.Status, u.Message = NotSupported, "The alert began too long ago to ask for its usage"
+		u.Status, u.Message = NotSupported, "The "+a.edge()+" of the alert is too long ago to ask for its usage"
 		return nil
 	}
 	found, err := t.tailoringsOf(ctx, a)
@@ -558,7 +558,7 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 			missing = append(missing, "The metrics don't tell this of every container: "+strings.Join(unknown, ", "))
 		}
 		if early {
-			missing = append(missing, "Restarts and OOM kills since the alert aren't counted yet")
+			missing = append(missing, "Restarts and OOM kills since "+a.point()+" aren't counted yet")
 		}
 	}
 	kills, err := t.killedBefore(ctx, a)

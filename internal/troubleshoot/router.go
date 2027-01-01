@@ -497,7 +497,11 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 	case ended && a.state == stateLost:
 		return say("lost", "Nobody reports this alert any more, so it isn't known whether it is over", integration.UnknownState)
 	case ended:
-		return say("resolved", "It is over after "+length(a.ended.Sub(a.started)), integration.Resolved)
+		over := "It is over"
+		if !a.aroundEnd {
+			over += " after " + length(a.ended.Sub(a.started))
+		}
+		return say("resolved", over, integration.Resolved)
 	case !a.isFiring():
 		return nil
 	case again || n.state != stateFiring:

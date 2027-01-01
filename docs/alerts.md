@@ -45,7 +45,7 @@ A rollout that doesn't finish in time is a failure and never a cause.
 
 ## Evidence
 
-`GET /api/v2/alerts/{alert}/evidence` has everything. `startsAt` is the start that it is about. When an alert [fires again](alertmanager.md) within 30 minutes of its end, it keeps its `openedAt`, and the evidence, the messages and the logs are about the new start:
+`GET /api/v2/alerts/{alert}/evidence` has everything. `startsAt` is the start that it is about. When an alert [fires again](alertmanager.md) within 30 minutes of its end, it keeps its `openedAt`, and the evidence, the messages and the logs are about the new start. If it also ended before Sartor noticed, for example while the servers were away, nobody knows when that start was. Then `startsAt` is absent, the evidence is about the time around the end, a cause is never more than possible, and the message says only that the alert is over:
 
 | Part | What |
 |------|------|

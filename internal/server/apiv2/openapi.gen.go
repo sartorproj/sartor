@@ -1505,7 +1505,9 @@ type AlertEvidence struct {
 
 	// StartsAt The start that the evidence and its times are about, such as the 2 hours before
 	// it: when this `generation` of the alert began to fire. It is later than
-	// `openedAt` of the alert when it fired again. Absent when it isn't known.
+	// `openedAt` of the alert when it fired again. Absent when it isn't known, for
+	// example when it fired again and ended while the server was away. The evidence is
+	// then about the time around the end of the alert.
 	StartsAt *time.Time    `json:"startsAt,omitempty"`
 	Usage    UsageEvidence `json:"usage"`
 }

@@ -133,7 +133,7 @@ type MCPCause struct {
 // MCPEvidence is what is known about the time around the start of an alert.
 type MCPEvidence struct {
 	// StartsAt is the start that it is about, which is later than OpenedAt when the alert
-	// fired again. It is absent when it isn't known.
+	// fired again. It is absent when it isn't known, and then the evidence is about the end.
 	StartsAt *time.Time `json:"startsAt,omitempty"`
 	// Complete is false while some of it is still collected.
 	Complete      bool               `json:"complete"`

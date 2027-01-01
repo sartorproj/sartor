@@ -177,6 +177,9 @@ func assess(a *subject, e *Evidence) Cause {
 		if best.Kind != OutOfMemory && r.a.aboutKill() {
 			best.Reasons = append(best.Reasons, saysKill)
 		}
+		if a.aroundEnd {
+			best.Confidence = Possible // Nobody knows what was before the alert.
+		}
 		best.Missing = r.missing()
 		return *best
 	}
@@ -281,9 +284,9 @@ func (r *rules) memory() *Cause {
 	if at.IsZero() || old && r.trigger != nil && r.trigger.At.After(at) {
 		return r.toldMemory()
 	}
-	when, can := aroundTime(at, r.a.started), r.a.causesRounded(at)
+	when, can := r.a.aroundTime(at), r.a.causesRounded(at)
 	if exact {
-		when, can = apart(at, r.a.started), r.a.causes(at)
+		when, can = r.a.apart(at), r.a.causes(at)
 	}
 	if told := r.toldMemory(); (old || !can) && told != nil && told.Confidence == Likely {
 		return told // Metrics only have the last kill, and this is about an earlier one.
@@ -298,7 +301,7 @@ func (r *rules) memory() *Cause {
 		c.Reasons = append(c.Reasons, "That is a while before, so the alert can have another cause")
 	} else if !can {
 		c.Confidence = Possible
-		c.Reasons = append(c.Reasons, "That is after the start, so the alert can have another cause")
+		c.Reasons = append(c.Reasons, "That is after the "+r.a.edge()+", so the alert can have another cause")
 	}
 	if r.a.aboutKill() {
 		c.Reasons = append(c.Reasons, saysKill)
@@ -327,15 +330,15 @@ func warnsOfKill(c *clusterchanges.Change) bool {
 }
 
 // aroundTime is apart for a rounded time, and doesn't tell more than is known.
-func aroundTime(at, start time.Time) string {
-	first, last := start.Sub(at), start.Sub(at.Add(-rounded))
+func (a *subject) aroundTime(at time.Time) string {
+	first, last := a.started.Sub(at), a.started.Sub(at.Add(-rounded))
 	switch {
 	case first >= time.Minute:
-		return fmt.Sprintf("about %d to %d minutes before the alert", int(first.Minutes()), int(last.Minutes()))
+		return fmt.Sprintf("about %d to %d minutes before %s", int(first.Minutes()), int(last.Minutes()), a.point())
 	case last >= -startsWithin:
-		return "around the start of the alert. The metrics know the time only to within " + plural(int(rounded.Minutes()), "minute")
+		return "around the " + a.edge() + " of the alert. The metrics know the time only to within " + plural(int(rounded.Minutes()), "minute")
 	}
-	return fmt.Sprintf("about %d to %d minutes after the alert", int(-last.Minutes()), int(-first.Minutes()))
+	return fmt.Sprintf("about %d to %d minutes after %s", int(-last.Minutes()), int(-first.Minutes()), a.point())
 }
 
 // saysKill is a reason for a cause when the alert itself is about such a kill.
@@ -363,7 +366,7 @@ func (r *rules) toldMemory() *Cause {
 		if x.Kind != clusterchanges.KubernetesEvent || !r.a.causes(x.At) {
 			continue
 		}
-		switch text := describe(x) + ", " + apart(x.At, r.a.started); {
+		switch text := describe(x) + ", " + r.a.apart(x.At); {
 		case warnsOfKill(x):
 			if !warned {
 				reasons, warned = append(reasons, "Kubernetes warned about it: "+text), true
@@ -389,11 +392,11 @@ func (r *rules) toldMemory() *Cause {
 	}
 	c.Reasons = append(c.Reasons, r.kills(name)...)
 	if n := r.restarts(); n > 0 {
-		c.Reasons = append(c.Reasons, restartedText(n))
+		c.Reasons = append(c.Reasons, r.restartedText(n))
 	}
 	switch {
 	case none:
-		c.Reasons = append(c.Reasons, "The metrics have no such kill in the hour before the alert, so it can be older")
+		c.Reasons = append(c.Reasons, "The metrics have no such kill in the hour before "+r.a.point()+", so it can be older")
 	case failing != "" || warned:
 		c.Confidence = Likely
 	default:
@@ -401,7 +404,7 @@ func (r *rules) toldMemory() *Cause {
 	}
 	if t := r.trigger; t != nil {
 		c.Change = t.ChangeID
-		c.Reasons = append(c.Reasons, describe(t)+" "+apart(t.At, r.a.started)+r.bySartor(t))
+		c.Reasons = append(c.Reasons, describe(t)+" "+r.a.apart(t.At)+r.bySartor(t))
 	}
 	r.addLimits(c, name, r.a.started)
 	return c
@@ -418,7 +421,7 @@ func (r *rules) kills(name string) []string {
 	if n == 0 || n == 1 && !atLeast {
 		return nil // The kill itself is a reason already.
 	}
-	return []string{"The metrics have " + killsText(n, atLeast) + " around the alert"}
+	return []string{"The metrics have " + killsText(n, atLeast) + " around " + r.a.point()}
 }
 
 func killsText(n int32, atLeast bool) string {
@@ -456,7 +459,7 @@ func (r *rules) addLimits(c *Cause, name string, at time.Time) {
 			continue
 		}
 		c.Change = x.ChangeID
-		c.Reasons = append(c.Reasons, "Its memory limit was lowered "+apart(x.At, r.a.started)+r.bySartor(x))
+		c.Reasons = append(c.Reasons, "Its memory limit was lowered "+r.a.apart(x.At)+r.bySartor(x))
 		break
 	}
 }
@@ -500,8 +503,8 @@ func (r *rules) restarts() (n int) {
 	return n
 }
 
-func restartedText(n int) string {
-	return "Containers were restarted at least " + times(n) + " around the alert"
+func (r *rules) restartedText(n int) string {
+	return "Containers were restarted at least " + times(n) + " around " + r.a.point()
 }
 
 // failed is about pods that don't run, with the change before that if there is one.
@@ -521,7 +524,7 @@ func (r *rules) failed() *Cause {
 		if told[what] = true; len(told) > maxFailures {
 			continue
 		}
-		text := upper(what) + ", first seen " + apart(f.At, r.a.started)
+		text := upper(what) + ", first seen " + r.a.apart(f.At)
 		if m := firstLine(f.Message); m != "" {
 			text += ": " + m
 		}
@@ -531,12 +534,12 @@ func (r *rules) failed() *Cause {
 		reasons = append(reasons, plural(more, "other thing")+" went wrong as well")
 	}
 	if restarts > 0 {
-		reasons = append(reasons, restartedText(restarts))
+		reasons = append(reasons, r.restartedText(restarts))
 	}
 	t := r.trigger
 	if t == nil {
 		if r.during != nil {
-			reasons = append(reasons, describe(r.during)+" "+apart(r.during.At, r.a.started)+", but pods already failed before that")
+			reasons = append(reasons, describe(r.during)+" "+r.a.apart(r.during.At)+", but pods already failed before that")
 		}
 		return &Cause{
 			Confidence: Possible, Kind: PodsFail, Summary: "Pods of the workload don't run as they should: " + failures[r.failing[0].Reason],
@@ -550,7 +553,7 @@ func (r *rules) failed() *Cause {
 		// Restarts are counted from an hour before, so some can be older than the change.
 		c.Reasons = append(c.Reasons, "It isn't known whether they came after the change")
 	case r.failing[0].At.After(r.a.started.Add(startsWithin)):
-		c.Reasons = append(c.Reasons, "That began only after the alert")
+		c.Reasons = append(c.Reasons, "That began only after "+r.a.point())
 	case r.twice:
 		c.Reasons = append(c.Reasons, "Something else was changed later, and pods also failed after that")
 	case r.gapAfter(t):
@@ -628,12 +631,12 @@ func (r *rules) near() *Cause {
 
 // about returns a possible cause for a change.
 func (r *rules) about(t *clusterchanges.Change) *Cause {
-	c := &Cause{Confidence: Possible, Kind: Settings, Change: t.ChangeID, Summary: describe(t) + " " + apart(t.At, r.a.started) + r.bySartor(t)}
+	c := &Cause{Confidence: Possible, Kind: Settings, Change: t.ChangeID, Summary: describe(t) + " " + r.a.apart(t.At) + r.bySartor(t)}
 	if t.Kind == clusterchanges.Rollout || slices.ContainsFunc(t.Fields, func(f clusterchanges.Field) bool { _, field := fieldOf(f.Path); return field == "image" }) {
 		c.Kind = Rollout
 	}
 	if n := len(r.others(t)); n > 0 {
-		c.Reasons = append(c.Reasons, plural(n, "other change")+" in the "+strconv.Itoa(int(near.Minutes()))+" minutes before the alert")
+		c.Reasons = append(c.Reasons, plural(n, "other change")+" in the "+strconv.Itoa(int(near.Minutes()))+" minutes before "+r.a.point())
 	}
 	return c
 }
@@ -682,7 +685,7 @@ func (r *rules) throttling() *Cause {
 	}
 	return &Cause{
 		Confidence: Possible, Kind: CPUThrottling, Summary: "The container " + name + " needs more CPU than its limit",
-		Reasons: []string{fmt.Sprintf("It was slowed down in %.0f%% of the time around the alert", most)},
+		Reasons: []string{fmt.Sprintf("It was slowed down in %.0f%% of the time around %s", most, r.a.point())},
 	}
 }
 
@@ -691,7 +694,7 @@ func (r *rules) ownChange() *Cause {
 		p := &r.e.Sartor.Items[i]
 		if at := liveAt(p); !at.IsZero() && at.Sub(r.a.started) >= -before && at.Sub(r.a.started) <= late {
 			return &Cause{
-				Confidence: Possible, Kind: SartorChange, Summary: "Sartor's pull request #" + strconv.Itoa(p.Record.PRNumber) + " went live " + apart(at, r.a.started),
+				Confidence: Possible, Kind: SartorChange, Summary: "Sartor's pull request #" + strconv.Itoa(p.Record.PRNumber) + " went live " + r.a.apart(at),
 				Reasons: []string{"Nothing else shows that the alert comes from it"},
 			}
 		}
@@ -701,6 +704,9 @@ func (r *rules) ownChange() *Cause {
 
 // missing says what a cause could be hidden in.
 func (r *rules) missing() (out []string) {
+	if r.a.aroundEnd && !r.a.missed {
+		out = append(out, "When the alert began isn't known, so this is about the time around its end")
+	}
 	for _, p := range []struct {
 		part *Part
 		name string
@@ -716,16 +722,32 @@ func (r *rules) missing() (out []string) {
 	return out
 }
 
-// apart says how long something was before or after the start.
-func apart(at, start time.Time) string {
-	d := start.Sub(at)
+// edge is the one of the alert that times are compared with.
+func (a *subject) edge() string {
+	if a.aroundEnd {
+		return "end"
+	}
+	return "start"
+}
+
+// point is edge in a sentence. The start is simply the alert.
+func (a *subject) point() string {
+	if a.aroundEnd {
+		return "the end of the alert"
+	}
+	return "the alert"
+}
+
+// apart says how long something was before or after the alert.
+func (a *subject) apart(at time.Time) string {
+	d := a.started.Sub(at)
 	switch {
 	case d.Abs() < time.Minute:
-		return "within a minute of the alert"
+		return "within a minute of " + a.point()
 	case d > 0:
-		return length(d) + " before the alert"
+		return length(d) + " before " + a.point()
 	}
-	return length(-d) + " after the alert"
+	return length(-d) + " after " + a.point()
 }
 
 func length(d time.Duration) string {
