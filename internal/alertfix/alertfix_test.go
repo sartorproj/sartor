@@ -1072,6 +1072,22 @@ func TestFix_NeedsMoreWhileOpen(t *testing.T) {
 	shows(w.fix())
 }
 
+// TestFix_RaisedByAnalysis has a normal analysis that writes more, when it may write again.
+func TestFix_RaisedByAnalysis(t *testing.T) {
+	w := newWorld(t)
+	_, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+	w.mu.Lock()
+	w.signals["oom_memory"] = 615 << 20
+	w.mu.Unlock()
+	w.analyze()
+	require.Contains(t, limitOf(w.file()), "memory: 738Mi")
+	assert.Contains(t, w.git.Body(1), "- The pull request has more than this fix asked for by now: a memory request of 738Mi instead of 615Mi for the container app")
+	assert.NotContains(t, w.git.Body(1), "were raised to")
+	assert.Equal(t, "738Mi", w.fix().After[0].Limits.Memory.String())
+}
+
 // TestFix_AfterMoreWasNeeded asks for a fix when the pull request was raised to more already.
 func TestFix_AfterMoreWasNeeded(t *testing.T) {
 	w := newWorld(t, func(w *world) { w.signals["oom_kills"], w.signals["oom_events"] = 0, 0 })
