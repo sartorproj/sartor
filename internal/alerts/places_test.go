@@ -184,6 +184,39 @@ func TestPlace_LabelsChange(t *testing.T) {
 	}
 }
 
+// The logs are for those who may see the workload they are of.
+func TestPlace_LogsStayBehind(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster string
+		labels  map[string]string
+		kept    bool
+	}{
+		"the same":        {"east", aboutWeb(), true},
+		"other workload":  {"east", labels("namespace", "bank", "deployment", "vault"), false},
+		"other cluster":   {"west", aboutWeb(), false},
+		"unknown cluster": {"north", aboutWeb(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := placesFixture(t)
+			f.exec("INSERT INTO clusters (name) VALUES ('west')")
+			f.object(groupApps, "v1", kindDeployment, "bank", "vault", nil, nil)
+			s := aboutWebSignal("x")
+			f.signed("1", s)
+			id := f.one().ID
+			f.exec(`INSERT INTO alert_logs (alert_id, pod, container, previous, generation, source, sealed, line_count, truncated, redacted, expires_at)
+				VALUES ($1, '', '', false, 1, 'agent', '', 1, false, 0, now() + interval '1 day')`, id)
+			f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT 'alert-logs', id, cluster_id, '1' FROM alerts")
+			s.Cluster, s.Labels = c.cluster, c.labels
+			f.signed("2", s)
+			require.Equal(t, id, f.one().ID)
+			var logs, reads bool
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&logs, &reads) },
+				"SELECT EXISTS (SELECT FROM alert_logs), EXISTS (SELECT FROM jobs WHERE kind = 'alert-logs')"))
+			assert.Equal(t, []bool{c.kept, c.kept}, []bool{logs, reads})
+		})
+	}
+}
+
 func aboutWebSignal(id string) integration.Signal {
 	return integration.Signal{
 		Type: integration.AlertSignal, Fingerprint: id, GroupKey: "g", State: integration.Firing, Severity: integration.Warning,

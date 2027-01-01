@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -188,6 +189,9 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		}
 		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
 			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
+		if (about{p.clusterID(), p.workload}) != u.about[id] {
+			alertlogs.Forget(changes, id)
+		}
 		u.touched[id] = true
 		for _, s := range groups[id][first] {
 			result[s.Fingerprint] = a

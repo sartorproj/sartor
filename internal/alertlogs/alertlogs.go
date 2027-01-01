@@ -192,6 +192,20 @@ func (s *Store) Find(ctx context.Context, scope visible.Scope, id string) (Alert
 	return a, err
 }
 
+// place is the workload that the logs are of. An alert can be about another one later.
+type place struct{ cluster, namespace, group, kind, name string }
+
+func (a Alert) place() place { return place{a.Cluster, a.Namespace, a.Group, a.Kind, a.Name} }
+
+// storedSQL are the rows of an alert, while it is about the same workload as when it was found.
+const storedSQL = `FROM alert_logs l JOIN alerts a ON a.id = l.alert_id
+	WHERE l.alert_id = $1 AND l.generation = $2 AND expires_at > now()
+		AND (coalesce(a.cluster_id, 0), a.namespace, a.api_group, a.kind, a.name) = ($3, $4, $5, $6, $7)`
+
+func (a Alert) storedArgs() []any {
+	return []any{a.ID, a.generation, a.clusterID, a.Namespace, a.Group, a.Kind, a.Name}
+}
+
 // startedSQL is when the newest signal of the alert a began. A clock can be ahead.
 const startedSQL = `least(now(), coalesce((SELECT max(starts_at) FROM alert_signals WHERE alert_id = a.id AND state = 'firing'), a.opened_at))`
 
@@ -224,8 +238,7 @@ func (s *Store) Summarize(ctx context.Context, id string) (Summary, error) {
 	var sealed []byte
 	err = s.DB.Query(ctx, func(rows pgx.Rows) error {
 		return rows.Scan(&out.Lines, &out.ReadAt, &out.ExpiresAt, &sealed)
-	}, `SELECT line_count, read_at, expires_at, sealed FROM alert_logs
-		WHERE alert_id = $1 AND generation = $2 AND pod = '' AND container = '' AND expires_at > now()`, a.ID, a.generation)
+	}, `SELECT line_count, read_at, expires_at, sealed `+storedSQL+` AND pod = '' AND container = ''`, a.storedArgs()...)
 	switch {
 	case err != nil:
 		return Summary{}, err
@@ -342,8 +355,8 @@ func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 		}
 		items = append(items, i)
 		return nil
-	}, `SELECT pod, container, previous, source, sealed, truncated, redacted, read_at, expires_at FROM alert_logs
-		WHERE alert_id = $1 AND generation = $2 AND expires_at > now() ORDER BY pod, container, previous DESC`, a.ID, a.generation)
+	}, `SELECT pod, container, previous, source, sealed, truncated, redacted, read_at, expires_at `+storedSQL+`
+		ORDER BY pod, container, previous DESC`, a.storedArgs()...)
 	switch {
 	case err != nil || out == nil:
 		return nil, err
