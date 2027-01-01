@@ -7597,7 +7597,7 @@ components:
       properties:
         pod: {type: string}
         container: {type: string}
-        previous: {type: boolean, description: Whether it is the container before the last restart.}
+        previous: {type: boolean, description: "Whether it is the container before the last restart. Integrations don't tell, so it is false for them, and their lines can be from before a restart."}
         source: {type: string, description: "`agent`, or the `id` of an integration."}
         lines:
           type: array

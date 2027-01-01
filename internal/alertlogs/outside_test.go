@@ -104,8 +104,8 @@ func (s *logService) asked() (out []string) {
 // services connects one with each of these names.
 func (f *fixture) services(names ...string) []*logService {
 	f.Helper()
-	var out []*logService
-	var providers []integration.Provider
+	out := make([]*logService, 0, len(names))
+	providers := make([]integration.Provider, 0, len(names))
 	for _, name := range names {
 		s := &logService{}
 		out = append(out, s)

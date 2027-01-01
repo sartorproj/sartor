@@ -546,7 +546,9 @@ func namesOf(cluster, publicURL string) (string, error) {
 }
 
 // newAlertLogs returns what reads the logs of alerts. db and agents can be nil.
-func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, integrations *integration.Set, log logr.Logger) *alertlogs.Store {
+func newAlertLogs(
+	db *database.DB, sealer *seal.Sealer, agents *agentServer, integrations *integration.Set, log logr.Logger,
+) *alertlogs.Store {
 	if db == nil {
 		return nil
 	}

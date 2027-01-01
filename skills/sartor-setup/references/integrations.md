@@ -103,13 +103,13 @@ It only reads. [Documentation](https://github.com/sartorproj/sartor/blob/main/do
 
 - The user creates an application key of a service account with only `timeseries_query` for metrics, and `logs_read_data` for logs.
 - **Metrics,** in place of Prometheus: a Secret `datadog`, and the source in the settings for metrics. The chart can't combine it with an address of Prometheus or with discovery, so leave both out. Say before that Sartor then only shows workloads that have a Tailoring or that a policy selects, and not what all of them could save.
-- **Logs:** the keys for logs.
+- **Logs:** the keys for logs. Say before that alerts then read from Datadog what the agent can't read, and that the server stores these lines for 7 days. [Details](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-from-other-services)
 
 ## Loki and ClickHouse for logs
 
 They only read. [Loki](https://github.com/sartorproj/sartor/blob/main/docs/loki.md), [ClickHouse](https://github.com/sartorproj/sartor/blob/main/docs/clickhouse-logs.md)
 
-**Say first that alerts don't read these logs yet,** and only have those that the agent reads. Today the connection can only be set up and tested. Ask whether the user still wants it.
+**Say first what this does:** alerts read from here what the agent can't read, because there is no agent, its access to logs is off, or the pod is gone. The server then stores these lines for 7 days. The list of namespaces of the agent doesn't count here, so the login should only see what may be in Sartor. [Details](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-from-other-services)
 
 1. Ask how the logs get there. That decides the names of the labels or columns. The defaults are for Promtail or Alloy, and for the table `otel_logs` of the OpenTelemetry collector.
 2. Ask whether the logs have the name of the cluster, and whether it is the same as in Sartor. If all logs are from this cluster and none say so, the key that ends with `_CLUSTER` has its name.

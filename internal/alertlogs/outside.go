@@ -174,8 +174,8 @@ func (o *outsiders) note(text string) {
 // said returns what people should know of the services.
 func (o *outsiders) said() []string {
 	notes := o.notes
-	for _, service := range slices.Sorted(maps.Keys(o.lacks)) {
-		notes = append(notes, service+" has no lines of "+list(o.lacks[service]))
+	for _, n := range slices.Sorted(maps.Keys(o.lacks)) {
+		notes = append(notes, n+" has no lines of "+list(o.lacks[n]))
 	}
 	return notes
 }

@@ -39,6 +39,8 @@ const (
 	quietNamespace = "example-quiet"
 	logWorkload    = "example-web"
 	logContainer   = "app"
+	// bareCluster has no agent.
+	bareCluster = "example-bare"
 	// fromKubernetes is what the container writes itself, and the services don't have.
 	fromKubernetes = "written by the container"
 )
@@ -86,7 +88,7 @@ func TestAlertLogSources(t *testing.T) {
 		clickhouse: toCollector(nodePort(t, c, 30318)),
 	}
 	t.Cleanup(a.checkLogs)
-	a.sartor.recording(t)
+	a.recording(t)
 	for _, in := range []string{logsNamespace, quietNamespace} {
 		a.deploy(t, in)
 	}
@@ -113,6 +115,20 @@ func TestAlertLogSources(t *testing.T) {
 		logs := a.read(t, a.fire(t, quietNamespace, pod), "ready")
 		a.from(t, logs, "clickhouse", pod, "the agent doesn't read this")
 	})
+	t.Run("no agent", func(t *testing.T) {
+		// The controller reports workloads like this from a cluster without an agent.
+		a.sql(t, "INSERT INTO clusters (name) VALUES ('"+bareCluster+"') ON CONFLICT DO NOTHING")
+		a.sql(t, "INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, '"+logsNamespace+"', 'apps', 'Deployment', '"+
+			logWorkload+"', '' FROM clusters WHERE name = '"+bareCluster+"' ON CONFLICT DO NOTHING")
+		pod := a.deleted(t)
+		lines := a.lines(logsNamespace, pod, "nobody else reads this", "password="+workerPassword)
+		for i := range lines {
+			lines[i].cluster = bareCluster
+		}
+		a.clickhouse(t, append(a.lines(logsNamespace, pod, "of another cluster"), lines...))
+		id := a.fireIn(t, bareCluster, logsNamespace, pod)
+		a.from(t, a.read(t, id, "ready"), "clickhouse", pod, "nobody else reads this")
+	})
 	t.Run("service down", func(t *testing.T) {
 		pod := a.deleted(t)
 		a.scale(t, "integration-env/loki", 0)
@@ -132,17 +148,21 @@ func TestAlertLogSources(t *testing.T) {
 		a.scale(t, "sartor-agent/sartor-agent", 0)
 		defer func() {
 			a.scale(t, "sartor-agent/sartor-agent", 1)
-			a.sartor.recording(t)
+			a.recording(t)
 		}()
 		a.loki(t, a.lines(logsNamespace, pod, "without an agent", "password="+workerPassword))
 		id := a.fire(t, logsNamespace, pod)
 		time.Sleep(15 * time.Second)
 		assert.Empty(t, a.read(t, id, "pending", "unavailable").Items, "it may come back in a moment")
 		// Nobody wants to wait for 5 minutes.
-		a.kubectl(t.Context(), "exec", "deployment/postgresql", "--", "psql", "-U", "sartor", "sartor", "-c",
-			"UPDATE agents SET last_seen_at = now() - interval '6 minutes'")
+		a.sql(t, "UPDATE agents SET last_seen_at = now() - interval '6 minutes'")
 		a.from(t, a.read(t, id, "ready"), "loki", pod, "without an agent")
 	})
+}
+
+func (a *logAlerts) sql(t *testing.T, statement string) {
+	t.Helper()
+	a.kubectl(t.Context(), "exec", "deployment/postgresql", "--", "psql", "--username=sartor", "--dbname=sartor", "--set=ON_ERROR_STOP=1", "--command", statement)
 }
 
 // from checks that the logs are these two lines of a service, without the password.
@@ -167,16 +187,23 @@ func (a *logAlerts) lines(in, pod string, texts ...string) []logLine {
 }
 
 // fire sends an alert like Alertmanager, and returns its id.
-func (a *logAlerts) fire(t *testing.T, in, pod string) (id string) {
+func (a *logAlerts) fire(t *testing.T, in, pod string) string {
+	t.Helper()
+	return a.fireIn(t, testCluster, in, pod)
+}
+
+func (a *logAlerts) fireIn(t *testing.T, cluster, in, pod string) (id string) {
 	t.Helper()
 	name := "ExampleLogs" + fmt.Sprint(time.Now().UnixNano())
-	labels := map[string]string{"alertname": name, "cluster": testCluster, "namespace": in, "deployment": logWorkload, "pod": pod, "container": logContainer}
-	started := time.Now().Add(-5 * time.Minute / 2)
+	labels := map[string]string{"alertname": name, "cluster": cluster, "namespace": in, "deployment": logWorkload, "pod": pod, "container": logContainer}
+	started, sent := time.Now().Add(-5*time.Minute/2), 0
 	eventually(t, "the alert has its workload", time.Minute, func(ctx context.Context) error {
-		// The agent sends new workloads every 10 seconds, and an alert gets its own when it is repeated.
+		// The agent sends new workloads every 10 seconds, and an alert gets its own when it is
+		// repeated. The same delivery within a minute would be ignored.
+		sent++
 		postJSON(t, a.address+"/api/v2/alert-receivers/alertmanager", map[string]string{"Authorization": "Bearer " + a.alertToken}, map[string]any{
 			"version": "4", "groupKey": name, "status": "firing", "receiver": "sartor", "groupLabels": labels, "commonLabels": labels,
-			"alerts": []any{map[string]any{"status": "firing", "labels": labels, "startsAt": started, "fingerprint": name[len(name)-16:]}},
+			"alerts": []any{map[string]any{"status": "firing", "labels": labels, "annotations": map[string]string{"description": fmt.Sprint("sent ", sent)}, "startsAt": started, "fingerprint": name[len(name)-16:]}},
 		})
 		var list struct {
 			Items []struct {

@@ -164,73 +164,7 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, last outside, b
 	for _, i := range there {
 		r.lines, r.size = r.lines-len(i.Lines), r.size-i.size()
 	}
-	// Those that are there count, also when the alert is about other pods now.
-	pods := map[string]bool{}
-	for _, i := range there {
-		pods[i.Pod] = true
-	}
-	var asks []name
-	for _, pod := range t.pods {
-		if !pods[pod] && len(pods) >= maxPods {
-			for _, container := range t.containers {
-				r.problems = append(r.problems, problem{name{pod, container, false}, reasonNoRoom})
-			}
-			continue
-		}
-		pods[pod] = true
-		for _, container := range t.containers {
-			// The container before a restart says why it ended. It is read last, because the
-			// log of one that restarts in between is then seen in both.
-			current, previous := name{pod, container, false}, name{pod, container, true}
-			switch {
-			case slices.ContainsFunc(there, func(i Item) bool {
-				return i.Source != sourceAgent && i.Pod == pod && (container == anyContainer || i.Container == container)
-			}):
-				// It has all runs of the container.
-			case unread != nil:
-				if r.find(current) < 0 {
-					r.problems = append(r.problems, problem{current, unread})
-				}
-			case r.find(current) < 0:
-				// If the previous one is there, it can be from before another restart.
-				asks = append(asks, current, previous)
-			case r.find(previous) < 0:
-				asks = append(asks, previous)
-			}
-		}
-	}
-	if len(asks) > maxReads {
-		for _, n := range asks[maxReads:] {
-			r.problems = append(r.problems, problem{n, reasonNoRoom})
-		}
-		asks = asks[:maxReads]
-	}
-	slow := map[string]*reason{}
-	gone := map[name]bool{}
-	for n, ask := range asks {
-		if ask.previous && gone[name{ask.pod, ask.container, false}] {
-			continue // Deleted pods are asked for again and again, so once has to do.
-		}
-		if reason := slow[ask.pod]; reason != nil {
-			r.problems = append(r.problems, problem{ask, reason})
-			continue
-		}
-		if len(r.items) >= maxReads && r.find(ask) < 0 {
-			r.problems = append(r.problems, problem{ask, reasonNoRoom})
-			continue
-		}
-		reason := r.ask(ctx, ask, len(asks)-n)
-		if reason != nil && reason.stops {
-			for _, n := range asks[n+1:] {
-				r.problems = append(r.problems, problem{n, reason})
-			}
-			break
-		}
-		gone[ask] = t.recorded && reason == reasonGone
-		if reason == reasonSlow || reason == reasonFailed {
-			slow[ask.pod] = reason // Its node may be the reason.
-		}
-	}
+	r.askAgent(ctx, r.plan(t, unread), t.recorded)
 	r.extend(ctx)
 	r.askOutside(ctx, sources, last)
 	slices.SortStableFunc(r.items, func(a, b Item) int {
@@ -259,6 +193,81 @@ type reading struct {
 	lines, size int
 	// fresh are the logs that were read now.
 	fresh map[name]bool
+}
+
+// plan returns the logs that the agent is asked for. unread is why it can't be, or nil.
+func (r *reading) plan(t target, unread *reason) (asks []name) {
+	// Those that are there count, also when the alert is about other pods now.
+	pods := map[string]bool{}
+	for _, i := range r.there {
+		pods[i.Pod] = true
+	}
+	for _, pod := range t.pods {
+		if !pods[pod] && len(pods) >= maxPods {
+			for _, container := range t.containers {
+				r.problems = append(r.problems, problem{name{pod, container, false}, reasonNoRoom})
+			}
+			continue
+		}
+		pods[pod] = true
+		for _, container := range t.containers {
+			// The container before a restart says why it ended. It is read last, because the
+			// log of one that restarts in between is then seen in both.
+			current, previous := name{pod, container, false}, name{pod, container, true}
+			switch {
+			case slices.ContainsFunc(r.there, func(i Item) bool {
+				return i.Source != sourceAgent && i.Pod == pod && (container == anyContainer || i.Container == container)
+			}):
+				// It has all runs of the container.
+			case unread != nil:
+				if r.find(current) < 0 {
+					r.problems = append(r.problems, problem{current, unread})
+				}
+			case r.find(current) < 0:
+				// If the previous one is there, it can be from before another restart.
+				asks = append(asks, current, previous)
+			case r.find(previous) < 0:
+				asks = append(asks, previous)
+			}
+		}
+	}
+	if len(asks) > maxReads {
+		for _, n := range asks[maxReads:] {
+			r.problems = append(r.problems, problem{n, reasonNoRoom})
+		}
+		asks = asks[:maxReads]
+	}
+	return asks
+}
+
+// askAgent asks the agent for logs. recorded tells whether it reports pods as they come and go.
+func (r *reading) askAgent(ctx context.Context, asks []name, recorded bool) {
+	slow := map[string]*reason{}
+	gone := map[name]bool{}
+	for n, ask := range asks {
+		if ask.previous && gone[name{ask.pod, ask.container, false}] {
+			continue // Deleted pods are asked for again and again, so once has to do.
+		}
+		if reason := slow[ask.pod]; reason != nil {
+			r.problems = append(r.problems, problem{ask, reason})
+			continue
+		}
+		if len(r.items) >= maxReads && r.find(ask) < 0 {
+			r.problems = append(r.problems, problem{ask, reasonNoRoom})
+			continue
+		}
+		reason := r.ask(ctx, ask, len(asks)-n)
+		if reason != nil && reason.stops {
+			for _, n := range asks[n+1:] {
+				r.problems = append(r.problems, problem{n, reason})
+			}
+			break
+		}
+		gone[ask] = recorded && reason == reasonGone
+		if reason == reasonSlow || reason == reasonFailed {
+			slow[ask.pod] = reason // Its node may be the reason.
+		}
+	}
 }
 
 func (r *reading) find(n name) int {
