@@ -479,7 +479,7 @@ func TestStore_CreatedAgain(t *testing.T) {
 	assert.Zero(t, f.count("jobs"), "the other one doesn't come back")
 
 	f.cluster.set(other+"/app", nil)
-	f.alert("b", 58*time.Minute, labels("", ""))
+	f.alert("b", 45*time.Minute, labels("", ""))
 	f.work()
 	assert.Equal(t, 1, f.count("jobs"))
 	f.exec("UPDATE alert_signals SET starts_at = now() - interval '1 hour' WHERE alert_id = 'b'")
@@ -492,6 +492,30 @@ func TestStore_CreatedAgain(t *testing.T) {
 	f.work()
 	assert.Equal(t, Gone, f.get("c").Status)
 	assert.Zero(t, f.count("jobs"))
+}
+
+// Asking for pods that are gone takes reads of the agent, and looking for an unknown one doesn't.
+func TestResult_Again(t *testing.T) {
+	gone := &result{recorded: true, problems: []problem{{reason: reasonGone}}}
+	unknown := &result{why: "none is known", recorded: true}
+	for _, test := range []struct {
+		r     *result
+		since time.Duration
+		next  time.Duration
+	}{
+		{gone, 0, time.Minute},
+		{gone, 10 * time.Minute, time.Minute},
+		{gone, 11 * time.Minute, 10 * time.Minute},
+		{gone, 49 * time.Minute, 10 * time.Minute},
+		{gone, 50 * time.Minute, 0},
+		{unknown, 11 * time.Minute, time.Minute},
+		{unknown, 58 * time.Minute, time.Minute},
+		{unknown, 59 * time.Minute, 0},
+		{&result{problems: gone.problems}, 0, 0},
+	} {
+		assert.Equal(t, test.next, test.r.again(test.since), "%v after %s", test.r, test.since)
+	}
+	assert.Equal(t, time.Minute, reasonUnknown.again, "it stays the same")
 }
 
 // What was read stays when a later try finds less.

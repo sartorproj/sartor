@@ -55,6 +55,10 @@ type reason struct {
 
 const soon, patient = time.Hour, latest
 
+// often is how long after the start deleted pods are asked for every minute. Then it is how
+// long it takes until the next time.
+const often = 10 * time.Minute
+
 var (
 	reasonAway = &reason{Unavailable, "the agent of the cluster is not connected to the server that asked it", true, time.Minute, soon}
 	reasonOld  = &reason{AgentTooOld, "the agent of the cluster can't read logs", true, 0, 0}
@@ -481,7 +485,11 @@ func (r *result) again(sinceStart time.Duration) (next time.Duration) {
 	gone := func(p problem) bool { return p.reason == reasonGone }
 	if r.why != "" || r.recorded && len(r.items) == 0 && slices.ContainsFunc(problems, gone) {
 		// The agent can know a deleted pod, and a moment later the one that came after it.
-		problems = append(slices.Clone(problems), problem{reason: reasonUnknown})
+		unknown := *reasonUnknown
+		if r.why == "" && sinceStart > often {
+			unknown.again = often // Each try asks the agent, which allows only so many reads.
+		}
+		problems = append(slices.Clone(problems), problem{reason: &unknown})
 	}
 	for _, p := range problems {
 		if p.reason.again > 0 && sinceStart+p.reason.again < p.reason.within && (next == 0 || p.reason.again < next) {
