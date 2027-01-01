@@ -10,15 +10,18 @@ data:
       group_by: [cluster, namespace, alertname]
       group_wait: 1s
       group_interval: 5s
-      repeat_interval: 1h
+      # So short that the tests see repetitions.
+      repeat_interval: 15s
     receivers:
     - name: sartor
       webhook_configs:
-      # The path that the receiver of the API v2 will have.
-      - url: http://test-host:18080/api/v2/alert-receivers/alertmanager
+      - url: http://sartor-server:8080/api/v2/alert-receivers/alertmanager
         send_resolved: true
         http_config:
           authorization: {credentials_file: /etc/credentials/alertmanager-token}
+      # Keeps the deliveries for when a test fails.
+      - url: http://otel-collector:8088/deliveries
+        send_resolved: true
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -38,6 +41,8 @@ spec:
         args:
         - --config.file=/etc/alertmanager/alertmanager.yml
         - --cluster.listen-address=
+        # Each delivery, for when a test fails.
+        - --log.level=debug
         ports:
         - containerPort: 9093
         readinessProbe:

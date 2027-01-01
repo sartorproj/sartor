@@ -35,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -43,10 +44,12 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -56,6 +59,9 @@ const answerTimeout = 12 * time.Second
 
 // maxBody is the largest body of a request.
 const maxBody = 64 << 10
+
+// samlRoute takes the answers of SAML identity providers, which are long for somebody in many groups.
+const samlRoute = "POST " + auth.PathSAML + "{provider}/acs"
 
 var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
 
@@ -79,9 +85,13 @@ type Options struct {
 	Webhooks *webhook.Store
 	// Integrations are those that this server has settings for, or nil if none are known.
 	Integrations *checks.Checks
-	Version      string
+	// Alerts are those that the receivers got, or nil without a database.
+	Alerts  *alerts.Alerts
+	Version string
 	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
 	SecretKeys bool
+	// SignIn is nil when people can't sign in.
+	SignIn *signin.Service
 }
 
 type handler struct {
@@ -91,6 +101,8 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// messages is nil without a database.
+	messages *messages.Store
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
@@ -110,9 +122,21 @@ func newHandler(o Options) *handler {
 	if h.Integrations == nil {
 		h.Integrations = checks.New(&integration.Set{}, o.Database, logr.Discard())
 	}
+	if h.Alerts == nil && o.Database != nil {
+		h.Alerts = alerts.New(alerts.Options{DB: o.Database, Integrations: h.Integrations.Set, Log: logr.Discard()})
+	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
-		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
+		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
+		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
+	}
+	if o.SignIn != nil {
+		h.rules.UsePeople(func() (list []accessrule.Provider) {
+			for _, p := range o.SignIn.Providers() {
+				list = append(list, accessrule.Provider{ID: p.ID, Issuer: p.Issuer, SCIM: p.SCIM})
+			}
+			return list
+		})
 	}
 	return h
 }
@@ -136,16 +160,34 @@ func (h *handler) routes() http.Handler {
 			timeout = exportTimeout
 		}
 		limit := int64(maxBody)
-		if strings.HasPrefix(route, "POST "+auth.PathReceivers) {
+		switch {
+		case strings.HasPrefix(route, "POST "+auth.PathReceivers):
 			limit = maxDelivery
+		case route == samlRoute:
+			limit = signin.MaxSAMLResponse
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(&answer{ResponseWriter: w}, r)
 	})
 }
+
+// answer knows whether an answer has begun, so that no other one follows. Answers have to call
+// WriteHeader before they write, because one that only writes isn't noticed.
+type answer struct {
+	http.ResponseWriter
+	begun bool
+}
+
+func (a *answer) WriteHeader(status int) {
+	a.begun = a.begun || status >= http.StatusOK
+	a.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets http.ResponseController find the connection.
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func noRoute(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
 	var allowed []string
@@ -179,6 +221,11 @@ func badRequest(w http.ResponseWriter, _ *http.Request, err error) {
 
 // failed answers with the error of an operation.
 func failed(w http.ResponseWriter, r *http.Request, err error) {
+	if a, ok := w.(*answer); ok && a.begun {
+		// Mostly the client has hung up.
+		log.FromContext(r.Context()).WithName("api").Info("Could not finish an answer", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID, "reason", err.Error())
+		return
+	}
 	problem := asProblem(err)
 	if problem == nil {
 		problem = problemOf(r.Context(), err)
@@ -200,6 +247,7 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 	var wrong *service.InvalidError
 	var late *service.TimeoutError
 	var source *fleet.SourceError
+	var unusable *signin.IDPTokenError
 	switch {
 	case errors.As(err, &missing):
 		return &auth.Problem{Status: http.StatusNotFound, Code: auth.CodeAtelierNotFound, Detail: err.Error()}
@@ -207,6 +255,12 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 		return invalid(err.Error())
 	case errors.Is(err, database.ErrUnavailable):
 		return databaseAway
+	case errors.Is(err, signin.ErrSession):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeSignInRequired, Detail: "The session has ended"}
+	case errors.Is(err, signin.ErrToken):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeTokenInvalid, Detail: "The personal token was revoked or has expired"}
+	case errors.As(err, &unusable):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeIDPTokenInvalid, Detail: "The token of the identity provider can't be used any more"}
 	case errors.Is(err, agents.ErrNotConnected):
 		return &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeAgentUnavailable, Detail: err.Error()}
 	case errors.As(err, &source):
@@ -235,22 +289,11 @@ func (h *handler) GetSpecification(context.Context, GetSpecificationRequestObjec
 }
 
 func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObject) (GetServerInfoResponseObject, error) {
-	caller := auth.CallerOf(ctx)
 	info := GetServerInfo200JSONResponse{
-		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{},
-		Caller: Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}},
+		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{}, Caller: h.callerOf(ctx),
 	}
-	var names []string
-	for _, g := range caller.Grants {
-		info.Caller.Grants = append(info.Caller.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
-		names = append(names, g.Clusters...)
-	}
-	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
-		slices.Sort(names)
-		info.Caller.Clusters = list(append([]string{}, slices.Compact(names)...))
-	}
-	if caller.Authenticated {
-		info.Caller.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
+	if h.SignIn == nil {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "signIn", Reason: "People can't sign in, because the server was started without --sign-in-config"})
 	}
 	known := make([]string, 0, len(features))
 	for _, f := range features {
@@ -267,7 +310,62 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 			info.Problems = &[]ServerProblem{{Code: "analysesLate", Message: late.String()}}
 		}
 	}
+	// It names the group, which is only for those who can change something about it.
+	if h.SignIn.UsesSCIM() && info.Database == DatabaseReady && auth.CallerOf(ctx).Scope(access.Administer).All() {
+		if list, err := h.SignIn.SCIMProviders(ctx); err == nil {
+			for _, p := range list {
+				if p.AdminGroup != nil {
+					all := append(value(info.Problems, nil), ServerProblem{Code: "adminGroupMissing", Message: p.AdminGroup.Message})
+					info.Problems = &all
+				}
+			}
+		}
+	}
 	return info, nil
+}
+
+func (h *handler) callerOf(ctx context.Context) Caller {
+	caller := auth.CallerOf(ctx)
+	out := Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}}
+	var names []string
+	for _, g := range caller.Grants {
+		out.Grants = append(out.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
+		names = append(names, g.Clusters...)
+	}
+	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
+		slices.Sort(names)
+		out.Clusters = list(append([]string{}, slices.Compact(names)...))
+	}
+	if !caller.Authenticated {
+		return out
+	}
+	out.Credential = new(caller.Credential())
+	out.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
+	i := caller.Identity
+	if i == nil {
+		return out
+	}
+	out.ExpiresAt = utc(i.ExpiresAt)
+	if i.SyncNeeded {
+		out.SyncNeeded = new(true)
+	}
+	if i.User != nil {
+		out.Subject.Email, out.Subject.Provider = optional(i.User.Email), &i.User.Provider
+		out.Groups, out.GroupDetails = list(append([]string{}, i.User.Groups...)), new(groupDetails(i.User))
+	}
+	if i.NoAccess != "" {
+		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}
+	}
+	return out
+}
+
+var noAccess = map[string]string{
+	signin.NoMatchingRule: "You are signed in, but no access rule is about you or one of your groups. Ask an admin of Sartor for one.",
+	signin.NoGroups:       "You are signed in, but the identity provider sent no groups, and no access rule is about you. An admin has to change that.",
+	signin.SyncNeeded: "You are signed in, but the database of Sartor was restored from a backup, so groups give no rights until the identity provider " +
+		"sends their members again. An admin has to let it send everything.",
+	signin.TooManyGroups: "You are signed in, but you are in so many groups that the identity provider left them out. " +
+		"An admin has to limit the groups that it sends, or add an access rule for you.",
 }
 
 // databaseState asks the database, because it can be away again after it was

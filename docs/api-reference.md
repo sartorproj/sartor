@@ -53,7 +53,7 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 
 | Field | Description |
 |-------|-------------|
-| `metricsSource.type` | `prometheus` or `clickhouse` |
+| `metricsSource.type` | `prometheus`, `clickhouse` or `datadog` |
 | `metricsSource.url` | Address of the backend |
 | `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed. When the server analyzes and not a controller, the server or the agents check it, and it's absent as long as nobody knows |
 | `metricsSource.checkedBy`, `metricsSource.checkedAt`, `metricsSource.clusters` | Only when the server analyzes: `server` or `agents`, when, and the same for each cluster with an agent, as in the [API v2](api-v2.md) |
@@ -78,7 +78,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `readyCondition` | Status of the `Ready` condition (`True`, `False`, or empty) |
 | `gitProvider` | Type of the Git provider that the last pull or merge request is on, such as `github`; absent without one and when it is not known |
 | `gitOps` | `status.gitOps`: the GitOps tools that deploy the workload (`owners`, `[]` when none was found), `warnings` and `note`; see [Who deploys a workload](configuration.md#who-deploys-a-workload). Absent before the first analysis and when it was not checked |
-| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), a target that can't be used (`InvalidTarget`, `TargetForbidden`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, `OwnerTargeted`, `TargetImmutable`, `ResourcesOverridden`) |
+| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), a target that can't be used (`InvalidTarget`, `TargetForbidden`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `SignalsUnavailable`, `WriteBackFailed`, `PullRequestForOtherTarget`, `OwnerTargeted`, `TargetImmutable`, `ResourcesOverridden`) |
 | `analyzedCondition` | Status of the `Analyzed` condition; absent before the first analysis attempt |
 | `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `InvalidAnalysisWindow`, `MetricsQueryError` or `NoMetrics` |
 | `analyzedMessage` | Message of the `Analyzed` condition |
@@ -87,7 +87,8 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `autoscalerKinds` | Autoscaler kinds detected at the last analysis, from `status.autoscalers`: `HPA`, `KEDA` and `VPA`, in this order (`[]` when none). An HPA owned by a KEDA ScaledObject (`managedBy` set) counts as `KEDA`, not `HPA`; unknown kinds are left out. |
 | `autoscalerConflicts` | Number of entries in `status.scaling.conflicts` (`0` when none) |
 | `provisioning` | `underProvisioned`, `overProvisioned`, `ok` or `unknown`, from `status.provisioning` ([OOM kills and throttling](#oom-kills-and-throttling)); absent before the first analysis and when the target was not found |
-| `oomKills` | OOM kills in the last analysis window, summed over the containers for which they are known; absent when unknown for all |
+| `oomKills` | OOM kills in the last analysis window, summed over the containers for which they are known, or [at least that many](#oom-kills-and-throttling); absent when unknown for all |
+| `oomKillsAtLeast` | `true` when there can be more than `oomKills`, because it is only a minimum for at least one container; absent otherwise |
 | `maxCpuThrottledPercent` | Highest share of throttled cpu periods of any container for which it is known, in the last analysis window; absent when unknown for all, `0` when no container has a cpu limit |
 | `noCPULimit` | `true` when no container has a cpu limit, so none can be throttled; absent when one has a limit or it is not known |
 | `signalsUnknown` | `true` when the OOM kills or the throttling of at least one container are unknown, so `oomKills` and `maxCpuThrottledPercent` can be too low; absent otherwise and before the first analysis |
@@ -112,7 +113,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.podSource` | What creates the pods of a [target kind](target-kinds.md) with a definition: `kind`, `names`, and `through` (`ReplicaSet`, `Job` or `Itself`) when it is no Deployment, StatefulSet or DaemonSet. Unset otherwise. |
 | `OwnedByResource` condition | `True` when a resource with a target kind definition [generated the target](target-kinds.md#generated-workloads), or takes its pod template from it; the message names it. Absent otherwise. |
 | `status.observedTarget` | The workload that the last analysis and the rest of the status describe; see [Changing the target](#changing-the-target). |
-| `Ready` condition | `True` when the last completed analysis could use its recommendation, also when nothing had to be written; the reason and message say what was done. `False` with reason `AtelierNotFound`, `TargetNotFound`, `PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, or one of [the reasons for target kinds](target-kinds.md#when-nothing-is-written-to-git). It stays as it was when only the metrics of an existing target can't be read: see `Analyzed`. Absent before the first completed analysis, and after a missing Atelier or target was found again until an analysis succeeds. |
+| `Ready` condition | `True` when the last completed analysis could use its recommendation, also when nothing had to be written; the reason and message say what was done. `False` with reason `AtelierNotFound`, `TargetNotFound`, `PodsDisagree`, `SignalsUnavailable`, `WriteBackFailed`, `PullRequestForOtherTarget`, or one of [the reasons for target kinds](target-kinds.md#when-nothing-is-written-to-git). It stays as it was when only the metrics of an existing target can't be read: see `Analyzed`. Absent before the first completed analysis, and after a missing Atelier or target was found again until an analysis succeeds. |
 | `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured, or reason `RecommendedProfileApplied` when `spec.fitProfileMode: auto` used the recommended settings instead; the message names them. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured, or `InvalidAnalysisWindow` when the [analysis window can't be read](configuration.md#durations) and another one was used. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
@@ -157,7 +158,8 @@ status:
 |-------|-------------|
 | `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown, also when the counters cover too little of the window ([ClickHouse](configuration.md#clickhouse-throttling)); a container with a cpu limit then gets a [warning](configuration.md#throttling-not-detected). A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
 | `noCPULimit` | `true` when neither the container nor a LimitRange default sets a cpu limit |
-| `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was seen. Absent means unknown |
+| `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was, to within five minutes with Prometheus unless kube-state-metrics reports the exact time. Absent means unknown |
+| `oomKillsAtLeast` | `true` when there can be more than `oomKills`: the container restarted several times within a few minutes, and not each time because of memory. Absent otherwise |
 | `restarts` | All container restarts |
 
 `status.provisioning` compares the workload with its recommendation. The first that applies:
@@ -371,7 +373,7 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 
 - An OOM kill counts right away. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
 - The result is final: nothing that happens later changes it. `after` holds the signals since the rollout that it is based on.
-- It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, or the metrics backend failed for a day after the observation.
+- It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, only the least number of OOM kills is known and doesn't tell whether there were more than before, or the metrics backend failed for a day after the observation.
 - For [jobs](target-kinds.md#jobs) a run with the new values also has to end. When none has by 7 days after `observeUntil`, it is `Inconclusive`.
 - Sartor reports a regression but does not revert the change. The next recommendation takes the OOM kills and the throttling into account.
 - A merge is only seen with `--track-pull-requests`. Pull requests merged before the upgrade are checked as well, but end as `Inconclusive` because there is no baseline.
@@ -1081,7 +1083,7 @@ Requests, limits and usage are read from the metrics backend for the whole windo
 |-----------|---------|-------------|
 | `scope` | `managed` | `managed`: the workloads with a Tailoring; `all`: every pod in the metrics backend |
 | `window` | `168h` | `168h` (1h steps), `336h` (2h steps) or `720h` (4h steps) |
-| `cluster` | | List: values of the cluster label or attribute; needs an Atelier with `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` |
+| `cluster` | | List: values of the cluster label or attribute; needs an Atelier with `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag` |
 | `namespace` | | List: workload namespaces |
 
 List parameters accept several values, comma-separated or repeated. Unknown parameters are ignored.
@@ -1281,7 +1283,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration); give the controller the same |
 | `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. While there is no Atelier, Sartor looks for one every 15 seconds and then scans. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
-| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
+| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag` for this cluster. Required when the Atelier sets it. |
 | `--auto-discover-read-nodes` | `false` | Reads the [machine types](gpu.md#machine-types) of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them |
 
 With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
@@ -1324,13 +1326,13 @@ The MCP tool `get_gpu_report` returns `gpu` of the last report.
 | `kind` | no | `Deployment` | `Deployment`, `StatefulSet`, `DaemonSet`, or another [target kind](target-kinds.md) that a Tailoring targets, see [below](#other-target-kinds) |
 | `component` | no | | The component, for a kind that runs several. Only needed when more than one can have a container of this name |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
-| `cluster` | when the Atelier sets `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` | | Value of the cluster label or attribute; must be empty when none is set |
+| `cluster` | when the Atelier sets `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag` | | Value of the cluster label or attribute; must be empty when none is set |
 | `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |
 | `include` | no | | `podCount` adds the number of pods with samples at each step |
 
 Namespace, workload and container names must be valid Kubernetes names. Invalid or missing parameters, including an unknown `aggregation` or `include` value, return `400` without querying Prometheus.
 
-Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate (5m with a ClickHouse metrics source). CPU is in **cores**, memory in **MiB**.
+Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate (5m with a ClickHouse metrics source, and the highest value since the previous point with Datadog). CPU is in **cores**, memory in **MiB**.
 
 With `aggregation` or `include`, `data` is an object:
 
@@ -1370,7 +1372,7 @@ It is part of a time of **more than 15 minutes** in which no pod of the workload
 
 A `null` without `gap` is a shorter time without samples, and a line can go on there. A few missed scrapes, a rollout that stops the old pod first, or a container that waits up to 5 minutes for its next restart never make a gap, whatever the `window`. Only the time without samples counts, not how many points have no value. It is checked at each point, so a time that is longer than the threshold by less than a step can also be without `gap`. The time before the `window` counts too.
 
-Prometheus and ClickHouse have the same gaps for the same samples. The value before a gap can still be there for up to 5 minutes after the last sample, because CPU is a rate over 5 minutes.
+Prometheus and ClickHouse have the same gaps for the same samples. The value before a gap can still be there for up to 5 minutes after the last sample, because CPU is a rate over 5 minutes. With Datadog, each point is about the time since the previous one, and there is nothing after the last sample.
 
 For kinds that run to completion, any time between two runs is a gap, see below.
 

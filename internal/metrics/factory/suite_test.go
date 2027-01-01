@@ -56,6 +56,12 @@ var suites = map[autoscalingv1alpha1.MetricsSourceType]struct {
 			return clickHouseAtelier(&autoscalingv1alpha1.ClickHouseConfig{URL: url, SecretRef: ref})
 		},
 	},
+	autoscalingv1alpha1.MetricsSourceDatadog: {
+		empty: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"data":{"type":"timeseries_response","attributes":{"series":[],"times":[],"values":[]}}}`))
+		},
+		atelier: datadogAtelier,
+	},
 }
 
 func TestBackends(t *testing.T) {
@@ -82,7 +88,9 @@ func TestBackends(t *testing.T) {
 			metricstest.RunSource(t, metricstest.SourceCase{
 				Workload: metrics.Workload{Kind: metrics.KindDeployment, Name: "web"}, Empty: suite.empty, Secrets: []string{"hunter2"},
 				New: func(t *testing.T, url string) metrics.Source {
-					creds := reader(secret(controllerNS, map[string]string{"username": "reader", "password": "hunter2"}))
+					creds := reader(secret(controllerNS, map[string]string{
+						"username": "reader", "password": "hunter2", "api-key": "hunter2-api", "app-key": "hunter2-app",
+					}))
 					source, err := New(t.Context(), creds, suite.atelier(url, &corev1.SecretReference{Name: "creds"}), controllerNS, Options{})
 					require.NoError(t, err)
 					return source

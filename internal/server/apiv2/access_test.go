@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,10 @@ func keyFor(t *testing.T, db *database.DB, k apikey.Key) []string {
 // hidden is in every name that a key for the namespace shop of the cluster east can't see.
 const hidden = "zzhidden"
 
+// hiddenNumber finds the numbers of what a key must not see, 31337 and those
+// close to it. The fraction of a time and an id can have the same digits.
+var hiddenNumber = regexp.MustCompile(`(^|[^\w.-]|\W-)3133\d`)
+
 // newHidingTester has things that aren't in that namespace wherever something can be.
 func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	t.Helper()
@@ -87,11 +92,12 @@ func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	}
 	web, secret := changed("shop", "web", 10), changed(hidden, hidden+"-web", 20)
 	web.Spec.FitProfileRef = autoscalingv1alpha1.FitProfileRef{Name: "shared", Namespace: "profiles"}
-	east := fleettest.NewCluster(t, db, "east", web, secret, deployment("shop", "web"), deployment("shop", "bare"), deployment(hidden, hidden+"-web"), deployment(hidden, hidden+"-bare"),
-		profile("profiles", "shared"), profile("profiles", hidden), profile(hidden, "balanced"), profile("shop", "balanced"))
+	stages := slices.Concat(promoted(t, "shop", "web", "web", hidden+"-web"), promoted(t, "shop", hidden, hidden+"-web"), promoted(t, hidden, hidden, "web"))
+	east := fleettest.NewCluster(t, db, "east", append(stages, web, secret, argoCD("shop", "web"), deployment("shop", "bare"), argoCD(hidden, hidden+"-web"), deployment(hidden, hidden+"-bare"),
+		profile("profiles", "shared"), profile("profiles", hidden), profile(hidden, "balanced"), profile("shop", "balanced"))...)
 	east.Results(t, web, secret)
 	remote := changed(hidden, hidden+"-web", 30)
-	fleettest.NewCluster(t, db, hidden+"-cluster", remote).Results(t, remote)
+	fleettest.NewCluster(t, db, hidden+"-cluster", append(promoted(t, "shop", "web", "web"), remote)...).Results(t, remote)
 	fleettest.NewCluster(t, db, "north", deployment("shop", "web"))
 	own := changed("shop", hidden+"-own", 40)
 	record(t, db, own)
@@ -160,6 +166,7 @@ func TestNamespaceKey(t *testing.T) {
 
 	seen := map[string]string{
 		"cluster": "east", "namespace": "shop", "kind": "Deployment", "name": "web", "change": changes.Items[0].ID, "policy": "shop", "webhook": "none", "rule": "none",
+		"provider": "none", "token": "none", "user": "none",
 		"alert": "shop-alert", "incident": hidden, "route": hidden, "integration": "kargo", "receiver": "none",
 	}
 	concealed := maps.Clone(seen)
@@ -185,7 +192,7 @@ func TestNamespaceKey(t *testing.T) {
 			rec := c.sendBody(method, at(template, seen)+query, bodies[method], key...)
 			if op.OperationID != "getSpecification" {
 				assert.NotContains(t, rec.Body.String(), hidden, name)
-				assert.NotContains(t, rec.Body.String(), "3133", name)
+				assert.NotRegexp(t, hiddenNumber, rec.Body.String(), name)
 			}
 			assert.NotEqual(t, http.StatusInternalServerError, rec.Code, "%s: %s", name, rec.Body)
 			asked++
@@ -212,7 +219,7 @@ func TestNamespaceKey(t *testing.T) {
 			}
 			body := c.sendBody(method, at(template, seen)+queries[op.OperationID], bodies[method], north...).Body.String()
 			assert.NotContains(t, body, hidden, "%s %s", method, template)
-			assert.NotContains(t, body, "3133", "%s %s", method, template)
+			assert.NotRegexp(t, hiddenNumber, body, "%s %s", method, template)
 			assert.NotContains(t, body, `"east"`, "%s %s", method, template)
 		}
 	}

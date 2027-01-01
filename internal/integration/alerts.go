@@ -48,6 +48,8 @@ type Delivery struct {
 	// the body.
 	ID      string
 	Signals []Signal
+	// LeftOut is how many alerts the service left out, because there were too many.
+	LeftOut int
 }
 
 // SignalType is what a signal is about.

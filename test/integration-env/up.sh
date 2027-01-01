@@ -4,6 +4,8 @@
 #
 #   up.sh metrics    Prometheus, Alertmanager, ClickHouse and example workloads
 #   up.sh kargo      Kargo with cert-manager and Argo CD
+#   up.sh sartor     Sartor's server and agent, with PostgreSQL. The nodes must have
+#                    the images sartor-server:integration and sartor-agent:integration
 #
 # SARTOR_INTEGRATION_KUBECONFIG is the cluster to install into. There is no
 # default, so that it never is the cluster you happen to be connected to.
@@ -28,9 +30,12 @@ fi
 # render replaces only the names listed here, because the configuration of the
 # tools has variables of its own.
 render() {
-  local script="" name
-  for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE BUSYBOX_IMAGE; do
-    script+="s|\${$name}|${!name}|g;"
+  local script="" name value
+  for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE BUSYBOX_IMAGE \
+    POSTGRES_IMAGE CHAT_NETWORK; do
+    value=${!name:-}
+    [ -n "$value" ] || ! grep -qF "\${$name}" "$1" || { echo "$name is needed for $1" >&2; return 1; }
+    script+="s|\${$name}|$value|g;"
   done
   sed "$script" "$1"
 }
@@ -52,13 +57,44 @@ manifest() { # url checksum
   echo "$file"
 }
 
+# certificates creates a CA and a certificate of the fakes of Slack and Teams.
+certificates() {
+  local dir
+  dir=$(mktemp -d)
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=Integration tests" \
+    -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>/dev/null
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=Fake chat" \
+    -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -addext "basicConstraints=critical,CA:FALSE" \
+    -addext "subjectAltName=DNS:slack.com,DNS:$teams_host" -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>/dev/null
+  kubectl -n integration-env create secret generic chat-tls \
+    --from-file=ca.crt="$dir/ca.crt" --from-file=tls.crt="$dir/tls.crt" --from-file=tls.key="$dir/tls.key"
+  rm -rf "$dir"
+}
+
+# redirect lets the DNS of the cluster answer with the Service chat for a name.
+redirect() { # name...
+  local corefile name rules=""
+  corefile=$(kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}')
+  for name in "$@"; do
+    grep -qF "rewrite name exact $name " <<<"$corefile" ||
+      rules+="    rewrite name exact $name chat.integration-env.svc.cluster.local"$'\n'
+  done
+  [ -n "$rules" ] || return 0
+  corefile=${corefile/".:53 {"$'\n'/".:53 {"$'\n'"$rules"}
+  kubectl -n kube-system create configmap coredns --from-literal=Corefile="$corefile" --dry-run=client -o json |
+    kubectl -n kube-system patch configmap coredns --type merge --patch-file /dev/stdin
+  kubectl -n kube-system rollout restart deployment/coredns
+  kubectl -n kube-system rollout status deployment/coredns --timeout=2m
+}
+
 install namespace.yaml
+# Alertmanager and Sartor share a token, whichever of them comes first.
+kubectl -n integration-env get secret credentials >/dev/null 2>&1 ||
+  kubectl -n integration-env create secret generic credentials \
+    --from-literal=alertmanager-token="$(random)" --from-literal=clickhouse-password="$(random)"
 
 case "$part" in
   metrics)
-    kubectl -n integration-env get secret credentials >/dev/null 2>&1 ||
-      kubectl -n integration-env create secret generic credentials \
-        --from-literal=alertmanager-token="$(random)" --from-literal=clickhouse-password="$(random)"
     # First, because usage needs a few minutes of samples.
     install metrics/workloads.yaml
     install metrics/prometheus.yaml
@@ -69,6 +105,9 @@ case "$part" in
   kargo)
     cert_manager=$(manifest "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.yaml" "$CERT_MANAGER_SHA256")
     argocd=$(manifest "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml" "$ARGOCD_SHA256")
+    # The same image from Docker Hub: this mirror refuses runners that share an
+    # address with too many others.
+    sed -i 's|public.ecr.aws/docker/library/|docker.io/library/|' "$argocd"
     kubectl apply -f "$cert_manager" >/dev/null
     kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     # The CRDs are too large for client-side apply.
@@ -84,7 +123,41 @@ case "$part" in
     ready argocd
     kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=5m
     ready kargo ;;
+  sartor)
+    teams_host=workflows.example.com
+    kubectl -n integration-env get secret sartor >/dev/null 2>&1 ||
+      kubectl -n integration-env create secret generic sartor \
+        --from-literal=database-password="$(random)" --from-literal=slack-token="xoxb-$(random)" \
+        --from-literal=encryption-key="$(head -c 32 /dev/urandom | base64)" \
+        --from-literal=teams-url="https://$teams_host/workflows/example/triggers/manual/paths/invoke?api-version=1&sig=$(random)"
+    kubectl -n integration-env get secret sartor-api-keys >/dev/null 2>&1 ||
+      kubectl -n integration-env create secret generic sartor-api-keys --from-literal=api-key="$(random)"
+    kubectl -n integration-env get secret chat-tls >/dev/null 2>&1 || certificates
+    kubectl apply --server-side --force-conflicts -f ../../config/crd/bases -f ../../config/agent/namespace.yaml >/dev/null
+    install sartor/agent-ca.yaml
+    kubectl -n integration-env wait job/agent-ca --for=condition=Complete --timeout=2m
+    install sartor/chat.yaml
+    redirect slack.com "$teams_host"
+    # shellcheck disable=SC2034 # render uses it.
+    CHAT_NETWORK=$(kubectl -n integration-env get service chat -o jsonpath='{.spec.clusterIP}')
+    install sartor/postgresql.yaml
+    install sartor/server.yaml
+    ready integration-env
+    # When it was there before, the old pod may still run.
+    kubectl -n integration-env rollout status deployment/sartor-server --timeout=5m
+    kubectl -n integration-env exec deployment/sartor-server -c server -- /server clusters setup test-cluster \
+      --ca-dir /etc/sartor/agent-ca --token-secret sartor-agent/sartor-agent-token
+    agent=$(kubectl kustomize sartor/agent)
+    # An agent that can't do one of these yet doesn't come with its role either.
+    for option in kargo:--collect-kargo recorder:--record-changes logs:--allow-pod-logs; do
+      role=../../config/agent/${option%%:*}_role.yaml
+      [ -e "$role" ] || continue
+      kubectl apply --server-side --force-conflicts -f "$role" >/dev/null
+      agent=$(sed -E "s|^( *)- --server=.*|&\n\1- ${option#*:}|" <<<"$agent")
+    done
+    kubectl apply --server-side --force-conflicts -f - <<<"$agent" >/dev/null
+    ready sartor-agent ;;
   *)
-    echo "usage: $0 metrics|kargo" >&2
+    echo "usage: $0 metrics|kargo|sartor" >&2
     exit 2 ;;
 esac

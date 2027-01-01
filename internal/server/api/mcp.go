@@ -224,7 +224,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"(peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each " +
 			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
-			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
+			"ignored, targetNotFound, podsDisagree, signalsUnavailable, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
 			"targetImmutable, resourcesOverridden, recommendOnly" + h.fleetReasons() + "). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
@@ -272,7 +272,7 @@ func addTool[In any](server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler
 		case needed.Reach == access.WholeCluster && needed.Within(can).Nowhere():
 			return nil, nil, errors.New("this needs an API key for whole clusters")
 		case needed.Within(can).Nowhere():
-			return nil, nil, errors.New("this needs an API key for all clusters")
+			return nil, nil, errors.New("this needs rights for all clusters")
 		}
 		return handler(ctx, r, in)
 	})

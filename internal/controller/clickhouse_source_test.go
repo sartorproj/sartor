@@ -236,9 +236,9 @@ func TestEnvtest_MetricsSourceValidation(t *testing.T) {
 	require.NoError(t, err)
 
 	type object = map[string]any
-	prometheus := object{"url": "http://prometheus:9090"}
+	prometheus := object{"url": refusingURL}
 	clickHouse := func(more object) object {
-		out := object{"url": "http://clickhouse:8123"}
+		out := object{"url": refusingURL}
 		for k, v := range more {
 			out[k] = v
 		}
@@ -255,6 +255,10 @@ func TestEnvtest_MetricsSourceValidation(t *testing.T) {
 		"no source":                           {object{}, "prometheus is required unless metricsSource.type is clickhouse"},
 		"type prometheus without prometheus":  {object{"metricsSource": object{"type": "prometheus"}}, "prometheus is required unless"},
 		"type clickhouse without its setting": {object{"metricsSource": object{"type": "clickhouse"}}, "clickhouse is required when type is clickhouse"},
+		"datadog only":                        {object{"metricsSource": object{"type": "datadog", "datadog": object{"site": "datadoghq.eu"}}}, ""},
+		"type datadog without its setting":    {object{"metricsSource": object{"type": "datadog"}}, "datadog is required when type is datadog"},
+		"unknown site":                        {object{"metricsSource": object{"type": "datadog", "datadog": object{"site": "example.com"}}}, "Unsupported value"},
+		"invalid cluster tag":                 {object{"metricsSource": object{"type": "datadog", "datadog": object{"site": "datadoghq.eu", "clusterTag": "a}*"}}}, "clusterTag"},
 		"prometheus without URL":              {object{"prometheus": object{}}, "spec.prometheus.url"},
 		"unknown type":                        {object{"prometheus": prometheus, "metricsSource": object{"type": "graphite"}}, "Unsupported value"},
 		"native protocol":                     {object{"metricsSource": clickHouse(object{"url": "tcp://clickhouse:9000"})}, "metricsSource.clickhouse.url"},

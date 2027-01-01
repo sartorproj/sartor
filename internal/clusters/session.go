@@ -127,6 +127,11 @@ func (s *Store) inSession(ctx context.Context, session Session, fn func(pgx.Tx) 
 	})
 }
 
+// InSession runs fn in a transaction with the ID of the cluster, unless the session is over.
+func (s *Store) InSession(ctx context.Context, session Session, fn func(tx pgx.Tx, cluster int64) error) error {
+	return s.inSession(ctx, session, func(tx pgx.Tx) error { return fn(tx, session.cluster) })
+}
+
 // Report is what an agent says about its cluster besides the objects.
 type Report struct {
 	// Collectors are what the agent reads and what it can't.

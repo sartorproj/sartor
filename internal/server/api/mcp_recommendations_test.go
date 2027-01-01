@@ -17,10 +17,12 @@ limitations under the License.
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -43,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -614,6 +617,48 @@ func TestMCP_ApplyRecommendations_AcrossClusters(t *testing.T) {
 	assert.Equal(t, commits, env.git.Commits())
 }
 
+// TestAttack_MCP_ApplyRecommendations_Removed takes away the key of the caller while the first of
+// three workloads is written.
+func TestAttack_MCP_ApplyRecommendations_Removed(t *testing.T) {
+	env := newRecEnv(t, recFleet()...)
+	keys := auth.Keys{Secret: map[string]bool{"example-key": true}, Required: true}
+	env.git.BeforeCommit = func() { delete(keys.Secret, "example-key") }
+	server := httptest.NewServer(auth.Middleware(keys, env.h.MCPHandler("test", env.writeOptions())))
+	defer server.Close()
+	body := `{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "apply_recommendations",
+		"arguments": {"workload": "web", "cluster": "example-cluster-*", "dryRun": false, "confirm": true}}}`
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(body))
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer example-key")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer func() { _ = response.Body.Close() }()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	text, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	start := bytes.IndexByte(text, '{')
+	require.GreaterOrEqual(t, start, 0, string(text))
+	var answer struct {
+		Result struct {
+			StructuredContent service.ApplyResult `json:"structuredContent"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.NewDecoder(bytes.NewReader(text[start:])).Decode(&answer))
+
+	got := answer.Result.StructuredContent
+	assert.Equal(t, 1, got.Applied, "what had begun")
+	assert.Equal(t, 2, got.Failed)
+	require.Len(t, got.Workloads, 3)
+	for _, w := range got.Workloads[1:] {
+		assert.Equal(t, service.ResultFailed, w.Result)
+		assert.Contains(t, w.Message, "nothing was written: ")
+		assert.Nil(t, w.PullRequest)
+	}
+	assert.Len(t, env.git.PullRequests(), 1)
+}
+
 func TestMCP_ApplyRecommendations_Labels(t *testing.T) {
 	atelier := recAtelier()
 	atelier.Spec.PRSettings.Labels = []string{"automation"}
@@ -1035,7 +1080,7 @@ func TestMCP_ListRecommendations_DescribesEveryReason(t *testing.T) {
 	require.GreaterOrEqual(t, i, 0)
 	for _, reason := range []string{
 		service.SkipNoRecommendation, service.SkipPaused, service.SkipIgnored, service.SkipTargetNotFound,
-		service.SkipPodsDisagree, service.SkipTargetChanged, service.SkipTargetUnknown, service.SkipOtherTargetPR,
+		service.SkipPodsDisagree, service.SkipKillsUnread, service.SkipTargetChanged, service.SkipTargetUnknown, service.SkipOtherTargetPR,
 		service.SkipOwnerTargeted, service.SkipOverridden, service.SkipImmutable, service.SkipRecommendOnly,
 	} {
 		assert.Contains(t, tools.Tools[i].Description, reason)

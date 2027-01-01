@@ -24,6 +24,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
 | `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
+| `POST /changes/{change}/approve`, `…/reject` | Decides about a change that waits for an [approval](policies.md#approvals) |
 | `/policies`, `/policies/{policy}` | [Policies](policies.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /policies:preview` | What a policy would change |
 | `/policy-presets` | The presets of policies |
@@ -36,16 +37,24 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
 | `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
+| `/promotion-stages`, `/promotions` | What [Kargo](agent.md#kargo) promoted, for which workloads, and what is in each stage. Needs an agent with `--collect-kargo` |
 | `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows. `gitProvider` has the [reason](configuration.md#without-a-controller) why pull requests can't be opened |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
-| `/access-rules`, `/access-rules/{rule}` | [Access rules](database.md#access-rules), which give API keys other roles. `PUT` creates or changes one, `DELETE` removes it |
+| `/access-rules`, `/access-rules/{rule}` | [Access rules](database.md#access-rules), which give API keys, people and groups roles. `PUT` creates or changes one, `DELETE` removes it |
+| `/auth/…` | [Signing in](sign-in.md) and out, who is signed in, and personal tokens |
+| `/groups`, `/scim-providers` | [Groups that an identity provider sent over SCIM](sign-in.md#people-and-groups-over-scim), and what of that doesn't count |
+| `/users`, `/users/{user}/sessions` | People who have signed in or were sent over SCIM. `DELETE` ends their sessions and personal tokens |
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
+| `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
+| `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first |
+| `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
+| `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
 
-The document also describes `/alert-receivers`, `/alerts`, `/incidents`, `/alert-routes`, `/messages`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` until they are in `features` of `/server-info`.
+The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/logs`, `/alerts/{alert}/fix`, `/alert-routes` and `/cluster-changes`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -80,23 +89,23 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 
 | Status | `code` |
 |--------|--------|
-| 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload` |
-| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked) |
-| 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not. For a namespace that the key isn't for, it is `404` |
+| 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload`, `several_credentials` |
+| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked). With [sign-in](sign-in.md): `sign_in_required`, `personal_token_invalid`, `idp_token_invalid` |
+| 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not. For a namespace that the key isn't for, it is `404`. `own_request`: whoever asked for a change can't approve it. `session_required`: only somebody signed in with a browser can do this. `cross_origin`: a page of another address sent the request. `recovery_key_invalid` |
 | 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`. `last_admin`: nobody could manage access any more. `agents_required`: no agent can connect to this server |
+| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`, `too_many_personal_tokens`. `last_admin`: nobody could manage access any more. `change_differs`, `already_decided`, `approval_ended`, `approvals_unavailable`: see [approvals](policies.md#approvals). `agents_required`: no agent can connect to this server |
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
-| 429 | `too_many_exports`: this server has two downloads of audit events already |
+| 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: too many wrong recovery keys within a minute |
 | 500 | `internal_error`, also when the metrics backend fails |
-| 501 | `database_required`, `encryption_key_required`: this server isn't set up for it |
-| 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
+| 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`, `scim_not_configured`: this server isn't set up for it |
+| 503 | `database_unavailable`. `identity_provider_unavailable`: its keys aren't known yet, so its tokens can't be checked. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
 | 504 | `timeout` |
 
 When the database is away, `/clusters` still answers, but without what the database knows about agents. `agentsUnavailable` is `true` then. This is for keys from the Kubernetes Secret, or a server without keys: a key from the database can't be checked then and gets `503`.
 
 ## Without a database
 
-Everything works, except for `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/alerts`, `/incidents`, `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

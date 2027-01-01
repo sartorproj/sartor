@@ -102,6 +102,7 @@ func (f *fixture) syncAlways(server *Fleet) {
 		for ctx.Err() == nil {
 			_ = server.selectWorkloads(ctx, server.DB.InTx)
 			_ = server.syncJobs(ctx)
+			_ = server.handOver(ctx)
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
@@ -638,12 +639,12 @@ func TestGit_ByPeople(t *testing.T) {
 func healthy(cpu float64) *fleettest.Prometheus {
 	metrics := usage(cpu)
 	metrics.Before = func(w http.ResponseWriter, query string) bool {
-		if !strings.Contains(query, `"oom_kills"`) {
+		if !strings.Contains(query, `"oom_possible"`) {
 			return false
 		}
 		_, _ = fmt.Fprint(w, `{"status": "success", "data": {"resultType": "vector", "result": [
 			{"metric": {"container": "app", "sartor_signal": "restarts"}, "value": [0, "0"]},
-			{"metric": {"container": "app", "sartor_signal": "oom_kills"}, "value": [0, "0"]},
+			{"metric": {"container": "app", "sartor_signal": "oom_possible"}, "value": [0, "0"]},
 			{"metric": {"container": "app", "sartor_signal": "oom_events"}, "value": [0, "0"]},
 			{"metric": {"container": "app", "sartor_signal": "requests"}, "value": [0, "1"]}]}}`)
 		return true

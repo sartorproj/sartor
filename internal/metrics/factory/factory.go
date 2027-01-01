@@ -89,7 +89,7 @@ type Field struct {
 	Set func(*autoscalingv1alpha1.AtelierSpec) bool
 }
 
-var backends = []*Backend{&prometheusBackend, &clickHouseBackend}
+var backends = []*Backend{&prometheusBackend, &clickHouseBackend, &datadogBackend}
 
 // Backends returns all kinds of metrics sources.
 func Backends() []*Backend { return slices.Clone(backends) }

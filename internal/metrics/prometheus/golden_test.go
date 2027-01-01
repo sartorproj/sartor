@@ -82,7 +82,11 @@ func TestClient_GoldenQueries(t *testing.T) {
 				writeVector(w, sample{labels: map[string]string{"job_name": "example-job-20576130"}, value: "1234567890"})
 				return
 			}
-			if strings.Contains(query, sigOOMKills) {
+			if strings.Contains(query, sigOOMPossible) && strings.Contains(query, "[1h:5m]") {
+				writeVector(w, sample{labels: map[string]string{"container": "app", signalLabel: sigOOMPossible}, value: "1"})
+				return
+			}
+			if strings.Contains(query, sigOOMKills) && strings.Contains(query, "[1h:5m]") {
 				writeVector(w, sample{labels: map[string]string{"container": "app", signalLabel: sigOOMKills}, value: "1"})
 				return
 			}
@@ -120,6 +124,7 @@ func TestClient_GoldenQueries(t *testing.T) {
 			}},
 			{"GetScalingSignals", func() error { _, err := c.GetScalingSignals(ctx, "apps", w, window); return err }},
 			{"GetSafetySignals", func() error { _, err := c.GetSafetySignals(ctx, "apps", w, window); return err }},
+			{"GetSafetySignals with an OOM kill", func() error { _, err := c.GetSafetySignals(ctx, "apps", w, time.Hour); return err }},
 			{"GetWindowSignals", func() error { _, err := c.GetWindowSignals(ctx, "apps", w, window, 30*24*time.Hour); return err }},
 			{"GetPodRequests", func() error { _, err := c.GetPodRequests(ctx, "apps", w); return err }},
 			{"GetWorkloadState", func() error {

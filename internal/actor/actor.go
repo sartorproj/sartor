@@ -22,12 +22,14 @@ import "context"
 // Kind is what an actor is.
 type Kind string
 
-// APIKey is somebody with an API key, Agent is the agent of a cluster, and System is Sartor itself or a person
+// APIKey is somebody with an API key, Person is somebody who signed in, Recovery is somebody with the recovery key, Agent is the agent of a cluster, and System is Sartor itself or a person
 // it can't tell the name of.
 const (
-	APIKey Kind = "apiKey"
-	Agent  Kind = "agent"
-	System Kind = "system"
+	APIKey   Kind = "apiKey"
+	Person   Kind = "person"
+	Recovery Kind = "recovery"
+	Agent    Kind = "agent"
+	System   Kind = "system"
 )
 
 // Actor is who did something, as it was at that time. It has no secrets.
@@ -46,11 +48,13 @@ type Actor struct {
 
 // Where requests come from.
 const (
+	OriginUI         = "ui"
 	OriginAPI        = "api"
 	OriginMCP        = "mcp"
 	OriginCommand    = "command"
 	OriginController = "controller"
 	OriginAgent      = "agent"
+	OriginSCIM       = "scim"
 )
 
 type contextKey struct{}

@@ -1,6 +1,6 @@
 # Configuration Reference
 
-For the optional PostgreSQL database of the server, see [Database](database.md), and for sending events to other systems [Webhooks](webhooks.md).
+For the optional PostgreSQL database of the server, see [Database](database.md), and for sending events to other systems [Webhooks](webhooks.md) and for chats [Messages](messages.md).
 
 Complete reference for Sartor configuration options.
 
@@ -12,8 +12,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` | Prometheus connection settings |
-| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) |
+| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` or `datadog` | Prometheus connection settings |
+| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) and [Datadog](#datadog) |
 | `gitProvider` | GitProviderConfig | Yes | Git provider configuration |
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
@@ -252,6 +252,22 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 The fleet queries also get a table `workloads` with the columns `cluster`, `namespace`, `kind`, `name` and `container` (empty for all containers). It lists the workloads to count, unless `allWorkloads` is true.
 
 `{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
+
+### Datadog
+
+Usage can be read from Datadog instead of Prometheus:
+
+```yaml
+metricsSource:
+  type: datadog
+  datadog:
+    site: datadoghq.eu
+    secretRef:                       # Optional: api-key and app-key; without it, from the environment of Sartor
+      name: datadog
+    clusterTag: kube_cluster_name    # Recommended; required when the organization has the metrics of several clusters
+```
+
+All metrics need the tag `kube_cluster_name`, also if there is only one cluster, so set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent if it is missing. Set `clusterTag` also for a single cluster: without it, Sartor stops reading while any metrics lack the name, such as the first ones of a new node, or when a second cluster appears. Workloads with short bursts of CPU get higher CPU requests than with Prometheus. Kinds other than Deployments, StatefulSets, DaemonSets and Argo Rollouts, `--workload-source=metrics`, Discovery and GPU metrics don't work with it. [Datadog](datadog.md) has the fields, the rights of the keys, and what is unknown.
 
 ### GPU metrics
 
@@ -542,7 +558,7 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 2. `ObservedPeak`: the memory limit covers the strategy's limit (P99 of the busiest pod plus the limits buffer, within the change rails).
 3. `RuntimeMemoryCap`: the memory limit covers the runtime cap plus overhead. This guard takes precedence over the `maxMemory` rail for the limit; the request stays within the rail. A warning names the setting to lower together with the limit.
 4. `ScalingTarget`: when an HPA or ScaledObject has a fixed cpu or memory target (`AverageValue`), a recommended limit for that resource stays at least 20% above it, within the `maxCPU` and `maxMemory` rails and never above the current limit for this reason. Otherwise the container could be throttled or OOM-killed before pods are added. A target for the whole pod is shared between its containers by their usage. No limit is added where the policy recommends none.
-5. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept.
+5. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept. They are also kept when a failed query leaves it open whether there was an OOM kill; the limit policy then raises neither to fit the other.
 6. `CPUThrottling`: when the container was throttled in at least 25% of its cpu periods, its cpu request and limit are not lowered, and an existing cpu limit is raised to 50% above the average limit it was throttled at, within the `maxCPU` rail, also with `limits.cpu: no-limit`. From 5% on, a warning says that the measured cpu usage is a lower bound.
 7. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
 8. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
@@ -553,10 +569,10 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 | Signal | Metrics |
 |--------|---------|
 | Throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` (cAdvisor), `kube_pod_container_resource_limits` |
-| OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
+| OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests`; its exact time from `kube_pod_container_status_last_terminated_timestamp`, if kube-state-metrics has it |
 | No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
 
-With ClickHouse the metrics depend on the [preset](#clickhouse).
+With ClickHouse the metrics depend on the [preset](#clickhouse). With Datadog they are [those of its Agent](datadog.md#what-sartor-can-tell).
 
 <a id="throttling-not-detected"></a>**Throttling not detected.** When a container has a cpu limit and the metrics source has no usable throttling counters for it, Sartor still recommends, and may lower its cpu, but it warns that throttling was not detected due to lack of signal. If the limit throttles the container, its measured cpu usage is too low, and so is the recommendation. The warning is in:
 
@@ -564,7 +580,7 @@ With ClickHouse the metrics depend on the [preset](#clickhouse).
 - `status.lastAnalysis.explanation.containers[].warnings`,
 - `status.profileRecommendation.reason`.
 
-It is the same for Prometheus and ClickHouse and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
+It is the same for Prometheus, ClickHouse and Datadog and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
 
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
@@ -594,7 +610,7 @@ The score is about the containers of the workload's spec; injected sidecars don'
 
 From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
 
-Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
+Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). With Datadog the number of requests is [different](datadog.md#requests), and `RecentRollout` goes by the oldest pod. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
@@ -614,6 +630,7 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 - **When:** the value that Sartor would write now is at least 10% above the one in the pull request. Smaller differences are left alone, because the usage always moves a little, and each correction is a commit. If either the request or the limit is that much too low, both are raised, so they still fit together. For a container that ran out of memory or was throttled, any value below the live one counts.
 - **To what:** the value that Sartor would write now, so `maxChangePercent`, the guardrails and the LimitRange apply. That can be less than, equal to or more than the live value. A container that ran short gets at least its live values.
+- **When it isn't known:** after a failed query that leaves it open whether a container was OOM-killed, Sartor writes nothing new for the workload until the OOM kills can be read again, also when an OOM kill of another container is known. An open pull request isn't changed, closed or commented on, and no new one is opened. Requests for approval and approvals stay, and what was approved is still written, with exactly the approved values. The `Ready` condition is `False` with the reason `SignalsUnavailable`.
 - **No waiting:** it also happens during the cooldown and below `minChangePercent`, and doesn't start the cooldown again. It doesn't happen for workloads that are paused, ignored or not written to Git.
 
 The `Ready` condition and the pull request description name the raised values. Sartor doesn't close the pull request. When nothing is left to change, or only less than `minChangePercent`, both say that it can be closed. Requests, limits and scaling targets of other containers and workloads stay as they are.
@@ -657,7 +674,7 @@ target:
   name: my-app
   component: ""        # Part of the workload, for kinds that run several
   namespace: my-namespace  # Optional: defaults to the Tailoring's namespace; used in queries and write-back
-  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute
+  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel, metricsSource.clickhouse.clusterAttribute or metricsSource.datadog.clusterTag
 ```
 
 Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the resources of operators, such as a `Rollout` or a `RabbitmqCluster`. See [Target kinds](target-kinds.md) for the kinds, for `component`, and for adding your own.
@@ -1069,8 +1086,9 @@ A warning never stops the write-back. The pull request is opened, and its text h
 | `NotReady` | The HelmRelease or Kustomization failed |
 | `Overridden` | `spec.valuesFrom` of the HelmRelease has a `targetPath` that wins over the file of `spec.writeBack` |
 | `LivePatches` | With `--enable-oom-patching`, Sartor raises the memory limit in the cluster, which the owner can undo. Only in the status |
+| `OtherWriter` | A stage of [Kargo](agent.md#kargo) replaces the file of `spec.writeBack`, or sets the same `resources` in it, so the next promotion can undo the change. Needs an agent with `--collect-kargo`, and only a server with agents knows it |
 
-`note` says what could not be read with `flux.enabled`, for example because Flux runs in another cluster. `gitOps` is unset in metrics-only mode, where Sartor doesn't see the object.
+`note` says what could not be read with `flux.enabled`, for example because Flux runs in another cluster, and that a stage of Kargo has steps that Sartor can't judge. `gitOps` is unset in metrics-only mode, where Sartor doesn't see the object.
 
 #### Pull request fields
 
@@ -1096,7 +1114,7 @@ These `TailoringStatus` fields describe the last pull request (PR) or merge requ
 
 After a failed check `prState`, `mergedAt`, `ignored` and the condition's status keep their last known values (`Unknown` when nothing is known yet). Paused Tailorings are not checked.
 
-<a id="after-the-merge"></a>**After the merge.** The analyses that follow a merge check whether the written values are live, and then watch the workload for 72 hours. The `SavingsVerified` condition is `Unknown` until the result is known, then `True` (`Verified`) when there were no more OOM kills and no added cpu throttling, or `False` (`Regressed`) with the container and the numbers from before and after. It stays `Unknown` (`Inconclusive`) when that can't be told, for example because the OOM kill or throttling metrics are missing. Sartor does not revert a change that regressed: the next recommendation raises the values, or you revert the pull request. This needs `--track-pull-requests`, adds two queries per analysis (three after an OOM kill) while a workload is observed, and also runs for paused Tailorings whose merge was recorded before. See the [API reference](api-reference.md#verification-after-the-merge) for the phases and [verified savings](api-reference.md#verified-savings) for the totals.
+<a id="after-the-merge"></a>**After the merge.** The analyses that follow a merge check whether the written values are live, and then watch the workload for 72 hours. The `SavingsVerified` condition is `Unknown` until the result is known, then `True` (`Verified`) when there were no more OOM kills and no added cpu throttling, or `False` (`Regressed`) with the container and the numbers from before and after. It stays `Unknown` (`Inconclusive`) when that can't be told, for example because the OOM kill or throttling metrics are missing. Sartor does not revert a change that regressed: the next recommendation raises the values, or you revert the pull request. This needs `--track-pull-requests`, adds two queries per analysis (with Prometheus also one for each day of the window after an OOM kill, and three more for the days with one) while a workload is observed, and also runs for paused Tailorings whose merge was recorded before. See the [API reference](api-reference.md#verification-after-the-merge) for the phases and [verified savings](api-reference.md#verified-savings) for the totals.
 
 **Stopping Sartor for a workload from Git.** Add the `sartor-ignore` label to the PR or MR and close it without merging, in either order. Sartor keeps analyzing the workload and updating its recommendation, but writes nothing to Git and, from the next analysis that would have written, reports the `Ready` reason `Ignored`. The label has no effect while the PR or MR is open or once it is merged. To resume, remove the label or reopen the PR or MR; the next check picks that up. When it can no longer be checked, for example because it was deleted or tracking was turned off, clear the field yourself:
 

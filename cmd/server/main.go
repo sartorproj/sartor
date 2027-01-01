@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -37,20 +39,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/webhook"
@@ -66,20 +73,35 @@ func init() {
 	utilruntime.Must(autoscalingv1alpha1.AddToScheme(scheme))
 }
 
+// runCommand runs the command that args begin with, and returns the exit code of the process. ok is
+// false when they are the flags of the server.
+func runCommand(args []string) (code int, ok bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	url := os.Getenv(database.URLVariable)
+	switch name, args := args[0], args[1:]; name {
+	case keysCommand:
+		return runKeys(ctx, args, url, newKubeClient, os.Stdout, os.Stderr), true
+	case secretsCommand:
+		return runSecrets(ctx, args, newKubeClient, os.Stderr), true
+	case clustersCommand:
+		return runClusters(ctx, args, url, newKubeClient, os.Stdout, os.Stderr), true
+	case signInCommand:
+		return runSignIn(ctx, args, os.Stderr), true
+	case sessionsCommand:
+		return runSessions(ctx, args, url, os.Stderr), true
+	case agentCACommand:
+		return runAgentCA(ctx, args, newKubeClient, os.Stdout, os.Stderr), true
+	}
+	return 0, false
+}
+
 func main() {
-	if len(os.Args) > 1 {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		switch os.Args[1] {
-		case keysCommand:
-			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
-		case secretsCommand:
-			os.Exit(runSecrets(ctx, os.Args[2:], newKubeClient, os.Stderr))
-		case clustersCommand:
-			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
-		case agentCACommand:
-			os.Exit(runAgentCA(ctx, os.Args[2:], newKubeClient, os.Stdout, os.Stderr))
-		}
-		stop()
+	if code, ok := runCommand(os.Args[1:]); ok {
+		os.Exit(code)
 	}
 	var addr string
 	var enableCORS bool
@@ -111,6 +133,8 @@ func main() {
 	webhooks.bind(flag.CommandLine)
 	var auditing auditFlags
 	auditing.bind(flag.CommandLine)
+	var signingIn signInFlags
+	signingIn.bind(flag.CommandLine)
 
 	opts := zap.Options{
 		Development: true,
@@ -149,10 +173,7 @@ func main() {
 	}
 	controllerNamespace := secretref.ResolveControllerNamespace()
 
-	origins := api.ParseOrigins(corsAllowedOrigins)
-	if enableCORS && len(origins) == 0 {
-		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
-	}
+	origins := parseOrigins(corsAllowedOrigins, enableCORS)
 	discovery, err := discover.options()
 	if err != nil {
 		setupLog.Error(err, "invalid discovery flags")
@@ -184,7 +205,13 @@ func main() {
 		auditLog = audit.NewLog(db, clusterName, setupLog)
 		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
+	people, err := signingIn.start(db, auditLog, ctrl.Log)
+	if err != nil {
+		setupLog.Error(err, "unable to let people sign in")
+		os.Exit(1)
+	}
 	integrations := wireIntegrations(webhookNetworks, db, setupLog)
+	received := receivedAlerts(db, integrations.Set, targetKinds)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -198,7 +225,8 @@ func main() {
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
-		Discovery: discovery, Scan: apiHandler.Service().ScanWith, NodePrices: apiHandler.Service().NodePrices,
+		Discovery: discovery, Scan: apiHandler.Service().ScanWith,
+		NodePrices: apiHandler.Service().NodePrices, People: people,
 	})
 	apiHandler.SetFleet(analyses)
 	if db != nil {
@@ -206,10 +234,12 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			atStart := func(ctx context.Context) error {
-				return auditing.start(ctx, db, auditLog, setOptions(flag.CommandLine))
-			}
-			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job())
+			settings := func() map[string]any { return withSignIn(setOptions(flag.CommandLine), people) }
+			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
+			go watchSignIn(background, people, db, settings)
+			kinds := append(auditing.jobs(os.Stdout),
+				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), signin.Prune(), clusterchanges.Job())
+			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
@@ -220,14 +250,16 @@ func main() {
 		close(databaseDone)
 	}
 	go integrations.Run(background)
+	go received.Run(background)
 	handler := &swapHandler{}
 	options := handlerOptions{
 		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, trustedProxies: auditing.trustedProxies,
-		integrations: integrations,
+		integrations: integrations, alerts: received,
 	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
 	}
+	options.signIn = people
 	if agentServer != nil {
 		options.agents, options.agentAccess, options.fleet = agentServer.store, agentServer.access, analyses
 	}
@@ -286,6 +318,22 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
+// receivedAlerts returns nil without a database.
+func receivedAlerts(db *database.DB, integrations *integration.Set, kinds *targetkind.Registry) *alerts.Alerts {
+	if db == nil {
+		return nil
+	}
+	return alerts.New(alerts.Options{DB: db, Integrations: integrations, TargetKinds: kinds, Log: setupLog})
+}
+
+func parseOrigins(allowed string, enable bool) []string {
+	origins := api.ParseOrigins(allowed)
+	if enable && len(origins) == 0 {
+		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
+	}
+	return origins
+}
+
 // tailoringsOf returns what lists the Tailorings that a controller analyzes. analyses,
 // which keeps the history of the others itself, can be nil.
 func tailoringsOf(own store.Store, analyses *fleet.Fleet) history.Lister {
@@ -334,10 +382,14 @@ type handlerOptions struct {
 	webhooks *webhook.Store
 	// integrations is nil in tests without any.
 	integrations *checks.Checks
+	// alerts is nil without a database.
+	alerts *alerts.Alerts
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
 	agentAccess apiv2.AgentAccess
+	// signIn is nil unless people can sign in.
+	signIn *signin.Service
 	// fleet is nil unless the clusters with an agent are analyzed here.
 	fleet       *fleet.Fleet
 	corsOrigins []string
@@ -415,7 +467,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		Integrations: opts.integrations, SecretKeys: len(opts.apiKeys) > 0,
+		Integrations: opts.integrations, Alerts: opts.alerts, SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -423,14 +475,38 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.enableMCP {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
-	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil,
+		SignIn: opts.signIn, Origins: opts.corsOrigins}
 	if opts.audit != nil {
 		keys.Refused = opts.audit.Refused
 	}
 	if opts.fleet != nil {
 		keys.ByCluster = mcpPath
 	}
-	return api.RequestMiddleware(opts.trustedProxies, api.WrapHandler(mux, keys, opts.corsOrigins))
+	protected := api.WrapHandler(mux, keys, opts.corsOrigins)
+	return api.RequestMiddleware(opts.trustedProxies, besideKeys(opts.signIn, protected))
+}
+
+// besideKeys answers what needs none of the credentials that all other paths take: SCIM, whose tokens
+// only work there, and where clients of MCP can sign in.
+func besideKeys(signIn *signin.Service, next http.Handler) http.Handler {
+	if signIn == nil {
+		return next
+	}
+	scim := signIn.SCIM()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case signIn.UsesSCIM() && strings.HasPrefix(r.URL.Path, signin.PathSCIM):
+			if path.Clean(r.URL.Path) != strings.TrimSuffix(r.URL.Path, "/") {
+				http.NotFound(w, r)
+				return
+			}
+			scim.ServeHTTP(w, r)
+		case signIn.Resource(w, r):
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
 }
 
 // useDatabase waits until the database is ready, and then does the jobs until ctx

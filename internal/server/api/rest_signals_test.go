@@ -72,11 +72,12 @@ func TestHandler_SafetySignals(t *testing.T) {
 	assert.Equal(t, "underProvisioned", app["provisioning"])
 	assert.InDelta(t, 2, app["oomKills"], 0)
 	assert.InDelta(t, 41, app["maxCpuThrottledPercent"], 0)
-	for _, field := range []string{"provisioning", "oomKills", "maxCpuThrottledPercent", "noCPULimit", "signalsUnknown"} {
+	for _, field := range []string{"provisioning", "oomKills", "oomKillsAtLeast", "maxCpuThrottledPercent", "noCPULimit", "signalsUnknown"} {
 		assert.NotContains(t, list["pending"], field, "unknown is absent")
 	}
 	assert.NotContains(t, app, "noCPULimit")
 	assert.NotContains(t, app, "signalsUnknown")
+	assert.NotContains(t, app, "oomKillsAtLeast")
 	assert.Equal(t, true, list["unlimited"].(map[string]any)["noCPULimit"])
 	assert.Equal(t, true, list["unlimited"].(map[string]any)["signalsUnknown"], "the OOM kills are unknown")
 

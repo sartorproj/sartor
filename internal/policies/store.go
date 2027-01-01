@@ -42,7 +42,7 @@ var (
 	ErrNoRevision       = errors.New("it exists already. Send its ETag as If-Match to replace it")
 	// ErrOtherClusters means that the policy is also about clusters that the
 	// caller has nothing to do with.
-	ErrOtherClusters = errors.New("this policy is also about clusters that this API key can't be used for")
+	ErrOtherClusters = errors.New("this policy is also about clusters that you have no rights for")
 )
 
 // PriorityTakenError means that another policy has the priority.
@@ -169,7 +169,7 @@ func Check(scope access.Scope, name string, c Content) error {
 		return err
 	}
 	if !c.Scope.only(scope) {
-		return invalidf("this API key is limited to some clusters, so each item of scope.include must name clusters, and no others")
+		return invalidf("your rights are limited to some clusters, so each item of scope.include must name clusters, and no others")
 	}
 	return nil
 }
@@ -231,6 +231,9 @@ func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condit
 		}
 		if created {
 			return audit.Record(ctx, tx, p.event(action, nil))
+		}
+		if err := old.keepFormer(ctx, tx, false); err != nil {
+			return err
 		}
 		e := p.event(action, differs)
 		e.Changes = audit.Compare(audit.Fields(old.Content), audit.Fields(c))
@@ -332,6 +335,9 @@ func (s *Store) Delete(ctx context.Context, scope access.Scope, name string, rev
 			return ErrRevision
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM policies WHERE name = $1", name); err != nil {
+			return err
+		}
+		if err := p.keepFormer(ctx, tx, true); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, p.event(audit.PolicyDelete, nil))
@@ -458,6 +464,9 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 		}
 		e := o.event(action, differs)
 		if !created {
+			if err := keepFormer(ctx, tx, "", nil, &w, old.Revision, false); err != nil {
+				return err
+			}
 			e.Changes = audit.Compare(audit.Fields(old.OverrideContent), audit.Fields(c))
 		}
 		return audit.Record(ctx, tx, e)
@@ -494,6 +503,9 @@ func (s *Store) DeleteOverride(ctx context.Context, w Workload, revision *int64)
 			return ErrRevision
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM workload_overrides WHERE "+thisWorkload, key(w)...); err != nil {
+			return err
+		}
+		if err := keepFormer(ctx, tx, "", nil, &w, o.Revision, true); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, o.event(audit.OverrideDelete, nil))

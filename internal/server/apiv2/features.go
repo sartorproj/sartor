@@ -17,6 +17,7 @@ limitations under the License.
 package apiv2
 
 import (
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -84,6 +85,24 @@ var features = []feature{
 		return ""
 	}},
 	{FeatureIntegrations, func(*handler) string { return "" }},
+	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
+	{FeatureClusterChanges, needsDatabaseFor("Recording what changes in the clusters needs a PostgreSQL database")},
+	{FeatureAlerts, needsDatabaseFor("Alerts need a PostgreSQL database")},
+	{FeatureMessages, func(h *handler) string {
+		if h.Database == nil {
+			return "Messages need a PostgreSQL database"
+		}
+		for range integration.Each[integration.Messenger](h.Integrations.Set) {
+			return ""
+		}
+		return "No integration for messages is set up, such as Slack or Microsoft Teams"
+	}},
+	{"approvals", func(h *handler) string {
+		if !h.canApprove() {
+			return "Nobody can approve changes, because people can't sign in"
+		}
+		return ""
+	}},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {
