@@ -6748,7 +6748,12 @@ components:
           description: Absent when it isn't about exactly one workload that Sartor knows.
         unmatched: {type: string, description: Why there is no workload or no cluster.}
         generation: {type: integer, format: int32, description: "Starts with 1, and grows when it fires again."}
-        openedAt: {type: string, format: date-time}
+        openedAt:
+          type: string
+          format: date-time
+          description: |
+            When it began to fire the first time. It stays the same when it fires again,
+            and `startsAt` of its evidence says when that was.
         endedAt: {type: string, format: date-time, description: Absent while it is firing.}
         lastSeenAt: {type: string, format: date-time}
         signalCount: {type: integer, description: How many alerts of the service are in it.}
@@ -6898,6 +6903,13 @@ components:
       required: [generation, complete, cause, changes, usage, sizing, sartorChanges, promotions, logs]
       properties:
         generation: {type: integer, format: int32, description: Which `generation` of the alert it is about.}
+        startsAt:
+          type: string
+          format: date-time
+          description: |
+            The start that the evidence and its times are about, such as the 2 hours before
+            it: when this `generation` of the alert began to fire. It is later than
+            `openedAt` of the alert when it fired again. Absent when it isn't known.
         complete: {type: boolean, description: Whether nothing is `pending` any more.}
         cause: {$ref: "#/components/schemas/AlertCause"}
         changes: {$ref: "#/components/schemas/ChangeEvidence"}

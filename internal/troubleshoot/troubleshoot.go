@@ -217,6 +217,9 @@ const NoLogs = "This version of Sartor doesn't collect logs"
 // Evidence is what is known about the time around the start of an alert.
 type Evidence struct {
 	Generation int32
+	// StartsAt is the start that it is about: when the alert began to fire the last time. It
+	// is nil when that isn't known.
+	StartsAt *time.Time
 	// Complete is true when nothing is pending.
 	Complete   bool
 	Changes    Changes
@@ -254,6 +257,9 @@ type querier interface {
 // evidenceOf returns what was collected about an alert.
 func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
 	e := &Evidence{Generation: a.generation, Logs: Logs{Part: Part{Status: Off, Message: NoLogs}}}
+	if a.startKnown {
+		e.StartsAt = new(a.started.UTC())
+	}
 	parts := e.parts()
 	for _, p := range parts {
 		*p.part() = Part{Status: Pending}
@@ -403,7 +409,9 @@ type subject struct {
 	seen, place string
 	// started is when this generation began.
 	started time.Time
-	now     time.Time
+	// startKnown is false when started is only a guess.
+	startKnown bool
+	now        time.Time
 	// missed is true when it ended so long ago that the router doesn't look at it any more.
 	missed bool
 	// rules are the names of the alerts in it, and containers those that their labels name.
@@ -427,7 +435,8 @@ func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 			a.api_group, a.kind, a.name, a.unmatched, a.generation, a.opened_at, a.ended_at, `+seenSQL+`,
 			`+placeSQL+`,
 			CASE WHEN w.generation = a.generation THEN w.started_at WHEN a.generation <= 1 THEN a.opened_at
-				ELSE least(greatest(coalesce(x.started, now()), a.opened_at), now()) END, now(),
+				ELSE least(greatest(coalesce(x.started, now()), a.opened_at), now()) END,
+			coalesce(w.generation = a.generation OR a.generation <= 1 OR x.started IS NOT NULL, false), now(),
 			w.alert_id IS NULL AND coalesce(a.ended_at <= now() - $2::interval, false), x.rules, x.containers
 		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN alert_watches w ON w.alert_id = a.id
 			CROSS JOIN LATERAL (SELECT min(s.starts_at) FILTER (WHERE s.state = 'firing') AS started,
@@ -437,7 +446,7 @@ func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 		WHERE a.id = $1`, id, recent).
 		Scan(&a.receiver, &a.state, &a.severity, &a.title, &a.description, &a.sourceURL, &a.clusterID, &a.cluster, &a.namespace,
 			&a.group, &a.kind, &a.name, &a.unmatched, &a.generation, &a.opened, &a.ended, &a.seen,
-			&a.place, &a.started, &a.now, &a.missed, &a.rules, &a.containers)
+			&a.place, &a.started, &a.startKnown, &a.now, &a.missed, &a.rules, &a.containers)
 	return a, err
 }
 

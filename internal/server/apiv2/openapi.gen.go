@@ -1273,7 +1273,10 @@ type Alert struct {
 	// within 30 minutes.
 	ID         string    `json:"id"`
 	LastSeenAt time.Time `json:"lastSeenAt"`
-	OpenedAt   time.Time `json:"openedAt"`
+
+	// OpenedAt When it began to fire the first time. It stays the same when it fires again,
+	// and `startsAt` of its evidence says when that was.
+	OpenedAt time.Time `json:"openedAt"`
 
 	// Receiver The `id` of the integration that it came from.
 	Receiver string `json:"receiver"`
@@ -1349,7 +1352,10 @@ type AlertDetail struct {
 
 	// Messages One for each destination, with its last message.
 	Messages []AlertMessage `json:"messages"`
-	OpenedAt time.Time      `json:"openedAt"`
+
+	// OpenedAt When it began to fire the first time. It stays the same when it fires again,
+	// and `startsAt` of its evidence says when that was.
+	OpenedAt time.Time `json:"openedAt"`
 
 	// ProposedFix What Sartor would change in Git, to read before it is sent.
 	ProposedFix AlertFix `json:"proposedFix"`
@@ -1394,7 +1400,12 @@ type AlertEvidence struct {
 	Promotions    PromotionEvidence    `json:"promotions"`
 	SartorChanges SartorChangeEvidence `json:"sartorChanges"`
 	Sizing        SizingEvidence       `json:"sizing"`
-	Usage         UsageEvidence        `json:"usage"`
+
+	// StartsAt The start that the evidence and its times are about, such as the 2 hours before
+	// it: when this `generation` of the alert began to fire. It is later than
+	// `openedAt` of the alert when it fired again. Absent when it isn't known.
+	StartsAt *time.Time    `json:"startsAt,omitempty"`
+	Usage    UsageEvidence `json:"usage"`
 }
 
 // AlertFix What Sartor would change in Git, to read before it is sent.

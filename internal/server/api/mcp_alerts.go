@@ -132,6 +132,9 @@ type MCPCause struct {
 
 // MCPEvidence is what is known about the time around the start of an alert.
 type MCPEvidence struct {
+	// StartsAt is the start that it is about, which is later than OpenedAt when the alert
+	// fired again. It is absent when it isn't known.
+	StartsAt *time.Time `json:"startsAt,omitempty"`
 	// Complete is false while some of it is still collected.
 	Complete      bool               `json:"complete"`
 	Changes       MCPChangeEvidence  `json:"changes"`
@@ -273,7 +276,8 @@ func (h *Handler) addAlertTools(server *mcp.Server) {
 		Title: get,
 		Description: "Get one alert with what happened around its start: recorded changes, usage, restarts, Sartor's pull requests and " +
 			"Kargo promotions, and the cause that fixed rules find in that. A cause is likely or possible, never certain. A status other " +
-			"than ready, a gap or an entry in missing means that something isn't known, not that it is fine. Logs aren't included. " + untrustedHelp,
+			"than ready, a gap or an entry in missing means that something isn't known, not that it is fine. Logs aren't included. " +
+			"openedAt is when it fired the first time. When it fired again, startsAt of the evidence is later, and the evidence is about that start. " + untrustedHelp,
 		InputSchema: mustInputSchema[getAlertInput](nil),
 		Annotations: readOnlyAnnotations(get),
 	}, h.mcpGetAlert)
@@ -400,7 +404,7 @@ func (h *Handler) mcpGetAlert(ctx context.Context, _ *mcp.CallToolRequest, in ge
 func mcpEvidenceOf(e *troubleshoot.Evidence) MCPEvidence {
 	part := func(p troubleshoot.Part) MCPPart { return MCPPart{Status: string(p.Status), Message: p.Message} }
 	out := MCPEvidence{
-		Complete: e.Complete, Changes: MCPChangeEvidence{MCPPart: part(e.Changes.Part), Items: mcpChangesOf(e.Changes.Items), Gaps: mcpGapsOf(e.Changes.Gaps)},
+		StartsAt: e.StartsAt, Complete: e.Complete, Changes: MCPChangeEvidence{MCPPart: part(e.Changes.Part), Items: mcpChangesOf(e.Changes.Items), Gaps: mcpGapsOf(e.Changes.Gaps)},
 		Usage: MCPUsageEvidence{MCPPart: part(e.Usage.Part)}, SartorChanges: MCPSartorEvidence{MCPPart: part(e.Sartor.Part)},
 		Promotions: MCPPromotionEvents{MCPPart: part(e.Promotions.Part)},
 	}

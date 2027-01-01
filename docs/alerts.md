@@ -45,7 +45,7 @@ A rollout that doesn't finish in time is a failure and never a cause.
 
 ## Evidence
 
-`GET /api/v2/alerts/{alert}/evidence` has everything:
+`GET /api/v2/alerts/{alert}/evidence` has everything. `startsAt` is the start that it is about. When an alert [fires again](alertmanager.md) within 30 minutes of its end, it keeps its `openedAt`, and the evidence, the messages and the logs are about the new start:
 
 | Part | What |
 |------|------|

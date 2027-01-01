@@ -788,3 +788,47 @@ func TestRouter_DatabaseAway(t *testing.T) {
 	stop()
 	<-done
 }
+
+// An alert that fires again keeps when it was opened, but what is said is about the new start.
+func TestEvidence_StartsAt(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	at := func(what string) (at time.Time) {
+		t.Helper()
+		require.NoError(t, w.db.InTx(t.Context(), func(tx pgx.Tx) error { return tx.QueryRow(t.Context(), what).Scan(&at) }))
+		return at
+	}
+	startsAt := func(id string) *time.Time { t.Helper(); return w.evidence(id).StartsAt }
+	w.alert("a", 72*time.Hour)
+	w.look()
+	w.collect()
+	w.look()
+	require.NotEmpty(t, w.waiting())
+	opened := at("SELECT opened_at FROM alerts WHERE id = 'a'")
+	assert.WithinDuration(t, opened, *startsAt("a"), 0)
+
+	w.resolve("a")
+	w.look()
+	w.waiting()
+	w.fireAgain("a")
+	again := at("SELECT starts_at FROM alert_signals WHERE alert_id = 'a'")
+	assert.WithinDuration(t, again, *startsAt("a"), 0, "also before the router looks at it")
+	w.look()
+	w.collect()
+	w.look()
+	w.waiting()
+	assert.WithinDuration(t, again, *startsAt("a"), 0)
+	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: sinceLabel, Value: clock(again)})
+	w.signal("a", "later", 0)
+	w.look()
+	assert.WithinDuration(t, again, *startsAt("a"), 0, "another signal doesn't change it")
+	w.resolve("a")
+	w.look()
+	assert.WithinDuration(t, again, *startsAt("a"), 0)
+	assert.WithinDuration(t, opened, at("SELECT opened_at FROM alerts WHERE id = 'a'"), 0)
+
+	w.alert("unwatched", 72*time.Hour)
+	w.fireAgain("unwatched")
+	w.resolve("unwatched")
+	assert.Nil(t, startsAt("unwatched"), "nobody noted it, and now is not it")
+}
