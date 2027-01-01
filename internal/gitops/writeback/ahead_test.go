@@ -552,3 +552,78 @@ func TestKeepHigher_Following(t *testing.T) {
 	req.Change = &autoscalingv1alpha1.ChangeRecord{State: provider.StateOpen, Autoscaling: req.Autoscaler.Converted}
 	assert.Len(t, req.withoutFollowing(nil).Autoscaler.Edits, 2)
 }
+
+// A change that somebody asked for is written however small it is, and so is one without such a value.
+func TestKeepHigher_Small(t *testing.T) {
+	for name, tt := range map[string]struct {
+		git, wanted string
+		percent     int32
+		written     bool
+	}{
+		"next to a value that stays":    {"250m 2Gi - -", "252m 512Mi - -", 10, false},
+		"enough next to it":             {"250m 2Gi - -", "300m 512Mi - -", 10, true},
+		"somebody asked for it":         {"250m 2Gi - -", "252m 512Mi - -", 0, true},
+		"together with one that counts": {"250m 1Gi - -", "252m 512Mi - -", 10, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := aheadLayouts["raw"]
+			git := fake.New("main", map[string]string{aheadPath: fmt.Sprintf(l.text, flow(tt.git))})
+			req := l.request("250m 1Gi - -")
+			req.Updates, req.MinChangePercent = []writer.ResourceUpdate{updateOf("api", tt.wanted)}, tt.percent
+			preview, err := Preview(t.Context(), git, req, false)
+			require.NoError(t, err)
+			assert.Equal(t, !tt.written, preview.Small)
+			assert.Equal(t, tt.written, len(preview.Updates) > 0)
+			result, err := Apply(t.Context(), git, req)
+			require.NoError(t, err)
+			assert.Equal(t, !tt.written, result.Small)
+			assert.Equal(t, tt.written, result.PR != nil)
+			assert.Equal(t, tt.git != "250m 1Gi - -", len(result.Kept) > 0)
+		})
+	}
+}
+
+// The request in Git is raised after the pull request lowered it and converted the target.
+func TestKeepHigher_TargetGoesBack(t *testing.T) {
+	for name, tt := range map[string]struct {
+		correct bool
+		edit    string // somebody sets another target in the pull request
+		percent bool
+	}{
+		"with new values": {false, "", true}, "during the cooldown": {true, "", true}, "somebody set another one": {true, "averageValue: 90m", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, req := inOwnFile()
+			req.KeepHigher, req.Describe = true, describeAll
+			req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": liveOf("100m - - -")}
+			res, err := Apply(t.Context(), p, req)
+			require.NoError(t, err)
+			req.Change = changeOf(res, req)
+			req.Change.Autoscaling = req.Autoscaler.Converted
+			if tt.edit != "" {
+				hpa, _ := p.File(req.Branch, hpaFile)
+				p.SetFile(req.Branch, hpaFile, strings.Replace(hpa, "averageValue: 70m", tt.edit, 1))
+			}
+			p.SetFile("main", workloadFile, strings.Replace(deployment, "cpu: 100m", "cpu: 400m", 1))
+
+			if tt.correct {
+				res, err = CorrectOpen(t.Context(), p, req, describeAll)
+			} else {
+				res, err = Apply(t.Context(), p, req)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, OutcomeUpdated, res.Outcome)
+			workload, _ := p.File(req.Branch, workloadFile)
+			assert.Contains(t, workload, "cpu: 400m")
+			hpa, _ := p.File(req.Branch, hpaFile)
+			if tt.percent {
+				assert.Equal(t, hpaForAPI, hpa)
+				require.NotNil(t, res.Autoscaler)
+				assert.Nil(t, res.Autoscaler.Converted)
+			} else {
+				assert.Contains(t, hpa, tt.edit)
+			}
+			assert.Equal(t, !tt.percent, strings.Contains(p.Body(res.PR.Number), "### Scaling targets"))
+		})
+	}
+}

@@ -291,15 +291,12 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		message := cmp.Or(p.changed(content), "The change is another one") + " after the approval"
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, message, 0), message)
 	}
-	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low && p.req.InOpen(p.minChange) {
-		// It still has to change while it lowers something in Git that isn't live yet.
-		mayLower := p.req.Raise != nil || p.req.KeepHigher
-		if mayLower {
-			if unknown, err := p.changes(content); err != nil || unknown != nil {
-				return gate{unknown: unknown}, err
-			}
+	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low {
+		current, unknown, err := p.current(content)
+		if err != nil || unknown != nil {
+			return gate{unknown: unknown}, err
 		}
-		if !mayLower || !p.known.SetsBack {
+		if current {
 			return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
 				"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
 				"The open pull request has about these values already")
@@ -311,6 +308,26 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return p.giveUp(ctx, stop, message)
 	}
 	return p.askFor(ctx, content, asking)
+}
+
+// current tells whether the open pull request has about the values of content already, or what has
+// to be found out for that.
+func (p *proposal) current(content approval.Content) (bool, *unknownWrite, error) {
+	inOpen, keeps := p.req.InOpen(p.minChange), p.req.KeepHigher && p.req.Raise == nil
+	if !keeps && (!inOpen || p.req.Raise == nil) {
+		return inOpen, nil, nil
+	}
+	if unknown, err := p.changes(content); err != nil || unknown != nil {
+		return false, unknown, err
+	}
+	if !inOpen && keeps && p.known.err == nil && len(p.known.Updates) > 0 {
+		// It can't have the values that stay as they are in Git.
+		rest := *p.req
+		rest.Updates, rest.Autoscaler = p.known.Updates, p.known.Autoscaler
+		inOpen = rest.InOpen(p.minChange)
+	}
+	// It still has to change while it lowers something in Git that isn't live yet.
+	return inOpen && !p.known.SetsBack, nil, nil
 }
 
 // requesters returns who asks for content, and puts the edits into it that can be the cause.
@@ -402,6 +419,9 @@ func (p *proposal) replaces() bool {
 func (p *proposal) nothingToWrite(ctx context.Context, content approval.Content) (gate, error) {
 	if content.OnlyRaises {
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent, NothingToRaise, p.closeLow), NothingToRaise)
+	}
+	if p.known.Small {
+		return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated"+engine.SmallText, p.closeLow), "Too little is left to change next to higher values in Git")
 	}
 	if len(p.known.Kept) > 0 {
 		return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated", p.closeLow), "Git has higher values than what is running, and they stay")

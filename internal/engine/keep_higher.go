@@ -47,6 +47,9 @@ func KeptText(kept []string) string {
 	return ". " + strings.Join(kept, ". ")
 }
 
+// SmallText continues a message when what is left next to such values isn't worth a pull request.
+const SmallText = ". What is left to change is less than minChangePercent, so nothing is written"
+
 // setKept records which values stay as they are in Git.
 func (e *Engine) setKept(t *autoscalingv1alpha1.Tailoring, kept []string) {
 	if len(kept) == 0 {

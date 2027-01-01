@@ -1660,3 +1660,55 @@ func TestApproval_Trigger(t *testing.T) {
 	assert.Equal(t, approval.Pending, after.State, "the request for the sizes stays")
 	assert.Zero(t, a.git.Commits())
 }
+
+// inGitWithMemory has a memory request in Git that is higher than the running 1Gi.
+func (a *approving) inGitWithMemory(memory string) {
+	a.t.Helper()
+	a.git.SetFile("main", "east.yaml", strings.Replace(manifest, "memory: 1Gi", "memory: "+memory, 1))
+}
+
+// TestApproval_KeptInGit has a memory request that stays as it is in Git. The open pull request can't
+// have what is recommended for it, and nobody is asked again because of that.
+func TestApproval_KeptInGit(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cpu    float64
+		asked  int
+		reason string
+	}{
+		"a little more cpu": {0.128, 1, engine.ReasonPullRequestCurrent},
+		"much less cpu":     {0.06, 2, engine.ReasonWaitingForApproval},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			a.inGitWithMemory("2Gi")
+			a.metrics.CPU = 0.125
+			a.approved()
+			a.apply()
+			require.Equal(t, 1, a.git.Commits())
+			a.inGit("150m")
+			a.metrics.CPU = tt.cpu
+			for range 2 {
+				a.later.Add(int64(30 * 24 * time.Hour))
+				s := a.analyzeNow()
+				assert.Equal(t, tt.reason, readyCondition(t, s).Reason, readyCondition(t, s).Message)
+			}
+			assert.Equal(t, tt.asked, a.count("approvals"))
+			assert.Equal(t, 1, a.git.Commits())
+		})
+	}
+}
+
+// TestApproval_LittleLeft has a memory request that stays as it is in Git, and next to it less to
+// change than what is worth a pull request. Nobody is asked to approve that.
+func TestApproval_LittleLeft(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.inGitWithMemory("2Gi")
+	a.metrics.CPU = 0.17
+	s := a.analyzeNow()
+	assert.Equal(t, engine.ReasonWriteBackSkipped, readyCondition(t, s).Reason)
+	assert.Contains(t, readyCondition(t, s).Message, "stays at 2Gi in Git")
+	assert.Contains(t, readyCondition(t, s).Message, engine.SmallText)
+	assert.Zero(t, a.count("approvals"))
+	assert.Empty(t, a.git.PullRequests())
+}

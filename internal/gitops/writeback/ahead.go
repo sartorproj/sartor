@@ -425,6 +425,17 @@ func (r Request) toSetBack(b baseValues, held map[place]bool, inOpen func(contai
 	return all, nil
 }
 
+// small tells whether what is left next to values that stay, as out has it, isn't worth a pull request.
+func (r Request) small(out *rendered) bool {
+	if !r.trimmed || r.MinChangePercent == 0 || r.Autoscaler != nil || len(out.changes) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(r.Updates, func(u writer.ResourceUpdate) bool {
+		live := r.Live[u.ContainerName]
+		return !within(u.Requests, values(live.Requests), r.MinChangePercent) || !within(u.Limits, values(live.Limits), r.MinChangePercent)
+	})
+}
+
 // renderKeeping renders r for files, those of open or, without one, of the base branch. base is the
 // file in the base branch. The request that it returns has what is written.
 func (r Request) renderKeeping(files map[string][]byte, base []byte, open *provider.PullRequest, correct bool) (Request, *rendered, *Shortfall, error) {
