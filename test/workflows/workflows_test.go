@@ -3,10 +3,12 @@
 package workflows
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,8 +89,16 @@ func TestChanges(t *testing.T) {
 		{"a workflow that doesn't run here", "go", []string{".github/workflows/live.yml", ".github/workflows/release.yml"}},
 		{"the workflow of the UI", "go ui", []string{".github/workflows/ui-checks.yml"}},
 		{"the workflow of the scans", "go product", []string{".github/workflows/security.yml"}},
-		{"an action", all, []string{".github/actions/go/action.yml"}},
-		{"a script", all, []string{".github/scripts/changes.sh"}},
+		{"the workflow of the real tools", "go product", []string{".github/workflows/integrations.yml"}},
+		{"the action that builds images", "go product", []string{".github/actions/image/action.yml"}},
+		{"the script that moves tags", "go product", []string{".github/scripts/move-tags.sh"}},
+		{"the linter of workflows", "go", []string{".github/actionlint.yaml"}},
+		{"a shared action", all, []string{".github/actions/go/action.yml"}},
+		{"a shared script", all, []string{".github/scripts/changes.sh"}},
+		{"another shared script", all, []string{".github/scripts/changed-files.sh"}},
+		{"a new action", all, []string{".github/actions/new/action.yml"}},
+		{"a new script", all, []string{".github/scripts/new.sh"}},
+		{"a script with a rule and a shared one", all, []string{".github/scripts/move-tags.sh", ".github/scripts/changes.sh"}},
 		{"everything", all, []string{".github/workflows/"}},
 
 		{"#153", "docs", []string{"CODE_OF_CONDUCT.md", "README.md", "SECURITY.md"}},
@@ -99,6 +109,67 @@ func TestChanges(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert.Equal(t, test.want, areas(t, test.files...))
 		})
+	}
+}
+
+// TestUsers finds out which workflows use each script, action and reusable workflow. One
+// with a rule of its own must not get another user unnoticed: the rule may not start what
+// that one needs.
+func TestUsers(t *testing.T) {
+	// Those with a rule, and the workflows that the rule was made for.
+	rules := map[string][]string{
+		".github/actions/image/action.yml":   {"ci.yml", "images.yml"},
+		".github/scripts/move-tags.sh":       {"ci.yml", "images.yml", "ui.yml"},
+		".github/workflows/integrations.yml": {"ci.yml"},
+		".github/workflows/ui-checks.yml":    {"ci.yml", "ui.yml"},
+	}
+	everything := areas(t, ".github/workflows/")
+
+	var shared []string
+	text := map[string]string{}
+	for _, pattern := range []string{"workflows/*.yml", "actions/*/action.yml", "scripts/*"} {
+		files, err := filepath.Glob(root + "/.github/" + pattern)
+		require.NoError(t, err)
+		require.NotEmpty(t, files)
+		for _, file := range files {
+			content, err := os.ReadFile(file)
+			require.NoError(t, err)
+			name := strings.TrimPrefix(filepath.ToSlash(file), root+"/")
+			text[name] = regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(string(content), "")
+			if !strings.HasPrefix(name, ".github/workflows/") || strings.Contains(text[name], "workflow_call:") {
+				shared = append(shared, name)
+			}
+		}
+	}
+	// It names files for its rules only.
+	text[".github/scripts/changes.sh"] = ""
+	// users adds the workflows that use a file, also through an action or another workflow.
+	var users func(name string, found map[string]bool)
+	users = func(name string, found map[string]bool) {
+		for other, content := range text {
+			if other == name || !strings.Contains(content, strings.TrimSuffix(name, "/action.yml")) {
+				continue
+			}
+			if workflow, ok := strings.CutPrefix(other, ".github/workflows/"); ok {
+				if found[workflow] {
+					continue
+				}
+				found[workflow] = true
+			}
+			users(other, found)
+		}
+	}
+	for _, name := range shared {
+		found := map[string]bool{}
+		users(name, found)
+		assert.NotEmpty(t, found, "nothing uses %s", name)
+		want, ok := rules[name]
+		if areas(t, name) == everything {
+			assert.False(t, ok, "%s has no rule of its own in changes.sh", name)
+			continue
+		}
+		assert.ElementsMatch(t, want, slices.Collect(maps.Keys(found)),
+			"%s has a rule of its own in changes.sh. Does it start what all workflows need that use it?", name)
 	}
 }
 
@@ -154,8 +225,9 @@ func TestResult(t *testing.T) {
 // TestKEDA checks that the paths find the files of the forecast and its trigger.
 func TestKEDA(t *testing.T) {
 	keda, _ := read(t, "keda.yml")
-	var patterns []*regexp.Regexp
-	for _, path := range keda.On["pull_request"].(map[string]any)["paths"].([]any) {
+	paths := keda.On["pull_request"].(map[string]any)["paths"].([]any)
+	patterns := make([]*regexp.Regexp, 0, len(paths))
+	for _, path := range paths {
 		expression := regexp.QuoteMeta(path.(string))
 		expression = strings.ReplaceAll(expression, `\*\*`, ".*")
 		expression = strings.ReplaceAll(expression, `\*`, "[^/]*")

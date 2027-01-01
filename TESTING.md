@@ -102,7 +102,7 @@ The tests of `flux-kustomization` write-back in `internal/gitops/writer` also bu
 The tests of everything that uses the database need a PostgreSQL server, from version 15. Give them a user that can create databases; each test creates its own and drops it at the end:
 
 ```bash
-docker run --rm -d -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18
+docker run --rm -d -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18 -c max_connections=1000
 SARTOR_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable' go test ./...
 ```
 
@@ -362,7 +362,7 @@ for _, tt := range tests {
 | Only `ui/` | Lint, types, unit and browser tests, and the image of the UI |
 | Only Go tests | Generated files, lint, unit tests and builds |
 | Code, or a file that no rule knows | Also the images, the real tools and the security scans, and the real cluster if `internal/agent/apply` uses the code |
-| `ci.yml`, and the scripts and actions of the workflows | Everything |
+| `ci.yml`, and the scripts and actions that several workflows share | Everything |
 
 On `main`, CI compares with the last commit that passed. When several commits wait, only the newest is checked, together with the changes of the others. `test/workflows` tests these rules. To see what your branch runs:
 

@@ -24,7 +24,13 @@ while IFS= read -r file; do
     .github/workflows/keda.yml | .github/workflows/live.yml | .github/workflows/pr-check.yml | \
       .github/workflows/release.yml | .github/workflows/skills.yml | .github/workflows/upstream-crds.yml)
       go=true ;;
-    .github/workflows/* | .github/actions/* | .github/scripts/* | .github/actionlint.yaml)
+    # What builds the images of the product. TestUsers finds out which workflows use it.
+    .github/actions/image/* | .github/scripts/move-tags.sh)
+      go=true product=true ;;
+    # Only the linter reads it.
+    .github/actionlint.yaml)
+      go=true ;;
+    .github/workflows/* | .github/actions/* | .github/scripts/*)
       docs=true go=true product=true real_cluster=true ui=true ;;
     .github/* | .gitignore | .devcontainer/* | .pre-commit-config.yaml | LICENSE | PROJECT | codecov.yml)
       docs=true ;;

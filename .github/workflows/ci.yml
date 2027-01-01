@@ -176,6 +176,18 @@ jobs:
         curl --silent --show-error --fail --retry 60 --retry-delay 2 --retry-all-errors --output /dev/null \
           http://localhost:8180/realms/sartor/.well-known/openid-configuration || { docker logs keycloak; exit 1; }
 
+    # Many packages test at once, and each test has a database with its own pool. The
+    # 100 connections of the default are too few for that on a runner with 8 CPUs.
+    - name: Allow PostgreSQL more connections
+      timeout-minutes: 2
+      env:
+        POSTGRES: ${{ job.services.postgres.id }}
+      run: |
+        docker exec "$POSTGRES" psql -U postgres -c "ALTER SYSTEM SET max_connections = 1000"
+        docker restart "$POSTGRES"
+        until docker exec "$POSTGRES" pg_isready -U postgres; do sleep 1; done
+        docker exec "$POSTGRES" psql -U postgres -tAc "SHOW max_connections"
+
     - name: Run tests with coverage
       env:
         SARTOR_TEST_KEYCLOAK_URL: http://localhost:8180
@@ -246,6 +258,17 @@ jobs:
       with:
         cache: postgres
         save: "true"
+
+    # For the same reason as above.
+    - name: Allow PostgreSQL more connections
+      timeout-minutes: 2
+      env:
+        POSTGRES: ${{ job.services.postgres.id }}
+      run: |
+        docker exec "$POSTGRES" psql -U postgres -c "ALTER SYSTEM SET max_connections = 1000"
+        docker restart "$POSTGRES"
+        until docker exec "$POSTGRES" pg_isready -U postgres; do sleep 1; done
+        docker exec "$POSTGRES" psql -U postgres -tAc "SHOW max_connections"
 
     - name: Test with PostgreSQL 15
       env:
