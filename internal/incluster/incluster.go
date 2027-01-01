@@ -146,6 +146,13 @@ func (u *Undo) Sent(ctx context.Context, db *database.DB, refused string) error 
 	return err
 }
 
+// Unclear keeps why it isn't known whether the agent does u. It is asked again until it says so.
+func (u *Undo) Unclear(ctx context.Context, db *database.DB, why string) error {
+	_, err := db.Exec(ctx, `UPDATE change_undos SET error = $4
+		WHERE change_id = $1 AND requested_at = $2 AND only_more = $3 AND sent_at IS NULL`, u.Change, u.At, u.OnlyMore, why)
+	return err
+}
+
 // Level is how much a Brake holds up.
 type Level string
 

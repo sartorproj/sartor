@@ -468,6 +468,13 @@ func (f *Fleet) sendUndos(ctx context.Context, p clusters.Place) error {
 		}))
 		cancel()
 		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, agents.ErrNotConnected) {
+				why := err.Error()
+				if errors.Is(err, context.DeadlineExceeded) {
+					why = "it hasn't answered"
+				}
+				err = errors.Join(err, u.Unclear(ctx, f.DB, why))
+			}
 			return err // It won't answer the others either. They are asked for again.
 		}
 		if err := u.Sent(ctx, f.DB, refused); err != nil {

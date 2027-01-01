@@ -45,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/incluster"
 	"github.com/sartorproj/sartor/internal/policies"
+	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -170,14 +171,14 @@ func (b brokenAnswers) ApplyChange(ctx context.Context, cluster string, m *agent
 // TestInCluster_AnsweredWithAnError has an agent that keeps the change, but couldn't find that out.
 func TestInCluster_AnsweredWithAnError(t *testing.T) {
 	a := newApplying(t, withAgent)
-	agents := a.server.Agents
-	a.server.Agents = brokenAnswers{agents}
+	working := a.server.Agents
+	a.server.Agents = brokenAnswers{working}
 	r := a.approved()
 	a.apply()
 	require.Len(t, a.sent(), 1)
 	require.Len(t, a.proposals(), 1, "nobody knows yet")
 	assert.Zero(t, a.events(audit.ChangeFailed))
-	a.server.Agents = agents
+	a.server.Agents = working
 	a.agent.Report(t)
 	a.analyzeNow()
 	assert.Empty(t, a.proposals())
@@ -246,7 +247,9 @@ func TestAttack_InClusterSilentAgent(t *testing.T) {
 	require.NoError(t, a.brake(incluster.Stop, appNamespace))
 	soon(func() bool { return a.agent.Record(t, appNamespace).Stopped }, "the stop of another cluster has to wait")
 	a.orderUndos("east")
-	soon(func() bool { return a.count("change_undos WHERE error <> ''") == 3 }, "the undo of another cluster has to wait")
+	soon(func() bool {
+		return a.count("change_undos u JOIN clusters c ON c.id = u.cluster_id WHERE c.name = 'east' AND u.error <> ''") == 3
+	}, "the undo of another cluster has to wait")
 	assert.Zero(t, a.count("change_brakes b JOIN clusters c ON c.id = b.cluster_id WHERE c.name = 'west' AND b.sent_at IS NOT NULL"))
 	cancel()
 	l.running.Wait()
@@ -275,6 +278,45 @@ func (s slowUndo) UndoChange(ctx context.Context, _ string, _ *agentv1.UndoChang
 	<-ctx.Done()
 	return ctx.Err()
 }
+
+// TestInCluster_UndoUnclear has an agent that is asked for an undo and doesn't say whether it does it.
+func TestInCluster_UndoUnclear(t *testing.T) {
+	said := errors.New("the agent said: the API server is busy")
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"no answer": {context.DeadlineExceeded, "it hasn't answered"},
+		"an error":  {said, said.Error()},
+		"away":      {agents.ErrNotConnected, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newStarted(t)
+			a.reach(autoscalingv1alpha1.AppliedFirst)
+			a.undo(ann)
+			working := a.server.Agents
+			a.server.Agents = failedUndo{working, c.err}
+			// A refusal ends after a day, but this doesn't.
+			a.exec("UPDATE change_undos SET requested_at = now() - interval '2 days'")
+			_ = inLanes(context.WithoutCancel(t.Context()), a.server, a.server.sendOrders)
+			assert.Equal(t, []string{c.want}, a.texts("SELECT error FROM change_undos WHERE sent_at IS NULL"))
+
+			a.server.Agents = working
+			a.exec("UPDATE change_undos SET try_at = now()")
+			a.orders()
+			assert.Equal(t, autoscalingv1alpha1.AppliedUndoing, a.entry().Phase)
+			assert.Equal(t, 1, a.count("change_undos WHERE sent_at IS NOT NULL AND error = ''"))
+		})
+	}
+}
+
+type failedUndo struct {
+	Agents
+	err error
+}
+
+func (f failedUndo) UndoChange(context.Context, string, *agentv1.UndoChange) error { return f.err }
 
 // brakesSent returns the pauses and stops that the agent got.
 func (a *applying) brakesSent() (list []*agentv1.SetBrake) {
