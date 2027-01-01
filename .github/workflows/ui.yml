@@ -113,6 +113,13 @@ jobs:
     - name: Run image smoke test
       run: tests/image-smoke.sh sartor-ui:test
 
+    - name: Build image for arm64
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ui
+        platforms: linux/arm64
+        cache-from: type=gha,scope=sartor-ui
+
   # Only runs on main and for releases, and only with the repository variable
   # PUBLISH_UI_IMAGE=true. Before setting it, give this repository write access to the
   # package sartor-ui, and make sure that no other repository pushes the same tags.
@@ -161,7 +168,7 @@ jobs:
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: ui
-        platforms: linux/amd64
+        platforms: linux/amd64,linux/arm64
         push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
