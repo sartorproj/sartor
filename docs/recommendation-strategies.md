@@ -200,7 +200,7 @@ The recommendation is information only, unless the Tailoring sets `fitProfileMod
 
 ## Creating Custom Strategies
 
-You can create custom recommendation strategies by implementing the `strategy.Strategy` interface:
+A strategy of your own needs your own build of Sartor. Implement the `strategy.Strategy` interface, and add the strategy in two places: to `NewCalculator` in `internal/recommender/calculator.go`, and to the registry in `cmd/controller/main.go`, with which the controller checks FitProfiles:
 
 ```go
 type Strategy interface {
@@ -213,13 +213,6 @@ type Strategy interface {
     ) ([]Recommendation, error)
     ValidateConfig(config StrategyConfig) error
 }
-```
-
-Then register it:
-
-```go
-calculator := recommender.NewCalculator()
-calculator.RegisterStrategy(myCustomStrategy)
 ```
 
 ## Preprocessing Options

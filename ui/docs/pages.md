@@ -24,7 +24,7 @@ The search finds pages, workloads and clusters by name: `Ctrl+K`, or `⌘K` on a
 
 ## Reading the signals
 
-The UI needs a Sartor server with the API v2, of the same release or newer. Parts of a page that the server has no data for are left out.
+The UI needs a Sartor server that is newer than v0.3.0. A build of `main` has to be `4a7ec6e` or newer. Parts of a page that the server has no data for are left out, also when it is older than the UI.
 
 - **Clusters**: the state, version and last contact are shown for clusters with an agent. The numbers of a cluster whose agent is away stay in all totals as the server last knew them, with a note that says how old they are. With one cluster, the switch and the cluster columns are left out, and so is the page unless the server accepts agents.
 - **Changes without Git** are under *Changes, Without Git*, which is there once an agent is installed with the right to change pods. It is off by default, and somebody has to approve every change. Each page says how many pods have the new values and why others don't, for example because the agent can't see how full the nodes are. One change at a time can be undone, by operators, approvers and admins. For a namespace or a whole cluster there is a pause, which keeps what was changed, and a stop, after which new pods start with the values of their workload; only an admin lets it go on. An agent that is away does it as soon as it is back. The values are not in Git until somebody opens a pull request with them, which the page of the change offers.

@@ -288,16 +288,16 @@ func TestServiceAddress(t *testing.T) {
 	}
 }
 
-// Until a release supports these modes, the smallest installation names the builds
-// that were tested with the published chart, so that nobody has to ask for one.
-func TestSmallestInstallationNamesBuilds(t *testing.T) {
+// Chart 0.3.17 and newer default to matching builds, so the smallest installation
+// leaves image tags out.
+func TestSmallestInstallationUsesChartDefaults(t *testing.T) {
 	for _, name := range []string{"server.image.tag", "agent.image.tag", "ui.image.tag"} {
-		assert.Contains(t, exampleValues(t), name)
+		assert.NotContains(t, exampleValues(t), name)
 	}
 	fence := fencePattern.FindStringSubmatch(section(t, "Smallest installation"))
 	require.NotNil(t, fence)
-	assert.Contains(t, fence[2], "6d8e6e5")
-	assert.Contains(t, fence[2], "1fcffcf")
+	assert.Contains(t, fence[2], "mode: all-in-one")
+	assert.NotContains(t, fence[2], "image:")
 }
 
 // The scripts run from a copy of the folder alone, from any directory.

@@ -134,6 +134,14 @@ kubectl apply -f atelier.yaml
 
 ### Step 3: Create Your First Tailoring
 
+A Tailoring names a [FitProfile](intent-profiles.md), which sets how much headroom the workload gets. Create one first:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/sartorproj/sartor/main/config/samples/fitprofile-percentile-balanced.yaml
+```
+
+Then describe the workload in `tailoring.yaml`:
+
 ```yaml
 apiVersion: autoscaling.sartorproj.io/v1alpha1
 kind: Tailoring
@@ -146,7 +154,7 @@ spec:
     name: my-app
   fitProfileRef:
     name: percentile-balanced
-    namespace: default  # config/samples/fitprofile-percentile-balanced.yaml
+    namespace: default
   writeBack:
     type: raw
     repository: "myorg/manifests"
@@ -165,7 +173,7 @@ Pull requests (merge requests on GitLab) are only opened when the controller run
 
 ## Verification
 
-Check that Sartor is working:
+Check that Sartor is working. The first analysis of a new Tailoring follows within 10 minutes:
 
 ```bash
 # Check controller is running

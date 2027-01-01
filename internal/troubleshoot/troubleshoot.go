@@ -91,7 +91,8 @@ type timing struct {
 	// patience is how long a first message waits for the evidence.
 	patience time.Duration
 	// again is how long after the first time evidence is collected again, because changes
-	// and samples come late.
+	// and samples come late. The agent sends changes every 10 seconds, so an alert can be
+	// faster than the warning that explains it.
 	again []time.Duration
 	// summary is how often the summary of a storm is brought up to date.
 	summary time.Duration
@@ -106,7 +107,7 @@ func New(o Options) *Troubleshooter {
 	return &Troubleshooter{
 		Options: o, messages: messages.NewStore(o.DB, o.Integrations), failed: map[string]time.Time{},
 		timing: timing{
-			look: 2 * time.Second, patience: 20 * time.Second, again: []time.Duration{2 * time.Minute, 10 * time.Minute},
+			look: 2 * time.Second, patience: 20 * time.Second, again: []time.Duration{15 * time.Second, 2 * time.Minute, 10 * time.Minute},
 			summary: time.Minute, keep: 5 * time.Second, query: 40 * time.Second,
 		},
 	}

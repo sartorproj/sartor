@@ -20,7 +20,7 @@ The web UI of [Sartor](https://github.com/sartorproj/sartor), which recommends C
 - **Nodes**: what keeps Karpenter or the Cluster Autoscaler from removing them
 - **Clusters, policies and access**: several clusters, settings for many workloads, sign-in, access rules and the audit log
 
-[Pages](docs/pages.md) describes each of them, and how to read the numbers. Pages that your server has no data for, or that your rights don't cover, are left out. Changes without Git, changes recorded in the cluster, the logs of an alert and scaling ahead with KEDA also need settings of the agent that chart 0.3.12 doesn't have yet.
+[Pages](docs/pages.md) describes each of them, and how to read the numbers. Pages that your server has no data for, or that your rights don't cover, are left out.
 
 ## Install
 
@@ -35,7 +35,7 @@ docker run --read-only --tmpfs /tmp -p 5173:5173 \
   ghcr.io/sartorproj/sartor-ui:main
 ```
 
-Then open <http://localhost:5173>. `main` is the newest commit that changed the UI. Releases after v0.3.0 also have their version as a tag, and `latest` is the newest of them. The server has to be as new as the UI.
+Then open <http://localhost:5173>. `main` is the newest commit that changed the UI. Releases after v0.3.0 also have their version as a tag, and `latest` is the newest of them. The server has to be newer than v0.3.0, and a build of `main` has to be `4a7ec6e` or newer. It can be older than the UI, which then leaves out what the server has no data for.
 
 **Everyone who can open the UI can use its key**, so never expose it publicly without sign-in.
 
