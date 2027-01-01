@@ -92,6 +92,8 @@ type ApplyOptions struct {
 	// NewGitProvider creates the Git provider; defaults to
 	// engine.DefaultGitProviderFactory.
 	NewGitProvider engine.GitProviderFactory
+	// Allowed is asked before each workload is written, because the right can be gone by then. Nil allows all.
+	Allowed func(cluster, namespace string) error
 	// Audit records every workload that is written. Nil records nothing.
 	Audit *audit.Log
 }
@@ -522,6 +524,13 @@ func (s *Service) Apply(
 	}
 	for _, p := range planned {
 		item := &out.Workloads[p.item]
+		if writes.Allowed != nil {
+			if err := writes.Allowed(item.Target.Cluster, item.Target.Namespace); err != nil {
+				item.Result, item.Message = ResultFailed, "nothing was written: "+err.Error()
+				out.Failed++
+				continue
+			}
+		}
 		applyRecorded(ctx, writes.Audit, apply, p, item)
 		logger.Info("Applied recommendation", "tailoring", p.Tailoring.Namespace+"/"+p.Tailoring.Name,
 			"cluster", item.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)

@@ -319,7 +319,7 @@ func TestTakeover_Fails(t *testing.T) {
 		})
 		assert.Equal(t, before, state(), on)
 	}
-	for _, on := range [][2]string{{"SELECT", "agents"}, {"SELECT", "cluster_objects"}, {"SELECT", "jobs"}, {"UPDATE", "jobs"}} {
+	for _, on := range [][2]string{{"SELECT", "agents"}, {"SELECT", "tailorings"}, {"SELECT", "jobs"}, {"UPDATE", "jobs"}} {
 		f.failing(on[0], on[1], func() { require.Error(t, server.handOver(t.Context()), on) })
 		assert.Equal(t, before, state(), on)
 	}

@@ -44,7 +44,8 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
 | `/access-rules`, `/access-rules/{rule}` | [Access rules](database.md#access-rules), which give API keys, people and groups roles. `PUT` creates or changes one, `DELETE` removes it |
 | `/auth/…` | [Signing in](sign-in.md) and out, who is signed in, and personal tokens |
-| `/users`, `/users/{user}/sessions` | People who have signed in. `DELETE` ends their sessions and personal tokens |
+| `/groups`, `/scim-providers` | [Groups that an identity provider sent over SCIM](sign-in.md#people-and-groups-over-scim), and what of that doesn't count |
+| `/users`, `/users/{user}/sessions` | People who have signed in or were sent over SCIM. `DELETE` ends their sessions and personal tokens |
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
@@ -89,7 +90,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | Status | `code` |
 |--------|--------|
 | 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload`, `several_credentials` |
-| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked). With [sign-in](sign-in.md): `sign_in_required`, `personal_token_invalid` |
+| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked). With [sign-in](sign-in.md): `sign_in_required`, `personal_token_invalid`, `idp_token_invalid` |
 | 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not. For a namespace that the key isn't for, it is `404`. `own_request`: whoever asked for a change can't approve it. `session_required`: only somebody signed in with a browser can do this. `cross_origin`: a page of another address sent the request. `recovery_key_invalid` |
 | 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
@@ -99,8 +100,8 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
 | 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: too many wrong recovery keys within a minute |
 | 500 | `internal_error`, also when the metrics backend fails |
-| 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`: this server isn't set up for it |
-| 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
+| 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`, `scim_not_configured`: this server isn't set up for it |
+| 503 | `database_unavailable`. `identity_provider_unavailable`: its keys aren't known yet, so its tokens can't be checked. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
 | 504 | `timeout` |
 
 When the database is away, `/clusters` still answers, but without what the database knows about agents. `agentsUnavailable` is `true` then. This is for keys from the Kubernetes Secret, or a server without keys: a key from the database can't be checked then and gets `503`.
