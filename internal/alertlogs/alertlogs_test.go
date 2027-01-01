@@ -1284,6 +1284,49 @@ func TestCleanup(t *testing.T) {
 	<-done
 }
 
+// What an earlier try read is deleted before the rest. Without it, the rest isn't complete.
+func TestStore_ExpiresInParts(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""), labels(other, ""))
+	f.cluster.set(pod+"/app", []string{"one", "two"})
+	f.cluster.set(other+"/app", agents.ErrNotConnected)
+	f.work()
+	f.exec("UPDATE alert_logs SET read_at = read_at - interval '5 hours'")
+	f.cluster.set(other+"/app", []string{"three"})
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.work()
+	summary := func() Summary {
+		s, err := f.Summarize(t.Context(), "a")
+		require.NoError(t, err)
+		return s
+	}
+	assert.Equal(t, Ready, f.get("a").Status)
+	assert.Equal(t, Ready, summary().Status)
+	assert.Equal(t, 3, summary().Lines)
+	var first time.Duration
+	f.scan("SELECT max(expires_at) - min(expires_at) FROM alert_logs", &first)
+	assert.InDelta(t, 5, first.Hours(), 0.1, "trying again keeps nothing longer")
+
+	f.exec("UPDATE alert_logs SET expires_at = now() WHERE pod = $1", pod)
+	const message = "Logs are deleted after 7 days, and these already are: " + pod + "/app"
+	check := func() {
+		logs, s := f.get("a"), summary()
+		assert.Equal(t, []string{other + "/app/false"}, names(logs.Items))
+		assert.Equal(t, Logs{Status: Partial, Message: message}, Logs{Status: logs.Status, Message: logs.Message})
+		assert.Equal(t, Summary{Status: Partial, Message: message, Lines: 1}, Summary{Status: s.Status, Message: s.Message, Lines: s.Lines})
+	}
+	check()
+	f.exec("DELETE FROM alert_logs WHERE pod = $1", pod)
+	check()
+
+	f.exec("UPDATE alert_logs SET expires_at = now() WHERE pod <> ''")
+	logs, s := f.get("a"), summary()
+	assert.Equal(t, Logs{Status: Gone, Message: "Logs are deleted after 7 days"}, logs)
+	assert.Equal(t, Gone, s.Status)
+	assert.Zero(t, s.Lines)
+}
+
 func TestTarget(t *testing.T) {
 	f := newFixture(t)
 	target := func(id string) (target, string) {

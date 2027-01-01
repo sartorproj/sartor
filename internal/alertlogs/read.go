@@ -435,8 +435,9 @@ func (r *result) outcome() outcome {
 		parts = append(parts, fmt.Sprintf("Not read: %s. The reason: %s", list(names[reason]), reason.text))
 	}
 	var silent, early []string
-	var beforeStart []storedName
+	var beforeStart, items []storedName
 	for _, i := range r.items {
+		items = append(items, i.name().stored())
 		switch {
 		case i.BeforeStart:
 			early, beforeStart = append(early, i.name().String()), append(beforeStart, i.name().stored())
@@ -454,7 +455,7 @@ func (r *result) outcome() outcome {
 	if len(r.waiting) > 0 {
 		parts = append(parts, "Not started again after its last restart: "+list(r.waiting))
 	}
-	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". "), BeforeStart: beforeStart}
+	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". "), BeforeStart: beforeStart, Items: items}
 	switch {
 	case len(r.items) == 0 && worst != nil:
 		o.Status = worst.status
