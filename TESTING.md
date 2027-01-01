@@ -362,7 +362,7 @@ for _, tt := range tests {
 | Only `ui/` | Lint, types, unit and browser tests, and the image of the UI |
 | Only Go tests | Generated files, lint, unit tests and builds |
 | Code, or a file that no rule knows | Also the images, the real tools and the security scans, and the real cluster if `internal/agent/apply` uses the code |
-| The workflows | Everything |
+| `ci.yml`, and the scripts and actions of the workflows | Everything |
 
 On `main`, CI compares with the last commit that passed. When several commits wait, only the newest is checked, together with the changes of the others. `test/workflows` tests these rules. To see what your branch runs:
 

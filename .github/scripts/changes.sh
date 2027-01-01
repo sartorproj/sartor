@@ -15,7 +15,15 @@ docs=false go=false product=false real_cluster=false ui=false
 while IFS= read -r file; do
   case "$file" in
     "") ;;
-    # The workflows decide how everything runs.
+    # The unit tests and the linter read all workflows. ci.yml and what they share decide
+    # how everything runs; the others don't run here, or for one thing only.
+    .github/workflows/ui.yml | .github/workflows/ui-checks.yml)
+      go=true ui=true ;;
+    .github/workflows/integrations.yml | .github/workflows/security.yml | .github/workflows/images.yml)
+      go=true product=true ;;
+    .github/workflows/keda.yml | .github/workflows/live.yml | .github/workflows/pr-check.yml | \
+      .github/workflows/release.yml | .github/workflows/skills.yml | .github/workflows/upstream-crds.yml)
+      go=true ;;
     .github/workflows/* | .github/actions/* | .github/scripts/* | .github/actionlint.yaml)
       docs=true go=true product=true real_cluster=true ui=true ;;
     .github/* | .gitignore | .devcontainer/* | .pre-commit-config.yaml | LICENSE | PROJECT | codecov.yml)
