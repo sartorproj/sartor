@@ -306,6 +306,27 @@ func TestLog_RowsOfTokens(t *testing.T) {
 	}
 }
 
+// Names that look like tags with attributes don't each look at the rest of the line.
+func TestLog_RowsOfAttributes(t *testing.T) {
+	for _, part := range []string{`password a="`, "token x = '", `secret a=\"`} {
+		for _, end := range []string{"", ">"} {
+			line := strings.Repeat(part, (32<<10)/len(part)) + end
+			began := time.Now()
+			Log(line)
+			assert.Less(t, time.Since(began), 700*time.Millisecond, "%s%s", part, end)
+		}
+	}
+	got, _ := Log(`<password a="` + strings.Repeat("x", 900) + `">hunter-2</password>`)
+	assert.NotContains(t, got, "hunter")
+}
+
+// Line ends stay, also with colours.
+func TestLine_SeveralLines(t *testing.T) {
+	got, removed, _ := Line("\x1b[31mpanic\x1b[0m: x\n\n\tat main\n\x1b[1mpassword\x1b[0m=hunter-2\nend")
+	assert.Equal(t, "panic: x\n\n\tat main\npassword=REDACTED\nend", got)
+	assert.Equal(t, 1, removed)
+}
+
 func TestNext(t *testing.T) {
 	for line, want := range map[string]Follows{
 		"": FollowsNothing, "ready": FollowsNothing, `{"token":"abc","ms":12}`: FollowsNothing, "the flag needs a token": FollowsNothing,

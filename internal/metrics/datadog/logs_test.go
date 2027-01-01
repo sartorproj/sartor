@@ -312,3 +312,38 @@ func TestLogSearch_IsJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(content), "cursor", "an empty one is not valid")
 }
+
+// Colours are removed, and with them what they hide.
+func TestLogs_Colours(t *testing.T) {
+	at := integrationtest.Now.Add(-time.Minute)
+	f := newFakeDatadog(t)
+	i, _ := newLogs(t, f, nil)
+	tags := logTags("web-1", tagCluster+":one")
+	token := "ghp_" + "Zq8Lw3Xn5Vb7Kt2Mr9Pd4Hs6Jf1Gc0YaUeIo"
+	f.logs = []fakeLog{
+		{at: at, message: "\x1b[32mINFO\x1b[0m took [31ms]", tags: tags},
+		{at: at.Add(time.Second), message: "\x1b[1mpassword\x1b[0m=hunter2", tags: tags},
+		{at: at.Add(2 * time.Second), message: token[:8] + "\x1b[0m" + token[8:], tags: tags},
+		{at: at.Add(3 * time.Second), message: "panic: x\n\tat main", tags: tags},
+		{at: at.Add(4 * time.Second), attributes: map[string]any{"msg": "\x1b[32m" + token + "\x1b[0m"}, tags: tags},
+	}
+	got, err := i.Logs(t.Context(), logQuery())
+	require.NoError(t, err)
+	require.Len(t, got.Lines, 5)
+	assert.Equal(t, "INFO took [31ms]", got.Lines[0].Text)
+	assert.Equal(t, "password=REDACTED", got.Lines[1].Text)
+	assert.NotContains(t, got.Lines[2].Text, token[8:])
+	assert.Equal(t, "panic: x\n\tat main", got.Lines[3].Text)
+	assert.NotContains(t, got.Lines[4].Text, token[8:])
+
+	// Only so much is cleaned more than once.
+	long := strings.Repeat("a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me ", 3000)
+	f.logs = nil
+	for n := range 4 {
+		f.logs = append(f.logs, fakeLog{at: at.Add(time.Duration(n) * time.Second), message: long, tags: tags})
+	}
+	got, err = i.Logs(t.Context(), logQuery())
+	require.NoError(t, err)
+	assert.True(t, got.Truncated)
+	assert.Len(t, got.Lines, 2)
+}
