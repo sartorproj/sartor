@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -432,14 +433,30 @@ func briefly(c apiv2.ChangeDetail) string {
 	return string(data)
 }
 
-// changed returns the workloads in a namespace of which the agent has recorded another spec.
-func (r *whole) changed(namespace string) (names []string) {
+// recorded returns what the agent has recorded in a namespace, and when it couldn't.
+func (r *whole) recorded(namespace string) (list apiv2.ClusterChangeList) {
 	r.Helper()
 	rec := r.alice.Send(http.MethodGet, "/api/v2/cluster-changes?cluster=east&type=spec&type=rollout&namespace="+namespace, "")
 	require.Equal(r, http.StatusOK, rec.Code, rec.Body.String())
-	var list apiv2.ClusterChangeList
 	require.NoError(r, json.Unmarshal(rec.Body.Bytes(), &list))
-	for _, c := range list.Items {
+	return list
+}
+
+// recordsSince waits until the agent records changes, which it didn't at that time. A change before
+// that is in a gap.
+func (r *whole) recordsSince(start time.Time) {
+	r.Helper()
+	r.waits("the agent records nothing", func() bool {
+		return slices.ContainsFunc(r.recorded(other).Gaps, func(g apiv2.RecorderGap) bool {
+			return g.Types == nil && g.To != nil && g.To.After(start)
+		})
+	})
+}
+
+// changed returns the workloads in a namespace of which the agent has recorded another spec.
+func (r *whole) changed(namespace string) (names []string) {
+	r.Helper()
+	for _, c := range r.recorded(namespace).Items {
 		if c.Type == apiv2.ClusterChangeSpec {
 			names = append(names, c.Object.Name)
 		}
@@ -515,6 +532,7 @@ func TestReal_StartToEnd(t *testing.T) {
 	r.approver = r.member("shop", "approver", "shop")
 	r.waits("the agent can't apply changes", func() bool { return r.applying().CanApply })
 	r.say("the agent is connected and can apply changes")
+	r.recordsSince(r.started)
 	r.records("before the first change")
 	const policy = `{"priority": 9, "scope": {"include": [{"clusters": ["east"], "namespaces": ["shop"]}]},
 		"settings": {"applyWith": "agent", "cooldownPeriod": "0s", "minChangePercent": 5}}`
@@ -550,12 +568,13 @@ func TestReal_StartToEnd(t *testing.T) {
 	r.records("while a change is applied")
 	r.server.kill()
 	r.agent.kill()
+	killed := time.Now()
 	r.say("both were killed")
 	assert.Equal(t, want, r.replace(want), "also while both are away")
 	startServer()
 	startAgent()
 	r.say("both were started again")
-	r.waits("the agent isn't back", func() bool { return r.applying().CanApply })
+	r.recordsSince(killed)
 	r.records("after both were killed")
 	r.reaches(3, want)
 	r.waits("the server doesn't know that all pods have it", func() bool {
