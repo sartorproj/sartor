@@ -138,6 +138,24 @@ const (
 // in a text has it. Comments and formatting don't count. It returns an error when it can't show
 // a difference.
 func Compare(before, after []byte) ([]Edit, error) {
+	c, err := compared(before, after)
+	if err != nil {
+		return nil, err
+	}
+	return c.edits, nil
+}
+
+// OverLimit returns the first resource, such as memory, of which something in after requests more than
+// its limit, and didn't in before. It looks at the same places as Compare, and has the same errors.
+func OverLimit(before, after []byte) (string, error) {
+	c, err := compared(before, after)
+	if err != nil {
+		return "", err
+	}
+	return c.overLimit, nil
+}
+
+func compared(before, after []byte) (*comparison, error) {
 	var docs [2][]*yaml.Node
 	for i, content := range [][]byte{before, after} {
 		f, err := parseYAMLFile(content)
@@ -159,7 +177,7 @@ func Compare(before, after []byte) ([]Edit, error) {
 			return nil, err
 		}
 	}
-	return c.edits, nil
+	return c, nil
 }
 
 type comparison struct {
@@ -170,6 +188,7 @@ type comparison struct {
 	outer, inner *Subject
 	placed       map[EditedObject][]string
 	edits        []Edit
+	overLimit    string
 	seen         int
 }
 
@@ -318,12 +337,24 @@ func (c *comparison) mappings(path string, a, b *yaml.Node, depth int) error {
 			keys = append(keys, key)
 		}
 	}
+	edits := len(c.edits)
 	for _, key := range keys {
 		if err := c.compare(join(path, key), was[key], is[key], depth+1); err != nil {
 			return err
 		}
 	}
+	for _, res := range []string{resourceCPU, resourceMemory} {
+		if c.overLimit == "" && len(c.edits) > edits && requestsTooMuch(is, res) && !requestsTooMuch(was, res) {
+			c.overLimit = res
+		}
+	}
 	return nil
+}
+
+// requestsTooMuch tells whether the fields of resources have a request above its limit.
+func requestsTooMuch(fields map[string]*yaml.Node, res string) bool {
+	request, limit := parseQuantity(readKey(fields["requests"], res)), parseQuantity(readKey(fields["limits"], res))
+	return request != nil && limit != nil && request.Cmp(*limit) > 0
 }
 
 // fields returns the values of a mapping with those that it merges, and their keys in order.

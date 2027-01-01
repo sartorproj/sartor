@@ -122,7 +122,7 @@ func (r *Request) noteLimits(u writer.ResourceUpdate, inGit *writer.ResourceValu
 }
 
 // fits makes sure that no request is above its limit in now that wasn't in before, for example
-// because containers use the same YAML anchor.
+// because containers use the same YAML anchor. That can also be one of another workload in the file.
 func (r Request) fits(before, now []byte) error {
 	was, err := r.inFile(before)
 	if err != nil {
@@ -145,6 +145,11 @@ func (r Request) fits(before, now []byte) error {
 					"Write the values of both containers out", r.Path, res, name, request, limit)
 			}
 		}
+	}
+	// Who reads this may not know what else is in the file. When that can't be compared, the containers have to do.
+	if res, err := writer.OverLimit(before, now); err == nil && res != "" {
+		return fmt.Errorf("%s: the %s request of something else in the file would be above its limit, because it shares a value with a container of the workload. "+
+			"Write the values of both out", r.Path, res)
 	}
 	return nil
 }

@@ -600,6 +600,60 @@ func TestFix_LimitOnlyLive(t *testing.T) {
 	}
 }
 
+// TestFix_SharedAnchorElsewhere raises a value that something else in the file uses, which isn't a
+// container of the request.
+func TestFix_SharedAnchorElsewhere(t *testing.T) {
+	const workload = "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: %s}\nspec: {template: {spec: {containers: [{name: %s, resources: %s}]%s}}}\n"
+	const own, other = "{requests: {memory: &m 128Mi}, limits: {memory: 512Mi}}", "{requests: {memory: *m }, limits: {memory: LIMIT}}"
+	for name, c := range map[string]struct {
+		typ           autoscalingv1alpha1.WriteBackType
+		content, path string
+	}{
+		"Helm values":    {autoscalingv1alpha1.WriteBackTypeHelm, "api: {resources: " + own + "}\nworker: {resources: " + other + "}\n", "api.resources"},
+		"init container": {autoscalingv1alpha1.WriteBackTypeRaw, fmt.Sprintf(workload, "api", "api", own, ", initContainers: [{name: setup, resources: "+other+"}]"), ""},
+		"a whole mapping": {autoscalingv1alpha1.WriteBackTypeHelm, "api: {resources: {requests: &r {memory: 128Mi}, limits: {memory: 512Mi}}}\n" +
+			"worker: {resources: {requests: *r , limits: {memory: LIMIT}}}\n", "api.resources"},
+	} {
+		for what, tt := range map[string]struct {
+			limit        string
+			fix, stopped bool
+		}{
+			"too low":                      {"150Mi", true, true},
+			"high enough":                  {"300Mi", true, false},
+			"too low before":               {"100Mi", true, false},
+			"too low for a normal request": {"150Mi", false, false},
+		} {
+			for _, open := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, open=%t", name, what, open), func(t *testing.T) {
+					req := baseRequest(c.typ, "a.yaml", c.path)
+					req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("", "128Mi"), both("", "512Mi")).ResourceRequirements}
+					req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: both("", "200Mi")}}
+					if tt.fix {
+						req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+					}
+					p := fake.New("main", map[string]string{"a.yaml": strings.ReplaceAll(c.content, "LIMIT", tt.limit)})
+					if open {
+						first := req
+						first.Raise, first.Updates = nil, []writer.ResourceUpdate{{ContainerName: "api", Requests: both("", "130Mi")}}
+						_, err := Apply(t.Context(), p, first)
+						require.NoError(t, err)
+					}
+					_, previewed := Preview(t.Context(), p, req, false)
+					_, err := Apply(t.Context(), p, req)
+					for _, err := range []error{previewed, err} {
+						if !tt.stopped {
+							require.NoError(t, err)
+							continue
+						}
+						require.ErrorContains(t, err, "a.yaml: the memory request of something else in the file would be above its limit")
+						assert.NotContains(t, err.Error(), "worker", "not everybody may know it")
+					}
+				})
+			}
+		}
+	}
+}
+
 // TestFix_SharedAnchor raises a value that another container uses, whose limit is lower than that.
 func TestFix_SharedAnchor(t *testing.T) {
 	const manifest = `apiVersion: apps/v1
