@@ -59,9 +59,12 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-conduct@sartorproj.io. All complaints will be reviewed and investigated promptly
-and fairly.
+reported to the maintainer responsible for enforcement via
+[https://github.com/mehrdadpfg](https://github.com/mehrdadpfg). Do not post
+details of an incident in a public issue or comment; use a private contact
+method if one is listed on that profile, or ask for a private channel before
+sharing details. All complaints will be reviewed and investigated promptly and
+fairly.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
