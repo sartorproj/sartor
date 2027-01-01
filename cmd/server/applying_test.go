@@ -401,10 +401,14 @@ func TestApplying_Shown(t *testing.T) {
 		return now
 	}
 	assert.Equal(t, []string{"east"}, shown(a.alice))
-	lose := func() { a.exec("UPDATE agents SET capabilities = array_remove(capabilities, 'apply/v1')") }
+	lose := func() {
+		a.exec(`UPDATE agents SET capabilities = array_remove(capabilities, 'apply/v1'),
+			collectors = (SELECT jsonb_agg(c) FROM jsonb_array_elements(collectors) c WHERE c->>'kind' <> 'AppliedResources')`)
+	}
 	lose()
 	assert.Empty(t, shown(a.alice), "it never changed anything")
-	a.exec("UPDATE agents SET capabilities = array_append(capabilities, 'apply/v1')")
+	a.exec(`UPDATE agents SET capabilities = array_append(capabilities, 'apply/v1'),
+		collectors = collectors || '[{"group": "autoscaling.sartorproj.io", "kind": "AppliedResources", "version": "v1alpha1", "state": "active"}]'`)
 
 	c := a.read(a.approver, a.asked()[0].ID)
 	require.Equal(t, http.StatusOK, decide(a.approver, c.ID, "approve", c.Approval.Digest).Code)

@@ -22,6 +22,7 @@ import (
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -33,7 +34,10 @@ import (
 // by the namespace.
 type Applied map[string]map[string]*autoscalingv1alpha1.AppliedResources
 
-// AppliedIn returns what the agents at places have applied, as they reported it last.
+var appliedKind = schema.GroupKind{Group: autoscalingv1alpha1.GroupVersion.Group, Kind: "AppliedResources"}
+
+// AppliedIn returns what the agents at places have applied, as they reported it last. An agent
+// that isn't allowed to apply changes any more doesn't read it, but new pods can still get the values.
 func AppliedIn(ctx context.Context, db *database.DB, places []clusters.Place) (Applied, error) {
 	out := Applied{}
 	for _, p := range places {
@@ -45,7 +49,7 @@ func AppliedIn(ctx context.Context, db *database.DB, places []clusters.Place) (A
 			return nil, err
 		}
 		var list autoscalingv1alpha1.AppliedResourcesList
-		if err := objects.List(ctx, &list); err != nil {
+		if err := objects.Kept(appliedKind).List(ctx, &list); err != nil {
 			if meta.IsNoMatchError(err) {
 				continue
 			}

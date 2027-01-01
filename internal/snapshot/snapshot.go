@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 
@@ -95,6 +96,16 @@ func Open(ctx context.Context, db *database.DB, cluster int64) (*Reader, error) 
 		err = ErrNoSnapshot
 	}
 	return r, err
+}
+
+// Kept returns a Reader that also has the last objects of a kind that the agent doesn't read any more.
+func (r *Reader) Kept(kind schema.GroupKind) *Reader {
+	out := *r
+	if s := r.collectors[kind].State; s == "" || s == clusters.CollectorForbidden {
+		out.collectors = maps.Clone(r.collectors)
+		out.collectors[kind] = clusters.Collector{Group: kind.Group, Kind: kind.Kind, State: clusters.CollectorActive}
+	}
+	return &out
 }
 
 // usable returns why objects of a kind can't be read. stale is true when they are
