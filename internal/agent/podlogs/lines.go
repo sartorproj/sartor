@@ -112,29 +112,36 @@ func (t *tail) add(l line, size, most int) {
 // readTail reads lines that begin with their time. Those after until aren't wanted.
 func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int) (*tail, error) {
 	t := &tail{}
-	from := bufio.NewReaderSize(r, 64<<10)
-	for total := 0; ; {
+	limited := &io.LimitedReader{R: r, N: maxRead}
+	from := bufio.NewReaderSize(limited, 64<<10)
+	for first := true; ; first = false {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		inKey := t.before.inKey
-		raw, size, err := readLine(from, t.before.readKey)
+		raw, size, err := readLine(ctx, from, t.before.readKey)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
+		}
+		ended := err != nil
+		// These aren't the last lines, but there is no end to it.
+		stopped := ended && limited.N <= 0
+		if stopped {
+			t.more, t.full = true, true
 		}
 		if size == 0 {
 			return t, nil
 		}
-		ended := err != nil
-		total += size
 		stamp, text, _ := bytes.Cut(raw, []byte(" "))
 		at, err := time.Parse(time.RFC3339Nano, string(stamp))
-		if err == nil {
+		if err == nil && !stopped {
 			t.last = at
 		}
 		switch {
-		case err != nil && total == size && ended:
+		case err != nil && first && ended:
 			return nil, errNoLog
+		case stopped:
+			return t, nil // The rest of this line wasn't read.
 		case err != nil || at.Before(since):
 			// The rest of a line that began before since.
 			t.more = true
@@ -154,11 +161,6 @@ func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int
 		if ended {
 			return t, nil
 		}
-		if total > maxRead {
-			// These aren't the last ones, but there is no end to it.
-			t.more, t.full = true, true
-			return t, nil
-		}
 	}
 }
 
@@ -167,8 +169,11 @@ func (t *tail) endsBefore(at time.Time) bool { return t.full && t.last.Before(at
 
 // readLine returns the next line and its size. Of one that is too long it returns only
 // the beginning, but see gets all of it.
-func readLine(r *bufio.Reader, see func([]byte)) (text []byte, size int, err error) {
+func readLine(ctx context.Context, r *bufio.Reader, see func([]byte)) (text []byte, size int, err error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, size, err
+		}
 		part, err := r.ReadSlice('\n')
 		size += len(part)
 		see(part)

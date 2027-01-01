@@ -548,6 +548,58 @@ func TestReader_ReadCap(t *testing.T) {
 	assert.Len(t, tail.lines, 202)
 }
 
+// counted says how much was read of something without an end.
+type counted struct {
+	begin string
+	read  int
+	after func()
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	if c.read < len(c.begin) {
+		copy(p, c.begin[c.read:])
+	}
+	c.read += len(p)
+	if c.after != nil {
+		c.after()
+	}
+	return len(p), nil
+}
+
+// The cap also holds within a line.
+func TestReader_ReadCapInLine(t *testing.T) {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for name, test := range map[string]struct {
+		begin string
+		want  []string
+	}{
+		"the first line": {stamp + " ", nil},
+		"a later line":   {stamp + " one\n" + stamp + " two\n" + stamp + " ", []string{"one", "two"}},
+	} {
+		log := &counted{begin: test.begin}
+		got, err := readTail(t.Context(), log, since, until, 202)
+		require.NoError(t, err)
+		assert.Equal(t, maxRead, log.read, name)
+		assert.True(t, got.more && got.full, name)
+		var lines []string
+		for _, l := range got.lines {
+			lines = append(lines, l.text)
+		}
+		assert.Equal(t, test.want, lines, "%s: the one that wasn't finished is left out", name)
+		assert.Equal(t, len(test.want) == 0, got.last.IsZero(), name)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	log := &counted{begin: stamp + " ", after: cancel}
+	_, err := readTail(ctx, log, since, until, 202)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.LessOrEqual(t, log.read, 64<<10, "it stops within a line")
+}
+
 // A short, fixed run of the fuzz test, so that it is part of every test run.
 func TestReader_ShortFuzz(t *testing.T) {
 	r := mrand.New(mrand.NewSource(1))
