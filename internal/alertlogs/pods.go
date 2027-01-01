@@ -77,22 +77,27 @@ func (s *Store) targetOf(ctx context.Context, a Alert) (t target, why string, er
 	if len(containers) == 0 {
 		containers = known
 	}
-	if len(containers) == 0 {
-		return t, "The alert names no container, and those of the workload aren't known", nil
-	}
 	if n := len(pods) - maxPods; n > 0 {
 		t.more, pods = append(t.more, fmt.Sprintf("Only %d of %d pods were read", maxPods, len(pods))), pods[:maxPods]
+	}
+	t.pods = pods
+	if len(containers) == 0 {
+		return t, "The alert names no container, and those of the workload aren't known", nil
 	}
 	if n := len(containers) - maxContainers; n > 0 {
 		t.more = append(t.more, fmt.Sprintf("Only %d of %d containers were read", maxContainers, len(containers)))
 		containers = containers[:maxContainers]
 	}
-	t.pods, t.containers = pods, containers
+	t.containers = containers
 	return t, "", nil
 }
 
 // noPods says that no pod is known, and which flags of the agent that are off would help.
 func (s *Store) noPods(ctx context.Context, a Alert) (string, error) {
+	const why = "The alert names no pod, and none is known for the workload"
+	if !a.agent {
+		return why, nil
+	}
 	var records, collects bool
 	err := s.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&records, &collects) },
 		`SELECT EXISTS (SELECT FROM recorders WHERE cluster_id = $1 AND recording_since IS NOT NULL),
@@ -108,9 +113,8 @@ func (s *Store) noPods(ctx context.Context, a Alert) (string, error) {
 	if !collects {
 		off = append(off, "--collect-nodes")
 	}
-	why := "The alert names no pod, and none is known for the workload"
 	if len(off) > 0 {
-		why += ". The agent knows more with " + strings.Join(off, " or ")
+		return why + ". The agent knows more with " + strings.Join(off, " or "), nil
 	}
 	return why, nil
 }

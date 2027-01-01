@@ -38,7 +38,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
-	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/integration"
 )
@@ -118,6 +117,10 @@ type failure struct {
 
 func (f *failure) Error() string { return f.message }
 
+func (f *failure) answer(id uint64) *agentv1.QueryResult {
+	return &agentv1.QueryResult{Id: id, Error: f.reason, Message: f.message, Last: true}
+}
+
 var (
 	errDisabled  = &failure{agentv1.QueryError_QUERY_ERROR_DISABLED, "reading logs is turned off for this namespace"}
 	errForbidden = &failure{agentv1.QueryError_QUERY_ERROR_FORBIDDEN, "the agent has no permission to read logs in this namespace"}
@@ -157,13 +160,13 @@ func (r *Reader) Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.Q
 			}
 		}
 		log.Info("Did not read a log for the server", "reason", f.message)
-		_ = send(query.Failed(q.GetId(), f.reason, f.message))
+		_ = send(f.answer(q.GetId()))
 		return
 	}
 	log.Info("Read a log for the server", "lines", len(logs.GetLines()), "redacted", logs.GetRedacted())
 	data, err := proto.Marshal(logs)
 	if err != nil {
-		_ = send(query.Failed(q.GetId(), errAway.reason, errAway.message))
+		_ = send(errAway.answer(q.GetId()))
 		return
 	}
 	for {

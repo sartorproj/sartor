@@ -61,7 +61,7 @@ A rollout that doesn't finish in time is a failure and never a cause.
 | `sizing` | The last recommendation for the workload |
 | `sartorChanges` | Sartor's pull requests and [changes without Git](policies.md#changes-without-git) that are open, or that pods got within a day before. At most 5 |
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
-| `logs` | Only whether there are logs, how many lines and until when, never what is in them. When something is missing, for example because all lines are from before the alert, `status` is `partial` and `message` says it. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
+| `logs` | Only whether there are logs, how many lines and until when, never what is in them. When something is missing, for example because all lines are from before the alert, `status` is `partial` and `message` says it. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts), or Sartor a [service for logs](agent.md#logs-from-other-services). `/alerts/{alert}/logs` has the logs, and messages never do |
 
 Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong or what was left out, and one that fails doesn't stop the rest.
 
