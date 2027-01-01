@@ -25,6 +25,7 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 - kubectl 1.11.3+
 - Access to a Kubernetes cluster (or use Kind for local development)
 - Make
+- [Bun](https://bun.sh), only for the web UI
 
 ### Setting Up Your Development Environment
 
@@ -79,6 +80,15 @@ make lint
 make test-integration
 ```
 
+For the web UI in `ui/`, see its [README](ui/README.md):
+
+```bash
+make ui-dev-mock    # run it with invented data, without a server
+make ui-lint
+make ui-test
+make ui-test-e2e    # browser tests, need Docker
+```
+
 ### 4. Commit Your Changes
 
 We follow [Conventional Commits](https://www.conventionalcommits.org/):
@@ -129,6 +139,7 @@ sartor/
 │   ├── service/      # What the REST API and MCP have in common
 │   ├── store/        # Reads and writes Tailorings and the settings they are analyzed with
 │   └── webhook/      # Sends the audit events to other systems
+├── ui/               # Web UI, with a README of its own
 └── docs/             # Documentation
 ```
 

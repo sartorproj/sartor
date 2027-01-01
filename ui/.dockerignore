@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+dist
+# Vite bakes VITE_* from .env files into the bundle.
+.env
+.env.*
+*.local
+dist-mock
+playwright-report
+test-results

@@ -1,0 +1,96 @@
+#!/bin/sh
+# Sourced by /docker-entrypoint.sh before it renders /etc/nginx/templates into /tmp.
+# Exports the SARTOR_* values used by default.conf.template. Never exits: nginx must
+# start even when the API settings are missing or invalid (/api then returns 502).
+
+sartor_me=18-sartor-api.envsh
+sartor_nl='
+'
+sartor_cr=$(printf '\r')
+
+# nginx's resolver needs explicit addresses; use the container's DNS servers.
+sartor_resolvers=$(awk 'BEGIN { ORS = " " } $1 == "nameserver" { if ($2 ~ ":") print "[" $2 "]"; else print $2 }' /etc/resolv.conf 2>/dev/null)
+sartor_resolvers="${sartor_resolvers% }"
+case "$sartor_resolvers" in
+    "" | *"$sartor_nl"* | *"$sartor_cr"*)
+        echo "$sartor_me: no nameserver in /etc/resolv.conf, using 127.0.0.1" >&2
+        sartor_resolvers=127.0.0.1
+        ;;
+esac
+if ! printf '%s\n' "$sartor_resolvers" | grep -Eq '^[][0-9A-Fa-f.: ]+$'; then
+    echo "$sartor_me: invalid nameserver in /etc/resolv.conf, using 127.0.0.1" >&2
+    sartor_resolvers=127.0.0.1
+fi
+SARTOR_RESOLVERS="$sartor_resolvers"
+
+SARTOR_API_URL="${SARTOR_API_URL:-}"
+SARTOR_API_URL="${SARTOR_API_URL%/}"
+if [ -z "$SARTOR_API_URL" ]; then
+    echo "$sartor_me: SARTOR_API_URL is not set; /api/ will return 502" >&2
+else
+    case "$SARTOR_API_URL" in
+        *"$sartor_nl"* | *"$sartor_cr"*)
+            echo "$sartor_me: SARTOR_API_URL must be scheme://host[:port] with no path; /api/ will return 502" >&2
+            SARTOR_API_URL=""
+            ;;
+        *)
+            if ! printf '%s\n' "$SARTOR_API_URL" | grep -Eq '^https?://[][A-Za-z0-9.:-]+$'; then
+                echo "$sartor_me: SARTOR_API_URL must be scheme://host[:port] with no path; /api/ will return 502" >&2
+                SARTOR_API_URL=""
+            fi
+            ;;
+    esac
+fi
+
+SARTOR_API_KEY="${SARTOR_API_KEY:-}"
+while :; do
+    case "$SARTOR_API_KEY" in
+        *"$sartor_nl") SARTOR_API_KEY="${SARTOR_API_KEY%"$sartor_nl"}" ;;
+        *"$sartor_cr") SARTOR_API_KEY="${SARTOR_API_KEY%"$sartor_cr"}" ;;
+        *) break ;;
+    esac
+done
+if [ -n "$SARTOR_API_KEY" ]; then
+    case "$SARTOR_API_KEY" in
+        *"$sartor_nl"* | *"$sartor_cr"*)
+            echo "$sartor_me: SARTOR_API_KEY contains unsupported characters; not sending it" >&2
+            SARTOR_API_KEY=""
+            ;;
+        *)
+            if ! printf '%s\n' "$SARTOR_API_KEY" | grep -Eq '^[A-Za-z0-9._~+/=-]+$'; then
+                echo "$sartor_me: SARTOR_API_KEY contains unsupported characters; not sending it" >&2
+                SARTOR_API_KEY=""
+            fi
+            ;;
+    esac
+fi
+
+# The most that visitors may do, whatever the key allows.
+SARTOR_MAX_ROLE="${SARTOR_MAX_ROLE:-viewer}"
+case "$SARTOR_MAX_ROLE" in
+    viewer | operator | admin) ;;
+    *)
+        echo "$sartor_me: SARTOR_MAX_ROLE must be viewer, operator or admin; using viewer" >&2
+        SARTOR_MAX_ROLE=viewer
+        ;;
+esac
+
+# With sign-in on the server, everybody has their own rights. Then nothing is sent that
+# could give them others: no key, and no highest role.
+case "${SARTOR_SIGN_IN:-false}" in
+    true)
+        if [ -n "$SARTOR_API_KEY" ]; then
+            echo "$sartor_me: SARTOR_SIGN_IN is true; not sending SARTOR_API_KEY" >&2
+        fi
+        SARTOR_API_KEY=""
+        SARTOR_MAX_ROLE=""
+        ;;
+    false) SARTOR_SIGN_IN=false ;;
+    *)
+        echo "$sartor_me: SARTOR_SIGN_IN must be true or false; using false" >&2
+        SARTOR_SIGN_IN=false
+        ;;
+esac
+
+export SARTOR_API_URL SARTOR_API_KEY SARTOR_MAX_ROLE SARTOR_SIGN_IN SARTOR_RESOLVERS
+unset sartor_me sartor_resolvers sartor_nl sartor_cr

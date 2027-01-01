@@ -14,7 +14,7 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/sartorproj/sartor)](go.mod)
 [![License](https://img.shields.io/github/license/sartorproj/sartor)](LICENSE)
 
-[Quick Start](#quick-start) • [Features](#features) • [Documentation](#documentation) • [Helm chart](https://github.com/sartorproj/sartorproj-helm) • [Web UI](https://github.com/sartorproj/sartor-ui)
+[Quick Start](#quick-start) • [Features](#features) • [Documentation](#documentation) • [Helm chart](https://github.com/sartorproj/sartorproj-helm) • [Web UI](ui/README.md)
 
 </div>
 

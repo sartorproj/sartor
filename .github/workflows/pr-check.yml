@@ -47,6 +47,7 @@ jobs:
           gitops
           recommender
           metrics
+          ui
           docs
         requireScope: false
         subjectPattern: ^(?![A-Z]).+$
