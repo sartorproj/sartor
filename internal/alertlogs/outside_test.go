@@ -569,7 +569,7 @@ func TestOutside_UnnamedRoom(t *testing.T) {
 			f.exec("DELETE FROM agents")
 			f.work()
 			logs := f.get("a")
-			var got []string
+			got := make([]string, 0, len(logs.Items))
 			for _, i := range logs.Items {
 				got = append(got, fmt.Sprint(i.Container, " ", len(i.Lines)))
 			}
