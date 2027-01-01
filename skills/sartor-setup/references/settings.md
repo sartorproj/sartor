@@ -7,7 +7,7 @@ helm show chart CHART                          # the newest version
 helm show values CHART --version VERSION       # its values
 ```
 
-`CHART` is `oci://ghcr.io/sartorproj/charts/sartor`, unless the user has a copy. Take the newest version, and use the same one for all commands until the user wants an update. With a copy, leave out `--version`.
+`CHART` is the published chart, `oci://ghcr.io/sartorproj/charts/sartor`, or a mirror of it if the user has one. Take the newest version, and use the same one for all commands until the user wants an update.
 
 If a value isn't there, this version can't do it. Say so and offer an update. Don't look for another way: the chart refuses values that it doesn't know.
 

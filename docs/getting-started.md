@@ -19,15 +19,34 @@ To see what Sartor would save before you install it, run the read-only [`sartor 
 
 The skill [`sartor-setup`](../skills/sartor-setup/SKILL.md) lets your coding agent install Sartor with you, and connect it to chat, alerts and Git. It looks at your cluster first, and asks before each step that changes something. Tokens never go through the chat: you store them yourself, with a script that asks for them in your terminal.
 
-It has the open [format for agent skills](https://agentskills.io), which many agents read. Copy it to where yours looks for skills, and say "Set up Sartor":
+It has the open [format for agent skills](https://agentskills.io), which many agents read. Add it to yours with the [skills CLI](https://github.com/vercel-labs/skills), and then say "Set up Sartor" to your agent:
 
 ```bash
-git clone --depth 1 https://github.com/sartorproj/sartor.git
-mkdir -p ~/.agents/skills
-cp -r sartor/skills/sartor-setup ~/.agents/skills/
+npx skills add sartorproj/sartor --skill sartor-setup -g
 ```
 
-Many agents read `~/.agents/skills`, and Claude Code reads `~/.claude/skills`. If yours has no skills, ask it to read `SKILL.md` in the copied directory and follow it.
+It needs Node.js 22.20 or later and Git, asks which agents you use if it can't tell, and installs the skill for all your projects. At the end it may offer a skill of its own, which Sartor doesn't need. It sends anonymous usage data, unless you set `DISABLE_TELEMETRY=1`. To run it without questions, name your agent and add `-y`, such as `-a claude-code -y`. With `-y` alone it installs for every agent it knows.
+
+**Without Node.js and Git,** this only needs `curl` and `tar`. It runs [a short script](../skills/install.sh), which you can read first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh | sh
+```
+
+It puts the skill into `~/.agents/skills`, which many agents read. Claude Code reads another directory. Add yours at the end:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sartorproj/sartor/main/skills/install.sh | sh -s -- ~/.claude/skills
+```
+
+If your agent has no skills, ask it to read `SKILL.md` in the new directory `sartor-setup` and follow it.
+
+**To update the skill,** use the way you installed it. Both replace the whole directory, so files that the new version doesn't have are gone, and so are your own changes to it:
+
+| Installed with | Update |
+|----------------|--------|
+| The skills CLI | `npx skills update sartor-setup -g` |
+| The script | Run the same command again |
 
 The agent works with the rights of your kubeconfig. Its rules are instructions, and nothing enforces them, so read each command before you agree. For more safety, start with a kubeconfig that can only read.
 

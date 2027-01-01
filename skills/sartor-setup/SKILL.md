@@ -23,7 +23,9 @@ All names of chart values, flags and variables are in [references/settings.md](r
 
 ## 1. Look
 
-Run the script from the directory of this skill. It only reads, and shows no values of Secrets:
+All paths here, such as `scripts/look.sh`, are in the directory of this skill, which is the one with this file. Nothing else is needed from the repository of Sartor. From another directory, use the full path.
+
+Run the script. It only reads, and shows no values of Secrets:
 
 ```bash
 bash scripts/look.sh                    # lists the contexts, and stops

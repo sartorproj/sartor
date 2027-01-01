@@ -42,4 +42,4 @@ jobs:
         run: go test ./skills/
 
       - name: Check the scripts
-        run: shellcheck -S warning skills/*/scripts/*.sh
+        run: shellcheck -S warning skills/*.sh skills/*/scripts/*.sh

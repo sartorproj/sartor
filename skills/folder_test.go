@@ -1,0 +1,316 @@
+package skills
+
+import (
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	webPattern = regexp.MustCompile(`https?://[^\s)"'` + "`" + `>]+`)
+	// parentPattern is a parent directory, but not three dots.
+	parentPattern = regexp.MustCompile(`(?m)(?:^|[^.\w])\.\.(?:[/"'\s)` + "`" + `]|$)`)
+	// pathsPattern are paths that don't begin with a slash.
+	pathsPattern = regexp.MustCompile(`(?m)(?:^|[^\w./$}-])((?:\./)?[\w.-]+(?:/[\w.*-]+)+)`)
+	wordPattern  = regexp.MustCompile(`[\w.-]*\w`)
+	// machinePattern are places that only some computers have, or only a checkout.
+	machinePattern = regexp.MustCompile(`(?:^|[^\w.])(/(?:home|Users|root|agent|workspaces?|builds|opt|tmp|var|private|mnt)/[^\s"'` + "`" + `)]*|~/[^\s"'` + "`" + `)]*|\$\{?HOME\b|file://[^\s)]*|git (?:clone|rev-parse|archive|submodule)\b)`)
+)
+
+// outside returns what a file of the skill refers to that isn't in the folder of the skill.
+// People only have that folder. file is the path in the skill, inSkill and inRepo tell what
+// exists in the two.
+func outside(file, content string, inSkill, inRepo func(string) bool) []string {
+	var found []string
+	if path.Ext(file) == ".md" {
+		for _, match := range linkPattern.FindAllStringSubmatch(content, -1) {
+			target, _, _ := strings.Cut(match[1], "#")
+			if target == "" || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+				continue
+			}
+			if path.IsAbs(target) || !inSkill(path.Join(path.Dir(file), target)) {
+				found = append(found, match[1])
+			}
+		}
+		content = linkPattern.ReplaceAllString(content, "]")
+	}
+	content = webPattern.ReplaceAllString(content, "")
+	for _, match := range parentPattern.FindAllString(content, -1) {
+		found = append(found, strings.TrimSpace(match))
+	}
+	for _, match := range machinePattern.FindAllStringSubmatch(content, -1) {
+		found = append(found, match[1])
+	}
+	for _, match := range pathsPattern.FindAllStringSubmatch(content, -1) {
+		name := path.Clean(match[1])
+		first, _, _ := strings.Cut(name, "/")
+		if inSkill(first) && !inSkill(name) || !inSkill(first) && inRepo(first) {
+			found = append(found, match[1])
+		}
+	}
+	for _, word := range wordPattern.FindAllString(content, -1) {
+		if strings.Contains(word, ".") && inRepo(word) && !inSkill(word) {
+			found = append(found, word)
+		}
+	}
+	return found
+}
+
+func existsIn(dir string) func(string) bool {
+	return func(name string) bool {
+		if !filepath.IsLocal(name) {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	}
+}
+
+func TestStaysInItsFolder(t *testing.T) {
+	require.NoError(t, filepath.WalkDir(skill, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && !entry.Type().IsRegular() {
+			t.Errorf("%s is a link or something else that isn't a file", path)
+		}
+		return err
+	}))
+	for file, content := range skillFiles(t) {
+		name, err := filepath.Rel(skill, file)
+		require.NoError(t, err)
+		for _, reference := range outside(filepath.ToSlash(name), content, existsIn(skill), existsIn("..")) {
+			t.Errorf("%s refers to %q, which people who only have the folder of the skill don't have", file, reference)
+		}
+	}
+}
+
+// What the test above has to find, and what it has to leave alone.
+func TestOutside(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, content string
+		want          bool
+	}{
+		"link to the docs of the repository": {"SKILL.md", "[Alerts](../../docs/alerts.md)", true},
+		"link out of a subdirectory":         {"references/settings.md", "[x](../../install.sh)", true},
+		"link to a file that isn't there":    {"SKILL.md", "[x](references/other.md)", true},
+		"absolute link":                      {"SKILL.md", "[x](/docs/alerts.md)", true},
+		"link to a file of this computer":    {"SKILL.md", "[x](file:///srv/sartor/README.md)", true},
+		"path in the repository":             {"SKILL.md", "Read `docs/alerts.md` first", true},
+		"path from the repository":           {"SKILL.md", "bash skills/sartor-setup/scripts/look.sh", true},
+		"path with a dot":                    {"scripts/look.sh", "kubectl apply -f ./config/agent", true},
+		"file of the repository":             {"SKILL.md", "See go.mod", true},
+		"script that isn't there":            {"SKILL.md", "bash scripts/other.sh", true},
+		"parent in a script":                 {"scripts/look.sh", `. "$(dirname "$0")/../lib.sh"`, true},
+		"parent without a slash":             {"scripts/look.sh", "cd ..", true},
+		"parent in a text":                   {"SKILL.md", "`helm install sartor ../chart`", true},
+		"home":                               {"scripts/look.sh", "cat ~/sartor/values.yaml", true},
+		"variable with the home":             {"scripts/look.sh", `cat "${HOME}/values.yaml"`, true},
+		"checkout on this computer":          {"scripts/look.sh", "cd /workspace/sartor", true},
+		"a checkout is needed":               {"SKILL.md", "git clone https://github.com/sartorproj/sartor", true},
+
+		"link in the skill":        {"SKILL.md", "[x](references/settings.md#flags)", false},
+		"link back to the skill":   {"references/settings.md", "[x](../SKILL.md#secrets)", false},
+		"link in the same file":    {"SKILL.md", "[x](#secrets)", false},
+		"web page":                 {"SKILL.md", "[x](https://github.com/sartorproj/sartor/blob/main/docs/alerts.md) https://example.com/docs/x", false},
+		"script of the skill":      {"SKILL.md", "`bash scripts/look.sh`", false},
+		"resources of a cluster":   {"SKILL.md", "kubectl exec deploy/sartor-server -- /server clusters list; get svc/sartor-ui", false},
+		"path of the API":          {"SKILL.md", "http://127.0.0.1:5173/api/v2/integrations/ID and `/api/v2/alerts`", false},
+		"devices, and three dots":  {"scripts/look.sh", "echo ... >/dev/null # and so on ...", false},
+		"file that the user makes": {"SKILL.md", "-f sartor-values.yaml", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			found := outside(tc.file, tc.content, existsIn(skill), existsIn(".."))
+			assert.Equal(t, tc.want, len(found) > 0, "%q", found)
+		})
+	}
+}
+
+// The scripts run from a copy of the folder alone, from any directory.
+func TestRunsFromACopy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "with a space", skill)
+	require.NoError(t, os.CopyFS(dir, os.DirFS(skill)))
+	fakeTools(t, map[string]string{
+		"kubectl": `case "$*" in *get-contexts*) echo test ;; *"config view"*) echo https://cluster.example.com ;; esac`,
+		"helm":    "", "curl": "",
+	})
+	for script, want := range map[string]string{
+		"look.sh":             "test  https://cluster.example.com",
+		"set-secret.sh":       "Usage: set-secret.sh",
+		"test-integration.sh": "Usage: test-integration.sh",
+	} {
+		cmd := exec.Command("bash", filepath.Join(dir, "scripts", script))
+		cmd.Dir = t.TempDir()
+		out, _ := cmd.CombinedOutput()
+		assert.Contains(t, string(out), want)
+	}
+	assert.Len(t, files(t, dir, func(string) bool { return true }), len(skillFiles(t)))
+}
+
+func TestInstall(t *testing.T) {
+	const root = "sartor-main"
+	// archive makes what GitHub sends, with these files.
+	archive := func(t *testing.T, contents map[string]string) string {
+		dir := t.TempDir()
+		for name, content := range contents {
+			file := filepath.Join(dir, root, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+			require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+		}
+		file := filepath.Join(t.TempDir(), "archive.tar.gz")
+		out, err := exec.Command("tar", "-czf", file, "-C", dir, root).CombinedOutput()
+		require.NoError(t, err, string(out))
+		return file
+	}
+	newVersion := map[string]string{
+		"README.md":                             "not for the skill",
+		"skills/sartor-setup/SKILL.md":          "new",
+		"skills/sartor-setup/scripts/look.sh":   "new",
+		"skills/another-skill/SKILL.md":         "another",
+		"skills/sartor-setup/references/a b.md": "new",
+	}
+	// run runs the installer with a curl that runs a script, where $file is the output.
+	run := func(t *testing.T, curl string, args ...string) (string, error) {
+		fakeTools(t, map[string]string{
+			"curl": `while [ "$1" != -o ]; do shift; done; file=$2; ` + curl,
+		})
+		out, err := exec.Command("sh", append([]string{"install.sh"}, args...)...).CombinedOutput()
+		return string(out), err
+	}
+	old := func(t *testing.T, dir string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, skill, "scripts"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "SKILL.md"), []byte("old"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "scripts", "gone.sh"), []byte("old"), 0o644))
+	}
+	content := func(t *testing.T, dir string) []string {
+		var names []string
+		for name, text := range files(t, dir, func(string) bool { return true }) {
+			relative, err := filepath.Rel(dir, name)
+			require.NoError(t, err)
+			names = append(names, relative+"="+text)
+		}
+		slices.Sort(names)
+		return names
+	}
+	installed := []string{"sartor-setup/SKILL.md=new", "sartor-setup/references/a b.md=new", "sartor-setup/scripts/look.sh=new"}
+	before := []string{"sartor-setup/SKILL.md=old", "sartor-setup/scripts/gone.sh=old"}
+
+	t.Run("new", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "not there", "skills")
+		out, err := run(t, "cp "+archive(t, newVersion)+` "$file"`, dir)
+		require.NoError(t, err, out)
+		assert.Equal(t, installed, content(t, dir))
+	})
+
+	t.Run("in the home by default", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		out, err := run(t, "cp "+archive(t, newVersion)+` "$file"`)
+		require.NoError(t, err, out)
+		assert.Equal(t, installed, content(t, filepath.Join(home, ".agents", "skills")))
+	})
+
+	t.Run("update removes files that are gone", func(t *testing.T) {
+		dir := t.TempDir()
+		old(t, dir)
+		out, err := run(t, "cp "+archive(t, newVersion)+` "$file"`, dir)
+		require.NoError(t, err, out)
+		assert.Equal(t, installed, content(t, dir))
+	})
+
+	good := archive(t, newVersion)
+	for name, curl := range map[string]string{
+		"no network":                "exit 6",
+		"network lost halfway":      "head -c 100 " + good + ` >"$file"; exit 18`,
+		"half a file without error": "head -c 100 " + good + ` >"$file"`,
+		"not an archive":            `echo "<html>" >"$file"`,
+		"a version without it":      "cp " + archive(t, map[string]string{"README.md": "x"}) + ` "$file"`,
+		"stopped by the user":       "kill -INT $PPID; sleep 0.1; exit 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, existing := range []bool{false, true} {
+				dir, want := t.TempDir(), []string(nil)
+				if existing {
+					old(t, dir)
+					want = before
+				}
+				out, err := run(t, curl, dir)
+				require.Error(t, err, out)
+				assert.Equal(t, want, content(t, dir))
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				assert.Len(t, entries, min(len(want), 1), "nothing else stays there")
+			}
+		})
+	}
+
+	t.Run("a link stays, and what it points to", func(t *testing.T) {
+		dir, elsewhere := t.TempDir(), t.TempDir()
+		old(t, elsewhere)
+		require.NoError(t, os.Symlink(filepath.Join(elsewhere, skill), filepath.Join(dir, skill)))
+		out, err := run(t, "cp "+good+` "$file"`, dir)
+		require.Error(t, err)
+		assert.Contains(t, out, "is a link to "+elsewhere)
+		assert.Equal(t, before, content(t, elsewhere))
+	})
+
+	t.Run("the directory of the skills is a link", func(t *testing.T) {
+		dir, elsewhere := filepath.Join(t.TempDir(), "skills"), t.TempDir()
+		old(t, elsewhere)
+		require.NoError(t, os.Symlink(elsewhere, dir))
+		out, err := run(t, "cp "+good+` "$file"`, dir)
+		require.NoError(t, err, out)
+		assert.Equal(t, installed, content(t, elsewhere))
+	})
+
+	t.Run("something else with the name stays", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, skill), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "notes.txt"), []byte("mine"), 0o644))
+		out, err := run(t, "cp "+good+` "$file"`, dir)
+		require.Error(t, err, out)
+		assert.Equal(t, []string{"sartor-setup/notes.txt=mine"}, content(t, dir))
+	})
+
+	t.Run("a part of the installer does nothing", func(t *testing.T) {
+		script := read(t, "install.sh")
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		fakeTools(t, map[string]string{"curl": "exit 1"})
+		for _, end := range []int{len(script) / 3, len(script) / 2, strings.LastIndex(script, "main \"$@\"")} {
+			cmd := exec.Command("sh")
+			cmd.Stdin = strings.NewReader(script[:end])
+			_ = cmd.Run()
+			entries, err := os.ReadDir(home)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		}
+	})
+
+	t.Run("wrong arguments", func(t *testing.T) {
+		for _, args := range [][]string{{"--ref"}, {"--ref", "a b"}, {"--ref", "../other"}, {"--unknown"}, {"a", "b"}, {""}} {
+			out, err := run(t, "exit 1", args...)
+			require.Error(t, err)
+			assert.NotContains(t, out, "download", "%q", args)
+		}
+	})
+}
+
+// The commands in the docs get files from main, which have to be there.
+func TestCommandsInTheDocs(t *testing.T) {
+	pattern := regexp.MustCompile(`https://raw\.githubusercontent\.com/sartorproj/sartor/main/(skills/\S+)`)
+	matches := pattern.FindAllStringSubmatch(read(t, "../docs/getting-started.md"), -1)
+	require.NotEmpty(t, matches)
+	for _, match := range matches {
+		assert.FileExists(t, filepath.Join("..", filepath.FromSlash(match[1])))
+	}
+	add := "npx skills add sartorproj/sartor --skill " + skill + " -g"
+	assert.Contains(t, read(t, "../docs/getting-started.md"), add+"\n")
+	assert.Contains(t, read(t, "../README.md"), add+"\n")
+}
