@@ -563,6 +563,105 @@ func TestStore_Meanwhile(t *testing.T) {
 	assert.Equal(t, "new", f.get("a").Items[0].Lines[0].Text)
 }
 
+// move says that the alert is about the workload api in another namespace from now on.
+const move = "UPDATE alerts SET namespace = 'bank', name = 'api' WHERE id = 'a'"
+
+func (f *fixture) move() error {
+	return f.db.InTx(context.Background(), func(tx pgx.Tx) error {
+		changes := &pgx.Batch{}
+		Forget(changes, "a", func() { changes.Queue(move) })
+		return tx.SendBatch(context.Background(), changes).Close()
+	})
+}
+
+// An alert moves while its logs are saved. The move waits and then deletes them.
+func TestForget_WhileSaving(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	a, err := f.Find(t.Context(), visible.Everything(), "a")
+	require.NoError(t, err)
+	_, err = f.due(t.Context())
+	require.NoError(t, err)
+	moved := make(chan error, 1)
+	require.NoError(t, jobs.Now(t.Context(), f.db, jobKind, "a", jobTime, func(ctx context.Context, lease *jobs.Lease) error {
+		return lease.InTx(ctx, func(tx pgx.Tx) error {
+			go func() { moved <- f.move() }()
+			require.Eventually(t, func() (waits bool) {
+				f.scan("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')", &waits)
+				return waits
+			}, 10*time.Second, 5*time.Millisecond)
+			return f.save(ctx, tx, a, &result{})
+		})
+	}))
+	require.NoError(t, <-moved)
+	assert.Zero(t, f.count("alert_logs"))
+	assert.Zero(t, f.count("jobs"))
+}
+
+// A server adds the job for the cluster where the alert was a moment ago.
+func TestStore_JobOfOldCluster(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.exec("INSERT INTO clusters (name) VALUES ('west')")
+	f.exec("INSERT INTO agents (cluster_id, created_by) SELECT id, '{}' FROM clusters WHERE name = 'west'")
+	f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT $1, 'a', id, '1' FROM clusters WHERE name = 'west'", jobKind)
+	_, err := f.due(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.count(fmt.Sprintf("jobs WHERE cluster_id = %d", f.id)))
+}
+
+func TestForget(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.alert("b", time.Minute, labels(other, ""))
+	f.cluster.set(pod+"/app", []string{"of web"})
+	f.cluster.set(other+"/app", []string{"of b"})
+	f.work()
+	before, err := f.Find(t.Context(), visible.Everything(), "a")
+	require.NoError(t, err)
+	require.NoError(t, f.move())
+	assert.Equal(t, Pending, f.get("a").Status)
+	assert.Equal(t, "of b", f.get("b").Items[0].Lines[0].Text)
+	f.work()
+	assert.Equal(t, 1, f.count("alert_logs WHERE alert_id = 'a'"), "it was read again")
+	assert.NotEqual(t, Pending, f.get("a").Status)
+	logs, err := f.Logs(t.Context(), before)
+	require.NoError(t, err)
+	assert.Equal(t, Pending, logs.Status, "who found it before doesn't get what is there now")
+}
+
+func TestStore_MovesMeanwhile(t *testing.T) {
+	for name, sql := range map[string]string{
+		"namespace":  move,
+		"kind":       "UPDATE alerts SET kind = 'StatefulSet'",
+		"no cluster": "UPDATE alerts SET cluster_id = NULL, namespace = '', api_group = '', kind = '', name = ''",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.template("app", "proxy")
+			f.alert("a", time.Minute, labels(pod, ""))
+			f.cluster.set(pod+"/app", []string{"of web"})
+			f.cluster.set(pod+"/proxy", func() { _, _ = f.db.Exec(context.Background(), sql) })
+			f.work()
+			assert.Zero(t, f.count("alert_logs"))
+		})
+	}
+}
+
+func TestStore_LiveMoves(t *testing.T) {
+	f := newFixture(t)
+	f.Sealer = nil
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"of web"})
+	require.Len(t, f.get("a").Items, 1)
+	f.exec(move)
+	assert.Empty(t, f.get("a").Items)
+}
+
 func TestStore_Limits(t *testing.T) {
 	f := newFixture(t)
 	f.template("a", "b", "c", "d", "e", "f")
