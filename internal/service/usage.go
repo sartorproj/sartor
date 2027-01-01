@@ -87,7 +87,7 @@ func NewContainerQuery(req ContainerRequest, defaultWindow time.Duration, found 
 			return q, fmt.Errorf("invalid window duration: %v", err)
 		}
 		if q.Window <= 0 || q.Window > maxTimeSeriesWindow {
-			return q, fmt.Errorf("window must be between 0 and %s", maxTimeSeriesWindow)
+			return q, fmt.Errorf("window must be between 0 and %s", metrics.WindowText(maxTimeSeriesWindow))
 		}
 	}
 	return q, nil

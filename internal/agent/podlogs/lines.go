@@ -62,10 +62,11 @@ const (
 	leftOutKey        = "[A line was left out, because it is in a private key]"
 	leftOutValue      = "[A line was left out, because the line before it ends with the name of a secret]"
 	leftOutRest       = "[A line was left out, because it may be the rest of the line before it]"
+	tooLong           = " was left out, because it is too long to be cleaned]"
 )
 
 func leftOutLong(size int) string {
-	return fmt.Sprintf("[A line of %d KiB was left out, because it is too long to be cleaned]", size>>10)
+	return fmt.Sprintf("[A line of %d KiB", size>>10) + tooLong
 }
 
 // line is one of the log. note is what is shown instead of its text.

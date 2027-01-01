@@ -25,6 +25,7 @@ import (
 	"sort"
 	"time"
 
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 )
 
@@ -79,7 +80,7 @@ func NewForecastConfig(horizon time.Duration, confidence float64, model map[stri
 		return ForecastConfig{}, err
 	}
 	if horizon <= 0 || horizon > maxARIMAHorizon {
-		return ForecastConfig{}, fmt.Errorf("horizon must be positive and at most %s, got %s", maxARIMAHorizon, horizon)
+		return ForecastConfig{}, fmt.Errorf("horizon must be positive and at most %s, got %s", metricsapi.WindowText(maxARIMAHorizon), metricsapi.WindowText(horizon))
 	}
 	if !(confidence > 0 && confidence < 1) {
 		return ForecastConfig{}, fmt.Errorf("confidence must be greater than 0 and less than 1, got %g", confidence)

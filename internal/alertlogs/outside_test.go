@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +44,10 @@ type logService struct {
 	// waits is true if it only answers once nobody waits any more.
 	waits bool
 	asks  []integration.LogQuery
+	// newest sorts the lines of all containers by their time, and those of rare have a minute
+	// between them instead of a second.
+	newest bool
+	rare   string
 }
 
 func (s *logService) Check(context.Context) error { return nil }
@@ -68,6 +73,18 @@ func (s *logService) Logs(ctx context.Context, q integration.LogQuery) (integrat
 			out.Lines = append(out.Lines, integration.LogLine{Time: q.From.Add(time.Duration(i+1) * time.Second), Pod: pod, Container: container, Text: text})
 			out.Redacted++
 		}
+	}
+	if s.newest {
+		// Each ends with its last line at the same time.
+		end := q.From.Add(time.Hour)
+		for n, l := range out.Lines {
+			before := q.From.Add(time.Duration(len(s.lines[l.Pod+"/"+l.Container])) * time.Second).Sub(l.Time)
+			if l.Container == s.rare {
+				before *= 60
+			}
+			out.Lines[n].Time = end.Add(-before)
+		}
+		slices.SortStableFunc(out.Lines, func(a, b integration.LogLine) int { return a.Time.Compare(b.Time) })
 	}
 	if len(out.Lines) > q.MaxLines {
 		out.Lines, out.Truncated = out.Lines[len(out.Lines)-q.MaxLines:], true
@@ -121,11 +138,29 @@ func (f *fixture) services(names ...string) []*logService {
 
 // later lets this time pass for the store.
 func (f *fixture) later(d time.Duration) {
+	before := f.now
+	f.now = func() time.Time { return before().Add(d) }
+}
+
+// again runs the job of the alerts at once.
+func (f *fixture) again() {
 	f.Helper()
-	f.exec("UPDATE alerts SET opened_at = opened_at - $1::interval", d)
-	f.exec("UPDATE alert_signals SET starts_at = starts_at - $1::interval", d)
-	f.exec("UPDATE alert_logs SET read_at = read_at - $1::interval", d)
-	f.exec("UPDATE jobs SET run_at = run_at - $1::interval", d)
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.work()
+}
+
+func linesOf(items []Item) (lines, size int) {
+	for _, i := range items {
+		lines, size = lines+len(i.Lines), size+i.size()
+	}
+	return lines, size
+}
+
+func numbered(from, to int) (out []string) {
+	for n := from; n <= to; n++ {
+		out = append(out, fmt.Sprint("line ", n))
+	}
+	return out
 }
 
 func sourcesOf(items []Item) (out []string) {
@@ -349,15 +384,13 @@ func TestOutside_Early(t *testing.T) {
 	loki.set(pod+"/app", "one", "panic")
 	f.later(settled)
 	loki.fail(integration.ErrUnavailable)
-	f.exec("UPDATE jobs SET run_at = now()")
-	f.work()
+	f.again()
 	assert.Len(t, f.get("a").Items[0].Lines, 1, "nothing is lost when it fails")
 
 	loki.fail(nil)
 	loki.asked()
 	f.later(time.Minute)
-	f.exec("UPDATE jobs SET run_at = now()")
-	f.work()
+	f.again()
 	logs := f.get("a")
 	assert.Len(t, logs.Items[0].Lines, 2)
 	assert.Equal(t, Ready, logs.Status, logs.Message)
@@ -432,4 +465,185 @@ func TestOutside_Live(t *testing.T) {
 	assert.Equal(t, []string{"loki " + pod + "/app"}, sourcesOf(logs.Items))
 	assert.Contains(t, logs.Message, "ClickHouse could not be asked")
 	assert.Zero(t, f.count("alert_logs"))
+}
+
+// A try for something else doesn't ask a service again that refused what was read too early.
+func TestOutside_EarlyWaits(t *testing.T) {
+	f := newFixture(t)
+	loki := f.services("Loki")[0]
+	loki.set(pod+"/app", "one")
+	f.cluster.set(other+"/app", refused(agentv1.QueryError_QUERY_ERROR_TIMEOUT))
+	f.alert("a", 10*time.Second, labels(pod, "app"), labels(other, "app"))
+	f.work()
+	require.Equal(t, []string{"loki " + pod + "/app"}, sourcesOf(f.get("a").Items))
+
+	f.later(settled)
+	loki.fail(integration.ErrUnauthorized)
+	loki.asked()
+	f.again()
+	assert.Len(t, loki.asked(), 1)
+	message := f.get("a").Message
+	assert.Contains(t, message, "Loki could not be asked")
+	loki.fail(nil)
+	loki.set(pod+"/app", "one", "panic")
+	for range 3 {
+		f.later(time.Minute)
+		f.again()
+		assert.Empty(t, loki.asked(), "it isn't time yet")
+		assert.Equal(t, message, f.get("a").Message)
+	}
+	f.later(seldom)
+	f.again()
+	assert.Len(t, loki.asked(), 1)
+	logs := f.get("a")
+	assert.Len(t, logs.Items[0].Lines, 2, "it isn't forgotten")
+	assert.NotContains(t, logs.Message, "Loki")
+	f.later(seldom)
+	f.again()
+	assert.Empty(t, loki.asked(), "once is enough")
+}
+
+// Lines that were there stay when a service has others later, and there is room for those.
+func TestOutside_EarlyKeepsLines(t *testing.T) {
+	for name, test := range map[string]struct {
+		first, then int
+		wants       int
+		says        string
+	}{
+		"few":              {first: 1, then: 3, wants: 3},
+		"none came":        {first: 500, then: 500, wants: 200},
+		"some came":        {first: 500, then: 550, wants: 200},
+		"too many came":    {first: 500, then: 800, wants: 200, says: "There was no room for all lines of " + pod + "/app that came later"},
+		"room for some":    {first: 200, then: 320, wants: 200, says: "There was no room"},
+		"all in the limit": {first: 150, then: 200, wants: 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			loki := f.services("Loki")[0]
+			loki.set(pod+"/app", numbered(1, test.first)...)
+			f.alert("a", 10*time.Second, labels(pod, "app"))
+			f.work()
+			before := f.get("a").Items[0].Lines
+			require.NotEmpty(t, before)
+
+			loki.set(pod+"/app", numbered(1, test.then)...)
+			f.later(settled)
+			f.again()
+			logs := f.get("a")
+			after := logs.Items[0].Lines
+			assert.Subset(t, after, before)
+			assert.Len(t, after, test.wants)
+			assert.Equal(t, fmt.Sprint("line ", test.then), after[len(after)-1].Text, "the last one is there")
+			assert.True(t, slices.IsSortedFunc(after, func(a, b Line) int { return a.Time.Compare(*b.Time) }))
+			if test.says == "" {
+				assert.NotContains(t, logs.Message, "no room")
+			} else {
+				assert.Contains(t, logs.Message, test.says)
+				assert.True(t, logs.Items[0].Truncated)
+			}
+			assert.Zero(t, f.count("jobs"))
+		})
+	}
+}
+
+// Lines without a container count too.
+func TestOutside_UnnamedRoom(t *testing.T) {
+	for name, test := range map[string]struct {
+		unnamed, app, web int
+		rare, wants       string
+	}{
+		"mostly without":  {unnamed: 1000, app: 1, wants: unnamed + " 199, app 1"},
+		"one that writes": {unnamed: 150, app: 50, wants: unnamed + " 150, app 50"},
+		"more of another": {unnamed: 1000, app: 90, rare: "app", wants: unnamed + " 110, app 90"},
+		"three":           {unnamed: 100, app: 90, web: 10, wants: unnamed + " 100, app 66, web 10"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			loki := f.services("Loki")[0]
+			// The mock sorts by container, and a service by time.
+			loki.newest, loki.rare = true, test.rare
+			loki.set(pod+"/", slices.Repeat([]string{"without"}, test.unnamed)...)
+			loki.set(pod+"/app", slices.Repeat([]string{"app"}, test.app)...)
+			loki.set(pod+"/web", slices.Repeat([]string{"web"}, test.web)...)
+			f.alert("a", 30*time.Minute, labels(pod, ""))
+			f.exec("DELETE FROM agents")
+			f.work()
+			logs := f.get("a")
+			got := make([]string, 0, len(logs.Items))
+			for _, i := range logs.Items {
+				got = append(got, fmt.Sprint(i.Container, " ", len(i.Lines)))
+			}
+			assert.Equal(t, test.wants, strings.Join(got, ", "))
+			lines, size := linesOf(logs.Items)
+			assert.LessOrEqual(t, lines, integration.MaxLogLines)
+			assert.LessOrEqual(t, size, integration.MaxLogBytes)
+		})
+	}
+}
+
+// Whatever a service has later, no line is lost or there twice, and the room is enough.
+func TestItem_After(t *testing.T) {
+	const seed = 7
+	random := rand.New(rand.NewPCG(seed, seed))
+	start := time.Now()
+	for range 20_000 {
+		// Many lines have the same time and text.
+		all := make([]Line, 1+random.IntN(30))
+		for n := range all {
+			all[n] = Line{Time: new(start.Add(time.Duration(n/(1+random.IntN(4))) * time.Second)), Text: strings.Repeat("x", 1+random.IntN(3))}
+		}
+		slices.SortStableFunc(all, func(a, b Line) int { return a.Time.Compare(*b.Time) })
+		var then []Line // What is there at first.
+		for _, l := range all {
+			if random.IntN(3) > 0 {
+				then = append(then, l)
+			}
+		}
+		room := 1 + random.IntN(30)
+		tail := func(lines []Line) []Line { return slices.Clone(lines[max(0, len(lines)-room):]) }
+		earlier := Item{Lines: tail(then)}
+		got, left := Item{Lines: tail(all)}.after(earlier, room, 1000)
+
+		count := func(lines []Line) map[Line]int {
+			out := map[Line]int{}
+			for _, l := range lines {
+				out[Line{Text: l.Time.String() + l.Text}]++
+			}
+			return out
+		}
+		has, had, there := count(got.Lines), count(earlier.Lines), count(all)
+		for l, n := range had {
+			require.GreaterOrEqual(t, has[l], n, "lost")
+		}
+		for l, n := range has {
+			require.LessOrEqual(t, n, there[l], "twice")
+		}
+		require.LessOrEqual(t, len(got.Lines), room)
+		require.True(t, slices.IsSortedFunc(got.Lines, func(a, b Line) int { return a.Time.Compare(*b.Time) }))
+		if !left && len(all) <= room {
+			require.Len(t, got.Lines, len(all))
+		}
+	}
+}
+
+// What a service knows later about a secret counts, also for a line that was there.
+func TestItem_AfterSecret(t *testing.T) {
+	const note, keyNote = "[A line was left out, because the line before it ends with the name of a secret]", "[A line was left out, because it is in a private key]"
+	at := func(second int, text string) Line { return Line{Time: new(time.Unix(int64(second), 0)), Text: text} }
+	texts := func(i Item) (out []string) {
+		for _, l := range i.Lines {
+			out = append(out, l.Text)
+		}
+		return out
+	}
+	got, left := Item{Lines: []Line{at(1, "password:"), at(2, note), at(3, "c")}}.after(Item{Lines: []Line{at(2, "hunter2"), at(3, "c")}}, 10, 1000)
+	assert.Equal(t, []string{"password:", note, "c"}, texts(got))
+	assert.False(t, left)
+	got, _ = Item{Lines: []Line{at(1, "a"), at(2, "shown now")}}.after(Item{Lines: []Line{at(2, note)}}, 10, 1000)
+	assert.Equal(t, []string{"a", "shown now"}, texts(got), "not both")
+	got, left = Item{Lines: []Line{at(5, keyNote), at(6, "end")}}.after(Item{Lines: []Line{at(4, "the beginning of a key"), at(5, "more of it")}}, 10, 1000)
+	assert.Equal(t, []string{keyNote, "end"}, texts(got))
+	assert.True(t, left)
+	got, _ = Item{Lines: []Line{at(1, "x"), at(2, note), at(3, "y")}}.after(Item{Lines: []Line{at(1, "x"), at(2, "z"), at(3, "y")}}, 3, 50)
+	assert.LessOrEqual(t, got.size(), 50, "a note can be longer than the line")
 }

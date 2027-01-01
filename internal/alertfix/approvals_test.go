@@ -448,6 +448,88 @@ func TestFix_LessWhileOpen(t *testing.T) {
 	assert.NotContains(t, a.file(), "cpu: 250m")
 }
 
+// meanwhile saves the result once more while the server reads Git, as following the pull
+// request does at any time.
+type meanwhile struct {
+	provider.Provider
+	save atomic.Pointer[func()]
+}
+
+func (m *meanwhile) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if save := m.save.Swap(nil); save != nil {
+		(*save)()
+	}
+	return m.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+// TestFix_LessWhileFollowed has a pull request that Sartor closes, when something else about it
+// is saved just before. The analysis fails then, and the next one closes it, although the request
+// for the higher values is there by now.
+func TestFix_LessWhileFollowed(t *testing.T) {
+	git := &meanwhile{}
+	a := newApproving(t, func(w *world) { git.Provider = w.git; w.provider = git })
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	git.save.Store(new(func() { a.exec("UPDATE tailoring_status SET revision = revision + 1") }))
+	a.lowered()
+	assert.Nil(t, git.save.Load())
+	assert.Len(t, a.git.Comments(1), 1, "it says why once")
+	assert.Contains(t, a.fix().Message, "Sartor closed the pull request with an earlier fix")
+}
+
+// TestFix_NeedsMoreWhileFollowed has a fix that isn't enough, and something else about its pull
+// request is saved while that gets more. The next analysis finds the values there.
+func TestFix_NeedsMoreWhileFollowed(t *testing.T) {
+	git := &meanwhile{}
+	w := newWorld(t, func(w *world) { git.Provider = w.git; w.provider = git })
+	_, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	commits := w.git.Commits()
+	w.signal(map[string]float64{"oom_memory": 615 << 20})
+	git.save.Store(new(func() { w.exec("UPDATE tailoring_status SET revision = revision + 1") }))
+	w.analyze()
+	assert.Nil(t, git.save.Load())
+	for range 2 {
+		assert.Equal(t, commits+1, w.git.Commits())
+		assert.Contains(t, limitOf(w.file()), "memory: 738Mi")
+		assert.Contains(t, w.git.Body(1), "a memory limit of 738Mi instead of 615Mi")
+		assert.Equal(t, AlreadyOpen, w.fix().State)
+		w.analyze()
+	}
+}
+
+// TestOpenPullRequest_OldWording has an open pull request from a version that wrote the time
+// that was analyzed in another way. That alone changes nothing in it.
+func TestOpenPullRequest_OldWording(t *testing.T) {
+	w := newWorld(t)
+	w.analyze()
+	require.Len(t, w.git.PullRequests(), 1)
+	const now, before = "- **Analysis window:** 7 days\n", "- **Analysis window:** 168h0m0s\n"
+	require.Contains(t, w.git.Body(1), now)
+	old := strings.Replace(w.git.Body(1), now, before, 1)
+	pr := w.git.PullRequests()[0]
+	_, err := w.git.UpdatePullRequest(t.Context(), "acme/apps", pr.Number, pr.Title, old)
+	require.NoError(t, err)
+	commits := w.git.Commits()
+	again := func() {
+		t.Helper()
+		w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'lastPRUpdateTime')::json")
+		w.analyze()
+		assert.Len(t, w.git.PullRequests(), 1)
+		assert.Equal(t, provider.StateOpen, w.git.PullRequests()[0].State)
+	}
+	for range 2 {
+		again()
+		assert.Equal(t, commits, w.git.Commits())
+		assert.Equal(t, old, w.git.Body(1))
+	}
+	w.signal(map[string]float64{"oom_memory": 800 << 20})
+	again()
+	assert.Equal(t, commits+1, w.git.Commits())
+	assert.Contains(t, w.git.Body(1), now, "other values come with a new text")
+}
+
 // TestFix_ApprovalOfOtherWorkload has other values in the cluster since somebody asked for the fix.
 func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
 	a := newApproving(t)

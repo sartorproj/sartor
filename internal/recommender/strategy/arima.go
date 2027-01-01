@@ -623,7 +623,7 @@ func durationParam(parameters map[string]interface{}, key string, def, hi time.D
 		return 0, fmt.Errorf("%s: %w", key, err)
 	}
 	if d <= 0 || d > hi {
-		return 0, fmt.Errorf("%s must be positive and at most %s, got %s", key, hi, d)
+		return 0, fmt.Errorf("%s must be positive and at most %s, got %s", key, metricsapi.WindowText(hi), metricsapi.WindowText(d))
 	}
 	return d, nil
 }
