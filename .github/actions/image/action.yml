@@ -75,10 +75,6 @@ runs:
 
   - name: Build amd64 image for smoke test
     uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
-    env:
-      # It would run an image from the runners' shared image store.
-      DOCKER_BUILD_SUMMARY: "false"
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
     with:
       context: .
       file: ${{ inputs.dockerfile }}
@@ -107,10 +103,6 @@ runs:
   - name: Build and push
     id: build
     uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
-    env:
-      # It would run an image from the runners' shared image store.
-      DOCKER_BUILD_SUMMARY: "false"
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
     with:
       context: .
       file: ${{ inputs.dockerfile }}
