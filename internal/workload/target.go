@@ -228,7 +228,7 @@ func (r Reader) resolveComponent(ctx context.Context, t *Target, obj *unstructur
 			return nil, fmt.Errorf("%w: %s %s/%s has no component %s: %s", ErrNotFound, t.ID.Kind, t.ID.Namespace, t.ID.Name, t.ID.Component, has)
 		}
 	} else if len(views) == 0 {
-		return nil, fmt.Errorf("%w: %s %s/%s has no pods of its own", ErrNotFound, t.ID.Kind, t.ID.Namespace, t.ID.Name)
+		return nil, fmt.Errorf("%w: %s %s/%s has no pods of its own", ErrNoPods, t.ID.Kind, t.ID.Namespace, t.ID.Name)
 	}
 	v := &views[i]
 	t.object = obj

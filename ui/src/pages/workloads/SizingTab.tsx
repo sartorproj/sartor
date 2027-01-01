@@ -16,7 +16,7 @@ import { countedPods, hasHorizontalScaler, recommendationGroups, savingEstimate,
 import { median, peak, pointsFor, projectPods, supportsAggregation } from '@/lib/usageSeries';
 import { fitProfile as toFitProfile } from '@/lib/v2/adapters';
 import { fitProfileQuery } from '@/lib/v2/queries';
-import { isGone, STATE_LABELS } from '@/lib/workloadState';
+import { absentState, isAbsent, STATE_LABELS } from '@/lib/workloadState';
 import { fitProfileRef, type WorkloadView } from './view';
 
 /** The summary warnings read the CPU series of at most this many containers, the largest first. */
@@ -28,7 +28,7 @@ const rangeOf = (points: UsagePoint[]) =>
 /** What the workload requests, what it needs, and how Sartor knows. */
 export function SizingTab({ view }: { view: WorkloadView }) {
   const { target, workload, recommendation, tailoring, containers, ctx, signals } = view;
-  const gone = isGone(workload);
+  const absent = isAbsent(workload) ? absentState(workload).id : undefined;
   const noProfile = workload.fitProfileFound === false;
   const fitProfileName = noProfile ? undefined : workload.fitProfile;
   const { data: fitProfile } = useQuery({ ...fitProfileQuery(fitProfileRef(workload)), select: toFitProfile, retry: false });
@@ -88,7 +88,7 @@ export function SizingTab({ view }: { view: WorkloadView }) {
 
   return (
     <>
-      <SummaryCard verdict={gone ? { badge: { label: STATE_LABELS.gone, tone: 'warn' }, headline: 'This is what Sartor recommended while the workload was there', why: '', scope: found.scope } : found} tiles={summaryTiles(containers, ctx, projected)} saving={gone ? undefined : savingEstimate(containers, ctx)} warnings={warnings} />
+      <SummaryCard verdict={absent ? { badge: { label: STATE_LABELS[absent], tone: absent === 'noPods' ? 'neutral' : 'warn' }, headline: `This is what Sartor recommended while the workload ${absent === 'noPods' ? 'had pods' : 'was there'}`, why: '', scope: found.scope } : found} tiles={summaryTiles(containers, ctx, projected)} saving={absent ? undefined : savingEstimate(containers, ctx)} warnings={warnings} />
       <TailoringGPUs tailoring={tailoring} />
       {confidence && <ConfidenceCard view={confidence} />}
       {signals && <SafetySignalsCard signals={signals} evidence={shortage} />}

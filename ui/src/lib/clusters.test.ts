@@ -80,6 +80,7 @@ describe('clusterViews', () => {
   test('a cluster is silent when nothing ever came from it, or nothing for more than a week', () => {
     const silent = (over: Parameters<typeof cluster>[1], ...items: ReturnType<typeof workload>[]) => views([cluster('north', over)], items.map((w) => ({ ...w, cluster: 'north' })))[0].silent;
     expect(silent({})).toBe('never');
+    expect(clusterViews([cluster('north')], scanOf([]), NOW, undefined, true)[0].silent).toBeUndefined();
     expect(silent({ lastAnalysis: '2025-12-20T12:00:00Z' })).toBe('stopped');
     expect(silent({ lastAnalysis: '2025-12-29T12:00:00Z' })).toBeUndefined();
     // It comes back, or an analysis is planned although the last one is old.

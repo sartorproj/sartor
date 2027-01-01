@@ -66,3 +66,14 @@ func tooLarge(err error) error {
 	}
 	return err
 }
+
+// offStep returns a time that is not on a step of 5 minutes, so that no step is at the edge
+// of two parts of a window. Prometheus 2 counts such a step for both of them, and Prometheus
+// 3 only for the older one.
+func offStep(at time.Time) time.Time {
+	at = at.Truncate(time.Second)
+	if at.Equal(at.Truncate(5 * time.Minute)) {
+		return at.Add(time.Second)
+	}
+	return at
+}
