@@ -1,8 +1,2 @@
 # What the skill names and what isn't merged yet: the name, a tab, and the change it comes with.
 # The tests fail as soon as something here exists, so this is empty when all of it is merged.
-agent.collectKargo.enabled	sartorproj-helm#27
-agent.logs.enabled	sartorproj-helm#27
-agent.logs.namespaces	sartorproj-helm#27
-agent.record.changes	sartorproj-helm#27
-agent.record.config	sartorproj-helm#27
-server.publicUrl	sartorproj-helm#27

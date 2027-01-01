@@ -87,6 +87,8 @@ main() {
   chmod -R go-w "$work/$top/skills/$skill"
   newtree=$work/$top/skills/$skill
 
+  # From here on, an interruption would leave no skill at all.
+  trap '' HUP INT TERM
   done="Installed"
   if [ -e "$target" ]; then
     done="Updated"
@@ -108,8 +110,6 @@ main() {
     fi
   fi
 
-  # From here on, an interruption would leave no skill at all.
-  trap '' HUP INT TERM
   if ! mv "$newtree" "$target"; then
     if [ -n "$old_in_work" ]; then
       if mv "$work/old" "$target"; then
@@ -141,7 +141,7 @@ main() {
   write_manifest "$target" ||
     echo "Note: couldn't note which files this install put there. The next update keeps a backup of the old folder." >&2
   if [ -n "$backup" ]; then
-    echo "$done $target from $ref. Your earlier folder, with your changes, is kept at $backup/$skill"
+    echo "$done $target from $ref. The folder that was there may have changes of yours, so it is kept at $backup/$skill"
   else
     echo "$done $target from $ref"
   fi

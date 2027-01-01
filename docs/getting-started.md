@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/sartorproj/sartor/main/skills/insta
 
 If your agent has no skills, ask it to read `SKILL.md` in the new directory `sartor-setup` and follow it.
 
-**To update the skill,** use the way you installed it. Both replace the whole directory, so files that the new version doesn't have are gone. Your own changes in it are not kept by the skills CLI: its update writes the new version over them. The script keeps a changed old folder beside your skills directory and prints where it is, so that you can take your changes out of it:
+**To update the skill,** use the way you installed it. Both replace the whole directory, so files that the new version doesn't have are gone. **The skills CLI also deletes your own changes and files in it,** without a backup, as soon as there is a new version. The script keeps a changed folder beside your skills directory and prints where:
 
 | Installed with | Update |
 |----------------|--------|

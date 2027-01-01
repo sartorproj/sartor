@@ -76,7 +76,10 @@ fi
 
 name=setup-test-$RANDOM$RANDOM
 body='{"description":"Test of the setup. Can be deleted.","position":'$((900000 + RANDOM))',"match":{"labels":{"sartor_setup_test":"'$name'"}},"destinations":[{"integration":"slack","channel":"'$channel'"}]}'
-call PUT "/alert-routes/$name" >"$work/route" || fail "Can't create the route: $(cat "$work/route")"
+call PUT "/alert-routes/$name" >"$work/route" || {
+  ! grep -q '"status":501' "$work/route" || fail "This build of the server can't send messages about alerts yet. references/settings.md says how to get one that can."
+  fail "Can't create the route: $(cat "$work/route")"
+}
 route=$name
 body=""
 call POST "/alert-routes/$name/test" >"$work/sent" || fail "The test failed: $(cat "$work/sent")"
