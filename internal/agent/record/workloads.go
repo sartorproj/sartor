@@ -591,7 +591,7 @@ func (w configMaps) deleted(k agentlink.Key) {
 
 func (w configMaps) seen(o *unstructured.Unstructured, live bool) {
 	k := keyOf(o)
-	if ownConfigs[k.Name] {
+	if ownConfigs[k.Name] || w.ignored[k] {
 		return
 	}
 	old, known := w.configMaps[k]

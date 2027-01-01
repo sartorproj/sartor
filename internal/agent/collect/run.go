@@ -70,6 +70,9 @@ func (r *Runner) Run(ctx context.Context, collectors []*Collector) {
 	ctx = klog.NewContext(ctx, r.Log)
 	var wg sync.WaitGroup
 	for _, c := range collectors {
+		if c.Resource == "" {
+			continue // It is filled with Set.
+		}
 		wg.Go(func() { r.run(ctx, c) })
 	}
 	wg.Wait()

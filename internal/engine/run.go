@@ -70,13 +70,14 @@ func (e *Engine) Run(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logg
 	e.recordAnalysis(ctx, t, c, a, logger)
 
 	d := e.decide(ctx, t, c, a, logger)
-	if d.git != gitUntouched && e.EnableGitWriteBack {
+	if (d.git != gitUntouched || e.ForecastTrigger != nil) && e.EnableGitWriteBack {
 		if same, err := e.Store.Unchanged(ctx, read); err != nil || !same {
 			logger.Info("The Tailoring was changed during the analysis, starting over", "name", t.Name, "namespace", t.Namespace)
 			return time.Second, err
 		}
 	}
 	e.carryOut(ctx, t, c, a, d, logger)
+	e.forecastTriggerStep(ctx, t, c, logger)
 
 	if err := e.Store.SaveAnalysis(ctx, t, read); err != nil {
 		logger.Error(err, "Failed to update status")
@@ -320,7 +321,8 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 // default limit for changes, below a memory limit that has to come down further.
 // Requests alone wouldn't start the next change then, and both would stay too high.
 func (e *Engine) continues(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, logger logr.Logger) bool {
-	if len(t.Status.Changes) == 0 || t.Status.Changes[0].State != string(autoscalingv1alpha1.PRStateMerged) {
+	at := slices.IndexFunc(t.Status.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool { return !c.OnlyTrigger() })
+	if at < 0 || t.Status.Changes[at].State != string(autoscalingv1alpha1.PRStateMerged) {
 		return false
 	}
 	profile := e.resolveFitProfile(ctx, t, recommender.NewCalculator().GetRegistry(), logger)
@@ -329,7 +331,7 @@ func (e *Engine) continues(ctx context.Context, t *autoscalingv1alpha1.Tailoring
 		return false
 	}
 	guard := writeback.Guard{MaxChangePercent: limit.Percent}
-	last := &t.Status.Changes[0]
+	last := &t.Status.Changes[at]
 	for i := range a.Recommendations {
 		rec := &a.Recommendations[i]
 		before, written := recordOf(last.Before, rec.ContainerName), recordOf(last.Written, rec.ContainerName)

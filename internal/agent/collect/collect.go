@@ -274,6 +274,43 @@ func (c *Collector) item(obj *unstructured.Unstructured) (*Item, error) {
 	return i, nil
 }
 
+// Own returns a collector for objects that the agent makes itself, with Set.
+func Own(capability, group, kind string) *Collector {
+	c := newCollector(targetkind.Object{Group: group, Kind: kind}, capability, nil)
+	c.set(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE, ownVersion, "", false)
+	return c
+}
+
+const ownVersion = "v1alpha1"
+
+// OwnObject is one of them. A change of something else than Stable isn't sent at once.
+type OwnObject struct{ Content, Stable any }
+
+// Set replaces all objects.
+func (c *Collector) Set(objects map[agentlink.Key]OwnObject) error {
+	items := make(map[agentlink.Key]*Item, len(objects))
+	for key, o := range objects {
+		content, err := encode(o.Content)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		stable, err := encode(o.Stable)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		i, err := itemWith(key, ownVersion, content)
+		if err != nil {
+			return err
+		}
+		i.Stable = sha256.Sum256(stable)
+		items[key] = i
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.objects = items
+	return nil
+}
+
 // itemWith returns an object that isn't one of the cluster.
 func itemWith(key agentlink.Key, version string, content []byte) (*Item, error) {
 	o := &agentv1.Object{Key: key.Proto(), Version: version, Content: content}

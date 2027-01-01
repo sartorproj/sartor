@@ -141,6 +141,11 @@ func (g *gitLog) gate(
 	if err != nil {
 		return gate{}, err
 	}
+	if req.Trigger != nil && policies.ApprovalFor(matching) != nil {
+		// Requests for approval don't show the trigger, and one for other values stays as it is.
+		// The analysis didn't know the policy yet, otherwise it wouldn't be here.
+		return gate{}, policiesChanged()
+	}
 	p := proposal{
 		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
 		matching: matching, override: override,

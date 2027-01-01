@@ -323,7 +323,12 @@ func (in *inserter) offset(n *yaml.Node) (int, bool) {
 
 // quotes reports whether new keys and values next to key need quotes, because
 // the file is JSON.
-func (in *inserter) quotes(key *yaml.Node) bool { return key.Style&yaml.DoubleQuotedStyle != 0 }
+func (in *inserter) quotes(key *yaml.Node) bool {
+	for key.Kind != yaml.ScalarNode && len(key.Content) > 0 {
+		key = key.Content[0]
+	}
+	return key.Style&yaml.DoubleQuotedStyle != 0
+}
 
 // block returns the lines of a new node.
 func (in *inserter) block(n *yaml.Node, indent int) []string {
@@ -400,7 +405,7 @@ func (in *inserter) flow(n *yaml.Node, quote bool) string {
 
 func (in *inserter) scalar(n *yaml.Node, quote bool) string {
 	c := &yaml.Node{Kind: yaml.ScalarNode, Tag: n.Tag, Value: n.Value, Style: n.Style}
-	if quote {
+	if quote && n.Tag != tagInt {
 		c.Tag, c.Style = tagStr, yaml.DoubleQuotedStyle
 	}
 	out, err := yaml.Marshal(c)

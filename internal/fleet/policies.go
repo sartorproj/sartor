@@ -57,7 +57,10 @@ func (f *Fleet) decide(
 	matching := policies.Matching(in.Policies, in.Workload)
 	rules = policies.RulesOf(matching, in.Override)
 	resolved := policies.Resolve(in)
-	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), NeedsApproval: policies.ApprovalFor(matching) != nil}
+	d := &engine.Decided{
+		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(),
+		NeedsApproval: policies.ApprovalFor(matching) != nil,
+	}
 	decided := resolved.Decided()
 	settle(d, decided)
 	if without {
