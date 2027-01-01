@@ -37,6 +37,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/signin"
@@ -845,6 +846,54 @@ func TestFix_OpenedAgain(t *testing.T) {
 		a.track(state)
 	}
 	assert.NotContains(t, a.ready().Message, "Sartor closed")
+}
+
+// TestFix_ClosedAndEnough has a fix whose pull request Sartor closed. The workload has more by then, and
+// the alert fires again.
+func TestFix_ClosedAndEnough(t *testing.T) {
+	const says = "Sartor closed the pull request with an earlier fix, because values in it were too low by then. "
+	a := newApproving(t)
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	a.lowered()
+	enough := func() {
+		t.Helper()
+		a.signal(map[string]float64{"oom_memory": 512 << 20})
+		x := a.again()
+		assert.Equal(t, engine.ReasonEnoughAlready, x.Reason, x.Message)
+		assert.Contains(t, x.Message, says)
+	}
+	enough()
+	a.refire()
+	enough()
+	a.refire()
+	a.signal(map[string]float64{"oom_memory": 800 << 20})
+	assert.Contains(t, a.ready().Message, says)
+	assert.Contains(t, a.ready().Message, says)
+
+	a.exec(`UPDATE alert_fixes SET proposal = jsonb_set(proposal, '{endedAt}', to_jsonb(now() - interval '25 hours'))`)
+	assert.Contains(t, a.ready().Message, says)
+	a.refire()
+	assert.NotContains(t, a.ready().Message, says, "it was long before this start")
+}
+
+// TestFix_GapWhileWaiting has changes that weren't recorded shortly before the alert fires again, while
+// its fix waits for an approval.
+func TestFix_GapWhileWaiting(t *testing.T) {
+	a := newApproving(t)
+	c := a.ask(person(ann))
+	a.exec(`INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason, kinds) SELECT cluster_id, now() - interval '30 minutes', now() - interval '20 minutes', 'bufferFull', '{}' FROM agents`)
+	a.refire()
+	for range 3 {
+		x := a.again()
+		assert.Equal(t, "WaitingForApproval", x.Reason, x.Message)
+		assert.Equal(t, c.ID, x.Change)
+	}
+	require.NoError(t, a.decide(bob, false))
+	x := a.again()
+	assert.Equal(t, NotPossible, x.State)
+	assert.Equal(t, notRecorded, x.Reason, "nothing waits any more")
 }
 
 // noCommits is a Git provider that goes away when something is written to it.

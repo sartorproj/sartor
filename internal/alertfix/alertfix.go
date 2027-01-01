@@ -146,8 +146,10 @@ type proposal struct {
 	Higher  bool                                           `json:"higher,omitempty"`
 	Written []autoscalingv1alpha1.ContainerResourcesRecord `json:"written,omitempty"`
 
-	// Ended says what became of an earlier fix that isn't in Git, until somebody asks for one again.
-	Ended string `json:"ended,omitempty"`
+	// Ended says what became of an earlier fix that isn't in Git, until somebody asks for one again,
+	// and EndedAt when that was noticed.
+	Ended   string     `json:"ended,omitempty"`
+	EndedAt *time.Time `json:"endedAt,omitempty"`
 
 	// Unread is set while the OOM kills of a container can't be read, so that nobody can send it.
 	Unread bool `json:"unread,omitempty"`
@@ -307,7 +309,7 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 	if a.over() && r.state != NotPossible {
 		return over(), nil, nil
 	}
-	if p.Ended != "" && fix.State == Ready {
+	if p.Ended != "" && (fix.State == Ready || fix.State == NotPossible && strings.HasPrefix(p.Ended, closedEarlier)) {
 		fix.Message = p.Ended + ". " + fix.Message
 	}
 	return fix, nil, nil
@@ -359,10 +361,13 @@ func (f *Fixer) ended(ctx context.Context, r *row, c *history.Change) (why strin
 	case why != "":
 		return "An earlier request for a fix ended: " + why, nil
 	case c != nil && c.Record.State == provider.StateClosed && c.Record.Fix != nil && c.Record.Fix.ClosedBecause != "":
-		return "Sartor closed the pull request with an earlier fix, because " + c.Record.Fix.ClosedBecause, nil
+		return closedEarlier + c.Record.Fix.ClosedBecause, nil
 	}
 	return "", nil
 }
+
+// closedEarlier is also said when there is no new fix: the pull request is gone without anybody having closed it.
+const closedEarlier = "Sartor closed the pull request with an earlier fix, because "
 
 // undecided tells whether somebody has to approve c before it is written.
 func undecided(c *history.Change) bool {

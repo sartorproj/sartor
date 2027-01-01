@@ -115,7 +115,7 @@ func (f *Fixer) Propose(ctx context.Context, scope visible.Scope, id, version st
 		operation.End(ctx, textOf(err), changeDetail(out))
 		return out, err
 	}
-	a.row.proposal.Asked, a.row.proposal.Ended = &by, ""
+	a.row.proposal.Asked, a.row.proposal.Ended, a.row.proposal.EndedAt = &by, "", nil
 	done := make(chan outcome, 1)
 	go func() {
 		// It goes on when the client doesn't wait any longer.

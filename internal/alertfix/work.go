@@ -146,17 +146,23 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		return f.forget(ctx, a.id)
 	}
 	open, decision, ended := false, false, ""
-	if a.current() {
-		ended = a.row.proposal.Ended
-	}
-	if a.current() && a.row.change != "" {
-		c, err := f.change(ctx, a.row.change)
-		if err != nil {
-			return err
+	var c *history.Change
+	if a.row != nil {
+		if a.row.change != "" {
+			if c, err = f.change(ctx, a.row.change); err != nil {
+				return err
+			}
 		}
 		if ended, err = f.ended(ctx, a.row, c); err != nil {
 			return err
 		}
+		// That Sartor closed a pull request also matters when the alert fires again, but not forever.
+		at := a.row.proposal.EndedAt
+		if !a.current() && (!strings.HasPrefix(ended, closedEarlier) || a.row.change == "" && (at == nil || a.now.Sub(*at) >= recent)) {
+			ended = ""
+		}
+	}
+	if a.current() && a.row.change != "" {
 		if c != nil && a.row.goesOn(c, ended != "") {
 			return nil
 		}
@@ -212,8 +218,8 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 			return soon, nil
 		}
 		// The fix can be live before Sartor has seen that it was merged. After a new start, only
-		// what can be over soon, or says the same, leaves the fix of the last one there.
-		if open && (a.current() || unavailable || slices.Contains([]string{"TooEarly", alreadyInGit, "Unavailable"}, why.Reason)) {
+		// what can be over soon, says the same or that Sartor can't tell leaves the fix of the last one there.
+		if open && (a.current() || unavailable || slices.Contains([]string{"TooEarly", alreadyInGit, "Unavailable", notRecorded, tooManyChanges, usageUnknown}, why.Reason)) {
 			return soon, nil
 		}
 		r, err = &row{state: NotPossible, reason: why.Reason, message: why.Message}, nil
@@ -240,8 +246,18 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 	if open && !a.current() {
 		r.goOnFrom(a.row)
 	}
-	r.proposal.Ended = ended
+	r.proposal.end(ended, a)
 	return next, f.keep(ctx, a, r)
+}
+
+// end notes what became of an earlier fix of a, and since when that is known.
+func (p *proposal) end(why string, a *alert) {
+	if p.Ended = why; why == "" {
+		return
+	}
+	if p.EndedAt = &a.now; a.row.proposal.Ended == why && a.row.proposal.EndedAt != nil {
+		p.EndedAt = a.row.proposal.EndedAt
+	}
 }
 
 // renew keeps the fix of a, which says the same as r, but notes that the OOM kills could be read for r.
