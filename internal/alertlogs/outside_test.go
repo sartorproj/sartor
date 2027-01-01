@@ -44,8 +44,10 @@ type logService struct {
 	// waits is true if it only answers once nobody waits any more.
 	waits bool
 	asks  []integration.LogQuery
-	// newest sorts the lines of all containers by their time.
+	// newest sorts the lines of all containers by their time, and those of rare have a minute
+	// between them instead of a second.
 	newest bool
+	rare   string
 }
 
 func (s *logService) Check(context.Context) error { return nil }
@@ -74,8 +76,13 @@ func (s *logService) Logs(ctx context.Context, q integration.LogQuery) (integrat
 	}
 	if s.newest {
 		// Each ends with its last line at the same time.
+		end := q.From.Add(time.Hour)
 		for n, l := range out.Lines {
-			out.Lines[n].Time = l.Time.Add(-time.Duration(len(s.lines[l.Pod+"/"+l.Container])) * time.Second)
+			before := q.From.Add(time.Duration(len(s.lines[l.Pod+"/"+l.Container])) * time.Second).Sub(l.Time)
+			if l.Container == s.rare {
+				before *= 60
+			}
+			out.Lines[n].Time = end.Add(-before)
 		}
 		slices.SortStableFunc(out.Lines, func(a, b integration.LogLine) int { return a.Time.Compare(b.Time) })
 	}
@@ -543,17 +550,18 @@ func TestOutside_EarlyKeepsLines(t *testing.T) {
 func TestOutside_UnnamedRoom(t *testing.T) {
 	for name, test := range map[string]struct {
 		unnamed, app, web int
-		wants             string
+		rare, wants       string
 	}{
 		"mostly without":  {unnamed: 1000, app: 1, wants: unnamed + " 199, app 1"},
 		"one that writes": {unnamed: 150, app: 50, wants: unnamed + " 150, app 50"},
+		"more of another": {unnamed: 1000, app: 90, rare: "app", wants: unnamed + " 110, app 90"},
 		"three":           {unnamed: 100, app: 90, web: 10, wants: unnamed + " 100, app 66, web 10"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			loki := f.services("Loki")[0]
 			// The mock sorts by container, and a service by time.
-			loki.newest = true
+			loki.newest, loki.rare = true, test.rare
 			loki.set(pod+"/", slices.Repeat([]string{"without"}, test.unnamed)...)
 			loki.set(pod+"/app", slices.Repeat([]string{"app"}, test.app)...)
 			loki.set(pod+"/web", slices.Repeat([]string{"web"}, test.web)...)
