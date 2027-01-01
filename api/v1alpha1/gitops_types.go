@@ -49,6 +49,9 @@ const (
 	// GitOpsLivePatches means that Sartor changes the target in the cluster
 	// too, which the owner can revert.
 	GitOpsLivePatches = "LivePatches"
+	// GitOpsOtherWriter means that a stage of Kargo replaces the resources in the
+	// file that Sartor changes. Only a server with agents knows it.
+	GitOpsOtherWriter = "OtherWriter"
 )
 
 // GitOpsStatus tells which GitOps tools deploy the target. It never stops a
@@ -64,8 +67,8 @@ type GitOpsStatus struct {
 	// +listType=atomic
 	Warnings []GitOpsWarning `json:"warnings,omitempty"`
 
-	// Note says what could not be found out although spec.flux.enabled is set in
-	// the Atelier.
+	// Note says what could not be found out: about Flux although spec.flux.enabled
+	// is set in the Atelier, or about the steps of Kargo.
 	// +optional
 	Note string `json:"note,omitempty"`
 }

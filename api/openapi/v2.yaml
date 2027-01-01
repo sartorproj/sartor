@@ -7292,15 +7292,27 @@ components:
         phase:
           type: string
           description: "`Pending`, `Running`, `Succeeded`, `Failed`, `Errored` or `Aborted`, as Kargo says it. There can be new ones."
-        message: {type: string}
+        message:
+          type: string
+          description: |
+            From Kargo. It is free text that can name anything, so those who don't
+            see everything get a text that says so instead.
         freight: {$ref: "#/components/schemas/Freight"}
         createdAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time}
         finishedAt: {type: string, format: date-time}
         workloads:
           type: array
-          description: Those that the caller can see. Empty when Sartor can't tell which ones it changes.
+          description: |
+            Those that this promotion changes and the caller can see, which can be others
+            than those of the stage today. Empty when Sartor can't tell which ones it
+            changes, for example because labels select the Applications of Argo CD.
           items: {$ref: "#/components/schemas/WorkloadIdentity"}
+        incomplete:
+          type: boolean
+          description: |
+            True if `workloads` can lack something: Sartor doesn't know what a step
+            does, there is too much, or the caller can't see it all.
     PromotionList:
       type: object
       required: [items]
@@ -7325,6 +7337,7 @@ components:
           description: |
             The files or folders in Git that the stage writes to, as far as Sartor
             can tell. A change of Sartor in there can be overwritten by the next promotion.
+            Absent for those who don't see everything that the stage changes.
           items:
             type: object
             required: [repository]
@@ -7333,6 +7346,11 @@ components:
               repository: {type: string, description: Without credentials.}
               branch: {type: string}
               path: {type: string}
+        incomplete:
+          type: boolean
+          description: |
+            True if `writesTo` or `workloads` can lack something: Sartor doesn't
+            know what a step does, there is too much, or the caller can't see it all.
         workloads:
           type: array
           description: Those that the caller can see. Empty when Sartor can't tell which ones are in it.
