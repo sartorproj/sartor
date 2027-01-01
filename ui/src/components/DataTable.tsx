@@ -1,4 +1,5 @@
 import * as React from "react"
+import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Search, ArrowUpDown, ArrowUp, ArrowDown, Filter, X } from "lucide-react"
 import {
@@ -27,7 +28,7 @@ export interface TableColumn<T> {
   render?: (item: T) => React.ReactNode
   filterable?: boolean
   filterOptions?: string[] // explicit filter options
-  filterAllLabel?: string // the option that clears the filter; "All <label>s" when unset
+  filterAllLabel?: string // the option that clears the filter; "All" and the plural of the label when unset
   getFilterValue?: (item: T) => string // function to get the filter value from item
   className?: string // applied to the header and every cell, e.g. to hide a column on narrow screens
 }
@@ -235,7 +236,7 @@ export function DataTable<T extends Record<string, any>>({
               <SelectValue placeholder={`Filter ${col.label}`} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="__all__">{col.filterAllLabel ?? `All ${col.label}s`}</SelectItem>
+              <SelectItem value="__all__">{col.filterAllLabel ?? `All ${plural(col.label)}`}</SelectItem>
               {(col.filterOptions || filterOptions[col.key] || []).map(option => (
                 <SelectItem key={option} value={option}>
                   {option}

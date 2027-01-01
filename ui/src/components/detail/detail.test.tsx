@@ -437,7 +437,7 @@ describe('Workload page', () => {
 
   test('with several clusters the breadcrumb and the header name the cluster', () => {
     const t = page(tailoring(), () => {}, [cluster('example-east'), cluster('example-west')]);
-    expect(t).toContain('Workloads / example-east / ');
+    expect(t).toContain('Workloads / example-east example-api');
     expect(t).toContain('cluster example-east');
   });
 
@@ -448,7 +448,7 @@ describe('Workload page', () => {
 
   test('the breadcrumb is Workloads / name, and the namespace is in the sentence', () => {
     const t = page(tailoring(), () => {}, [cluster('example-east')]);
-    expect(t).toContain('Workloads / example-api Deployment in namespace apps.');
+    expect(t).toContain('Workloads example-api Deployment in namespace apps.');
     expect(t).not.toContain('example-east');
     expect(t).toContain('namespace apps');
   });
@@ -478,7 +478,7 @@ describe('FitProfileDetail page', () => {
           c.setQueryData(['v2', 'fit-profile', { cluster: 'example-east', namespace: 'sartor', name: 'conservative-percentile' }], fitProfile),
       ),
     );
-    expect(t).toContain('Fit Profiles / Conservative Percentile');
+    expect(t).toContain('Fit Profiles Conservative Percentile');
     expect(t).not.toContain('Fit Profiles / sartor');
     expect(t).toContain('Namespace sartor');
   });

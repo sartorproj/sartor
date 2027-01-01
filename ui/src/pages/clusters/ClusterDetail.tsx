@@ -5,8 +5,11 @@ import { ErrorNote } from '@/components/AnalyticsNotes';
 import { ClusterProblemAction } from '@/components/ClusterProblemAction';
 import { CodeBlock } from '@/components/CopyButton';
 import { CoverageNote } from '@/components/CoverageNote';
+import { NetSavings } from '@/components/NetSavings';
 import { NodesCell } from '@/components/nodes/NodesCell';
 import { Facts, Page, Panel, type Fact } from '@/components/Page';
+import { ProblemText } from '@/components/ProblemText';
+import { ServerMessage } from '@/components/ServerMessage';
 import { Pill } from '@/components/ops';
 import { SettingRow } from '@/components/SettingRow';
 import { Loading, State } from '@/components/State';
@@ -17,9 +20,8 @@ import { agentState, collectorNotes, isAway, NEEDS_TOKEN, shellWord, tokenNote, 
 import { clusterProblems } from '@/lib/clusterProblems';
 import type { ClusterView } from '@/lib/clusters';
 import type { ClusterNodes } from '@/lib/consolidation';
-import { formatCompactAmount, formatCount, pluralCount } from '@/lib/format';
+import { formatCount, pluralCount } from '@/lib/format';
 import { clusterPath, withClusters } from '@/lib/paths';
-import { formatMoney } from '@/lib/pricing';
 import { useServer } from '@/lib/server';
 import { useClusterViews } from './useClusterViews';
 
@@ -80,7 +82,7 @@ function Metrics({ agent, now }: { agent: Agent; now: number }) {
           name="Last check"
           value={m.error ? <Pill tone="warn">Failed</Pill> : m.checkedAt ? <span title={full(m.checkedAt)}>{formatDistance(new Date(m.checkedAt), now, { addSuffix: true })}</span> : 'Not checked yet'}
         >
-          {m.error}
+          {m.error && <ServerMessage text={m.error} />}
         </SettingRow>
       </ul>
     </Panel>
@@ -106,9 +108,10 @@ function Workloads({ cluster: c, currency }: { cluster: ClusterView; currency?: 
     <Panel title="Workloads" flush>
       <ul>
         <SettingRow name="Followed" value={link('/workloads', pluralCount(c.workloads, 'workload'))} />
-        {c.failing > 0 && <SettingRow name="Not analyzed" value={<Pill tone="warn">{pluralCount(c.failing, 'workload')}</Pill>} />}
+        {c.failing > 0 && <SettingRow name="Not analyzed" value={link('/workloads?state=failing', <Pill tone="warn">{pluralCount(c.failing, 'workload')}</Pill>)} />}
+        {c.gone > 0 && <SettingRow name="Not in the cluster" value={link('/workloads?state=gone', <Pill tone="warn">{pluralCount(c.gone, 'workload')}</Pill>)} />}
         {cores !== undefined && (
-          <SettingRow name="Can save" value={link('/savings', c.totals?.cost ? `${formatMoney(c.totals.cost.netPerMonth, currency)}/month` : `${formatCompactAmount(cores)} cores`)} />
+          <SettingRow name="Can save" value={link('/savings', <NetSavings totals={c.totals} currency={currency} />)} />
         )}
         <SettingRow name="Open pull requests" value={link('/changes', formatCount(c.openPRs))} />
         <SettingRow name="Last analysis" value={c.lastAnalysis ? c.lastAnalysis.toLocaleString() : 'Never'} />
@@ -122,16 +125,18 @@ function Nodes({ cluster, nodes, now }: { cluster: string; nodes?: ClusterNodes;
   return (
     <Panel title="Nodes" flush>
       <ul>
-        <SettingRow name="Could go without their blockers" value={<NodesCell cluster={cluster} nodes={nodes} now={now} />} />
+        <SettingRow name="Node blockers" value={<NodesCell cluster={cluster} nodes={nodes} now={now} />} />
       </ul>
     </Panel>
   );
 }
 
-function sentenceOf({ own, agent, lastAnalysis }: ClusterView, problems: number) {
+function sentenceOf({ own, agent, lastAnalysis, silent }: ClusterView, problems: number) {
   if (problems > 0) return problems === 1 ? 'One thing needs attention.' : `${formatCount(problems)} things need attention.`;
   if (agent?.state === 'waiting') return own ? 'The agent connects by itself within about three minutes after the installation.' : 'Sartor waits for its agent. This page notices when it connects.';
   if (agent) return agent.metrics?.checkedAt ? 'The agent is connected and everything works.' : 'The agent is connected. Its usage metrics are checked with the first analysis.';
+  if (silent === 'never') return 'It has no agent and has never reported.';
+  if (silent) return 'It has no agent and has not reported for more than a week.';
   return lastAnalysis ? 'Sartor analyzes it without an agent.' : 'Nothing was analyzed yet.';
 }
 
@@ -177,7 +182,7 @@ export default function ClusterDetail() {
     >
       {first && (
         <Urgent tone={first.tone} title={first.title} action={<ClusterProblemAction cluster={c.name} problem={first} here primary />}>
-          {first.text}
+          <ProblemText problem={first} />
         </Urgent>
       )}
       {more.length > 0 && (
@@ -185,7 +190,7 @@ export default function ClusterDetail() {
           <ul>
             {more.map((p, i) => (
               <SettingRow key={i} name={p.title} value={<ClusterProblemAction cluster={c.name} problem={p} here />}>
-                {p.text}
+                <ProblemText problem={p} />
               </SettingRow>
             ))}
           </ul>

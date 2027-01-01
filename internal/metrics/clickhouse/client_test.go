@@ -17,6 +17,7 @@ limitations under the License.
 package clickhouse
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 func TestNewClientErrors(t *testing.T) {
@@ -112,6 +115,22 @@ func TestRequestErrors(t *testing.T) {
 		err := newTestClient(t, Config{URL: srv.URL}).CheckConnection(t.Context())
 		require.ErrorContains(t, err, "failed to connect to ClickHouse: ClickHouse query containerUsage failed: HTTP 500: Code: 60.")
 		assert.Less(t, len(err.Error()), 700)
+	})
+	t.Run("over a limit", func(t *testing.T) {
+		for code, tooLarge := range map[string]bool{"158": true, "241": true, "307": true, "396": true, "60": false, "2410": false} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, "Code: "+code+". DB::Exception: while executing a long query")
+			}))
+			err := newTestClient(t, Config{URL: srv.URL}).CheckConnection(t.Context())
+			srv.Close()
+			var e *metrics.TooLargeError
+			require.Equal(t, tooLarge, errors.As(err, &e), code)
+			if tooLarge {
+				assert.NotContains(t, err.Error(), "DB::Exception")
+				assert.ErrorContains(t, e.Cause, "DB::Exception", "the log has what ClickHouse said")
+			}
+		}
 	})
 	t.Run("redirect", func(t *testing.T) {
 		srv := httptest.NewServer(http.RedirectHandler("/login", http.StatusFound))

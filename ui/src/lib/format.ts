@@ -107,10 +107,13 @@ export function displayText(value: unknown, fallback = DASH): string {
   return fallback;
 }
 
+/** "policies", "statuses", "clusters" */
+export const plural = (noun: string): string => (/[^aeiou]y$/i.test(noun) ? `${noun.slice(0, -1)}ies` : /(s|x|z|ch|sh)$/i.test(noun) ? `${noun}es` : `${noun}s`);
+
 /** "1 Tailoring", "3 Tailorings"; anything that is not a finite count reads as zero. */
 export function pluralCount(value: unknown, noun: string): string {
   const n = isFiniteNumber(value) && value > 0 ? Math.round(value) : 0;
-  return `${formatCount(n)} ${noun}${n === 1 ? '' : 's'}`;
+  return `${formatCount(n)} ${n === 1 ? noun : plural(noun)}`;
 }
 
 const compactCurrency = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });

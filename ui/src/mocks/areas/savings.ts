@@ -1,5 +1,6 @@
 import { amountsOf, costOf, identity, NAMESPACES, PRICING, randomNumbers } from '../fleet.ts';
 import { problem, type MockContext, type MockRoute, type Schemas } from '../types.ts';
+import { REFUSED, TOO_LARGE } from '../trouble.ts';
 import { picked } from './fleet.ts';
 
 const HOURS = 168;
@@ -11,7 +12,8 @@ const visible = (context: MockContext) => {
 
 function counts(workloads: Schemas['Workload'][]): Schemas['SavingsCounts'] {
   const included = workloads.filter((w) => w.savings.included).length;
-  return { total: workloads.length, included, skippedNoAnalysis: workloads.length - included, skippedTargetNotFound: 0, skippedNoReplicas: 0, skippedNoCurrentRequest: 0 };
+  const skippedTargetNotFound = workloads.filter((w) => w.savings.excludedReason === 'targetNotFound').length;
+  return { total: workloads.length, included, skippedNoAnalysis: workloads.length - included - skippedTargetNotFound, skippedTargetNotFound, skippedNoReplicas: 0, skippedNoCurrentRequest: 0 };
 }
 
 function savings(context: MockContext): Schemas['Savings'] {
@@ -96,6 +98,12 @@ const SKIPPED: Array<{ namespace: string; kind: string; name: string; reason: st
   { namespace: 'reports', kind: 'CronJob', name: 'year-end', reason: 'suspended' },
   { namespace: 'search', kind: 'Deployment', name: 'autocomplete-canary', reason: 'scaledToZero' },
   { namespace: 'search', kind: 'StatefulSet', name: 'archive', reason: 'timeout', message: 'The query for its usage took longer than 30 seconds.' },
+];
+
+/** Metrics queries that were too large, with and without what the backend said. */
+const REFUSED_QUERIES: typeof SKIPPED = [
+  { namespace: 'search', kind: 'Deployment', name: 'example-workload', reason: 'failed', message: TOO_LARGE },
+  { namespace: 'search', kind: 'Deployment', name: 'example-workload-2', reason: 'failed', message: REFUSED },
 ];
 
 function discovered(context: MockContext): Discovered[] {
@@ -189,7 +197,7 @@ function skippedWorkloads(context: MockContext): Schemas['SkippedWorkloadList'] 
   const inCluster = picked(context);
   const items = context.fleet.clusters
     .filter((c) => inCluster(c.name))
-    .flatMap((c) => SKIPPED.map(({ reason, message, ...workload }) => ({ workload: { cluster: c.name, group: workload.kind === 'CronJob' ? 'batch' : 'apps', ...workload }, reason, message })));
+    .flatMap((c) => [...SKIPPED, ...(context.scenario.trouble ? REFUSED_QUERIES : [])].map(({ reason, message, ...workload }) => ({ workload: { cluster: c.name, group: workload.kind === 'CronJob' ? 'batch' : 'apps', ...workload }, reason, message })));
   return { items, total: items.length };
 }
 

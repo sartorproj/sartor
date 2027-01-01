@@ -300,6 +300,55 @@ func TestFleetFitProfiles(t *testing.T) {
 	c.problem("/clusters/"+home+"/namespaces/"+theirs.Namespace+"/fit-profiles/wrong", http.StatusNotFound, auth.CodeNotFound)
 }
 
+// TestFleetFitProfileFound has a Fit Profile in no, one or all clusters.
+func TestFleetFitProfileFound(t *testing.T) {
+	user := func() *autoscalingv1alpha1.Tailoring {
+		t := full()
+		t.Spec.FitProfileRef = autoscalingv1alpha1.FitProfileRef{Name: balanced().Name, Namespace: balanced().Namespace}
+		return t
+	}
+	for name, tt := range map[string]struct {
+		home, east []client.Object
+		want       map[string]bool
+	}{
+		"none":                {want: map[string]bool{home: false, "east": false}},
+		"only here":           {home: []client.Object{balanced()}, want: map[string]bool{home: true, "east": false}},
+		"only there":          {east: []client.Object{balanced()}, want: map[string]bool{home: false, "east": true}},
+		"in all":              {home: []client.Object{balanced()}, east: []client.Object{balanced()}, want: map[string]bool{home: true, "east": true}},
+		"another one is here": {home: []client.Object{balanced()}, east: []client.Object{other()}, want: map[string]bool{home: true, "east": false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newFleetTester(t, append(tt.home, user())...)
+			c.cluster("east", []*autoscalingv1alpha1.Tailoring{user()}, tt.east...)
+			var list WorkloadList
+			c.get("/workloads", &list)
+			require.Len(t, list.Items, 2)
+			for _, w := range list.Items {
+				require.NotNil(t, w.FitProfileFound)
+				assert.Equal(t, tt.want[w.Cluster], *w.FitProfileFound, w.Cluster)
+				place := "/clusters/" + w.Cluster + "/namespaces/"
+				var one WorkloadDetail
+				c.get(place+w.Namespace+"/workloads/"+w.Kind+"/"+w.Name, &one)
+				assert.Equal(t, w.FitProfileFound, one.FitProfileFound)
+				profile := place + *w.FitProfileNamespace + "/fit-profiles/" + *w.FitProfile
+				if *w.FitProfileFound {
+					var p FitProfile
+					c.get(profile, &p)
+					assert.Equal(t, 1, p.Workloads)
+				} else {
+					c.problem(profile, http.StatusNotFound, auth.CodeNotFound)
+				}
+			}
+		})
+	}
+}
+
+func other() *autoscalingv1alpha1.FitProfile {
+	p := balanced()
+	p.Name = "other"
+	return p
+}
+
 func TestServerInfoLate(t *testing.T) {
 	db := databasetest.New(t)
 	east := fleettest.NewCluster(t, db, "east", bareDeployment("web", nil))

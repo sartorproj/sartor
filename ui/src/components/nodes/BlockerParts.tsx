@@ -21,7 +21,9 @@ function BlockerWhat({ blocker: b, cluster, hidden }: { blocker: Blocker; cluste
           </Pill>
         )}
       </div>
-      <div className="mt-0.5 font-mono text-xs text-foreground">{objectText(b.object)}</div>
+      <div className="mt-0.5 truncate font-mono text-xs text-foreground" title={objectText(b.object)}>
+        {objectText(b.object)}
+      </div>
       {!!b.related?.length && <div className={small}>Also {b.related.map(objectText).join(', ')}</div>}
       <p className="mt-1 text-muted-foreground">{b.message}</p>
       {workloads && (
@@ -30,8 +32,12 @@ function BlockerWhat({ blocker: b, cluster, hidden }: { blocker: Blocker; cluste
         </p>
       )}
       {hidden && <p className={small}>The search matches one of the {formatCount(b.workloadCount)} workloads that aren’t all listed.</p>}
+      {cluster && (
+        <p className={cn(small, 'truncate')} title={b.cluster}>
+          {b.cluster}
+        </p>
+      )}
       <p className={small}>
-        {cluster && `${b.cluster} · `}
         {autoscalerName(b.autoscaler)}
         {' · '}
         {b.resolvedAt ? `gone since ${new Date(b.resolvedAt).toLocaleDateString()}, first seen ${new Date(b.since).toLocaleDateString()}` : `since ${new Date(b.since).toLocaleDateString()}`}

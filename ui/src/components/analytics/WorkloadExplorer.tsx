@@ -1,8 +1,10 @@
 import { useId, type ReactNode } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router';
 import { formatCount, pluralCount } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { useServer } from '@/lib/server';
+import { withClusters } from '@/lib/paths';
+import { useSelectedClusters, useServer } from '@/lib/server';
 import { rangeText } from '@/lib/workloadDisplay';
 import { activeFilterCount, isFilterableValue, PAGE_SIZES, toggleValue, WORKLOAD_SORT_KEYS } from '@/lib/workloadQuery';
 import { ApiProblem } from '../ApiProblem';
@@ -151,6 +153,7 @@ function TableArea({ explorer }: { explorer: WorkloadExplorer }) {
 }
 
 function AttentionNote({ explorer }: { explorer: WorkloadExplorer }) {
+  const [selected] = useSelectedClusters();
   const attention = explorer.derived?.attention;
   if (!attention || (attention.under === 0 && attention.conflicts === 0)) return null;
   const { state } = explorer;
@@ -158,14 +161,14 @@ function AttentionNote({ explorer }: { explorer: WorkloadExplorer }) {
   if (attention.under > 0) {
     parts.push(
       <button key="under" type="button" className="underline-offset-2 hover:underline" onClick={() => explorer.updateFilters({ directions: ['under'] })}>
-        {formatCount(attention.under)} under-provisioned
+        {formatCount(attention.under)} {attention.under === 1 ? 'needs' : 'need'} higher requests
       </button>,
     );
   }
   if (attention.conflicts > 0) {
     parts.push(
       <button key="conflicts" type="button" className="underline-offset-2 hover:underline" onClick={() => explorer.updateFilters({ conflicts: true })}>
-        {formatCount(attention.conflicts)} with autoscaler conflicts
+        {formatCount(attention.conflicts)} {attention.conflicts === 1 ? 'has an autoscaler conflict' : 'have an autoscaler conflict'}
       </button>,
     );
   }
@@ -175,13 +178,19 @@ function AttentionNote({ explorer }: { explorer: WorkloadExplorer }) {
     <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-13 text-warn">
       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
       <span className="flex flex-wrap gap-x-1">
-        Needs attention:
+        Of these workloads,
         {parts.map((p, i) => (
           <span key={i}>
-            {i > 0 && '· '}
+            {i > 0 && 'and '}
             {p}
           </span>
         ))}
+        <span className="text-muted-foreground">
+          (one can have both, or a more serious problem).{' '}
+          <Link to={withClusters('/workloads?state=attention', selected)} className="text-primary underline underline-offset-2">
+            All that need attention
+          </Link>
+        </span>
       </span>
     </div>
   );

@@ -130,7 +130,7 @@ function AlertList() {
           filters={{ ...past, state: state ? [state as 'resolved'] : ['resolved', 'lost'] }}
           now={now}
           filtered={filtered || !!days || !!state}
-          empty={{ title: 'No alerts before', text: 'Alerts stay here for 90 days after they ended.' }}
+          empty={{ title: 'No alerts before', text: 'An alert moves here once it has ended.' }}
         />
       )}
       <p className="text-13 text-muted-foreground">Alerts are kept for 90 days after they ended.</p>

@@ -232,7 +232,7 @@ function promotionOf(id: string, cluster: string, w: Schemas['WorkloadIdentity']
     name: `production.${id}`,
     phase,
     ...(phase === 'Failed' && { message: 'The pull request was closed' }),
-    freight: { name: 'f3a9c1d27be4', alias: 'brisk-otter', images: [{ repository: `registry.example.com/${w.name}`, tag: '2.15.0' }] },
+    freight: { name: 'f3a9c1d27be4', alias: 'brisk-otter', images: (cluster === 'prod-east' ? [''] : ['', '-worker', '-migrations']).map((part) => ({ repository: `registry.example.com/${w.name}${part}`, tag: '2.15.0' })) },
     createdAt: at,
     startedAt: at,
     finishedAt: hoursAfter(at, 0.02),
@@ -406,7 +406,7 @@ function clusterChanges(context: MockContext): Schemas['ClusterChangeList'] {
   return { ...pageOf(context, items), gaps: gaps.filter((g) => (!g.types || g.types.some((t) => oneOf(types, t))) && inTime(context, g.from ?? '0', g.to)) };
 }
 
-const hasKargo = ({ cluster, kind }: Schemas['Workload']) => cluster === 'prod-east' && kind === 'Deployment';
+const hasKargo = ({ cluster, kind }: Schemas['Workload']) => ['prod-east', 'example-cluster-1'].includes(cluster) && kind === 'Deployment';
 
 function promotions(context: MockContext): Schemas['PromotionList'] {
   const { fleet, ago } = context;

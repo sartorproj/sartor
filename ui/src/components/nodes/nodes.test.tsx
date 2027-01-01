@@ -266,7 +266,8 @@ describe('on other pages', () => {
 
   test('the clusters show it apart from the savings, and only where a report exists', () => {
     const t = text(<Clusters />, { state: [ready(), { cluster: WEST, state: 'off' }] });
-    expect(t).toMatch(/Node blockers.*\$588 a month 2 nodes.*Off/);
+    expect(t).toMatch(/Node blockers.*2 of 4 nodes blocked \$588 a month, 2 nodes could go/);
+    expect(t).toMatch(/Never reported.*Off/);
     expect(text(<Clusters />, { state: [{ cluster: WEST, state: 'off' }] })).not.toContain('Node blockers');
   });
 });
