@@ -1187,7 +1187,13 @@ func TestApplier_BrakeOrder(t *testing.T) {
 	var once sync.Once
 	a := w.applier(interceptor.NewClient(w.client(), interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
 		if r, ok := o.(*autoscalingv1alpha1.AppliedResources); ok && !r.Paused && !r.Stopped {
-			once.Do(func() { close(held); <-open })
+			once.Do(func() {
+				close(held)
+				select {
+				case <-open:
+				case <-ctx.Done():
+				}
+			})
 		}
 		return c.Update(ctx, o, opts...)
 	}}))
@@ -1197,12 +1203,24 @@ func TestApplier_BrakeOrder(t *testing.T) {
 		return a.Brake(t.Context(), m)
 	}
 	require.NoError(t, send(agentv1.Brake_BRAKE_PAUSE, 1))
-	late := make(chan error)
+	late := make(chan error, 1)
 	go func() { late <- send(agentv1.Brake_BRAKE_NONE, 2) }()
-	<-held
+	limit := time.After(30 * time.Second)
+	select {
+	case <-held:
+	case err := <-late:
+		t.Fatal("it wasn't held up: ", err)
+	case <-limit:
+		t.Fatal("it doesn't get to the record")
+	}
 	require.NoError(t, send(agentv1.Brake_BRAKE_STOP, 3))
 	close(open)
-	err := <-late
+	var err error
+	select {
+	case err = <-late:
+	case <-limit:
+		t.Fatal("the late one doesn't end")
+	}
 	assert.ErrorContains(t, err, "decided something else since")
 	assert.True(t, Refused(err))
 	assert.True(t, w.record("shop").Stopped)
