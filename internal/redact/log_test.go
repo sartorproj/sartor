@@ -269,6 +269,9 @@ func TestLog_Probes(t *testing.T) {
 		"password is " + s + " -> retry", "password was " + s + " > x", "ALTER ROLE a PASSWORD '" + s + "' > x",
 		"CREATE USER a PASSWORD '" + s + "'; SELECT a->'b'", "--password '" + s + "' > x", "--password key=" + s + " > x",
 		"GET /cb?code=" + s + "&state=1", "GET /cb?state=1&SIG=" + s, "/cb%3Fcode%3D" + s, `\/cb?code=` + s,
+		"token: 'a1b2c3' Authorization: Bearer " + s + s + " api_key: '" + s + "'", `token: "a1b2c3" Cookie: a=b api_key: "` + s + `"`,
+		"password=REDACTED-" + s, "password: REDACTED/" + s, "password=REDACTED " + s, "REDACTEDghp_" + s + s, "AKIA" + strings.Repeat("A1", 8) + "sk-" + s + s,
+		`{"msg":"keys:\nghp_` + s + s + `"}`, `{"msg":"sent:\tBearer ` + s + s + `"}`,
 		"https://u:p@x.example.com/a%20b?token=" + s, "https://x.example.com/a?token=" + s + "&q=a%20b",
 	} {
 		got, removed := Log(line)

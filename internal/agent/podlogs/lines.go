@@ -213,8 +213,9 @@ func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodL
 				out.Truncated = true
 				break
 			}
-			cleaned += len(l.text)
-			text, n = cleanLine(l.text)
+			var times int
+			text, n, times = cleanLine(l.text)
+			cleaned += times * len(l.text)
 		}
 		if text = shorten(text, maxLineSize); len(out.Lines) == maxLines || len(text) > left {
 			out.Truncated = true
@@ -228,21 +229,101 @@ func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodL
 	return out, nil
 }
 
-func cleanLine(raw string) (text string, n int) {
+// cleanLine returns a line without secrets, how many parts it removed, and how many times
+// it looked for them.
+//
+// Colours can be inside of a secret or right before it. Which of the two it is decides
+// whether the parts belong together, and can be another one for each of them. So the line
+// is only used if the same is left of it in all of its readings. Equal numbers don't say
+// that: each reading can remove another secret.
+func cleanLine(raw string) (text string, n, times int) {
 	if isBinary(raw) {
-		return leftOutBinary, 0
+		return leftOutBinary, 0, 0
 	}
-	text = strings.ToValidUTF8(raw, "\uFFFD")
-	plain := withoutControls(text, "")
-	clean, n := redact.Log(plain)
-	if plain != text {
-		// Colours can be inside of a secret or right before it. Which of the two it is
-		// decides whether the parts belong together.
-		if _, spaced := redact.Log(withoutControls(text, " ")); spaced != n {
-			return leftOutUnclear, 0
+	all := readings(strings.ToValidUTF8(raw, "\uFFFD"))
+	if all == nil {
+		return leftOutUnclear, 0, 0
+	}
+	text, n = redact.Log(all[0])
+	for i, reading := range all[1:] {
+		if other, m := redact.Log(reading); m != n || withoutSpaces(other) != withoutSpaces(text) {
+			return leftOutUnclear, 0, i + 2
 		}
 	}
-	return clean, n
+	return text, n, len(all)
+}
+
+// maxInWord is how many control characters a word can have between its other ones. Each
+// doubles the number of readings.
+const maxInWord = 4
+
+// readings returns what a line says without its control characters, if each of those in a
+// word separates what is around it or not. In the first one, none does. It returns nil
+// when there are too many, or some that hide others.
+func readings(text string) []string {
+	const control = '\x00'
+	marked := withoutControls(text, string(control))
+	if strings.IndexByte(marked, control) < 0 {
+		return []string{marked}
+	}
+	// Those at the edge of a word change nothing, and some in a row are like one.
+	var parts []string
+	var in []int // which one in its word is after each part, or 0 at the edge of a word
+	most, start, n := 0, 0, 0
+	for i := 0; i < len(marked); {
+		if marked[i] != control {
+			i++
+			continue
+		}
+		end := i
+		for end < len(marked) && marked[end] == control {
+			end++
+		}
+		part := marked[start:i]
+		if strings.ContainsFunc(part, unicode.IsSpace) {
+			n = 0
+		}
+		last, _ := utf8.DecodeLastRuneInString(part)
+		next, _ := utf8.DecodeRuneInString(marked[end:])
+		parts = append(parts, part)
+		if i == 0 || end == len(marked) || unicode.IsSpace(last) || unicode.IsSpace(next) {
+			in = append(in, 0)
+		} else {
+			n++
+			in = append(in, n)
+			most = max(most, n)
+		}
+		start, i = end, end
+	}
+	if most > maxInWord {
+		return nil
+	}
+	out := make([]string, 0, 1<<most)
+	for separate := range 1 << most {
+		var b strings.Builder
+		b.Grow(len(marked))
+		for i, part := range parts {
+			b.WriteString(part)
+			if in[i] > 0 && separate&(1<<(in[i]-1)) != 0 {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteString(marked[start:])
+		out = append(out, b.String())
+	}
+	if withoutControls(out[0], "") != out[0] {
+		return nil // Without them, other ones appear.
+	}
+	return out
+}
+
+func withoutSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // isBinary tells whether a line isn't text.
@@ -268,8 +349,40 @@ var (
 	pairValueRE = regexp.MustCompile(`(?i)\bvalue\\*["']?\s*[:=]`)
 )
 
+// escapedRE are control characters and colours as others write them, such as in JSON or a
+// URL. Spaces and line ends aren't among them.
+var escapedRE = regexp.MustCompile(`(?i)(?:\\+(?:u001b|x1b|033|e)|%(?:25)*1b|&#(?:x0*1b|0*27);)(?:\[|\\+(?:u005b|x5b)|%(?:25)*5b)(?:[0-?]|%(?:25)*3b)*[ -/]*[@-~]` +
+	`|\\+u(?:00(?:0[0-8bcef]|1[0-9a-f]|7f|8[0-9a-f]|9[0-9a-f]|ad)|200[b-f]|202[a-e]|20[67][0-9a-f]|feff|fe0[0-9a-f]|034f)` +
+	`|\\+x(?:0[0-8bcef]|1[0-9a-f]|7f)|%(?:25)*(?:0[0-8bcef]|1[0-9a-f]|7f)`)
+
+// hasEscaped tells fast whether something in s can begin like escapedRE. Most lines with
+// escapes only have other ones.
+func hasEscaped(s string) bool {
+	for i := range len(s) - 1 {
+		next := s[i+1]
+		switch s[i] {
+		case '\\':
+			if strings.IndexByte("uUxX0eE", next) >= 0 {
+				return true
+			}
+		case '%':
+			if strings.IndexByte("0127", next) >= 0 {
+				return true
+			}
+		case '&':
+			if next == '#' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // withoutControls replaces what can't be seen, and what changes how the rest is shown.
 func withoutControls(s, with string) string {
+	if hasEscaped(s) {
+		s = escapedRE.ReplaceAllLiteralString(s, with)
+	}
 	printable := true
 	for i := range len(s) {
 		if c := s[i]; c != '\t' && (c < ' ' || c > '~') {
@@ -293,7 +406,8 @@ func withoutControls(s, with string) string {
 			out.WriteByte(' ')
 		case r == '\t':
 			out.WriteByte('\t')
-		case r < 0x20 || r >= 0x7f && r <= 0x9f || r == 0x2028 || r == 0x2029 || unicode.In(r, unicode.Cf):
+		case r < 0x20 || r >= 0x7f && r <= 0x9f || r == 0x2028 || r == 0x2029 ||
+			unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
 			out.WriteString(with)
 		default:
 			out.WriteRune(r)
@@ -403,7 +517,11 @@ const maxItems = 100
 
 func (e *earlier) readKey(part []byte) {
 	if redact.MayBeKeyEdge(part) {
-		e.inKey = redact.InPrivateKey(withoutControls(string(part), ""), e.inKey)
+		before := e.inKey
+		e.inKey = redact.InPrivateKey(withoutControls(string(part), ""), before)
+		if e.inKey == before {
+			e.inKey = redact.InPrivateKey(withoutControls(string(part), " "), before)
+		}
 	}
 }
 
@@ -417,12 +535,12 @@ func (t *tail) leaveOut(l *line, inKey bool) {
 	if len(l.text) >= cutFrom {
 		e.long = shape(text) + " " // It isn't empty then.
 	}
-	value := e.isValue(text)
+	value := e.isValue(text, withoutControls(l.text, " "))
 	leave := func(note string) { l.note, l.secret = note, true }
 	switch {
 	case inKey:
 		leave(leftOutKey)
-	case redact.EndsPrivateKey(text):
+	case redact.EndsPrivateKey(text), redact.EndsPrivateKey(withoutControls(l.text, " ")):
 		t.leaveOutKey()
 		leave(leftOutKey)
 	case l.note != "":
@@ -438,8 +556,8 @@ func (t *tail) leaveOut(l *line, inKey bool) {
 }
 
 // isValue reports whether a line has the value of a secret whose name is on a line
-// before it.
-func (e *earlier) isValue(text string) (yes bool) {
+// before it. spaced is the line with spaces where text has nothing for a control character.
+func (e *earlier) isValue(text, spaced string) (yes bool) {
 	indent := len(text) - len(strings.TrimLeft(text, " \t-"))
 	ends := false
 	blank := strings.TrimSpace(text) == ""
@@ -463,6 +581,9 @@ func (e *earlier) isValue(text string) (yes bool) {
 		return yes
 	}
 	e.follows, e.indent, e.items = redact.Next(text), indent, maxItems
+	if e.follows == redact.FollowsNothing && spaced != text {
+		e.follows = redact.Next(spaced)
+	}
 	return yes
 }
 
