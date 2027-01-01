@@ -478,6 +478,27 @@ func TestFix_LessWhileFollowed(t *testing.T) {
 	assert.Contains(t, a.fix().Message, "Sartor closed the pull request with an earlier fix")
 }
 
+// TestFix_NeedsMoreWhileFollowed has a fix that isn't enough, and something else about its pull
+// request is saved while that gets more. The next analysis finds the values there.
+func TestFix_NeedsMoreWhileFollowed(t *testing.T) {
+	git := &meanwhile{}
+	w := newWorld(t, func(w *world) { git.Provider = w.git; w.provider = git })
+	_, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	commits := w.git.Commits()
+	w.signal(map[string]float64{"oom_memory": 615 << 20})
+	git.save.Store(new(func() { w.exec("UPDATE tailoring_status SET revision = revision + 1") }))
+	w.analyze()
+	assert.Nil(t, git.save.Load())
+	for range 2 {
+		assert.Equal(t, commits+1, w.git.Commits())
+		assert.Contains(t, limitOf(w.file()), "memory: 738Mi")
+		assert.Contains(t, w.git.Body(1), "a memory limit of 738Mi instead of 615Mi")
+		assert.Equal(t, AlreadyOpen, w.fix().State)
+		w.analyze()
+	}
+}
+
 // TestFix_ApprovalOfOtherWorkload has other values in the cluster since somebody asked for the fix.
 func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
 	a := newApproving(t)
