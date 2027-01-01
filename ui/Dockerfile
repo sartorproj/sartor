@@ -1,5 +1,5 @@
-# Build stage
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS builder
+# Build stage, on the platform of the builder: dist is the same for all platforms.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS builder
 
 WORKDIR /app
 
@@ -22,7 +22,8 @@ FROM ghcr.io/nginx/nginx-unprivileged:1.30.8-alpine@sha256:637c35e46af7bc0dd3d3b
 ENV NGINX_ENVSUBST_OUTPUT_DIR=/tmp \
     NGINX_ENVSUBST_FILTER=^SARTOR_
 
-RUN rm -f /etc/nginx/conf.d/default.conf
+# No RUN in this stage, so that arm64 builds without emulation. nginx.conf doesn't
+# include the default.conf of the base image.
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --chmod=0755 nginx/18-sartor-api.envsh /docker-entrypoint.d/18-sartor-api.envsh
