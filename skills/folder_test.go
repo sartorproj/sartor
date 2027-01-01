@@ -194,6 +194,9 @@ func TestInstall(t *testing.T) {
 		for name, text := range found {
 			relative, err := filepath.Rel(dir, name)
 			require.NoError(t, err)
+			if relative == ".sartor-setup.manifest" {
+				continue
+			}
 			names = append(names, relative+"="+text)
 		}
 		slices.Sort(names)
@@ -201,6 +204,20 @@ func TestInstall(t *testing.T) {
 	}
 	installed := []string{"sartor-setup/SKILL.md=new", "sartor-setup/references/a b.md=new", "sartor-setup/scripts/look.sh=new"}
 	before := []string{"sartor-setup/SKILL.md=old", "sartor-setup/scripts/gone.sh=old"}
+	v1 := archive(t, map[string]string{"skills/sartor-setup/SKILL.md": "one", "skills/sartor-setup/scripts/look.sh": "one"})
+	v2 := archive(t, map[string]string{"skills/sartor-setup/SKILL.md": "new", "skills/sartor-setup/scripts/look.sh": "new"})
+	// backups are the entries beside the directory of the skills that begin with a dot.
+	backups := func(t *testing.T, beside string) []string {
+		entries, err := os.ReadDir(beside)
+		require.NoError(t, err)
+		var found []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".sartor-setup-backup.") {
+				found = append(found, filepath.Join(beside, entry.Name()))
+			}
+		}
+		return found
+	}
 
 	t.Run("new", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "not there", "skills")
@@ -277,6 +294,49 @@ func TestInstall(t *testing.T) {
 		out, err := run(t, "cp "+good+` "$file"`, dir)
 		require.Error(t, err, out)
 		assert.Equal(t, []string{"sartor-setup/notes.txt=mine"}, content(t, dir))
+	})
+
+	t.Run("a changed old folder is kept beside the skills", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "skills")
+		root := filepath.Dir(dir)
+		out, err := run(t, "cp "+v1+` "$file"`, dir)
+		require.NoError(t, err, out)
+		skillmd := filepath.Join(dir, skill, "SKILL.md")
+		require.NoError(t, os.WriteFile(skillmd, []byte(read(t, skillmd)+"mine\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "sartor-values.yaml"), []byte("mine"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, skill, "notes.txt"), []byte("mine"), 0o644))
+
+		out, err = run(t, "cp "+v2+` "$file"`, dir)
+		require.NoError(t, err, out)
+		assert.Equal(t, []string{"sartor-setup/SKILL.md=new", "sartor-setup/scripts/look.sh=new"}, content(t, dir))
+		kept := backups(t, root)
+		require.Len(t, kept, 1)
+		assert.Contains(t, out, "kept at "+filepath.Join(kept[0], skill))
+		assert.Equal(t, "onemine\n", read(t, filepath.Join(kept[0], skill, "SKILL.md")))
+		assert.Equal(t, "mine", read(t, filepath.Join(kept[0], skill, "sartor-values.yaml")))
+	})
+
+	t.Run("an unchanged old folder is replaced without a backup", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "skills")
+		out, err := run(t, "cp "+v1+` "$file"`, dir)
+		require.NoError(t, err, out)
+		out, err = run(t, "cp "+v2+` "$file"`, dir)
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "kept at")
+		assert.Empty(t, backups(t, filepath.Dir(dir)))
+		assert.Equal(t, []string{"sartor-setup/SKILL.md=new", "sartor-setup/scripts/look.sh=new"}, content(t, dir))
+	})
+
+	t.Run("an old folder without a note that differs is kept", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "skills")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		old(t, dir)
+		out, err := run(t, "cp "+v2+` "$file"`, dir)
+		require.NoError(t, err, out)
+		kept := backups(t, filepath.Dir(dir))
+		require.Len(t, kept, 1)
+		assert.Equal(t, before, content(t, kept[0]))
+		assert.Equal(t, []string{"sartor-setup/SKILL.md=new", "sartor-setup/scripts/look.sh=new"}, content(t, dir))
 	})
 
 	t.Run("a part of the installer does nothing", func(t *testing.T) {
