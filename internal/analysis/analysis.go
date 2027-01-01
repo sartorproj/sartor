@@ -226,7 +226,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		return nil, &CalculationError{Err: err}
 	}
 
-	applySafetyFloors(recommendations, in.View.Current, safety.oomKilled, safety.throttled)
+	applySafetyFloors(recommendations, in.View.Current, &safety)
 	perPod := cloneRecommendations(recommendations)
 	summary, scalingIn := applyScaling(ctx, scalingSignals, &in, metrics, recommendations, &safety, logger)
 	conv := newConversion(ctx, src, &in, scalingIn, summary, recommendations, logger)
@@ -245,6 +245,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	result.Replicas = in.View.Replicas
 	result.Explanation = buildExplanation(in.Strategy, recommendations, in.View.Current, in.ExcludeContainers, summary, fit)
 	addPolicyExplanation(result.Explanation, outcome, summary, recommendations)
+	safety.explainUnread(result.Explanation)
 	reportInitContainers(&result, in.View.InitContainers, in.ExcludeContainers)
 	result.Signals = safety.containerSignals()
 	if runs != nil {

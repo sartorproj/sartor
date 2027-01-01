@@ -93,6 +93,13 @@ func TestClassify(t *testing.T) {
 			evidence: map[string]string{EvidenceOOMKills: "2"},
 		},
 		{
+			name: "at least one OOM kill", in: Input{Containers: []Container{with(steady, func(c *Container) { c.OOMKills, c.OOMKillsAtLeast = ptr(int32(1)), true })}},
+			want: Constrained, minConfidence: 95,
+			reason: "Container app was OOM killed at least once, so measured usage understates the need: " +
+				"size with large buffers until the limits no longer hold it back.",
+			evidence: map[string]string{EvidenceOOMKills: "at least 1"},
+		},
+		{
 			name: "OOM kill and throttling of a sidecar of an autoscaled seasonal workload",
 			in: Input{
 				Containers: []Container{daily, with(steady, func(c *Container) {

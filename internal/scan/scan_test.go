@@ -371,6 +371,10 @@ func TestRun_ShortOfResources(t *testing.T) {
 	assert.Equal(t, "none", workloadSignals(got["example-healthy"]))
 	assert.Equal(t, "unknown", workloadSignals(got["example-unknown"]))
 	assert.Equal(t, "3 OOM kills", workloadSignals(got["example-oom"]))
+	uncertain := got["example-oom"]
+	uncertain.Signals = slices.Clone(uncertain.Signals)
+	uncertain.Signals[0].OOMKillsAtLeast = true
+	assert.Equal(t, "at least 3 OOM kills", workloadSignals(uncertain))
 	assert.Equal(t, "throttled 40%", workloadSignals(got["example-throttled"]))
 
 	assert.Equal(t, 2, r.Totals.UnderProvisioned)

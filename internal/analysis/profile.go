@@ -188,7 +188,7 @@ func (st *safetyState) patternContainers(metrics []metricsapi.ContainerMetrics,
 			continue
 		}
 		s := st.signals[name]
-		c := pattern.Container{Name: name, OOMKills: s.OOMKills}
+		c := pattern.Container{Name: name, OOMKills: s.OOMKills, OOMKillsAtLeast: s.OOMKillsAtLeast}
 		if p := throttledPercent(s); p != nil {
 			v := float64(*p)
 			c.ThrottledPercent = &v

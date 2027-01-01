@@ -17,7 +17,11 @@ limitations under the License.
 package datadog
 
 import (
+	"bytes"
+	"io"
 	"math"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -294,6 +298,7 @@ func TestGetSafetySignals_Restarts(t *testing.T) {
 		"OOM kill again, at the end": {[]raw{
 			restarts("web-1", step(4*time.Minute, 1, 2)), reason("web-1", oomKilled, constant(1)), limit,
 		}, n(1), n(1), 4 * time.Minute, 512},
+		"OOM kills": {[]raw{restarts("web-1", step(5*hour, 0, 3)), reason("web-1", oomKilled, from(5*hour, constant(1))), limit}, n(3), n(3), 5 * hour, 256},
 		"OOM kill, then nothing": {[]raw{
 			restarts("web-1", until(5*hour, step(5*hour+3*time.Minute, 0, 1))), reason("web-1", oomKilled, from(5*hour+3*time.Minute, until(5*hour, constant(1)))), limit,
 		}, n(1), n(1), 5 * hour, 256},
@@ -341,21 +346,20 @@ func TestGetSafetySignals_Sequences(t *testing.T) {
 	for name, tt := range map[string]struct {
 		before   string // the reason of a restart before the window
 		restarts []restart
-		// kills are at least and at most so many, because those within a step count as one.
-		least, most int32
+		kills    int32
 	}{
-		"error after an old kill":       {oomKilled, []restart{{0, "error"}}, 0, 0},
-		"errors after an old kill":      {oomKilled, []restart{{0, "error"}, {2 * minute, "error"}, {7 * minute, "error"}}, 0, 0},
-		"no reason after an old kill":   {oomKilled, []restart{{0, ""}}, 0, 0},
-		"kill after an old kill":        {oomKilled, []restart{{0, oomKilled}}, 1, 1},
-		"kill":                          {"", []restart{{0, oomKilled}}, 1, 1},
-		"kill after an error":           {"error", []restart{{0, oomKilled}}, 1, 1},
-		"kill, then an error at once":   {"", []restart{{0, oomKilled}, {minute, "error"}}, 1, 2},
-		"kill, then an error":           {"", []restart{{0, oomKilled}, {2 * minute, "error"}}, 1, 2},
-		"kill, then an error later":     {"error", []restart{{0, oomKilled}, {4 * minute, "error"}}, 1, 2},
-		"kill, then an error in 6":      {"", []restart{{0, oomKilled}, {6 * minute, "error"}}, 1, 1},
-		"kill, then errors for an hour": {"", []restart{{0, oomKilled}, {2 * minute, "error"}, {20 * minute, "error"}, {60 * minute, "error"}}, 1, 2},
-		"old kill, error, kill, error":  {oomKilled, []restart{{0, "error"}, {30 * minute, oomKilled}, {32 * minute, "error"}}, 1, 2},
+		"error after an old kill":       {oomKilled, []restart{{0, "error"}}, 0},
+		"errors after an old kill":      {oomKilled, []restart{{0, "error"}, {2 * minute, "error"}, {7 * minute, "error"}}, 0},
+		"no reason after an old kill":   {oomKilled, []restart{{0, ""}}, 0},
+		"kill after an old kill":        {oomKilled, []restart{{0, oomKilled}}, 1},
+		"kill":                          {"", []restart{{0, oomKilled}}, 1},
+		"kill after an error":           {"error", []restart{{0, oomKilled}}, 1},
+		"kill, then an error at once":   {"", []restart{{0, oomKilled}, {minute, "error"}}, 1},
+		"kill, then an error":           {"", []restart{{0, oomKilled}, {2 * minute, "error"}}, 1},
+		"kill, then an error later":     {"error", []restart{{0, oomKilled}, {4 * minute, "error"}}, 1},
+		"kill, then an error in 6":      {"", []restart{{0, oomKilled}, {6 * minute, "error"}}, 1},
+		"kill, then errors for an hour": {"", []restart{{0, oomKilled}, {2 * minute, "error"}, {20 * minute, "error"}, {60 * minute, "error"}}, 1},
+		"old kill, error, kill, error":  {oomKilled, []restart{{0, "error"}, {30 * minute, oomKilled}, {32 * minute, "error"}}, 1},
 	} {
 		for offset := range 5 {
 			first := now.Add(-5*hour + time.Duration(offset)*minute)
@@ -385,10 +389,9 @@ func TestGetSafetySignals_Sequences(t *testing.T) {
 			app := got["app"]
 			require.NotNil(t, app.OOMKills, "%s, minute %d", name, offset)
 			assert.Equal(t, int32(len(tt.restarts)), *app.Restarts, "%s, minute %d", name, offset)
-			assert.GreaterOrEqual(t, *app.OOMKills, tt.least, "%s, minute %d", name, offset)
-			assert.LessOrEqual(t, *app.OOMKills, tt.most, "%s, minute %d", name, offset)
-			assert.Equal(t, tt.least > 0, app.LastOOMKill != nil, "%s, minute %d", name, offset)
-			assert.Equal(t, tt.least > 0, app.OOMKillMemory != nil, "%s, minute %d", name, offset)
+			assert.Equal(t, tt.kills, *app.OOMKills, "%s, minute %d", name, offset)
+			assert.Equal(t, tt.kills > 0, app.LastOOMKill != nil, "%s, minute %d", name, offset)
+			assert.Equal(t, tt.kills > 0, app.OOMKillMemory != nil, "%s, minute %d", name, offset)
 		}
 	}
 }
@@ -438,4 +441,67 @@ func TestGetWindowSignals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got.Pods, "it is not known")
 	assert.Nil(t, got.ShortLivedPods)
+}
+
+// It isn't known how many of the restarts in one step were because of memory when
+// the step has another reason too.
+func TestGetSafetySignals_MixedReasons(t *testing.T) {
+	kill := now.Add(-5*hour).Truncate(analysisStep).Unix() + 60
+	f := newFakeDatadog(t)
+	during := func(from, to int64) func(int64) float64 {
+		return func(at int64) float64 {
+			if at < from || at >= to {
+				return math.NaN()
+			}
+			return 1
+		}
+	}
+	f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)),
+		minutely(metricRestarts, tagged("web-1"), func(at int64) float64 {
+			switch {
+			case at < kill:
+				return 0
+			case at < kill+60:
+				return 3
+			}
+			return 5
+		}),
+		minutely(metricTerminated, tagged("web-1", tagReason, oomKilled), during(kill, kill+60)),
+		minutely(metricTerminated, tagged("web-1", tagReason, "error"), during(kill+60, math.MaxInt64)))
+	c, _ := f.start(now, "")
+	got, err := c.GetSafetySignals(t.Context(), "apps", web, 24*hour)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, *got["app"].Restarts)
+	assert.EqualValues(t, 1, *got["app"].OOMKills)
+	assert.True(t, got["app"].OOMKillsAtLeast)
+}
+
+func TestGetSafetySignals_KeepsKillsOnError(t *testing.T) {
+	kill := now.Add(-5*hour).Truncate(analysisStep).Unix() + 60
+	f := newFakeDatadog(t)
+	after := func(v float64) func(int64) float64 {
+		return func(at int64) float64 {
+			if at < kill {
+				return 0
+			}
+			return v
+		}
+	}
+	f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)),
+		minutely(metricRestarts, tagged("web-1"), after(1)),
+		minutely(metricTerminated, tagged("web-1", tagReason, oomKilled), after(1)))
+	f.before = func(w http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !strings.Contains(string(body), "kubernetes.memory.limits") {
+			return false
+		}
+		http.Error(w, `{"errors": ["broken"]}`, http.StatusBadRequest)
+		return true
+	}
+	c, _ := f.start(now, "")
+	got, err := c.GetSafetySignals(t.Context(), "apps", web, 24*hour)
+	require.Error(t, err)
+	require.NotNil(t, got["app"].OOMKills)
+	assert.EqualValues(t, 1, *got["app"].OOMKills)
 }

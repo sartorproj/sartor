@@ -284,8 +284,21 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 			log: "Pods disagree on requests/limits, skipping write-back until the next analysis", details: []any{"containers", c.view.Disagreeing},
 		}
 	}
+	if KillsUnread(t) {
+		return decision{
+			status: metav1.ConditionFalse, reason: ReasonSignalsUnavailable,
+			message: "The OOM kills could not be read, so it is unknown how much memory is needed; nothing new is written to Git until they can be read again",
+			log:     "The OOM kills could not be read, skipping write-back until the next analysis",
+		}
+	}
 	if goesBack(t, openChange(&t.Status)) {
 		return decision{git: gitWritten}
+	}
+	if e.decided != nil && e.decided.NeedsApproval {
+		// The open one is closed instead of corrected, so somebody should see the new values now.
+		if _, _, low, err := e.openTooLow(ctx, t, c.atelier, c.view.Current, logger); err == nil && low {
+			return decision{git: gitWritten}
+		}
 	}
 	if !e.checkCooldownPeriod(t, c.atelier) {
 		return decision{
@@ -349,6 +362,16 @@ func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	}
 	if openChange(&t.Status) == nil {
 		e.setNeedsCheck(t, "")
+	}
+	if d.git != gitUntouched {
+		if problem := e.withdrawWarning(ctx, t, c.atelier, c.view.Current, logger); problem != "" {
+			// The next analysis tries it again.
+			defer func() {
+				if openChange(&t.Status) != nil && meta.FindStatusCondition(t.Status.Conditions, ConditionTypePRNeedsCheck) == nil {
+					e.setNeedsCheck(t, problem)
+				}
+			}()
+		}
 	}
 	switch d.git {
 	case gitUntouched:

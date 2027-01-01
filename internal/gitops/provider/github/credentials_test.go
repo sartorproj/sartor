@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -84,6 +85,13 @@ var providerCalls = map[string]func(context.Context, *Provider) error{
 	},
 	"FindOpenPullRequest": func(ctx context.Context, p *Provider) error {
 		_, err := p.FindOpenPullRequest(ctx, "acme/gitops", "sartor/api", "main")
+		return err
+	},
+	"ClosePullRequest": func(ctx context.Context, p *Provider) error {
+		pr, err := p.ClosePullRequest(ctx, "acme/gitops", 7, "too low")
+		if err == nil && pr.Warning != "" {
+			return errors.New(pr.Warning) // It is closed, only without a comment.
+		}
 		return err
 	},
 	"GetPullRequest": func(ctx context.Context, p *Provider) error {
