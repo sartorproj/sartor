@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	// MaxWhole is the longest line that Clean can show.
+	// MaxWhole is the longest line that Clean always shows.
 	MaxWhole = maxWhole
 	// Before is how many lines before the wanted ones Clean should get. They can begin a
 	// secret that ends in the wanted ones.
@@ -37,7 +37,8 @@ const (
 type Record struct {
 	At             time.Time
 	Pod, Container string
-	// Text is the whole line, or only the end of it if it is longer than MaxWhole.
+	// Text is the whole line. If that is longer than MaxWhole, the end of it is enough, and
+	// the line isn't shown then.
 	Text string
 	// Size is how long the whole line is.
 	Size int
@@ -81,7 +82,9 @@ func (t *tail) together(records []Record, group, places []int) {
 		inKey := t.before.inKey
 		t.before.readKey([]byte(r.Text))
 		l := line{at: r.At, text: r.Text}
-		if r.Size > maxWhole {
+		// A service can have messages of many lines, which are fine as long as they have no
+		// control characters: cleaning those takes longer.
+		if r.Size > maxWhole && (len(r.Text) < r.Size || redact.Readings(r.Text) != 1) {
 			l.note = leftOutLong(r.Size)
 		}
 		t.leaveOut(&l, inKey)

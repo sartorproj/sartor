@@ -100,7 +100,7 @@ func (s *Store) readLive(ctx context.Context, a Alert, key liveKey, l *live, pla
 		l.logs = Logs{Status: Unavailable, Message: "The logs of other alerts in this cluster are being read. Try again in a moment"}
 		return
 	}
-	r, err := s.read(ctx, a, nil, false)
+	r, err := s.read(ctx, a, nil, outside{}, false)
 	if err != nil {
 		l.err = err
 		return

@@ -24,10 +24,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/integration"
-	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
@@ -35,10 +34,6 @@ const (
 	logPage = 100
 	// maxLogPages is enough for all lines, unless most are dropped.
 	maxLogPages = 5
-	// maxAgain is how much is cleaned more than once. Lines with colours take longer.
-	maxAgain = 1 << 20
-	// maxColouredLine is the longest message with control characters that is cleaned.
-	maxColouredLine = 64 << 10
 )
 
 var errLogsPartial = fmt.Errorf("failed to ask Datadog for logs: %w", errPartial)
@@ -133,37 +128,44 @@ func (l *logReader) Logs(ctx context.Context, q integration.LogQuery) (integrati
 	}
 	filter := base + " AND " + quoted(l.clusterTag, names...)
 
-	r := newLogResult(q)
-	cursor := ""
-	for page := range maxLogPages {
-		got, err := l.search(ctx, filter, q.From, q.To, min(r.maxLines+1, logPage), cursor)
-		if errors.Is(err, safehttp.ErrTooLarge) && len(r.Lines) > 0 {
-			r.Truncated = true
+	maxLines, maxBytes := q.Most()
+	r := &logRecords{query: q}
+	cursor, wanted := "", maxLines+podlogs.Before
+	for page := 0; ; page++ {
+		if page == maxLogPages {
+			r.more = true
+			break
+		}
+		got, err := l.search(ctx, filter, q.From, q.To, min(wanted+1, logPage), cursor)
+		if errors.Is(err, safehttp.ErrTooLarge) && len(r.newest) > 0 {
+			r.more = true
 			break
 		}
 		if err != nil {
 			return none, err
 		}
 		r.add(got)
+		cursor = ""
 		if got.Meta != nil {
 			cursor = got.Meta.Page.After
-		} else {
-			cursor = ""
 		}
-		if r.full || cursor == "" || len(got.Data) == 0 {
+		if cursor == "" || len(got.Data) == 0 {
 			break
 		}
-		r.Truncated = r.Truncated || page == maxLogPages-1
+		if len(r.newest) > wanted {
+			r.more = true
+			break
+		}
 	}
-	if len(r.Lines) == 0 {
-		if r.Truncated {
+	if len(r.newest) == 0 {
+		if r.more {
 			return none, errLogsPartial
 		}
 		return none, l.explain(ctx, q, base)
 	}
-	slices.Reverse(r.Lines)
-	slices.SortStableFunc(r.Lines, func(a, b integration.LogLine) int { return a.Time.Compare(b.Time) })
-	return r.LogResult, nil
+	slices.Reverse(r.newest)
+	slices.SortStableFunc(r.newest, func(a, b podlogs.Record) int { return a.At.Compare(b.At) })
+	return podlogs.Clean(ctx, r.newest, r.more, maxLines, maxBytes)
 }
 
 // explain returns an error if there are logs of the pods without a cluster, because "no
@@ -181,76 +183,38 @@ func (l *logReader) explain(ctx context.Context, q integration.LogQuery, base st
 	return nil
 }
 
-// logResult collects lines, beginning with the last one.
-type logResult struct {
-	integration.LogResult
-
-	query              integration.LogQuery
-	maxLines, maxBytes int
-	full               bool
-	// again is how much was cleaned more than once, because of colours.
-	again int
+// logRecords collects lines, beginning with the last one.
+type logRecords struct {
+	query  integration.LogQuery
+	newest []podlogs.Record
+	// more is true when there are lines that aren't among them.
+	more bool
 }
 
-func newLogResult(q integration.LogQuery) *logResult {
-	r := &logResult{query: q}
-	r.maxLines, r.maxBytes = q.Most()
-	return r
-}
-
-func (r *logResult) add(got *logAnswer) {
-	r.Truncated = r.Truncated || got.partial()
+func (r *logRecords) add(got *logAnswer) {
+	r.more = r.more || got.partial()
 	for _, d := range got.Data {
 		a := d.Attributes
 		if a.Timestamp.Before(r.query.From) || a.Timestamp.After(r.query.To) {
 			continue
 		}
-		line := integration.LogLine{Time: a.Timestamp.UTC(), Pod: tagOf(a.Tags, tagPod), Container: tagOf(a.Tags, tagContainer), Text: a.Message}
-		if line.Pod == "" && len(r.query.Pods) == 1 {
-			line.Pod = r.query.Pods[0]
+		record := podlogs.Record{At: a.Timestamp.UTC(), Pod: tagOf(a.Tags, tagPod), Container: tagOf(a.Tags, tagContainer), Text: a.Message}
+		if record.Pod == "" && len(r.query.Pods) == 1 {
+			record.Pod = r.query.Pods[0]
 		}
-		if !slices.Contains(r.query.Pods, line.Pod) {
-			r.Truncated = true
+		if !slices.Contains(r.query.Pods, record.Pod) {
+			r.more = true
 			continue
 		}
-		if line.Container == "" {
-			line.Container = r.query.Container
+		if record.Container == "" {
+			record.Container = r.query.Container
 		}
-		if line.Text == "" && len(a.Attributes) > 0 && string(a.Attributes) != "null" {
+		if record.Text == "" && len(a.Attributes) > 0 && string(a.Attributes) != "null" {
 			// Lines that are JSON can come without a message.
-			line.Text = string(a.Attributes)
+			record.Text = string(a.Attributes)
 		}
-		if len(r.Lines) == r.maxLines || r.maxBytes == 0 {
-			r.Truncated, r.full = true, true
-			return
-		}
-		var text string
-		var removed int
-		if len(line.Text) > maxColouredLine && redact.Readings(line.Text) != 1 {
-			text = redact.LeftOutUnclear
-			r.Truncated = true
-		} else {
-			if r.again > maxAgain {
-				r.Truncated, r.full = true, true
-				return
-			}
-			var times int
-			text, removed, times = redact.Line(line.Text)
-			r.again += max(0, times-1) * len(line.Text)
-		}
-		line.Text = cut(text, integration.MaxLogLine)
-		if len(line.Text) > r.maxBytes {
-			// Half a line is better than none.
-			if r.full = true; len(r.Lines) > 0 {
-				r.Truncated = true
-				return
-			}
-			line.Text = cut(line.Text, r.maxBytes)
-		}
-		r.Truncated = r.Truncated || len(line.Text) < len(text)
-		r.maxBytes -= len(line.Text)
-		r.Redacted += removed
-		r.Lines = append(r.Lines, line)
+		record.Size = len(record.Text)
+		r.newest = append(r.newest, record)
 	}
 }
 
@@ -261,14 +225,4 @@ func tagOf(tags []string, name string) string {
 		}
 	}
 	return ""
-}
-
-func cut(text string, most int) string {
-	if len(text) <= most {
-		return text
-	}
-	for most > 0 && !utf8.RuneStart(text[most]) {
-		most--
-	}
-	return text[:most]
 }

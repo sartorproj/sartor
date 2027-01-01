@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Package alertlogs reads the logs around the start of an alert through the agent of its
-// cluster, and keeps them for a short time. They can have secrets in them that nothing
-// recognizes, so they never go into errors, messages or the log of the server.
+// cluster, and what that can't read from services for logs. It keeps them for a short time.
+// They can have secrets in them that nothing recognizes, so they never go into errors,
+// messages or the log of the server.
 package alertlogs
 
 import (
@@ -34,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/seal"
 	"github.com/sartorproj/sartor/internal/visible"
 )
@@ -51,7 +53,8 @@ const (
 	liveTime = 9 * time.Second
 )
 
-// sourceAgent is the source of everything that an agent read.
+// sourceAgent is the source of everything that an agent read. Otherwise it is the id of an
+// integration.
 const sourceAgent = "agent"
 
 // ErrNotFound means that there is no such alert among those that can be seen.
@@ -88,7 +91,9 @@ type Options struct {
 	Sealer *seal.Sealer
 	// Agents is nil when none can connect.
 	Agents Agents
-	Log    logr.Logger
+	// Integrations has the services that are asked for what agents can't read. It can be nil.
+	Integrations *integration.Set
+	Log          logr.Logger
 }
 
 // Store has the logs of alerts.
@@ -121,6 +126,8 @@ type Alert struct {
 	clusterID int64
 	// agent is whether the cluster has one, and capable whether that can read logs.
 	agent, seen, capable, connected bool
+	// lost is true when the agent has been away for so long that nobody waits for it.
+	lost bool
 }
 
 // Logs are those of an alert.
@@ -129,6 +136,8 @@ type Logs struct {
 	// Message says what is missing and why. It never has text of a log.
 	Message string
 	Items   []Item
+
+	outside outside
 }
 
 // Item is what was read of a container.
@@ -176,7 +185,7 @@ func (s *Store) Find(ctx context.Context, scope visible.Scope, id string) (Alert
 		found = true
 		var labels []byte
 		if err := rows.Scan(&a.ID, &a.Cluster, &a.Namespace, &a.Group, &a.Kind, &a.Name, &a.unmatched, &a.firing, &a.generation, &a.began,
-			&a.started, &labels, &a.clusterID, &a.agent, &a.seen, &a.capable, &a.connected); err != nil {
+			&a.started, &labels, &a.clusterID, &a.agent, &a.seen, &a.capable, &a.connected, &a.lost); err != nil {
 			return err
 		}
 		return json.Unmarshal(labels, &a.labels)
@@ -184,7 +193,7 @@ func (s *Store) Find(ctx context.Context, scope visible.Scope, id string) (Alert
 			`+startedSQL+`,
 			(SELECT coalesce(jsonb_agg(labels ORDER BY starts_at DESC NULLS LAST, fingerprint), '[]') FROM alert_signals WHERE alert_id = a.id AND state = 'firing'),
 			coalesce(a.cluster_id, 0), g.cluster_id IS NOT NULL, g.last_seen_at IS NOT NULL, coalesce($2 = ANY(g.capabilities), false),
-			coalesce(g.closed_at IS NULL AND g.last_seen_at > now() - interval '1 minute', false)
+			coalesce(g.closed_at IS NULL AND g.last_seen_at > now() - interval '1 minute', false), `+lostSQL+`
 		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN agents g ON g.cluster_id = a.cluster_id
 		WHERE a.id = $1 AND `+where, args...)
 	if err == nil && !found {
@@ -215,6 +224,9 @@ const beganSQL = `least(now(), coalesce((SELECT started_at FROM alert_watches WH
 
 // startedSQL is when the newest signal of the alert a began. A clock can be ahead.
 const startedSQL = `least(now(), coalesce((SELECT max(starts_at) FROM alert_signals WHERE alert_id = a.id AND state = 'firing'), a.opened_at))`
+
+// lostSQL is whether the agent g is gone for longer than a restart or an update takes.
+const lostSQL = `coalesce(g.last_seen_at < now() - interval '5 minutes', false)`
 
 // Logs returns the logs of an alert that Find returned. Without a key to store them, they
 // are read now.
@@ -290,6 +302,11 @@ func (s *Store) missing(a Alert) Logs {
 		return Logs{Status: Gone, Message: tooOld}
 	case !a.firing:
 		return Logs{Status: NotRecorded, Message: "Logs are only read while an alert is firing, and none were stored before it ended"}
+	case s.unread(a) != nil && len(s.sources()) > 0:
+		if now.Sub(a.started) > latest {
+			return Logs{Status: NotRecorded, Message: tooLate}
+		}
+		return Logs{Status: Pending}
 	case !a.agent || s.Agents == nil:
 		return Logs{Status: NotSupported, Message: "Logs are read by an agent, and there is none in this cluster"}
 	case !a.seen:
@@ -297,7 +314,7 @@ func (s *Store) missing(a Alert) Logs {
 	case !a.capable:
 		return Logs{Status: AgentTooOld, Message: "The agent of the cluster can't read logs. A newer version can"}
 	case now.Sub(a.started) > latest:
-		return Logs{Status: NotRecorded, Message: "Nobody read the logs in the 6 hours after the alert began"}
+		return Logs{Status: NotRecorded, Message: tooLate}
 	case !a.connected:
 		return Logs{Status: Unavailable, Message: "The agent of the cluster is not connected"}
 	}
@@ -313,9 +330,14 @@ type outcome struct {
 	BeforeStart []storedName `json:"beforeStart,omitempty"`
 	// Items are all logs that were there. Those of an earlier try are deleted before the rest.
 	Items []storedName `json:"items,omitempty"`
+	// Outside is what the services for logs said.
+	Outside outside `json:"outside,omitzero"`
 }
 
-const tooOld = "Logs are deleted after 7 days"
+const (
+	tooOld  = "Logs are deleted after 7 days"
+	tooLate = "Nobody read the logs in the 6 hours after the alert began"
+)
 
 // left returns what is known when only these logs are still there.
 func (o outcome) left(items []storedName) outcome {
@@ -416,6 +438,6 @@ func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 		items[i].BeforeStart = slices.Contains(all.BeforeStart, left[i])
 	}
 	all = all.left(left)
-	out.Status, out.Message, out.Items = all.Status, all.Message, items
+	out.Status, out.Message, out.Items, out.outside = all.Status, all.Message, items, all.Outside
 	return out, nil
 }

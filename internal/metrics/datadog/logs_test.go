@@ -242,8 +242,7 @@ func TestLogs_Lines(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Lines, 2)
 	assert.JSONEq(t, `{"level": "error", "password": "REDACTED"}`, got.Lines[0].Text)
-	assert.Equal(t, strings.Repeat("é", 1024), got.Lines[1].Text)
-	assert.True(t, got.Truncated)
+	assertCut(t, strings.Repeat("é", 3000), got.Lines[1].Text)
 	assert.Equal(t, 1, got.Redacted)
 	assert.Equal(t, integration.LogLine{Time: at, Pod: "web-1", Container: "app", Text: got.Lines[0].Text}, got.Lines[0])
 
@@ -251,14 +250,24 @@ func TestLogs_Lines(t *testing.T) {
 	q.MaxBytes = 7
 	got, err = i.Logs(t.Context(), q)
 	require.NoError(t, err)
-	require.Len(t, got.Lines, 1)
-	assert.Equal(t, "ééé", got.Lines[0].Text)
+	assert.Empty(t, got.Lines)
+	assert.True(t, got.Truncated, "there is one that doesn't fit")
 
 	// A secret at the place where a line is cut is still found.
 	f.logs = []fakeLog{{at: at, message: strings.Repeat("x", integration.MaxLogLine-10) + " token=" + "abcdefghijkl", tags: logTags("web-1", one)}}
 	got, err = i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
 	assert.NotContains(t, got.Lines[0].Text, "abc")
+}
+
+// assertCut checks that a line shows the first 2 KiB of a longer one.
+func assertCut(t *testing.T, whole, got string) {
+	t.Helper()
+	shown, cut := strings.CutSuffix(got, "…")
+	assert.True(t, cut, "it says that there is more")
+	assert.True(t, strings.HasPrefix(whole, shown))
+	assert.InDelta(t, integration.MaxLogLine, len(got), 4)
+	assert.LessOrEqual(t, len(got), integration.MaxLogLine)
 }
 
 func TestLogs_Invalid(t *testing.T) {
@@ -337,7 +346,7 @@ func TestLogs_Colours(t *testing.T) {
 	assert.Equal(t, "panic: x\n\tat main", got.Lines[3].Text)
 	assert.NotContains(t, got.Lines[4].Text, token[8:])
 
-	// Only so much is cleaned more than once.
+	// A long line with many colours takes too long to be cleaned.
 	long := strings.Repeat("a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me ", 2500)
 	f.logs = nil
 	for n := range 4 {
@@ -345,8 +354,10 @@ func TestLogs_Colours(t *testing.T) {
 	}
 	got, err = i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
-	assert.True(t, got.Truncated)
-	assert.Len(t, got.Lines, 2)
+	require.Len(t, got.Lines, 4)
+	for _, line := range got.Lines {
+		assert.Contains(t, line.Text, "too long to be cleaned")
+	}
 }
 
 // slower is how many times longer tests can take, which is more with -race.
@@ -365,19 +376,20 @@ func TestLogs_LongColoured(t *testing.T) {
 	f.logs = []fakeLog{
 		{at: at, message: big, tags: tags},
 		{at: at.Add(time.Second), message: bigInvisible, tags: tags},
-		{at: at.Add(2 * time.Second), message: ordinary, tags: tags},
+		{at: at.Add(2 * time.Second), message: ordinary, tags: logTags("web-2", tagCluster+":one")},
 		{at: at.Add(3 * time.Second), message: "after", tags: tags},
+		{at: at.Add(4 * time.Second), message: "later", tags: tags},
 	}
 	began := time.Now()
 	got, err := i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
 	assert.Less(t, time.Since(began), slower*500*time.Millisecond)
-	assert.True(t, got.Truncated)
-	require.Len(t, got.Lines, 4)
-	assert.Equal(t, redact.LeftOutUnclear, got.Lines[0].Text)
-	assert.Equal(t, redact.LeftOutUnclear, got.Lines[1].Text)
-	assert.Equal(t, ordinary[:integration.MaxLogLine], got.Lines[2].Text)
-	assert.Equal(t, "after", got.Lines[3].Text)
+	require.Len(t, got.Lines, 5)
+	assert.Contains(t, got.Lines[0].Text, "too long to be cleaned")
+	assert.Contains(t, got.Lines[1].Text, "too long to be cleaned")
+	assertCut(t, ordinary, got.Lines[2].Text)
+	assert.Contains(t, got.Lines[3].Text, "may be the rest of the line before it", "agents and collectors split long lines")
+	assert.Equal(t, "later", got.Lines[4].Text)
 }
 
 // If any line of a message can't be cleaned, the whole message is left out so a value on
@@ -403,10 +415,9 @@ func TestLogs_Multiline(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Lines, 9)
 	assert.Equal(t, redact.LeftOutUnclear, got.Lines[0].Text)
-	assert.Equal(t, redact.LeftOutUnclear, got.Lines[1].Text)
-	assert.Equal(t, redact.LeftOutBinary, got.Lines[2].Text)
-	assert.Equal(t, redact.LeftOutUnclear, got.Lines[3].Text)
-	assert.Equal(t, redact.LeftOutUnclear, got.Lines[4].Text)
+	for _, line := range got.Lines[1:5] {
+		assert.Regexp(t, `^\[A line .*was left out.*\]$`, line.Text)
+	}
 	for _, line := range got.Lines {
 		assert.NotContains(t, line.Text, secret)
 	}
