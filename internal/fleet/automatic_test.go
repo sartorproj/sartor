@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -298,6 +299,42 @@ func TestAutomatic_FailingSignals(t *testing.T) {
 	assert.Equal(t, engine.ReasonSignalsUnavailable, readyCondition(t, s).Reason)
 	assert.Empty(t, a.sent())
 	assert.Empty(t, a.git.PullRequests())
+}
+
+// stopped waits for an analysis that begins now and comes to no recommendation, and returns why.
+func (a *applying) stopped() (c *metav1.Condition) {
+	a.t.Helper()
+	a.sync(a.server)
+	a.later.Add(int64(7 * time.Hour))
+	a.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze'")
+	stop := a.analyze(a.server)
+	defer stop()
+	a.eventually(func() bool {
+		if s := a.status(a.east, "api"); s != nil {
+			c = meta.FindStatusCondition(s.Conditions, engine.ConditionTypeAnalyzed)
+		}
+		return c != nil && c.Status == metav1.ConditionFalse && a.count("jobs WHERE kind = 'analyze' AND leased_until IS NULL AND run_at > now()") == 1
+	}, "no failed analysis")
+	return c
+}
+
+// TestAutomatic_ScalingSignalsUnread has a HorizontalPodAutoscaler whose usage can't be read. The
+// request for one pod could be too low for it.
+func TestAutomatic_ScalingSignalsUnread(t *testing.T) {
+	a := newAutomatic(t)
+	a.scaledOn(corev1.ResourceCPU)
+	a.killsOf(map[string]int{"app": 0}, `"total_median"`)
+	c := a.stopped()
+	assert.Equal(t, engine.ReasonMetricsQueryError, c.Reason)
+	assert.Contains(t, c.Message, "the usage and replicas for the HorizontalPodAutoscaler scales can't be read: ")
+	a.apply()
+	a.keep()
+	assert.Empty(t, a.sent())
+	assert.Empty(t, a.git.PullRequests())
+
+	a.killsOf(map[string]int{"app": 0}, "")
+	a.analyzeNow()
+	assert.Len(t, a.sent(), 1, "it goes on once they are back")
 }
 
 // TestAutomatic_Clusters has what the API of the cluster can do.

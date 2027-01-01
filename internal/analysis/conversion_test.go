@@ -120,7 +120,8 @@ func scaledWorkload(metrics []scaling.Metric, containers ...scaledContainer) (*m
 		GetContainerMetricsFunc: func(context.Context, string, metricsapi.Workload, time.Duration) ([]metricsapi.ContainerMetrics, error) {
 			return usage, nil
 		},
-		GetPodRequestsFunc: func(context.Context, string, metricsapi.Workload) (*metricsapi.PodRequests, error) { return pods, nil },
+		GetPodRequestsFunc:    func(context.Context, string, metricsapi.Workload) (*metricsapi.PodRequests, error) { return pods, nil },
+		GetScalingSignalsFunc: noScalingHistory,
 	}
 	return src, in
 }

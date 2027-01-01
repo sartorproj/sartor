@@ -27,12 +27,14 @@ import (
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
@@ -311,3 +313,39 @@ spec:
           type: Utilization
           averageUtilization: 80
 `
+
+// TestMetricsMode_HPASignalsUnread: the request is right for the 60% target. Without the signals it
+// would be sized for one pod, which is lower.
+func TestMetricsMode_HPASignalsUnread(t *testing.T) {
+	for _, failing := range []string{`"total_median"`, `min_over_time((`} {
+		t.Run(failing, func(t *testing.T) {
+			fx := newMetricsModeFixture(t, mmTailoring("web"))
+			snap := agreeing()
+			snap.extra = hpaSamples("web", []string{"cpu"}, "")
+			fx.backend.snapshots[mmTailoringNS] = snap
+			fx.backend.cpuUsage = 0.15
+			fx.backend.memUsage = 430 * mi
+			fx.backend.signals = signalSamples(
+				map[string]float64{"p50": 0.15, "max": 0.15, "total_median": 0.45},
+				map[string]float64{"p50": 430 * mi, "max": 430 * mi, "total_median": 1290 * mi},
+				map[string]float64{"min": 3, "p50": 3, "max": 3},
+			)
+			fx.backend.failing = failing
+			_, tl := fx.reconcile(t, "web")
+			assert.Nil(t, tl.Status.LastAnalysis)
+			assert.Zero(t, tl.Status.PRNumber)
+			assert.Empty(t, fx.git.PullRequests())
+			c := meta.FindStatusCondition(tl.Status.Conditions, engine.ConditionTypeAnalyzed)
+			require.NotNil(t, c)
+			assert.Equal(t, metav1.ConditionFalse, c.Status)
+			assert.Equal(t, engine.ReasonMetricsQueryError, c.Reason)
+			assert.Contains(t, c.Message, "the usage and replicas for the HorizontalPodAutoscaler web can't be read: ")
+
+			fx.backend.set(func(b *metricsBackend) { b.failing = "" })
+			fx.now = fx.now.Add(time.Hour)
+			_, tl = fx.reconcile(t, "web")
+			require.NotNil(t, tl.Status.LastAnalysis)
+			assert.Equal(t, "250m", tl.Status.LastAnalysis.Containers[0].Recommended.Requests.CPU.String())
+		})
+	}
+}

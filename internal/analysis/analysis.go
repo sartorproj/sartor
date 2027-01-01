@@ -156,8 +156,8 @@ type Result struct {
 
 // Analyze reads the usage of the workload from src and calculates its
 // recommendation. Errors are ErrNoMetrics, a *CalculationError, or the
-// failure of the usage query; other failed queries only degrade the result
-// and are logged to the logger of ctx.
+// failure of a query without which a value could be too low. Other failed queries
+// only degrade the result and are logged to the logger of ctx.
 func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, error) {
 	logger := logr.FromContextOrDiscard(ctx)
 	if in.Now == nil {
