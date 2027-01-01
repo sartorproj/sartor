@@ -38,7 +38,7 @@ function integrations({ scenario, ago }: MockContext): Integration[] {
         setting('SARTOR_INCIDENTIO_SIGNING_SECRET', false, { secret: true, alternative: true, help: 'The signing secret of the webhook endpoint, for webhooks' }),
         setting('SARTOR_INCIDENTIO_POLL_INTERVAL', false, { default: '1m', help: 'How often the incidents are read' }),
       ],
-      rights: ['View data', 'View on-call resources, only if alerts come with webhooks'],
+      rights: ['View data', 'View on-call resources, if webhooks are set up'],
     }),
     make('kargo', 'Kargo', ['promotions'], {
       configuredBy: 'agent',

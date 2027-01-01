@@ -107,7 +107,10 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 				state.next = &at
 			}
 		}
-		state.cursor, state.failures = page.Next, 0
+		state.cursor = page.Next
+		if page.Next == "" {
+			state.failures = 0
+		}
 		if err := a.savePage(ctx, receiver, page, asked, state, do); err != nil {
 			return 0, err
 		}
@@ -153,8 +156,9 @@ func (a *Alerts) pollState(ctx context.Context, receiver string, lookback time.D
 		return rows.Scan(&s.now, &s.since, &s.next, &s.cursor, &s.failures)
 	}, `SELECT n.now, CASE WHEN p.complete OR p.cursor <> '' THEN p.since ELSE n.now - $2::interval END, p.next_since, coalesce(p.cursor, ''), coalesce(p.failures, 0)
 		FROM (SELECT clock_timestamp() AS now) n LEFT JOIN incident_polls p ON p.receiver = $1`, receiver, lookback)
-	// After a very long time, what ended first isn't kept any more.
-	if oldest := s.now.Add(-KeepEnded); s.since.Before(oldest) {
+	// After a very long time, what ended first isn't kept any more. Keep a day of slack for
+	// a pass that is already in progress, so that a 90-day lookback can finish across runs.
+	if oldest := s.now.Add(-KeepEnded); s.since.Before(oldest) && (s.cursor == "" || s.since.Before(oldest.Add(-24*time.Hour))) {
 		s.since, s.cursor = oldest, ""
 	}
 	return s, err
@@ -208,7 +212,9 @@ func (a *Alerts) pollFailed(ctx context.Context, receiver string, state pollStat
 	switch {
 	case errors.As(problem, &limited):
 		pause = min(max(limited.After, pause), maxPollWait)
-		a.asking[receiver].hold(pause)
+		if limited.After > 0 {
+			a.asking[receiver].hold(min(limited.After, maxAskWait))
+		}
 	case code == integration.CodeRejected && state.cursor != "":
 		// What the page begins after can be gone. Everything is listed again then.
 		state.cursor, state.next, lasting = "", nil, false

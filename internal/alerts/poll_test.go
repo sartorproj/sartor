@@ -545,3 +545,51 @@ func TestIncoming_Links(t *testing.T) {
 	assert.Empty(t, list[2].Key)
 	assert.Empty(t, list[2].Alerts)
 }
+
+// With the maximum 90-day lookback, an interrupted first pass resumes instead of dropping its cursor.
+func TestPoll_MaxLookbackResume(t *testing.T) {
+	settings := ioSettings(keyVariable, inventedAPIKey, "SARTOR_INCIDENTIO_POLL_LOOKBACK", "2160h")
+	delete(settings, "SARTOR_INCIDENTIO_SIGNING_SECRET")
+	h := newHosted(t, settings)
+	l := &incidentList{t: t, perPage: 2}
+	h.lister = l
+	for n := range 5 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	l.during = func(n int) int {
+		if n == 2 {
+			cancel()
+		}
+		return 0
+	}
+	_, err := h.poll(ctx, incidentIO, h.service(), h.db.InTx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{" ", "I1 "}, l.requests())
+
+	l.during = nil
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Equal(t, []string{"I1 ", "I3 "}, l.requests(), "resumes from the saved cursor")
+	assert.Len(t, h.states(), 5)
+	assert.NotNil(t, h.result().LastPollAt)
+}
+
+// A later page that is always rejected still counts as a failure and is reported after 3 runs.
+func TestPoll_LaterPageRejected(t *testing.T) {
+	h, l := polling(t, false)
+	l.perPage = 2
+	for n := range 5 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.during = func(n int) int {
+		if n%2 == 0 {
+			return http.StatusUnprocessableEntity
+		}
+		return 0
+	}
+	for n, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute} {
+		assert.Equal(t, want, h.polled(), n)
+		assert.Equal(t, n >= pollFailures-1, h.result().PollCode != "", n)
+	}
+	assert.Equal(t, integration.CodeRejected, h.result().PollCode)
+}

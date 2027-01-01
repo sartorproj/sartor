@@ -90,7 +90,7 @@ var Provider = integration.Provider{
 			{Variable: varClusterLabel, Default: "cluster", Help: "The attribute of alerts that has the name of their cluster"},
 			{Variable: varCluster, Help: "The cluster of the alerts without that attribute, if all of them are from the same one"},
 		},
-		Rights: []string{rightView, rightOnCall + ", only if alerts come with webhooks"},
+		Rights: []string{rightView, rightOnCall + ", if webhooks are set up"},
 	},
 	New: newInstance,
 }

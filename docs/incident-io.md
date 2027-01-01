@@ -13,7 +13,7 @@ You need Sartor's server with a [database](database.md). There are two ways, and
 
 ## Polling
 
-1. In incident.io, create a key under **Settings → API keys** with the permission **View data**. It needs no others. Add **View on-call resources** only if incident.io also sends its alerts with [webhooks](#webhooks). It shouldn't have **View all incident data**, because [Sartor doesn't use what is private](#private-incidents).
+1. In incident.io, create a key under **Settings → API keys** with the permission **View data**. It needs no others. Add **View on-call resources** if you also set up [webhooks](#webhooks). It shouldn't have **View all incident data**, because [Sartor doesn't use what is private](#private-incidents).
 
 2. Give it to the server:
 
@@ -70,7 +70,7 @@ They are in the environment of the server. All replicas need the same ones. One 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SARTOR_INCIDENTIO_API_KEY` | | An API key with **View data**, and with **View on-call resources** if alerts come with webhooks |
+| `SARTOR_INCIDENTIO_API_KEY` | | An API key with **View data**, and with **View on-call resources** if webhooks are set up |
 | `SARTOR_INCIDENTIO_POLL_INTERVAL` | `1m` | How often incidents are read with the API key, from `30s` to `1h`. `0` turns it off. Then the signing secret is required |
 | `SARTOR_INCIDENTIO_POLL_LOOKBACK` | `720h` | How long ago an incident can have changed last to be read the first time, from `1h` to `2160h` |
 | `SARTOR_INCIDENTIO_SIGNING_SECRET` | | The signing secret, which begins with `whsec_`. Without it, the receiver for webhooks is off |
@@ -114,7 +114,7 @@ Incidents have no cluster, so `/incidents` needs a key of Sartor for all cluster
 
 ## Private incidents
 
-Lists don't have private incidents, because the key can't read them. With webhooks, incident.io only sends an id for them, and doesn't say whether they are over. Sartor shows them with `restricted: true` and the `state` `unknown`, without title, text or link. `lastSeenAt` is when the last event came. They don't count as open, and are deleted 90 days after their last event. An event about one that Sartor doesn't know, or doesn't have any more, adds it, also `private_incident.incident_updated_v2`.
+Lists don't have private incidents when the key has only **View data**. If the key has **View all incident data**, incident.io includes them in the list, and Sartor still stores only the id, `restricted: true`, and the times, never the title, severity, link or alerts. With webhooks, incident.io only sends an id for them, and doesn't say whether they are over. Sartor shows them with `restricted: true` and the `state` `unknown`, without title, text or link. `lastSeenAt` is when the last event came. They don't count as open, and are deleted 90 days after their last event. An event about one that Sartor doesn't know, or doesn't have any more, adds it, also `private_incident.incident_updated_v2`.
 
 An incident that is public again is shown as such with its next event. The events for private incidents only have the time at which they were sent, in whole seconds. When that doesn't tell which was first, or such an event comes late, the incident stays private until something about it changes again. Sartor can't ask whether it is public.
 
