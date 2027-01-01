@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -147,4 +148,17 @@ func TestSession_Drains(t *testing.T) {
 	assert.ElementsMatch(t, []string{"begin d", "stop d"}, []string{<-d.calls, <-d.calls})
 	<-d.heard
 	assert.Contains(t, a.describe().GetCapabilities(), agentlink.CapabilityDrain)
+}
+
+// A server that missed something, or that waits for a drain the agent has forgotten, hears it later.
+func TestDrains_ReportedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		s := &session{Agent: &Agent{options: Options{Drains: &drains{}}}, ctx: ctx, cancel: cancel, out: make(chan *agentv1.ConnectRequest, 10)}
+		go func() { _ = s.reportDrains() }()
+		time.Sleep(2*drainReportEvery + time.Second)
+		assert.Len(t, s.out, 3)
+		cancel(nil)
+		synctest.Wait()
+	})
 }
