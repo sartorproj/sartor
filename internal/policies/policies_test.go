@@ -169,6 +169,8 @@ func TestContent_Refused(t *testing.T) {
 		`{"priority": 1, "guardrails": {"maxMemory": "1Mi"}, "preset": "balanced"}`:                               "minMemory is more",
 		`{"priority": 1, "guardrails": {"maxChangePercent": 0}}`:                                                  "maxChangePercent",
 		`{"priority": 1, "guardrails": {"maxChangePercent": 100}}`:                                                "maxChangePercent",
+		`{"priority": 1, "settings": {"applyWith": "kubectl"}}`:                                                   "applyWith",
+		`{"priority": 1, "settings": {"applyWith": "agent"}, "guardrails": {"approval": {"required": false}}}`:    "always needs an approval",
 	} {
 		var c Content
 		err := json.Unmarshal([]byte(body), &c)
@@ -202,6 +204,7 @@ func TestOverride_Refused(t *testing.T) {
 		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "", "valuePath": "b"}]}}`:                                   "writeBack.containers",
 		`{"settings": {"autoscaling": {"utilizationTargets": "fixed"}}}`:                                                                                    "is not one of its values",
 		`{"settings": {"autoscaling": {"cpuRequestFloor": "none"}}}`:                                                                                        "autoscaling.cpuRequestFloor",
+		`{"settings": {"applyWith": "agent"}}`:                                                                                                              "applyWith",
 		`{"settings": {"excludeContainers": ["` + strings.Repeat("a", 64) + `"]}}`:                                                                          "63 characters",
 	} {
 		var c OverrideContent
@@ -262,7 +265,7 @@ func TestResolve_Defaults(t *testing.T) {
 	assert.Equal(t, "maxChangePercent", r.Guardrails[0].Name)
 	assert.Equal(t, int32(50), r.Guardrails[0].Value.Value)
 	assert.Equal(t, FromDefault, r.Guardrails[0].Source.Type)
-	require.Len(t, r.Settings, 14)
+	require.Len(t, r.Settings, 15)
 	for i, s := range r.Settings {
 		assert.Equal(t, FromDefault, s.Source.Type, s.Name)
 		assert.Empty(t, s.Overrode)
@@ -356,7 +359,7 @@ func TestResolve_Guardrails(t *testing.T) {
 }
 
 func TestResolve_Approval(t *testing.T) {
-	assert.Nil(t, ApprovalFor(nil))
+	assert.Nil(t, ApprovalFor(nil, false))
 	for _, tt := range []struct {
 		high, low string
 		self      bool
@@ -370,7 +373,7 @@ func TestResolve_Approval(t *testing.T) {
 		matching := []Policy{
 			policy(t, "high", `{"priority": 2, "guardrails": {"approval": `+tt.high+`}}`), policy(t, "low", `{"priority": 1, "guardrails": {"approval": `+tt.low+`}}`),
 		}
-		assert.Equal(t, &Approval{AllowSelf: tt.self, ValidFor: tt.validFor}, ApprovalFor(matching), "the strictest wins: %s and %s", tt.high, tt.low)
+		assert.Equal(t, &Approval{AllowSelf: tt.self, ValidFor: tt.validFor}, ApprovalFor(matching, false), "the strictest wins: %s and %s", tt.high, tt.low)
 		r := Resolve(Input{Workload: web, Tailoring: tailoring(), Policies: matching})
 		assert.Equal(t, true, find(t, r.Guardrails, "approval.required").Value.Value)
 	}
@@ -378,10 +381,51 @@ func TestResolve_Approval(t *testing.T) {
 	assert.Equal(t, false, find(t, r.Guardrails, "approval.required").Value.Value)
 }
 
+// TestResolve_ApplyWith has everything that chooses how changes get to a workload.
+func TestResolve_ApplyWith(t *testing.T) {
+	const agent, git, only = `{"priority": %d, "settings": {"applyWith": "agent"}}`, `{"priority": %d, "settings": {"applyWith": "pullRequest"}}`,
+		`{"priority": %d, "guardrails": {"pullRequestOnly": true}}`
+	keep := &Override{OverrideContent: OverrideContent{Settings: content(t, fmt.Sprintf(git, 1)).Settings}}
+	for name, tt := range map[string]struct {
+		in   Input
+		want ApplyWith
+	}{
+		"nothing is said":                 {Input{}, ApplyWithPullRequest},
+		"a policy":                        {Input{Policies: []Policy{policy(t, "a", fmt.Sprintf(agent, 1))}}, ApplyWithAgent},
+		"for other workloads":             {Input{Policies: []Policy{policy(t, "a", `{"priority": 1, "scope": {"include": [{"clusters": ["west"]}]}, "settings": {"applyWith": "agent"}}`)}}, ApplyWithPullRequest},
+		"a policy that is off":            {Input{Policies: []Policy{policy(t, "a", `{"priority": 1, "enabled": false, "settings": {"applyWith": "agent"}}`)}}, ApplyWithPullRequest},
+		"the highest priority counts":     {Input{Policies: []Policy{policy(t, "a", fmt.Sprintf(agent, 1)), policy(t, "b", fmt.Sprintf(git, 2))}}, ApplyWithPullRequest},
+		"a lower one doesn't change that": {Input{Policies: []Policy{policy(t, "a", fmt.Sprintf(agent, 2)), policy(t, "b", fmt.Sprintf(git, 1))}}, ApplyWithAgent},
+		"any policy can forbid it":        {Input{Policies: []Policy{policy(t, "a", fmt.Sprintf(agent, 2)), policy(t, "b", fmt.Sprintf(only, 1))}}, ApplyWithPullRequest},
+		"an override can choose Git":      {Input{Policies: []Policy{policy(t, "a", fmt.Sprintf(agent, 1))}, Override: keep}, ApplyWithPullRequest},
+		"a pull request is open":          {Input{Policies: []Policy{policy(t, "a", fmt.Sprintf(agent, 1))}, PullRequestOpen: true}, ApplyWithPullRequest},
+	} {
+		tt.in.Workload, tt.in.Tailoring = web, tailoring()
+		r := Resolve(tt.in)
+		assert.Equal(t, tt.want, r.ApplyWith(), name)
+		assert.Equal(t, tt.want == ApplyWithAgent, slices.ContainsFunc(r.Guardrails, func(s Setting) bool {
+			return s.Name == "approval.required" && s.Value.Value == true && s.Source.Type == FromDefault
+		}), "%s: the approval that it always needs is shown", name)
+	}
+}
+
+// TestApprovalFor_Agent has policies that ask for less than what the agent always needs.
+func TestApprovalFor_Agent(t *testing.T) {
+	assert.Equal(t, &Approval{ValidFor: 24 * time.Hour}, ApprovalFor(nil, true))
+	for body, want := range map[string]Approval{
+		`{"required": false}`:                                         {ValidFor: 24 * time.Hour},
+		`{"required": true, "expiresAfter": "7d"}`:                    {ValidFor: 24 * time.Hour},
+		`{"required": true, "expiresAfter": "2h"}`:                    {ValidFor: 2 * time.Hour},
+		`{"required": true, "allowSelf": true, "expiresAfter": "7d"}`: {ValidFor: 24 * time.Hour, AllowSelf: true},
+	} {
+		assert.Equal(t, &want, ApprovalFor([]Policy{policy(t, "a", `{"priority": 1, "guardrails": {"approval": `+body+`}}`)}, true), body)
+	}
+}
+
 // TestApprovalFor_Unreadable has a time that nobody could save. It doesn't make approvals last longer.
 func TestApprovalFor_Unreadable(t *testing.T) {
 	p := Policy{Content: Content{Guardrails: Guardrails{Approval: &ApprovalRule{Required: true, ExpiresAfter: "soon"}}}}
-	assert.Equal(t, time.Hour, ApprovalFor([]Policy{p}).ValidFor)
+	assert.Equal(t, time.Hour, ApprovalFor([]Policy{p}, false).ValidFor)
 }
 
 func TestResolve_Writes(t *testing.T) {
@@ -439,9 +483,9 @@ func TestDifferences(t *testing.T) {
 
 // everything sets each setting, with values that differ from the defaults.
 const everything = `{
-	"analysisWindow": "3d", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
+	"analysisWindow": "3d", "applyWith": "pullRequest", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
 	"cooldownPeriod": "2d", "excludeContainers": ["sidecar", "proxy"], "fitProfileMinConfidence": 61,
-	"fitProfileMode": "auto", "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
+	"fitProfileMode": "auto", "keepHigherGitValues": false, "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
 	"recommendationPolicy": {
 		"memoryRequestPercentile": 91,
 		"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},

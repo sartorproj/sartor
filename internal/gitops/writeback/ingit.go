@@ -99,7 +99,7 @@ func Check(ctx context.Context, p provider.Provider, req Request) ([]Restored, e
 		if err != nil {
 			return nil, err
 		}
-		_, _, short, _, err := renderOpen(ctx, p, files, req, open)
+		_, _, short, _, err := renderOpen(ctx, p, files, req, open, false)
 		if short == nil {
 			return nil, err
 		}

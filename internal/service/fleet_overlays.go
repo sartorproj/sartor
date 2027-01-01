@@ -26,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/savings"
 )
@@ -58,11 +59,14 @@ type FleetEvent struct {
 	// merge is rolled out.
 	Time string `json:"time"`
 	// Type is merged.
-	Type     string `json:"type"`
-	Provider string `json:"provider,omitempty"`
-	Number   int    `json:"number"`
-	URL      string `json:"url,omitempty"`
-	Cluster  string `json:"cluster"`
+	Type string `json:"type"`
+	// ApplyWith is as in VerifiedChange. Without a pull request, Number is 0.
+	ApplyWith policies.ApplyWith `json:"applyWith"`
+	ChangeID  string             `json:"changeId,omitempty"`
+	Provider  string             `json:"provider,omitempty"`
+	Number    int                `json:"number"`
+	URL       string             `json:"url,omitempty"`
+	Cluster   string             `json:"cluster"`
 	// Namespace and Tailoring name the Tailoring. Without one, Namespace is that of
 	// the workload, and Workload is set.
 	Namespace string           `json:"namespace"`
@@ -148,7 +152,7 @@ func fleetChanges(items []autoscalingv1alpha1.Tailoring, q FleetQuery, start tim
 				continue
 			}
 			e := FleetEvent{
-				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged,
+				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged, ApplyWith: applyWithOf(c), ChangeID: c.ID,
 				Provider: c.Provider, Number: c.PRNumber, URL: c.PRUrl,
 				Cluster: q.cluster(target), Namespace: t.Namespace, Tailoring: nameOf(t), Workload: changedWorkload(t, target),
 				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),

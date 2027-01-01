@@ -26,6 +26,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/savings"
 	"github.com/sartorproj/sartor/internal/store"
@@ -93,14 +94,25 @@ type VerificationCounts struct {
 	Inconclusive    int `json:"inconclusive"`
 }
 
-// VerifiedChange is one merged pull or merge request.
+// applyWithOf tells how c got to the workload.
+func applyWithOf(c *autoscalingv1alpha1.ChangeRecord) policies.ApplyWith {
+	if c.Applied != nil {
+		return policies.ApplyWithAgent
+	}
+	return policies.ApplyWithPullRequest
+}
+
+// VerifiedChange is one merged pull or merge request, or a change that an agent applied.
 type VerifiedChange struct {
 	Cluster string `json:"cluster"`
 	// Namespace and Tailoring name the Tailoring. Without one, Namespace is that of
 	// the workload, and Workload is set.
-	Namespace string                                `json:"namespace"`
-	Tailoring string                                `json:"tailoring,omitempty"`
-	Workload  *ChangedWorkload                      `json:"workload,omitempty"`
+	Namespace string           `json:"namespace"`
+	Tailoring string           `json:"tailoring,omitempty"`
+	Workload  *ChangedWorkload `json:"workload,omitempty"`
+	// ApplyWith is pullRequest, or agent for a change without one.
+	ApplyWith policies.ApplyWith                    `json:"applyWith"`
+	ChangeID  string                                `json:"changeId,omitempty"`
 	Provider  string                                `json:"provider,omitempty"`
 	PRNumber  int                                   `json:"prNumber"`
 	PRUrl     string                                `json:"prUrl,omitempty"`
@@ -261,7 +273,7 @@ func BuildVerifiedSavings(items []autoscalingv1alpha1.Tailoring, prices SavingsP
 			}
 			row := VerifiedChange{
 				Cluster: changeTarget(t, c).Cluster, Namespace: t.Namespace, Tailoring: nameOf(t), Workload: changedWorkload(t, changeTarget(t, c)),
-				Provider: c.Provider, PRNumber: c.PRNumber, PRUrl: c.PRUrl, Phase: verificationPhase(c),
+				ApplyWith: applyWithOf(c), ChangeID: c.ID, Provider: c.Provider, PRNumber: c.PRNumber, PRUrl: c.PRUrl, Phase: verificationPhase(c),
 				MergedAt: timeText(c.MergedAt), RolledOutAt: timeText(c.RolledOutAt),
 			}
 			if v := c.Verification; v != nil {

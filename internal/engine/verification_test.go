@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -113,4 +114,65 @@ func TestVerifyChanges_WaitsForARun(t *testing.T) {
 
 	history.Runs = append(history.Runs, metrics.Run{Name: "after", Start: rolledOut.Add(90 * time.Hour), State: metrics.RunSucceeded, Containers: usage})
 	assert.Equal(t, autoscalingv1alpha1.VerificationVerified, observe(waiting, 91*time.Hour).Phase)
+}
+
+// TestVerifyChanges_PartlyRead has a merged pull request while some signals can't be read. Only an
+// OOM kill more than before decides at once.
+func TestVerifyChanges_PartlyRead(t *testing.T) {
+	rolledOut := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	kills := func(n int32, atLeast bool) metrics.SafetySignals {
+		return metrics.SafetySignals{OOMKills: &n, OOMKillsAtLeast: atLeast}
+	}
+	values := autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("1Gi")}}
+	for name, tt := range map[string]struct {
+		before *int32
+		read   map[string]metrics.SafetySignals
+		// first is the phase an hour after the rollout, and last the one a day after the observation.
+		first, last autoscalingv1alpha1.VerificationPhase
+	}{
+		"a kill": {ptr.To[int32](0), map[string]metrics.SafetySignals{"app": kills(1, false)},
+			autoscalingv1alpha1.VerificationRegressed, autoscalingv1alpha1.VerificationRegressed},
+		"a kill, maybe more": {ptr.To[int32](0), map[string]metrics.SafetySignals{"app": kills(1, true)},
+			autoscalingv1alpha1.VerificationRegressed, autoscalingv1alpha1.VerificationRegressed},
+		"no kill that is known": {ptr.To[int32](0), map[string]metrics.SafetySignals{"app": kills(0, true)},
+			autoscalingv1alpha1.VerificationObserving, autoscalingv1alpha1.VerificationInconclusive},
+		"nothing": {ptr.To[int32](0), nil,
+			autoscalingv1alpha1.VerificationObserving, autoscalingv1alpha1.VerificationInconclusive},
+		"a kill of a container that the pull request doesn't change": {ptr.To[int32](0), map[string]metrics.SafetySignals{"side": kills(3, false)},
+			autoscalingv1alpha1.VerificationObserving, autoscalingv1alpha1.VerificationInconclusive},
+		"a kill, but nobody knows how many there were before": {nil, map[string]metrics.SafetySignals{"app": kills(1, false)},
+			autoscalingv1alpha1.VerificationObserving, autoscalingv1alpha1.VerificationInconclusive},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := rolledOut
+			r := &Engine{Now: func() time.Time { return now }}
+			src := &metricstest.Source{
+				GetSafetySignalsFunc: func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+					return tt.read, errors.New("query timed out")
+				},
+			}
+			current := map[string]autoscalingv1alpha1.ResourceRequirements{"app": values, "side": values}
+			in := analysis.Input{Now: r.Now, View: analysis.WorkloadView{Current: current}}
+			c := &autoscalingv1alpha1.ChangeRecord{
+				PRNumber: 1, Written: []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: values}},
+				Baseline:       []autoscalingv1alpha1.ContainerSignals{{Name: "app", OOMKills: tt.before, CPUThrottledPercent: ptr.To[int32](0)}},
+				BaselineWindow: &metav1.Duration{Duration: 7 * 24 * time.Hour}, RolledOutAt: &metav1.Time{Time: rolledOut},
+				Verification: &autoscalingv1alpha1.ChangeVerification{
+					Phase: autoscalingv1alpha1.VerificationObserving, ObserveUntil: &metav1.Time{Time: rolledOut.Add(verificationPeriod)},
+				},
+			}
+			now = rolledOut.Add(time.Hour)
+			r.observe(t.Context(), src, c, in, logr.Discard())
+			assert.Equal(t, tt.first, c.Verification.Phase, c.Verification.Message)
+			assert.Equal(t, tt.first == autoscalingv1alpha1.VerificationRegressed, c.Verification.After != nil)
+			if tt.first == autoscalingv1alpha1.VerificationRegressed {
+				assert.Contains(t, c.Verification.Message, "Container app was OOM-killed")
+				return
+			}
+			now = rolledOut.Add(verificationPeriod + signalsTimeout)
+			r.observe(t.Context(), src, c, in, logr.Discard())
+			assert.Equal(t, tt.last, c.Verification.Phase)
+			assert.Contains(t, c.Verification.Message, "query timed out")
+		})
+	}
 }

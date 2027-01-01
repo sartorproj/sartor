@@ -177,7 +177,10 @@ func (q *ChangeQuery) Selects(c *Change) bool {
 }
 
 // phaseOf is Change.Phase for a row of changes.
-const phaseOf = `CASE WHEN h.state = 'closed' THEN CASE WHEN h.record->>'ignored' = 'true' THEN 'ignored' ELSE 'closed' END WHEN h.state <> 'merged' THEN 'opened'
+const phaseOf = `CASE WHEN h.record->'applied'->>'phase' IN ('Undoing', 'Undone') THEN 'undone' WHEN h.record->'applied'->>'phase' = 'Superseded' THEN 'superseded'
+	WHEN h.record->'applied'->>'phase' = 'Failed' THEN 'failed' WHEN h.record->'applied' IS NOT NULL AND (h.state = 'open'
+		OR h.state = 'merged' AND h.record->>'rolledOutAt' IS NULL AND COALESCE(h.record->'verification'->>'phase', '') NOT IN ('Verified', 'Regressed', 'Inconclusive')) THEN 'applying'
+	WHEN h.state = 'closed' THEN CASE WHEN h.record->>'ignored' = 'true' THEN 'ignored' ELSE 'closed' END WHEN h.state <> 'merged' THEN 'opened'
 	ELSE CASE h.record->'verification'->>'phase'
 		WHEN 'Verified' THEN 'verified' WHEN 'Regressed' THEN 'regressed' WHEN 'Inconclusive' THEN 'inconclusive'
 		ELSE CASE WHEN h.record->>'rolledOutAt' IS NULL THEN 'merged' ELSE 'rolledOut' END END END`
@@ -287,6 +290,18 @@ func (r *Reader) Current(ctx context.Context, id string) (current string, err er
 type Turn struct {
 	Time  time.Time
 	Phase Phase
+}
+
+// Known tells which of these changes were ever opened or applied from here.
+func (r *Reader) Known(ctx context.Context, ids []string) (map[string]bool, error) {
+	known := map[string]bool{}
+	err := r.db.Query(ctx, func(rows pgx.Rows) error {
+		var id string
+		err := rows.Scan(&id)
+		known[id] = true
+		return err
+	}, "SELECT id FROM changes WHERE id = ANY($1) UNION ALL SELECT id FROM change_proposals WHERE id = ANY($1)", ids)
+	return known, err
 }
 
 // Turns returns those of c, the oldest first. Its record doesn't have them.

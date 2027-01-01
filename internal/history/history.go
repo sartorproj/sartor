@@ -124,7 +124,7 @@ func ChangesOf(t *autoscalingv1alpha1.Tailoring, cluster string) []Change {
 		changes = append(changes, Change{
 			ID: changeID(tailoring, &record, cluster), Workload: In(cluster, target), Record: record,
 			Tailoring: tailoring, TailoringCluster: cluster,
-			Ignored: t.Status.Ignored && record.PRNumber == t.Status.PRNumber && record.PRUrl == t.Status.PRUrl,
+			Ignored: t.Status.Ignored && record.Applied == nil && record.PRNumber == t.Status.PRNumber && record.PRUrl == t.Status.PRUrl,
 		})
 	}
 	return changes

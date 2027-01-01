@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +225,12 @@ func TestReconcile_CorrectsTheOpenPullRequestDuringTheCooldown(t *testing.T) {
 	fx.now = fx.now.Add(7 * time.Hour)
 	_, tl = fx.reconcile(t, "web")
 	assert.Equal(t, "CooldownActive", reason(tl, ConditionTypeReady))
-	assert.Len(t, fx.git.Calls, calls, "the change record shows there is nothing left to correct")
+	assert.Empty(t, notCompared(fx.git.Calls[calls:]), "the change record shows there is nothing left to correct")
+}
+
+// notCompared returns the calls that do more than read the base branch.
+func notCompared(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c == "GetFileContent main:"+mmPath })
 }
 
 func TestReconcile_CorrectsTheOpenPullRequestBelowTheThreshold(t *testing.T) {
@@ -295,7 +301,7 @@ func TestReconcile_LeavesTheOpenPullRequestAlone(t *testing.T) {
 			require.NoError(t, fx.client.Status().Update(fx.ctx, tl))
 			calls := len(fx.git.Calls)
 			fx.reconcile(t, "web")
-			assert.Len(t, fx.git.Calls, calls)
+			assert.Empty(t, notCompared(fx.git.Calls[calls:]))
 		})
 	}
 }
@@ -371,7 +377,7 @@ func TestReconcile_RaisesTheOpenPullRequest(t *testing.T) {
 				fx.reconcile(t, "web")
 			}
 			assert.Equal(t, commits, fx.git.Commits())
-			assert.Len(t, fx.git.Calls, calls, "Git isn't even asked")
+			assert.Empty(t, notCompared(fx.git.Calls[calls:]), "the pull request isn't even read")
 			require.Len(t, fx.git.PullRequests(), 1)
 			assert.Equal(t, "open", fx.git.PullRequests()[0].State)
 		})
@@ -456,7 +462,7 @@ func TestReconcile_DoesNotRaiseTheOpenPullRequest(t *testing.T) {
 			change(fx)
 			calls := len(fx.git.Calls)
 			fx.reconcile(t, "web")
-			assert.Len(t, fx.git.Calls, calls)
+			assert.Empty(t, notCompared(fx.git.Calls[calls:]))
 		})
 	}
 }

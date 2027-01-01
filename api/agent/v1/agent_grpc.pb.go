@@ -11,7 +11,9 @@
 // have different versions, so this file only ever gets additions, and each side
 // ignores messages it doesn't know.
 //
-// There is no message that makes an agent change a workload.
+// Three messages make an agent change pods: ApplyChange, UndoChange and SetBrake. An
+// agent only follows them where that was turned on in its cluster, within its own
+// limits, and never changes anything but the cpu and memory of pods.
 
 package agentv1
 

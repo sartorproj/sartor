@@ -55,8 +55,12 @@ type InterceptorConfig struct {
 	MaxMemory *resource.Quantity
 	// Enabled indicates if the interceptor is active.
 	Enabled bool
-	// Patched is called after a workload was patched. It can be nil.
-	Patched func(event OOMEvent, newLimit *resource.Quantity)
+	// Held reports whether pods of a workload get their resources from somewhere else
+	// than its template. Raising the template wouldn't help them then. It can be nil.
+	Held func(ctx context.Context, namespace, kind, name string) (bool, error)
+	// Patched is called after a workload was patched. before is the limit that the workload
+	// had, or nil without one. It can be nil.
+	Patched func(event OOMEvent, before, newLimit *resource.Quantity)
 }
 
 // Interceptor watches for OOMKilled events and patches workloads.
@@ -210,6 +214,16 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 		return skipped("Container %s is excluded by Tailoring %s", event.ContainerName, tailoring.Name), nil
 	}
 
+	if i.config.Held != nil {
+		held, err := i.config.Held(ctx, event.Namespace, event.OwnerKind, event.OwnerName)
+		if err != nil {
+			return skipped("Failed to find out where the resources come from: %v", err), err
+		}
+		if held {
+			return skipped("The resources of %s/%s are changed in the cluster", event.OwnerKind, event.OwnerName), nil
+		}
+	}
+
 	logger.Info("Handling OOM event",
 		"namespace", event.Namespace,
 		"pod", event.PodName,
@@ -242,6 +256,17 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 		return skipped("Unable to calculate new memory limit"), nil
 	}
 
+	// The pod can have less than the workload gives new ones.
+	var before *resource.Quantity
+	if c := containerNamed(podSpec, event.ContainerName); c != nil {
+		if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+			if limit.Cmp(*newLimit) > 0 {
+				return skipped("The workload already has a memory limit of %s", limit.String()), nil
+			}
+			before = &limit
+		}
+	}
+
 	changed, err := i.patchWorkload(ctx, obj, podSpec, event, newLimit)
 	if err != nil {
 		return &PatchResult{
@@ -251,7 +276,7 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 	}
 
 	if changed && i.config.Patched != nil {
-		i.config.Patched(event, newLimit)
+		i.config.Patched(event, before, newLimit)
 	}
 
 	return &PatchResult{
@@ -260,6 +285,15 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 		Message:        fmt.Sprintf("Memory limit increased from %s to %s", event.CurrentMemoryLimit.String(), newLimit.String()),
 		TailoringName:  tailoring.Name,
 	}, nil
+}
+
+func containerNamed(spec *corev1.PodSpec, name string) *corev1.Container {
+	for i := range spec.Containers {
+		if spec.Containers[i].Name == name {
+			return &spec.Containers[i]
+		}
+	}
+	return nil
 }
 
 // lastPatchTime returns when the interceptor last patched the workload.

@@ -23,15 +23,29 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
 // raised plans a raise for the container app, which has 500m and 512Mi and should have 750m
 // and 615Mi.
 func raised(t *testing.T, change func(*autoscalingv1alpha1.Tailoring, *Basis, *Short)) (*Raised, error) {
+	t.Helper()
+	tl, basis, objects := toRaise(t)
+	short := Short{Container: "app", Memory: true}
+	if change != nil {
+		change(tl, basis, &short)
+	}
+	e := &Engine{Store: store.Kubernetes{Client: objects}}
+	return e.PlanRaise(t.Context(), tl, wbAtelier("", wbControllerNS), basis, []Short{short}, "Why. ", logr.Discard())
+}
+
+// toRaise returns the workload of raised, with what the engine reads.
+func toRaise(t *testing.T) (*autoscalingv1alpha1.Tailoring, *Basis, client.Client) {
 	t.Helper()
 	tl := mmTailoring("api")
 	now := autoscalingv1alpha1.ResourceRequirements{Requests: values("500m", "512Mi"), Limits: values("500m", "512Mi")}
@@ -43,13 +57,7 @@ func raised(t *testing.T, change func(*autoscalingv1alpha1.Tailoring, *Basis, *S
 		KilledAt:    map[string]*resource.Quantity{"app": q("512Mi")},
 		ThrottledAt: map[string]*resource.Quantity{"app": q("500m")},
 	}
-	short := Short{Container: "app", Memory: true}
-	if change != nil {
-		change(tl, basis, &short)
-	}
-	objects := fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(fitProfile(mmTailoringNS, "percentile", "")).Build()
-	e := &Engine{Store: store.Kubernetes{Client: objects}}
-	return e.PlanRaise(t.Context(), tl, wbAtelier("", wbControllerNS), basis, []Short{short}, "Why. ", logr.Discard())
+	return tl, basis, fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(fitProfile(mmTailoringNS, "percentile", "")).Build()
 }
 
 func TestPlanRaise(t *testing.T) {
@@ -160,6 +168,18 @@ func TestPlanRaise_Blocked(t *testing.T) {
 			assert.NotEmpty(t, r.After, "the values are known")
 		})
 	}
+}
+
+// The fix of an alert is a pull request, and the workload gets its changes without one.
+func TestPlanRaise_AppliedWithoutGit(t *testing.T) {
+	tl, basis, objects := toRaise(t)
+	e := &Engine{Store: store.Kubernetes{Client: objects}, decided: &Decided{Agent: &writeback.AgentTarget{Live: basis.Live}}}
+	r, err := e.PlanRaise(t.Context(), tl, wbAtelier("", wbControllerNS), basis, []Short{{Container: "app", Memory: true}}, "Why. ", logr.Discard())
+	require.NoError(t, err)
+	require.NotNil(t, r.Blocked)
+	assert.Equal(t, ReasonAppliedWithoutGit, r.Blocked.Reason)
+	assert.Equal(t, "615Mi", r.After[0].Limits.Memory.String(), "the values are known")
+	assert.Empty(t, r.Request.Updates)
 }
 
 func TestPlanRaise_OnlyTheContainer(t *testing.T) {

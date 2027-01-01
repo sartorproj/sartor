@@ -43,6 +43,8 @@ type foundWorkload struct {
 	// ignored is true after a pull request with the label sartor-ignore for a workload
 	// without a Tailoring. The status of a Tailoring says so itself.
 	ignored bool
+	// open is true while there is a pull request.
+	open bool
 }
 
 // gather returns the workloads in scope with a Tailoring, and those that the agents sent.
@@ -71,11 +73,12 @@ func (h *handler) gather(ctx context.Context, scope access.Scope, name string) (
 		}
 		index[w] = len(out)
 		if store.WithoutTailoring(m.tailoring) {
-			out = append(out, foundWorkload{Workload: w, ignored: m.tailoring.Status.Ignored})
+			out = append(out, foundWorkload{Workload: w, ignored: m.tailoring.Status.Ignored, open: fleet.PullRequestOpen(m.tailoring)})
 			continue
 		}
 		out = append(out, foundWorkload{
 			Workload: w, tailoring: m.tailoring, fitProfile: profileOf[profileKey{store.ClusterOf(m.tailoring), fitProfileOf(m.tailoring)}],
+			open: fleet.PullRequestOpen(m.tailoring),
 		})
 	}
 	if h.Agents != nil && h.Database != nil {
@@ -149,7 +152,7 @@ func (h *handler) atelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, er
 func (w *foundWorkload) input(atelier *autoscalingv1alpha1.Atelier) policies.Input {
 	in := policies.Input{
 		Workload: policies.Workload(w.Workload), Annotations: w.annotations, NamespaceAnnotations: w.ofNamespace,
-		Tailoring: w.tailoring, FitProfile: w.fitProfile, Atelier: atelier,
+		Tailoring: w.tailoring, FitProfile: w.fitProfile, Atelier: atelier, PullRequestOpen: w.open,
 	}
 	if w.tailoring != nil {
 		in.TailoringCluster = store.ClusterOf(w.tailoring)
@@ -177,30 +180,26 @@ func (h *handler) inputOf(ctx context.Context, w *foundWorkload) (policies.Input
 
 // blocks returns what stops pull requests for a workload in this cluster, whatever
 // its settings are.
-func (h *handler) blocks(ctx context.Context, cluster string) ([]policies.Block, error) {
-	var place *clusters.Place
+func (h *handler) blocks(ctx context.Context, cluster string) (out []policies.Block, place *clusters.Place, err error) {
 	if h.Agents != nil {
 		places, err := h.Agents.Places(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if i := slices.IndexFunc(places, func(p clusters.Place) bool { return p.Name == cluster }); i >= 0 {
-			place = &places[i]
-		}
+		place = fleet.PlaceNamed(places, cluster)
 	}
 	if place == nil || place.Controller {
 		return []policies.Block{{Code: policies.BlockControllerRunning,
-			Message: "A controller analyzes this workload. Policies and overrides only count once the agent of the cluster has replaced it"}}, nil
+			Message: "A controller analyzes this workload. Policies and overrides only count once the agent of the cluster has replaced it"}}, place, nil
 	}
-	var out []policies.Block
 	if h.Fleet == nil || !h.Fleet.WriteToGit {
-		out = append(out, policies.Block{Code: policies.BlockWritesDisabled, Message: "This server doesn't write to Git"})
+		out = append(out, policies.Block{Code: policies.BlockWritesDisabled, Message: "This server changes nothing, because " + service.WritesOff})
 	}
 	if !place.Complete || !place.Connected {
 		out = append(out, policies.Block{Code: policies.BlockClusterUnavailable,
 			Message: "The agent of the cluster isn't connected, or hasn't sent everything yet"})
 	}
-	return out, nil
+	return out, place, nil
 }
 
 func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettingsRequestObject) (GetEffectiveSettingsResponseObject, error) {
@@ -212,7 +211,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	if err != nil {
 		return nil, err
 	}
-	others, err := h.blocks(ctx, w.Cluster)
+	others, place, err := h.blocks(ctx, w.Cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -221,9 +220,18 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 		others = append(others, policies.Block{Code: policies.BlockNoTailoring,
 			Message: "The workload has no Tailoring and no policy applies to it, so it isn't analyzed"})
 	}
-	if policies.ApprovalFor(policies.Matching(in.Policies, in.Workload)) != nil && !h.canApprove() {
+	matching := policies.Matching(in.Policies, in.Workload)
+	terms := policies.ApprovalFor(matching, resolved.Agent)
+	if terms != nil && !h.canApprove() {
 		others = append(others, policies.Block{Code: policies.BlockSignInRequired,
 			Message: "A policy requires an approval, and nobody can approve anything, because people can't sign in to this server"})
+	}
+	if resolved.Agent && h.Database != nil && (place == nil || !place.Controller) {
+		more, err := h.agentBlocks(ctx, place, in.Workload, matching, in.Override, terms.AllowSelf)
+		if err != nil {
+			return nil, err
+		}
+		others = append(others, more...)
 	}
 	if w.ignored {
 		others = append(others, policies.Block{Code: policies.BlockIgnored, Message: policies.IgnoredMessage})
@@ -240,7 +248,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	}
 	blocks := append(append([]policies.Block{}, resolved.Blocks...), others...)
 	out.Writes = EffectiveWrites{
-		Enabled: len(blocks) == 0, BlockedBy: blocks, WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
+		Enabled: len(blocks) == 0, ApplyWith: ApplyWith(resolved.ApplyWith()), BlockedBy: blocks, WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
 	}
 	return out, nil
 }

@@ -58,6 +58,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/tunnel"
 )
 
@@ -401,6 +402,41 @@ func TestHub_KeepsWhatCannotBeRead(t *testing.T) {
 	a.store(a.objects([]*agentv1.Object{db}))
 	a.store(end())
 	assert.Equal(t, []string{"StatefulSet/db=1"}, f.names())
+}
+
+// An agent that isn't allowed to apply changes any more doesn't read what it applied before, and new
+// pods still get those values.
+func TestHub_KeepsWhatWasApplied(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	applied := object("AppliedResources", "applied", "1")
+	applied.Key.Group = "autoscaling.sartorproj.io"
+	report := func(state agentv1.CollectorState) *agentv1.ConnectRequest {
+		m := reportOf(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE)
+		m.GetReport().Collectors = append(m.GetReport().Collectors, &agentv1.Collector{Group: "autoscaling.sartorproj.io", Kind: "AppliedResources", State: state})
+		return m
+	}
+	connected := func(report *agentv1.ConnectRequest, objects ...*agentv1.Object) []string {
+		a := f.connect(r, config, false, helloOf("shop", "1.4.0"))
+		a.welcome()
+		a.store(report)
+		a.store(begin())
+		a.store(a.objects(objects))
+		a.store(end())
+		a.send(a.heartbeat())
+		require.NotNil(t, a.receive().GetHeartbeatReply())
+		return f.names()
+	}
+	web := object("Deployment", "web", "1")
+	both := []string{"AppliedResources/applied=1", "Deployment/web=1"}
+	assert.Equal(t, both, connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web, applied))
+	assert.Equal(t, both, connected(reportOf(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web))
+	assert.Equal(t, both, connected(report(agentv1.CollectorState_COLLECTOR_STATE_FORBIDDEN), web))
+	assert.Equal(t, both, connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web, applied))
+	assert.Equal(t, both[1:], connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web), "somebody has deleted it")
+	connected(report(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE), web, applied)
+	assert.Equal(t, both[1:], connected(report(agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED), web))
 }
 
 func TestHub_LeavesOutWhatTheDatabaseCannotKeep(t *testing.T) {
@@ -1034,7 +1070,7 @@ func TestHub_SendStatus(t *testing.T) {
 		if want == "" {
 			require.NoError(t, err)
 		} else {
-			require.EqualError(t, err, want)
+			require.EqualError(t, err, "the agent said: "+want)
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
@@ -1042,6 +1078,86 @@ func TestHub_SendStatus(t *testing.T) {
 	require.ErrorIs(t, r.hub.SendStatus(ctx, "shop", &agentv1.TailoringStatus{}), context.DeadlineExceeded)
 	require.NoError(t, a.stream.CloseSend())
 	require.ErrorIs(t, r.hub.SendStatus(t.Context(), "shop", &agentv1.TailoringStatus{}), ErrNotConnected)
+}
+
+// TestHub_ApplyLimits has what an agent allows. The server takes one that says it in a way it can't
+// read for one that doesn't say it.
+func TestHub_ApplyLimits(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	for _, tt := range []struct {
+		limits *agentv1.ApplyLimits
+		want   *podvalues.Limits
+	}{
+		{&agentv1.ApplyLimits{MaxDecreasePercent: 30}, &podvalues.Limits{MaxDecreasePercent: 30}},
+		{&agentv1.ApplyLimits{MaxDecreasePercent: 30, CpuFloor: "much"}, nil},
+		{&agentv1.ApplyLimits{}, &podvalues.Limits{}},
+		{nil, nil},
+	} {
+		hello := helloOf("shop", "1.4.0", agentlink.CapabilityApply)
+		hello.GetHello().ApplyLimits = tt.limits
+		f.connect(r, config, false, hello).welcome()
+		places, err := f.store.Places(t.Context())
+		require.NoError(t, err)
+		require.Len(t, places, 1)
+		assert.Equal(t, tt.want, places[0].ApplyLimits)
+	}
+}
+
+// TestHub_ChangesWithoutGit has the messages about changes without Git. An agent that refused one doesn't have
+// it. After any other error, nobody knows.
+func TestHub_ChangesWithoutGit(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	a := f.connect(r, config, false, helloOf("shop", "1.4.0"))
+	a.welcome()
+	require.ErrorContains(t, r.hub.SetBrake(t.Context(), "shop", &agentv1.SetBrake{}), "no capability "+agentlink.CapabilityApply)
+	a = f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityApply))
+	a.welcome()
+	for name, ask := range map[string]struct {
+		send func() error
+		id   func(*agentv1.ConnectResponse) (id uint64, content string)
+	}{
+		"apply": {
+			func() error { return r.hub.ApplyChange(t.Context(), "shop", &agentv1.ApplyChange{Change: "c1"}) },
+			func(m *agentv1.ConnectResponse) (uint64, string) {
+				return m.GetApplyChange().GetId(), m.GetApplyChange().GetChange()
+			},
+		},
+		"undo": {
+			func() error { return r.hub.UndoChange(t.Context(), "shop", &agentv1.UndoChange{Change: "c1"}) },
+			func(m *agentv1.ConnectResponse) (uint64, string) {
+				return m.GetUndoChange().GetId(), m.GetUndoChange().GetChange()
+			},
+		},
+		"brake": {
+			func() error { return r.hub.SetBrake(t.Context(), "shop", &agentv1.SetBrake{BrakeId: "c1"}) },
+			func(m *agentv1.ConnectResponse) (uint64, string) {
+				return m.GetSetBrake().GetId(), m.GetSetBrake().GetBrakeId()
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, answer := range []*agentv1.CommandResult{{}, {Error: "no", Refused: true}, {Error: "the API server is away"}} {
+				done := make(chan error, 1)
+				go func() { done <- ask.send() }()
+				id, content := ask.id(a.receive())
+				assert.Equal(t, "c1", content)
+				answer.Id = id
+				a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: answer}})
+				err := <-done
+				var refused *RefusedError
+				assert.Equal(t, answer.GetRefused(), errors.As(err, &refused))
+				if answer.GetError() == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, answer.GetError())
+				}
+			}
+		})
+	}
 }
 
 // Forecasts are only for the connection they were made for: another one needs all of them.

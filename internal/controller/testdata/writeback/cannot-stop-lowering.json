@@ -298,6 +298,7 @@
     "log": [
       "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",
       "\"level\"=0 \"msg\"=\"Cooldown period not elapsed, skipping PR creation\"",
+      "\"level\"=0 \"msg\"=\"The recommendation can't be compared with Git now\" \"error\"=\"bad credentials\"",
       "\"msg\"=\"Failed to correct the open pull request\" \"error\"=\"bad credentials\""
     ],
     "queries": 20,

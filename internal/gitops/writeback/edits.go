@@ -160,6 +160,8 @@ type Previewed struct {
 	Body    string
 	// SetsBack is true when it sets back what the open pull request lowers in Git, like in Check.
 	SetsBack bool
+	// Kept says which values stay as they are in Git, and why.
+	Kept []string
 }
 
 // Preview returns what Apply would change in Git now, and writes nothing. With closing, the open
@@ -192,7 +194,7 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 		if out.Edits, err = req.editsOf(files, r.changes); err != nil {
 			return nil, err
 		}
-		out.Updates, out.Body = raising.Updates, raising.describe().Body
+		out.Updates, out.Body, out.Kept = raising.Updates, raising.describe().Body+keptSection(raising), raising.kept
 	}
 	if open == nil {
 		return out, nil
@@ -223,6 +225,10 @@ func renderNew(files map[string][]byte, req Request) (Request, *rendered, error)
 	if err != nil || raising.nothingToRaise() {
 		return raising, &rendered{}, err
 	}
+	if raising.keeps(nil) {
+		keeping, r, _, err := raising.renderKeeping(files, files[req.Path], nil, false)
+		return keeping, r, err
+	}
 	r, err := render(files, raising, raising.Updates)
 	if err != nil {
 		return raising, nil, err
@@ -235,13 +241,17 @@ func previewOpen(ctx context.Context, p provider.Provider, req Request, open *pr
 	if err != nil {
 		return nil, err
 	}
-	req, r, short, _, err := renderOpen(ctx, p, files, req, open)
+	req, r, short, _, err := renderOpen(ctx, p, files, req, open, false)
 	if err != nil {
 		return nil, err
 	}
 	edits, err := req.editsOf(files, r.changes)
-	low := req.belowGit(short.Restored)
+	low := short.Restored
+	if !short.notLive {
+		low = req.belowGit(low)
+	}
 	return &Previewed{
-		Edits: edits, Updates: together(req.Updates, BackTo(low)), Body: req.describeWhole(short.Corrections).Body, SetsBack: len(low) > 0,
+		Edits: edits, Updates: together(req.Updates, BackTo(low)), SetsBack: len(low) > 0, Kept: req.kept,
+		Body: req.describeWhole(short.Corrections).Body + keptSection(req),
 	}, err
 }

@@ -70,7 +70,12 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `approval.ended` | A request or an approval ended without being used, for example because it expired. `details.message` says why |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows. When the values go into a pull request that is open already, no `change.opened` follows, and `/changes/{change}` with that id answers with the change of that pull request, [with few exceptions](policies.md#approvals) |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
-| `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
+| `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged, or applied by an agent |
+| `change.applying` | The agent of a cluster is about to be asked for a [change without Git](policies.md#changes-without-git). `details.approvedBy` says who approved it. The result is `started`, and webhooks don't get it |
+| `change.accepted`, `change.applied`, `change.rolled_out` | The agent has the change, new pods get its values, and all pods have them |
+| `change.failed`, `change.superseded` | The agent refused it or doesn't go on, or the workload got other values |
+| `change.undo`, `change.undone` | Somebody asked to undo a change, or Sartor did because the workload got worse, and it is done |
+| `changes.pause`, `changes.stop`, `changes.resume` | All changes of the agent in a cluster or a namespace were paused, stopped, or go on. Also when the agent paused them by itself after it had to undo several, and when somebody did it in the cluster. `details.inCluster` is true then |
 | `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later or changes, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP or for an alert, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
@@ -78,7 +83,7 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 - **`address`** is what connected to the server. Behind proxies that add to `X-Forwarded-For`, set `--trusted-proxies` to their number, and it is the client's. **`requestId`** is also in the header `X-Request-Id` of the answer. `actor.client` is the MCP client or its user agent.
 - **`change.*`** events are found by looking at the Tailorings, so they can appear some minutes after their `time`. The actor is always Sartor, not who merged the pull request. Those opened before the server had audit events get no `change.opened`. `details.tailoring` has the `cluster`, `namespace` and `name` of the Tailoring, which can be in another cluster than the workload. It is absent when the workload has none.
 - **Who** did it is known as well as the API key tells. All keys in the Secret look the same, so create one in the database for each person or system. The commands `server keys` and `server clusters` can't tell who runs it.
-- **Not recorded** are requests that only read, except for logs, requests without a valid API key, bootstrap tokens that are unknown, expired or revoked, and what is done with `kubectl` or in Git without Sartor.
+- **Not recorded** are requests that only read, except for logs, requests without a valid API key, bootstrap tokens that are unknown, expired or revoked, and what is done with `kubectl` or in Git without Sartor, except for a stop or the end of a pause of the agent.
 - **Secrets** are never in an event. Tokens and passwords in error messages are replaced.
 - **A key for some clusters** sees only the events in them.
 - **Nothing can change or delete single events** over the API.

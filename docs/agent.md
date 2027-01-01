@@ -10,7 +10,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 |---|---|
 | **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
 | **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
-| **Writes** | The status of Tailorings, and with [`--forecast-bind-address`](#answering-keda-with-the-forecast) the forecasts, in ConfigMaps. The server can't make it change a workload. A forecast only has an effect where the ScaledObject has the trigger, which Sartor adds only over Git. KEDA then scales on it without Git, within the limits of that ScaledObject, and never to fewer pods than its other triggers ask for, unless somebody adds a formula (`scalingModifiers`) |
+| **Writes** | The status of Tailorings, and with [`--forecast-bind-address`](#answering-keda-with-the-forecast) the forecasts, in ConfigMaps. The server can't make it change a workload. A forecast only has an effect where the ScaledObject has the trigger, which Sartor adds only over Git. KEDA then scales on it without Git, within the limits of that ScaledObject, and never to fewer pods than its other triggers ask for, unless somebody adds a formula (`scalingModifiers`). With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
 
@@ -48,6 +48,68 @@ With `--measure-pod-starts`, the agent measures how long new pods take from thei
 The agent measures Deployments and StatefulSets that a ScaledObject scales. Only pods that are added to running ones count, not those of a rollout. It sends the times of the last 50 starts of each workload, and nothing else about the pods. The server uses those of the last 30 days.
 
 To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.yaml`, and add `--measure-pod-starts` to the arguments of the agent. The role lets it read all pods.
+
+### Changes of running pods
+
+With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It only does that for workloads that [a policy](policies.md#changes-without-git) selects for it, after a person has approved the change. It is off by default, needs Kubernetes 1.36 or newer, and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
+
+- **Running pods** are changed in place, without a restart: first one, and if that does well for 10 minutes, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
+- **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload.
+- **If pods get worse,** the agent undoes the change by itself, without asking again. It looks for this as long as new pods get the values, also long after the change is done and when other changes came later:
+  - A container runs out of memory, and the values gave it less than the workload does.
+  - Pods restart or aren't ready within 72 hours after a change took something away.
+  - Kubernetes rejects new pods because of the values, for example after somebody added a LimitRange or an admission policy. It doesn't undo the change when others are the reason: a webhook that fails, or a full quota although the pods don't ask for more than in the workload.
+- **An undo** first brings back the values from before the change. If those are too small as well, the pods get the values of their workload. Running pods only get CPU and memory back, and never lose any. After 3 changes that had to be undone in 24 hours, the agent pauses all of them.
+- **If the workload gets other values**, for example from Git, those win, and the change ends.
+
+To turn it on, set your namespaces in both files and apply them. Then add the same namespaces to the arguments of the agent, such as `--apply-namespaces=shop,checkout`:
+
+```bash
+kubectl apply -f config/agent/apply_policy.yaml
+kubectl apply -f config/agent/apply_role.yaml
+```
+
+The agent may not change the policy, so it can't give itself more namespaces. It refuses changes while the policy or a permission is missing or different, but still undoes what it can. It never changes pods in its own namespace or in `kube-*`.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--apply-namespaces` | | The namespaces, separated by commas |
+| `--apply-max-decrease-percent` | `50` | How much less one change can give a container, from `0` to `90` |
+| `--apply-floor` | `cpu=10m,memory=32Mi` | The least a change can give a container |
+| `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
+
+The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+
+If you start the agent again with stricter limits, they also count for changes that haven't begun: those end with the reason `AgentLimits`. A change that has begun goes on until somebody undoes it.
+
+**See what was changed.** Each namespace has one `AppliedResources` with the name `applied`. It has the phase of every change, and under `notices` why pods don't have the values yet:
+
+```bash
+kubectl get appliedresources applied -n shop -o yaml
+```
+
+**Stop at once,** also when the agent or the server is away. While the server is there, you can [do it with the API](policies.md#changes-without-git) as well. New pods get the values of their workload again, and the agent changes nothing any more, so it doesn't undo anything either. Running pods stay as they are:
+
+```bash
+kubectl patch appliedresources applied -n shop --type merge -p '{"stopped":true,"stoppedBy":null}'
+```
+
+Only `kubectl` can end a stop that was made this way: the same command with `"stopped":false`. To turn everything off, first stop it, and then delete the policy, its binding and the permissions, and remove the flag. Until the policy is deleted, new pods can still get values of earlier changes, also from an agent without the flag. That is why the server keeps showing what the agent reported last.
+
+**Room on the nodes.** To see if a node has room for more, the agent has to list the nodes and the pods of all namespaces. That permission is in `config/agent/nodes_role.yaml`. Without it, the notice `NodesNotReadable` says what doesn't happen:
+
+- Up to Kubernetes 1.37, the agent tries. If there is no room, it takes the new values back from the pod.
+- From 1.38 on, Kubernetes can evict other pods to make room, so running pods don't get higher requests. New pods still do.
+
+When a node has no room, the notice is `NoRoom`. The agent tries again every 30 minutes.
+
+**Values that need a restart**, for example because the container has `resizePolicy: RestartContainer`, come with the next new pod. **It changes nothing** for pods on Windows or with resources for the whole pod, for workloads with a VerticalPodAutoscaler that changes them, and where [an annotation](policies.md#who-may-write-to-git) stops writes. A quota or LimitRange that the values don't fit stops the change before it begins.
+
+If one of these is only added while a change is on its way, the change is held up, and the notice says why. No more running pods are changed. Those that were changed already keep their values, and new pods still get them, until somebody undoes the change.
+
+**Only what was approved is set.** A change names all values that pods get, also those that stay and those that a LimitRange adds. The agent refuses one that leaves a value out.
+
+With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 
 ### Answering KEDA with the forecast
 
@@ -336,7 +398,7 @@ With `--enable-analysis`, the server analyzes the Tailorings of all clusters wit
 | `--analysis-interval` | `6h` | The least time between two analyses of a Tailoring, which also pick up its changes. New ones are analyzed within 10 minutes |
 | `--auto-discover` | `false` | Also scan these clusters for workloads without a Tailoring, and `--auto-discover-interval` says how often. The results are in the API v2 under `/discovery` |
 
-Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. [Policies and overrides](policies.md) can change the settings of many workloads at once. **Without `--enable-git-writeback` the server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
+Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. [Policies and overrides](policies.md) can change the settings of many workloads at once. **Without `--enable-git-writeback` the server only recommends:** it never writes to Git or asks an agent for a change, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
 
 **Metrics** come from the backend of the agent if it has `--prometheus-url` or [`--clickhouse-config`](#clickhouse), or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
 
@@ -358,7 +420,7 @@ With `--enable-git-writeback`, the server opens and updates pull requests for th
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--enable-git-writeback` | `false` | Open pull requests. Needs `--enable-analysis` |
+| `--enable-git-writeback` | `false` | Allow changes of any kind: pull requests, and also [changes without Git](policies.md#changes-without-git), which need this flag but no Git provider. Needs `--enable-analysis` |
 | `--pr-check-interval` | `5m` | How often the state of an open pull request is checked, at least `1m` |
 
 The provider, its token and `prSettings` come from the [Atelier](configuration.md) in the cluster of the server, whose Secret the server must be able to read. The repository and the file come from the Tailoring, or for a [workload without one](policies.md#workloads-without-a-tailoring) from its override. Agents know nothing about Git.
@@ -407,6 +469,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
 | `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
+| `--apply-namespaces` and other `--apply-` flags | | See [Changes of running pods](#changes-of-running-pods) |
 | `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
 | `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
 | `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
@@ -512,6 +575,9 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
 | `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
 | `sartor_agent_node_collection_duration_seconds` | How long it took |
+| `sartor_agent_apply_policy_installed` | 1 while the admission policy for new pods is there and unchanged |
+| `sartor_agent_apply_pod_changes_total` | [Changes of running pods](#changes-of-running-pods), by `result`: `changed`, `given_back`, `taken_back` or `refused` |
+| `sartor_agent_apply_undone_total` | Changes that the agent has undone by itself, by `reason` |
 | `sartor_agent_recorded_changes_total` | Recorded changes, by `kind` |
 | `sartor_agent_recorded_changes_waiting` | Those that the server hasn't confirmed yet |
 | `sartor_agent_recorded_changes_dropped_total` | Those there was no room for |

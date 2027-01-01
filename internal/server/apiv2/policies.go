@@ -125,6 +125,9 @@ func (h *handler) PutPolicy(ctx context.Context, r PutPolicyRequestObject) (PutP
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeNoApprovals,
 			Detail: "Nobody could approve, because nobody can sign in to this server"}
 	}
+	if err := h.agentMayApply(ctx, r.Body); err != nil {
+		return nil, err
+	}
 	p, created, err := h.policies.Put(ctx, scope, r.Policy, condition, *r.Body)
 	if err != nil {
 		return nil, policyProblem(err)
@@ -249,8 +252,7 @@ func (h *handler) mayOverride(ctx context.Context, p path) error {
 	case scope.Nowhere():
 		return p.unknown()
 	case !caller.Authenticated:
-		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
-			Detail: `This always needs an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
+		return keyRequired("This always needs an API key with the role operator")
 	case !caller.May(access.Write, auth.Object{Cluster: p.cluster, Namespace: p.namespace}):
 		return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role operator"}
 	}

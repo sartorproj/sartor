@@ -170,6 +170,45 @@ func TestFlags(t *testing.T) {
 	}
 }
 
+func TestFlags_Apply(t *testing.T) {
+	const server = "--server=grpcs://sartor.example.com:8443"
+	f := parse(t, server)
+	_, enabled, err := f.apply(namespace)
+	require.NoError(t, err)
+	assert.False(t, enabled, "it is off by default")
+	o, err := f.options()
+	require.NoError(t, err)
+	without := len(o.Collectors)
+
+	f = parse(t, server, "--apply-namespaces=shop, pay", "--apply-ceiling=cpu=8")
+	applied, enabled, err := f.apply(namespace)
+	require.NoError(t, err)
+	assert.True(t, enabled)
+	assert.Equal(t, []string{"shop", "pay"}, applied.Namespaces)
+	assert.Equal(t, 50, applied.Limits.MaxDecreasePercent)
+	assert.Equal(t, "32Mi", applied.Limits.Floor.Memory().String())
+	assert.Equal(t, "8", applied.Limits.Ceiling.Cpu().String())
+	assert.Equal(t, "8", applied.Limits.Message().GetCpuCeiling(), "the server gets to know it")
+	o, err = f.options()
+	require.NoError(t, err)
+	assert.Len(t, o.Collectors, without+1)
+
+	for want, args := range map[string][]string{
+		`"*" is no namespace`:                    {"--apply-namespaces=*"},
+		`"" is no namespace`:                     {"--apply-namespaces=shop,"},
+		`"Shop" is no namespace`:                 {"--apply-namespaces=Shop"},
+		"pods in kube-system can't be changed":   {"--apply-namespaces=shop,kube-system"},
+		"pods in sartor-agent can't be changed":  {"--apply-namespaces=" + namespace},
+		"--apply-max-decrease-percent has to be": {"--apply-namespaces=shop", "--apply-max-decrease-percent=91"},
+		"--apply-floor: ":                        {"--apply-namespaces=shop", "--apply-floor=cpu=much"},
+		"--apply-ceiling: ":                      {"--apply-namespaces=shop", "--apply-ceiling=disk=1Gi"},
+	} {
+		_, enabled, err := parse(t, args...).apply(namespace)
+		require.ErrorContains(t, err, want)
+		assert.False(t, enabled)
+	}
+}
+
 // manifests reads the objects of a file in config/agent.
 func manifests(t *testing.T, name string) []*unstructured.Unstructured {
 	t.Helper()
@@ -266,6 +305,39 @@ func TestPermissions_Nodes(t *testing.T) {
 	}}, rulesOf(t, "nodes_role.yaml", "Role"))
 }
 
+// With --apply-namespaces, the agent can change pods where a RoleBinding lets it, and
+// nothing else. In the whole cluster it can only read.
+func TestPermissions_Apply(t *testing.T) {
+	var bindings []string
+	for _, u := range manifests(t, "apply_role.yaml") {
+		if strings.HasSuffix(u.GetKind(), "Binding") {
+			role, _, err := unstructured.NestedString(u.Object, "roleRef", "name")
+			require.NoError(t, err)
+			bindings = append(bindings, u.GetKind()+" "+u.GetNamespace()+" "+role)
+		}
+	}
+	assert.Equal(t, []string{
+		"ClusterRoleBinding  sartor-agent-apply-read", "RoleBinding shop sartor-agent-apply",
+	}, bindings)
+	const named = "sartor-applied-resources"
+	policies, applied := []string{"admissionregistration.k8s.io"}, []string{"autoscaling.sartorproj.io"}
+	assert.Equal(t, []rbacv1.PolicyRule{
+		{
+			APIGroups: policies, Resources: []string{"mutatingadmissionpolicies", "mutatingadmissionpolicybindings"},
+			ResourceNames: []string{named}, Verbs: []string{"get"},
+		},
+		{APIGroups: applied, Resources: []string{"appliedresources"}, Verbs: []string{"list", "watch"}},
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}},
+		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list"}},
+		{APIGroups: []string{""}, Resources: []string{"pods/resize"}, Verbs: []string{"patch"}},
+		{
+			APIGroups: applied, Resources: []string{"appliedresources"},
+			ResourceNames: []string{"applied"}, Verbs: []string{"get", "update"},
+		},
+		{APIGroups: applied, Resources: []string{"appliedresources"}, Verbs: []string{"create"}},
+	}, rulesOf(t, "apply_role.yaml", "ClusterRole"))
+}
+
 // With --allow-pod-logs, the agent can read logs, and nothing else of a pod.
 func TestPermissions_Logs(t *testing.T) {
 	assert.Equal(t, []rbacv1.PolicyRule{{
@@ -350,6 +422,40 @@ func testNodes(t *testing.T, admin client.Client, restricted *rest.Config) {
 	assert.Empty(t, facts.GetMissing())
 	require.Len(t, facts.GetNodes(), 1)
 	assert.Equal(t, "a", facts.GetNodes()[0].GetName())
+}
+
+// testApply runs the agent with changes turned on and what it needs for them.
+func testApply(t *testing.T, admin client.Client, restricted *rest.Config, f *flags) {
+	t.Helper()
+	require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}))
+	with := *f
+	with.applyNamespaces = "kube-system"
+	o, err := with.options()
+	require.NoError(t, err)
+	require.ErrorContains(t, run(t.Context(), restricted, with, o), "--apply-namespaces")
+
+	for _, file := range []string{"apply_policy.yaml", "apply_role.yaml"} {
+		for _, u := range manifests(t, file) {
+			require.NoError(t, admin.Create(t.Context(), u))
+		}
+	}
+	with.applyNamespaces = "shop"
+	o, err = with.options()
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, restricted, with, o) }()
+	applied := o.Collectors[len(o.Collectors)-1]
+	assert.Eventually(t, func() bool {
+		return applied.Status().State == agentv1.CollectorState_COLLECTOR_STATE_ACTIVE
+	}, 30*time.Second, 100*time.Millisecond, "%+v", applied.Status())
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("it doesn't stop")
+	}
 }
 
 // With --record-changes, the agent can only read, and no ConfigMaps without --record-config.
@@ -478,6 +584,7 @@ func TestRun(t *testing.T) {
 	}
 
 	require.NoError(t, admin.Delete(t.Context(), &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "sartor-agent-recorder"}}))
+	testApply(t, admin, restricted, f)
 	testNodes(t, admin, restricted)
 	limited, err := client.New(restricted, client.Options{Scheme: scheme})
 	require.NoError(t, err)

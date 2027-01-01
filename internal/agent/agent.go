@@ -17,7 +17,8 @@ limitations under the License.
 // Package agent connects a cluster to a Sartor server. It sends what an analysis
 // needs to know about the cluster, answers queries for metrics, and writes short
 // results into the status of Tailorings. Nothing the server can say makes it
-// change a workload.
+// change a workload. Where that is turned on, it can be asked to change the cpu and
+// memory of pods.
 package agent
 
 import (
@@ -86,6 +87,10 @@ type Options struct {
 	// Logs reads logs of pods. Nil means that this is turned off.
 	Logs   *podlogs.Reader
 	Status StatusWriter
+	// Changes is nil unless the agent may change pods.
+	Changes Changes
+	// ApplyLimits are those of Changes, for the server.
+	ApplyLimits *agentv1.ApplyLimits
 	// Forecasts answer KEDA, which finds them at ForecastAddress. Nil means that this is
 	// turned off.
 	Forecasts       *forecast.Store
@@ -102,6 +107,13 @@ type StatusWriter interface {
 	Write(ctx context.Context, result *agentv1.TailoringStatus) error
 	// Connected says whether results come from the server at the moment.
 	Connected(ctx context.Context, connected bool, message string) error
+}
+
+// Changes makes the changes of pods that the server asks for.
+type Changes interface {
+	Apply(ctx context.Context, m *agentv1.ApplyChange) error
+	Undo(ctx context.Context, m *agentv1.UndoChange) error
+	Brake(ctx context.Context, m *agentv1.SetBrake) error
 }
 
 // timing is different in tests.
@@ -442,6 +454,9 @@ func (a *Agent) describe() *agentv1.Agent {
 	}
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)
+	}
+	if a.options.Changes != nil {
+		capabilities = append(capabilities, agentlink.CapabilityApply, collect.CapabilityApplied)
 	}
 	address := ""
 	if a.options.Forecasts != nil {

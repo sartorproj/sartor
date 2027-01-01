@@ -35,6 +35,8 @@ func (r *Result) Decided() (s Settings) {
 		switch v.Name {
 		case "analysisWindow":
 			s.AnalysisWindow = as[string](v)
+		case settingApplyWith:
+			s.ApplyWith = as[ApplyWith](v)
 		case "autoscaling.cpuRequestFloor":
 			s.Autoscaling.CPURequestFloor = as[autoscalingv1alpha1.CPURequestFloor](v)
 		case "autoscaling.forecast":
@@ -49,6 +51,8 @@ func (r *Result) Decided() (s Settings) {
 			s.FitProfileMinConfidence = as[int32](v)
 		case "fitProfileMode":
 			s.FitProfileMode = as[autoscalingv1alpha1.FitProfileMode](v)
+		case "keepHigherGitValues":
+			s.KeepHigherGitValues = as[bool](v)
 		case "minChangePercent":
 			s.MinChangePercent = as[int32](v)
 		case "recommendationPolicy.limits.cpu":

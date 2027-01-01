@@ -1,0 +1,74 @@
+# What --apply-namespaces needs, and nothing else does. With it the agent can change the
+# cpu and memory of running pods, only in the namespaces with a RoleBinding below. It can't
+# change a workload, delete a pod, or change the admission policy.
+#
+# Without nodes_role.yaml it can't see if a node has room for more, and running pods may
+# not get more then. See docs/agent.md.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent-apply-read
+rules:
+# To see that the policy is there, and that it is the right one.
+- apiGroups: [admissionregistration.k8s.io]
+  resources: [mutatingadmissionpolicies, mutatingadmissionpolicybindings]
+  resourceNames: [sartor-applied-resources]
+  verbs: [get]
+- apiGroups: [autoscaling.sartorproj.io]
+  resources: [appliedresources]
+  verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sartor-agent-apply-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent-apply-read
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent
+---
+# Only RoleBindings use this one. Don't make a ClusterRoleBinding for it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent-apply
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [list]
+# Why a StatefulSet or DaemonSet can't create a pod is only in an event.
+- apiGroups: [""]
+  resources: [events]
+  verbs: [list]
+# Kubernetes accepts nothing but cpu and memory here.
+- apiGroups: [""]
+  resources: [pods/resize]
+  verbs: [patch]
+- apiGroups: [autoscaling.sartorproj.io]
+  resources: [appliedresources]
+  resourceNames: [applied]
+  verbs: [get, update]
+# A permission to create can't be limited to a name.
+- apiGroups: [autoscaling.sartorproj.io]
+  resources: [appliedresources]
+  verbs: [create]
+---
+# One for each namespace of --apply-namespaces. Without it the agent can't change pods
+# there any more, whatever else is set.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-agent-apply
+  namespace: shop
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent-apply
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent

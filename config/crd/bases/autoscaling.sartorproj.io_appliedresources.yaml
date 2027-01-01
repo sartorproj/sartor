@@ -1,0 +1,409 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: appliedresources.autoscaling.sartorproj.io
+spec:
+  group: autoscaling.sartorproj.io
+  names:
+    kind: AppliedResources
+    listKind: AppliedResourcesList
+    plural: appliedresources
+    singular: appliedresources
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .stopped
+      name: Stopped
+      type: boolean
+    - jsonPath: .paused
+      name: Paused
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: "AppliedResources has the requests and limits that pods of a
+          namespace get instead of\nthose of their workload. The agent writes it,
+          and an admission policy reads it when a\npod is created. It doesn't prove
+          that anybody has approved the values.\n\nTo stop at once, also without Sartor:\n\n\tkubectl
+          patch appliedresources applied -n NAMESPACE --type merge -p '{\"stopped\":true,\"stoppedBy\":null}'"
+        properties:
+          agentPaused:
+            description: |-
+              AgentPaused is true when the agent has begun this pause by itself, also when somebody
+              has paused the changes since. It means nothing without a pause.
+            type: boolean
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          brakeRevision:
+            description: |-
+              BrakeRevision is that of the last message of the server about a pause or stop. One
+              that is older changes nothing.
+            format: int64
+            type: integer
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          notices:
+            description: Notices are about all workloads of the namespace.
+            items:
+              description: AppliedNotice is something a person should know.
+              properties:
+                count:
+                  description: Count is how many pods it is about.
+                  format: int32
+                  type: integer
+                message:
+                  description: Message is for people.
+                  type: string
+                pods:
+                  description: Pods are the names of some of them.
+                  items:
+                    type: string
+                  maxItems: 10
+                  type: array
+                reason:
+                  description: Reason is a word for programs.
+                  type: string
+              required:
+              - message
+              - reason
+              type: object
+            maxItems: 20
+            type: array
+          paused:
+            description: |-
+              Paused means that no change begins or goes on. Undoing does, and new pods still
+              get the values.
+            type: boolean
+          pausedBy:
+            description: PausedBy is the id of the pause on the server, or agent.
+            maxLength: 64
+            type: string
+          stopped:
+            description: |-
+              Stopped means that new pods get the values of their workload, and that the agent
+              doesn't change any pod.
+            type: boolean
+          stoppedBy:
+            description: |-
+              StoppedBy is the id of the stop on the server. When it is missing, somebody
+              stopped it in the cluster, and only they can end it.
+            maxLength: 64
+            type: string
+          undoneAt:
+            description: UndoneAt is when the agent has undone changes on its own.
+            items:
+              format: date-time
+              type: string
+            maxItems: 20
+            type: array
+          workloads:
+            additionalProperties:
+              description: AppliedWorkload is the last change of a workload.
+              properties:
+                active:
+                  description: Active is true while new pods get other values than
+                    those of the workload.
+                  type: boolean
+                activeAt:
+                  description: ActiveAt is since when they get those of this change.
+                  format: date-time
+                  type: string
+                change:
+                  description: Change is the id of the change on the server.
+                  maxLength: 64
+                  type: string
+                containers:
+                  additionalProperties:
+                    description: AppliedContainer is what a change does to a container.
+                    properties:
+                      earlier:
+                        description: Earlier are other values that running pods can
+                          still have, from changes before.
+                        items:
+                          description: |-
+                            AppliedValues are the requests and limits of a container. A value that is missing
+                            isn't set.
+                          properties:
+                            cpuLimit:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            cpuRequest:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            memoryLimit:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            memoryRequest:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                          type: object
+                        maxItems: 10
+                        type: array
+                      from:
+                        description: |-
+                          From is what new pods had before the change. Once it is undone, it is what running
+                          pods get back.
+                        properties:
+                          cpuLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          cpuRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                      newPods:
+                        description: |-
+                          NewPods is what new pods get while the change is active. It is the same as To once
+                          one running pod has done well with it, and that of the change before until then.
+                        properties:
+                          cpuLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          cpuRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                      template:
+                        description: |-
+                          Template is what a new pod has without the change. New pods only get other values
+                          while that is so.
+                        properties:
+                          cpuLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          cpuRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                      to:
+                        description: To is what running pods get.
+                        properties:
+                          cpuLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          cpuRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                    required:
+                    - from
+                    - template
+                    - to
+                    type: object
+                  description: Containers are those that change, by name.
+                  maxProperties: 50
+                  type: object
+                earlierChange:
+                  description: |-
+                    EarlierChange is the id of the change before, as long as new pods still get the
+                    values of that one.
+                  maxLength: 64
+                  type: string
+                earlierUntil:
+                  description: |-
+                    EarlierUntil is until when a pod that restarts or isn't ready also counts against
+                    the values of changes before. Running out of memory always does.
+                  format: date-time
+                  type: string
+                live:
+                  format: int32
+                  type: integer
+                message:
+                  description: Message is for people.
+                  type: string
+                notices:
+                  description: Notices say why pods don't have the values, and what
+                    else is unusual.
+                  items:
+                    description: AppliedNotice is something a person should know.
+                    properties:
+                      count:
+                        description: Count is how many pods it is about.
+                        format: int32
+                        type: integer
+                      message:
+                        description: Message is for people.
+                        type: string
+                      pods:
+                        description: Pods are the names of some of them.
+                        items:
+                          type: string
+                        maxItems: 10
+                        type: array
+                      reason:
+                        description: Reason is a word for programs.
+                        type: string
+                    required:
+                    - message
+                    - reason
+                    type: object
+                  maxItems: 20
+                  type: array
+                onlyMore:
+                  description: OnlyMore is true when undoing may only give running
+                    pods more.
+                  type: boolean
+                phase:
+                  description: AppliedPhase is how far a change is that is applied
+                    in the cluster.
+                  type: string
+                podRevision:
+                  description: PodRevision is that of the pods when the change began.
+                  maxLength: 253
+                  type: string
+                reason:
+                  description: Reason is a word for programs. It says why the change
+                    is in this phase.
+                  type: string
+                revision:
+                  description: Revision grows with each change of the workload.
+                  format: int64
+                  type: integer
+                rolledOutAt:
+                  description: RolledOutAt is when all pods had the values.
+                  format: date-time
+                  type: string
+                since:
+                  description: Since is when the last step was made.
+                  format: date-time
+                  type: string
+                startBefore:
+                  description: StartBefore is when the change ends if it hasn't begun.
+                  format: date-time
+                  type: string
+                startedAt:
+                  description: StartedAt is when the first pod was changed, or new
+                    pods got the values.
+                  format: date-time
+                  type: string
+                uid:
+                  description: UID is that of the workload.
+                  type: string
+                wanted:
+                  description: |-
+                    Wanted is how many pods there should be, and Live how many of them have the
+                    values. For a change that is superseded, these are pods that haven't been replaced.
+                  format: int32
+                  type: integer
+              required:
+              - change
+              - containers
+              - phase
+              - revision
+              - since
+              - startBefore
+              - uid
+              type: object
+            description: Workloads are by kind and name, such as Deployment/cart.
+            maxProperties: 200
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: the name has to be applied
+          rule: self.metadata.name == 'applied'
+    served: true
+    storage: true
+    subresources: {}

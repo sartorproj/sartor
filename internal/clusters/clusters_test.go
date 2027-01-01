@@ -40,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 var creator = actor.Actor{Kind: actor.System, Name: "test", Origin: "command"}
@@ -458,6 +459,29 @@ func TestStore_Open(t *testing.T) {
 	assert.WithinDuration(t, time.Now().Add(pki.AgentLifetime), *got.CertificateExpiresAt, time.Minute)
 	require.NoError(t, f.Close(t.Context(), s))
 	assert.NotNil(t, f.cluster("shop").ClosedAt)
+}
+
+// TestStore_ApplyLimits has an agent that says what it allows, and later one that doesn't.
+func TestStore_ApplyLimits(t *testing.T) {
+	f := newFixture(t, "shop")
+	c := f.registered("shop", "uid-1")
+	list, err := podvalues.ParseResources("cpu=10m,memory=32Mi")
+	require.NoError(t, err)
+	for _, limits := range []*podvalues.Limits{nil, {MaxDecreasePercent: 50, Floor: list}, {}, nil} {
+		_, err := f.Open(t.Context(), SessionStart{
+			Certificate: c, ClusterUID: "uid-1", Instance: "a", Version: "1.4.0", ServerVersion: "1.4.0", ApplyLimits: limits,
+		})
+		require.NoError(t, err)
+		places, err := f.Places(t.Context())
+		require.NoError(t, err)
+		require.Len(t, places, 1)
+		if limits == nil {
+			assert.Nil(t, places[0].ApplyLimits)
+			continue
+		}
+		require.NotNil(t, places[0].ApplyLimits)
+		assert.Equal(t, limits.Message(), places[0].ApplyLimits.Message())
+	}
 }
 
 func TestStore_OldAgents(t *testing.T) {

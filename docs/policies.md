@@ -25,6 +25,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 
 - **`scope`** selects the workloads that match any item of `include` and none of `exclude`. All fields of an item must match: `clusters`, `namespaces`, `kinds` and `names`, where `*` stands for any characters. Without `include` it is about all workloads.
 - **`settings.autoscaling`** says whether the [targets of autoscalers](configuration.md#autoscalingpolicy) become fixed values. By default they stay. `forecast: show` in it [forecasts the load](configuration.md#forecasting-the-load) of workloads that KEDA scales, and `write` lets KEDA [scale on it](configuration.md#scaling-on-the-forecast).
+- **`settings.keepHigherGitValues`** says whether Sartor leaves a request or limit alone that is [higher in Git than what is running](configuration.md#higher-values-in-git). That is the default. Use `false` only for clusters that never follow Git.
 - **`priority`** is a number that no other policy has. The highest one counts first.
 - **`preset`** fills in what `settings` and `guardrails` leave out. `GET /policy-presets` shows the values of `conservative`, `balanced` and `savings`. For `maxChangePercent`, see [which value counts](configuration.md#how-far-one-change-goes): the strictest of the guardrails and the strategy's own one. A guardrail allows only 1 to 99, so `strategyParameters.maxChangePercent: 100` turns the limit off only when no guardrail sets one, and only for workloads without a Tailoring.
 - **`enabled: false`** keeps a policy without using it.
@@ -118,6 +119,56 @@ There are more limits:
 - Somebody who signs in with two identity providers is two people for Sartor, and can approve with one what they asked for with the other. Give the role `approver` only to groups of one provider.
 - The groups of a person are those of the last sign-in. When somebody shouldn't approve any more, change the [access rule](database.md#access-rules), or remove them at the identity provider and end their sessions. An approval they gave before still counts until it expires if they keep the role in Sartor.
 
+## Changes without Git
+
+The [agent](agent.md#changes-of-running-pods) of a cluster can give the new values to the pods itself, without a pull request and without a restart. A policy turns that on:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
+  https://sartor.example.com/api/v2/policies/shop -d '{
+    "priority": 200,
+    "scope": {"include": [{"clusters": ["prod-eu"], "namespaces": ["shop"]}]},
+    "settings": {"applyWith": "agent"}
+  }'
+```
+
+It needs all of these, and `writeBack.blockedBy` in `…/effective-settings` says what is missing for a workload:
+
+- An agent with [`--apply-namespaces`](agent.md#changes-of-running-pods) for the namespace, and Kubernetes 1.36 or newer
+- [`--enable-git-writeback`](agent.md#pull-requests) of the server. Despite its name, this flag allows all changes, also those without Git. A Git provider that works isn't needed, and neither is `writeBack`
+- [Sign-in](sign-in.md), and somebody with the role `approver` or `admin` for the namespace. Otherwise the server refuses the policy with `409` and `approvals_unavailable`
+
+**Somebody has to approve each change,** also when no policy says so. A policy with `agent` can't have `approval.required: false`, and an approval counts for at most 24 hours. The rest is as described under [approvals](#approvals), with one more rule: when nobody knows who asked for a change, nobody can approve it, because it could be their own request. That is so when they asked over MCP with an API key, or used one to save or remove the override or a policy that applies or did so before. In the case of the override or a policy, the workload has `requesterUnknown` in `blockedBy`, and its message names all of them:
+
+- **Save each of them again,** while you are signed in or with a [personal token](sign-in.md#personal-tokens). It can stay as it is. You then count as the one who changed it, so somebody else has to approve what comes of it. Look at it before you do that.
+- **For a policy that doesn't apply to the workload any more,** because a key turned it off or changed its scope, this helps too, and so does removing it. When a key has removed something, save it once more. You can remove it again after that.
+- **A pipeline that saves policies or overrides** needs a personal token. With an API key, each change of their content blocks the workloads again. Sending the same content with a key doesn't.
+- **Or allow it** with the guardrail `"approval": {"required": true, "allowSelf": true}`.
+
+After an update from a version without approvals, this is so for everything that was last saved with a key. Only changes without Git wait for it.
+
+**After the approval,** the agent changes one running pod. If that does well for 10 minutes, the others follow, and new pods start with the values. **Less memory isn't tried first:** running pods keep what they have, and each new one gets less, one after the other or all at once in a rollout. `applied` of the change says how far it is and why some pods don't have them yet. The workload itself stays as it is. So Git and the cluster differ until somebody changes the file, and Argo CD or Flux don't show it.
+
+| To | Do this |
+|----|---------|
+| **Undo a change** | `POST /changes/{change}/undo`, without an approval. New pods get the values of the workload again, and running ones too, as far as that works without a restart. While the changes are stopped, it waits until they go on |
+| **Pause all changes** | `PUT /clusters/{cluster}/brake` with `{"level": "pause"}`, or with `?namespace=` for one namespace. No pod is changed until it ends |
+| **Stop them** | The same with `{"level": "stop"}`. New pods also get the values of their workload. Running pods keep what they have |
+| **Go on** | `DELETE /clusters/{cluster}/brake?id=` with the `id` of the pause or stop from `GET /clusters/{cluster}/applying`, only as `admin`. For a pause that the agent began by itself it is `id=agent`. If somebody has paused or stopped the changes again since, that stays, and the answer is `409` and `brake_differs` with the new one. If the agent had also paused them by itself, that ends too, and the answer has these namespaces in `agentPausesEnded` |
+| **Move the values to Git** | `POST /changes/{change}/pull-request` opens a pull request with what new pods have now. It needs `writeBack`, and an approval if a policy requires one for pull requests |
+
+`operator`, `approver` and `admin` can undo, pause and stop. If the agent is away, it is told when it is back. To stop without the server, [use `kubectl`](agent.md#changes-of-running-pods).
+
+- **Sartor undoes a change by itself** when the workload gets worse after it, for example because of more throttling or restarts. Running pods then only get CPU and memory back, and never lose any. That goes on for as long as new pods get the values, also after later changes. When Sartor undoes a later change and new pods get values of the one before again, it watches that one for another 72 hours. That is also so when some pods were still waiting for them. It isn't when both changes have a part in what pods get then, because one gave more CPU and the other more memory: then only the agent watches them, for kills because of memory at any time and for restarts and pods that aren't ready for a while.
+- **When the workload gets other values,** for example from Git, those win, and the change is `superseded`.
+- **A pull request that is open** when the policy changes is finished first. The agent gets no change for that workload before it is merged or closed.
+- **Only policies can turn it on.** An override can have `"applyWith": "pullRequest"`, to leave out one workload. The guardrail `"pullRequestOnly": true` keeps it off for everything in its scope, whatever other policies say.
+- **An agent has limits of its own,** such as [how much one change can take away](agent.md#changes-of-running-pods). It tells the server when it connects, so a change goes only as far as they allow, and the next one can go on. If nothing is left of a change, or a `LimitRange` needs a value that the agent refuses, nobody is asked. An agent of a version that doesn't tell them can still refuse a change after the approval, and then the workload shows why.
+- **An agent doesn't add a limit** to a container that has none. Where a change needs one, for example because of a `LimitRange`, nobody is asked, and the workload shows why.
+- **While Sartor can't read whether a container of the workload was OOM-killed,** nobody is asked for anything new, as with [pull requests](configuration.md#open-pull-requests). A change that somebody has approved still goes to the agent, with exactly the approved values. Undoing works, and Sartor still undoes a change by itself after an OOM kill that it knows of.
+- **An OOM kill that Sartor knows of counts at once,** even when it can't read the other signals, such as more kills or CPU throttling. **This is also how merged pull requests are judged:** when a container that the pull request changes had more OOM kills than in a period of the same length before, the change becomes `regressed` right away, and that is final. Sartor undoes only changes without Git by itself, and never reverts a pull request. Without such a kill, it waits until it can read everything. See [what happens after the merge](api-reference.md#verification-after-the-merge).
+- **When the policy ends or changes,** pods keep the values of earlier changes. Undo them if you don't want that.
+
 ## Who may write to Git
 
 With `"mode": "recommend"` a policy only allows recommendations, and with `"write"` also pull requests.
@@ -125,7 +176,7 @@ With `"mode": "recommend"` a policy only allows recommendations, and with `"writ
 > [!WARNING]
 > If several policies with a `mode` select a workload, only the one with the highest priority decides. A `recommend` policy doesn't protect a workload from a `write` policy with a higher priority. Give the policies that protect something the highest priorities, or use one of the following.
 
-These always stop pull requests, whatever the policies say:
+These always stop pull requests and changes without Git, whatever the policies say:
 
 - `paused: true` in the Tailoring
 - `"paused": true` in the override
@@ -138,6 +189,7 @@ These always stop pull requests, whatever the policies say:
   ```
 
   Any value but `enabled` counts as `disabled`. `enabled` turns nothing on that something else has turned off. The server learns of annotations from the agent. It opens no pull request until the agent has sent the namespace of the workload.
+  It also holds up a [change without Git](#changes-without-git) that an agent has begun, but doesn't undo it. Running pods that have the new values keep them, new pods still get them, and no other pod is changed. To give all of them the values of the workload again, undo the change. Undoing works in spite of the annotation.
 
 In a cluster without an agent, the server can't see annotations. That only matters for a Tailoring that names such a cluster in `spec.target.cluster`: pause it, or use an override or a policy.
 
@@ -160,6 +212,6 @@ The Tailoring decides about `writeBack` and the strategy, so an override of a wo
 
 ## Changing what exists
 
-`PUT` replaces everything. To change a policy or an override, send the `ETag` you got with it as `If-Match`. Without it the answer is `428`, and with an old one `412`, so nobody overwrites what somebody else has just saved. `If-None-Match: *` only creates. Putting the same content again changes nothing.
+`PUT` replaces everything. To change a policy or an override, send the `ETag` you got with it as `If-Match`. Without it the answer is `428`, and with an old one `412`, so nobody overwrites what somebody else has just saved. `If-None-Match: *` only creates. Putting the same content again changes nothing. There is one exception: if it was last saved with an API key, and you are signed in or use a personal token, you count as the one who saved it from then on, and it has a new `ETag`.
 
 Each change is in the [audit events](webhooks.md#audit-events), with who made it.

@@ -48,6 +48,7 @@ import (
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -300,7 +301,7 @@ func full() *autoscalingv1alpha1.Tailoring {
 		return metav1.Condition{Type: kind, Status: status, Reason: "Tested", Message: "It was tested.", LastTransitionTime: at}
 	}
 	s := &t.Status
-	s.Conditions = []metav1.Condition{condition("Ready", metav1.ConditionFalse), condition("Analyzed", metav1.ConditionTrue), condition("TargetFound", metav1.ConditionTrue)}
+	s.Conditions = []metav1.Condition{condition("Ready", metav1.ConditionFalse), condition("Analyzed", metav1.ConditionTrue), condition("TargetFound", metav1.ConditionTrue), condition(engine.ConditionTypeHigherInGit, metav1.ConditionTrue)}
 	s.NextAnalysisTime, s.ConsecutiveFailures, s.Provisioning = &at, 1, autoscalingv1alpha1.ProvisioningOver
 	s.LastAnalysis.Confidence = &autoscalingv1alpha1.AnalysisConfidence{
 		Score: 80, Level: "high", Reasons: []autoscalingv1alpha1.ConfidenceReason{{Code: "ShortHistory", Message: "Only 5 days.", Impact: -20}},

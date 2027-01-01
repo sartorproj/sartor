@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -153,13 +154,22 @@ func getPolicy(ctx context.Context, tx pgx.Tx, scope access.Scope, name string) 
 }
 
 // changePolicies runs fn in a transaction. Those that change policies wait for each
-// other, so that no two get the same name or priority. Reading goes on.
-func (s *Store) changePolicies(ctx context.Context, fn func(pgx.Tx) error) error {
+// other, so that no two get the same name or priority. Reading goes on. now is when it
+// was fn's turn, so a later change always has a later time.
+func (s *Store) changePolicies(ctx context.Context, fn func(tx pgx.Tx, now time.Time) error) error {
+	return s.inTurn(ctx, "policies", fn)
+}
+
+func (s *Store) inTurn(ctx context.Context, table string, fn func(tx pgx.Tx, now time.Time) error) error {
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "LOCK TABLE policies IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+table+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 			return err
 		}
-		return fn(tx)
+		var now time.Time
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			return err
+		}
+		return fn(tx, now)
 	})
 }
 
@@ -175,12 +185,13 @@ func Check(scope access.Scope, name string, c Content) error {
 }
 
 // Put creates or replaces the policy with this name. To replace it, the condition
-// needs its revision. Putting the same again changes nothing, and needs none.
+// needs its revision. Putting the same again needs none. It changes nothing, except that a
+// person who is known then counts as the last editor in place of somebody unknown.
 func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condition Condition, c Content) (p Policy, created bool, err error) {
 	if err := Check(scope, name, c); err != nil {
 		return Policy{}, false, err
 	}
-	err = s.changePolicies(ctx, func(tx pgx.Tx) error {
+	err = s.changePolicies(ctx, func(tx pgx.Tx, now time.Time) error {
 		old, err := getPolicy(ctx, tx, access.Everything(), name)
 		if created = errors.Is(err, ErrNotFound); err != nil && !created {
 			return err
@@ -197,10 +208,11 @@ func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condit
 		}
 		differs := changed(old.Content, c)
 		if !created && len(differs) == 0 {
-			p = old
-			return nil
-		}
-		if !created && condition.Revision == nil {
+			if answers, err := answersFor(ctx, tx, &old.Revision); err != nil || !answers {
+				p = old
+				return err
+			}
+		} else if !created && condition.Revision == nil {
 			return ErrNoRevision
 		}
 		if err := checkPriority(ctx, tx, scope, name, c.Priority); err != nil {
@@ -217,22 +229,26 @@ func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condit
 		}
 		action := audit.PolicyUpdate
 		query := `UPDATE policies SET priority = $2, description = $3, enabled = $4, scope = $5, mode = $6, preset = $7, settings = $8,
-			guardrails = $9, revision = nextval(pg_get_serial_sequence('policies', 'revision')), updated_at = now(), updated_by = $10
+			guardrails = $9, revision = nextval(pg_get_serial_sequence('policies', 'revision')), updated_at = $11, updated_by = $10
 			WHERE name = $1 RETURNING ` + policyColumns
 		if created {
 			action = audit.PolicyCreate
-			query = `INSERT INTO policies (name, priority, description, enabled, scope, mode, preset, settings, guardrails, created_by, updated_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING ` + policyColumns
+			query = `INSERT INTO policies (name, priority, description, enabled, scope, mode, preset, settings, guardrails, created_by, updated_by, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $11) RETURNING ` + policyColumns
 		}
 		err = tx.QueryRow(ctx, query, name, c.Priority, c.Description, c.Enabled, c.Scope, c.Mode, c.Preset, c.Settings, c.Guardrails,
-			actor.From(ctx)).Scan(p.fields()...)
+			actor.From(ctx), now).Scan(p.fields()...)
 		if err != nil {
+			return err
+		}
+		edit := Edit{Policy: name, At: now, By: actor.From(ctx)}
+		if err := takeOver(ctx, tx, edit); err != nil {
 			return err
 		}
 		if created {
 			return audit.Record(ctx, tx, p.event(action, nil))
 		}
-		if err := old.keepFormer(ctx, tx, false); err != nil {
+		if err := old.keepFormer(ctx, tx, edit); err != nil {
 			return err
 		}
 		e := p.event(action, differs)
@@ -321,7 +337,7 @@ func withChanged(details map[string]any, changed []string) map[string]any {
 
 // Delete removes a policy. If revision isn't nil, it only removes that one.
 func (s *Store) Delete(ctx context.Context, scope access.Scope, name string, revision *int64) error {
-	return s.changePolicies(ctx, func(tx pgx.Tx) error {
+	return s.changePolicies(ctx, func(tx pgx.Tx, now time.Time) error {
 		if _, err := getPolicy(ctx, tx, scope, name); err != nil {
 			return err
 		}
@@ -337,7 +353,11 @@ func (s *Store) Delete(ctx context.Context, scope access.Scope, name string, rev
 		if _, err := tx.Exec(ctx, "DELETE FROM policies WHERE name = $1", name); err != nil {
 			return err
 		}
-		if err := p.keepFormer(ctx, tx, true); err != nil {
+		edit := Edit{Policy: name, Deleted: true, At: now, By: actor.From(ctx)}
+		if err := takeOver(ctx, tx, edit); err != nil {
+			return err
+		}
+		if err := p.keepFormer(ctx, tx, edit); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, p.event(audit.PolicyDelete, nil))
@@ -414,13 +434,8 @@ func getOverride(ctx context.Context, tx pgx.Tx, w Workload) (o Override, err er
 	return o, err
 }
 
-func (s *Store) changeOverrides(ctx context.Context, fn func(pgx.Tx) error) error {
-	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "LOCK TABLE workload_overrides IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-			return err
-		}
-		return fn(tx)
-	})
+func (s *Store) changeOverrides(ctx context.Context, fn func(tx pgx.Tx, now time.Time) error) error {
+	return s.inTurn(ctx, "workload_overrides", fn)
 }
 
 // PutOverride creates or replaces the override of a workload, as Put does with a
@@ -429,7 +444,7 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 	if err := c.Check(); err != nil {
 		return Override{}, false, err
 	}
-	err = s.changeOverrides(ctx, func(tx pgx.Tx) error {
+	err = s.changeOverrides(ctx, func(tx pgx.Tx, now time.Time) error {
 		old, err := getOverride(ctx, tx, w)
 		if created = errors.Is(err, ErrOverrideNotFound); err != nil && !created {
 			return err
@@ -443,28 +458,29 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 		}
 		differs := changed(old.OverrideContent, c)
 		if !created && len(differs) == 0 {
-			o = old
-			return nil
-		}
-		if !created && condition.Revision == nil {
+			if answers, err := answersFor(ctx, tx, &old.Revision); err != nil || !answers {
+				o = old
+				return err
+			}
+		} else if !created && condition.Revision == nil {
 			return ErrNoRevision
 		}
 		action := audit.OverrideUpdate
 		query := `UPDATE workload_overrides SET reason = $7, paused = $8, settings = $9, write_back = $10,
-			revision = nextval(pg_get_serial_sequence('workload_overrides', 'revision')), updated_at = now(), updated_by = $11
+			revision = nextval(pg_get_serial_sequence('workload_overrides', 'revision')), updated_at = $12, updated_by = $11
 			WHERE ` + thisWorkload + " RETURNING " + overrideColumns
 		if created {
 			action, differs = audit.OverrideCreate, nil
-			query = "INSERT INTO workload_overrides (" + workloadColumns + `, reason, paused, settings, write_back, created_by, updated_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING ` + overrideColumns
+			query = "INSERT INTO workload_overrides (" + workloadColumns + `, reason, paused, settings, write_back, created_by, updated_by, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $12) RETURNING ` + overrideColumns
 		}
-		args := slices.Concat(key(w), []any{c.Reason, c.Paused, c.Settings, c.WriteBack, actor.From(ctx)})
+		args := slices.Concat(key(w), []any{c.Reason, c.Paused, c.Settings, c.WriteBack, actor.From(ctx), now})
 		if err := tx.QueryRow(ctx, query, args...).Scan(o.fields()...); err != nil {
 			return err
 		}
 		e := o.event(action, differs)
 		if !created {
-			if err := keepFormer(ctx, tx, "", nil, &w, old.Revision, false); err != nil {
+			if err := keepFormer(ctx, tx, nil, &w, old.Revision, Edit{At: now, By: actor.From(ctx)}); err != nil {
 				return err
 			}
 			e.Changes = audit.Compare(audit.Fields(old.OverrideContent), audit.Fields(c))
@@ -494,7 +510,7 @@ func (o Override) event(action audit.Action, changed []string) audit.Event {
 // DeleteOverride removes the override of a workload. If revision isn't nil, it only
 // removes that one.
 func (s *Store) DeleteOverride(ctx context.Context, w Workload, revision *int64) error {
-	return s.changeOverrides(ctx, func(tx pgx.Tx) error {
+	return s.changeOverrides(ctx, func(tx pgx.Tx, now time.Time) error {
 		o, err := getOverride(ctx, tx, w)
 		if err != nil {
 			return err
@@ -505,7 +521,7 @@ func (s *Store) DeleteOverride(ctx context.Context, w Workload, revision *int64)
 		if _, err := tx.Exec(ctx, "DELETE FROM workload_overrides WHERE "+thisWorkload, key(w)...); err != nil {
 			return err
 		}
-		if err := keepFormer(ctx, tx, "", nil, &w, o.Revision, true); err != nil {
+		if err := keepFormer(ctx, tx, nil, &w, o.Revision, Edit{Deleted: true, At: now, By: actor.From(ctx)}); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, o.event(audit.OverrideDelete, nil))

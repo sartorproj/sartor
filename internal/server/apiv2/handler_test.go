@@ -111,7 +111,8 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, int32(1), *w.Signals.OomKills)
 	assert.Equal(t, "steady", w.ProfileFit.Pattern)
 	assert.Equal(t, 3, w.PullRequest.Number)
-	assert.Len(t, w.Conditions, 3)
+	assert.Len(t, w.Conditions, 4)
+	assert.Equal(t, "It was tested.", *w.KeptInGit)
 	assert.Equal(t, "https://git.example/apps", w.WriteBack.Repository, "without credentials")
 	assert.Equal(t, "web.yaml", w.WriteBack.Path)
 	assert.Equal(t, "recommend", *w.FitProfileMode)
@@ -122,6 +123,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, WorkloadIdentity{Cluster: home, Namespace: "apps", Group: "apps", Kind: "Deployment", Name: "web"}, rec2.Workload)
 	assert.Equal(t, "250m", rec2.Containers[0].Recommended.Requests.CPU.String())
 	assert.Equal(t, "Percentile", *rec2.Strategy)
+	assert.Equal(t, "It was tested.", *rec2.KeptInGit)
 	assert.Equal(t, "168h0m0s", *rec2.AnalysisWindow)
 	assert.InDelta(t, 1.5, *rec2.EstimatedSaving.CPUCores, 1e-9)
 	assert.Equal(t, "300m", (*rec2.Usage)[0].P99CPU.String())
@@ -254,8 +256,8 @@ func TestSpecification(t *testing.T) {
 	}
 
 	for path, item := range c.spec.Paths.Map() {
-		// The others need a database: see TestWebhooks, TestPolicies and, in cmd/server, TestSignIn.
-		if op := item.Get; op != nil && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "sign-in", "alerts", "recorded"}, op.Tags[0]) {
+		// The others need a database: see TestWebhooks, TestPolicies, TestApplying and, in cmd/server, TestSignIn.
+		if op := item.Get; op != nil && op.OperationID != "getApplying" && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "sign-in", "alerts", "recorded"}, op.Tags[0]) {
 			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}

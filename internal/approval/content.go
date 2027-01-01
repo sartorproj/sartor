@@ -42,9 +42,13 @@ import (
 	"github.com/sartorproj/sartor/internal/policies"
 )
 
-// WithPullRequest is how the values get to the workload: Sartor writes them to Git and opens or
-// updates a pull request. It is a part of what is approved, and there is no other way.
-const WithPullRequest = "pullRequest"
+// How the values get to the workload, which is a part of what is approved.
+const (
+	// WithPullRequest means that Sartor writes them to Git and opens or updates a pull request.
+	WithPullRequest = string(policies.ApplyWithPullRequest)
+	// WithAgent means that the agent of the cluster gives them to the pods.
+	WithAgent = string(policies.ApplyWithAgent)
+)
 
 // Content is what somebody approves.
 type Content struct {
@@ -83,6 +87,15 @@ type Place struct {
 	PullRequest *PullRequest `json:"pullRequest,omitempty"`
 	// Live is what the containers had that get other values.
 	Live map[string]autoscalingv1alpha1.ResourceRequirements `json:"live"`
+	// Object is the workload in the cluster, for WithAgent.
+	Object *Object `json:"object,omitempty"`
+}
+
+// Object tells a workload from a later one with the same name or another pod template.
+type Object struct {
+	UID string `json:"uid"`
+	// Template is what the pod template says for the containers that get other values.
+	Template map[string]autoscalingv1alpha1.ResourceRequirements `json:"template"`
 }
 
 // PullRequest is one that is open.
@@ -123,6 +136,12 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 			Updates: req.Updates, VPABounds: req.VPABounds, Autoscaler: req.Autoscaler, AlignedResources: slices.Sorted(slices.Values(req.AlignedResources)),
 		},
 		Rules: rules, Texts: Texts{Title: req.Title, Body: req.Body, CommitMessage: req.CommitMessage},
+	}
+	if a := req.Agent; a != nil {
+		c.ApplyWith, c.Object = WithAgent, &Object{UID: a.UID, Template: map[string]autoscalingv1alpha1.ResourceRequirements{}}
+		for _, u := range req.Updates {
+			c.Object.Template[u.ContainerName] = a.Template[u.ContainerName]
+		}
 	}
 	if req.HasFix() && intoOpen {
 		c.VPABounds, c.AlignedResources = nil, nil // They aren't written there.
@@ -277,8 +296,12 @@ func (c Content) Moved(o Content) string {
 		return ""
 	case !equal(c.PullRequest, o.PullRequest, 0):
 		return "The pull request of the workload changed"
-	case !equal(c.Live, o.Live, 0):
+	case c.ApplyWith != o.ApplyWith:
+		return "The values get to the workload in another way now"
+	case !equal(c.Live, o.Live, 0) || c.Object != nil && o.Object != nil && !equal(c.Object.Template, o.Object.Template, 0):
 		return "The workload has other values now"
+	case c.Object != nil:
+		return "The workload was deleted and created again"
 	}
 	return "The place of the values in Git changed"
 }
@@ -363,4 +386,6 @@ var (
 	ErrForbiddenBeside = errors.New("this needs the role approver for everything that changes")
 	// ErrOwn means that somebody asked for the change who can't approve it therefore.
 	ErrOwn = errors.New("whoever asked for a change can't approve it")
+	// ErrRequesterUnknown means that nobody can tell whether the person asked for the change.
+	ErrRequesterUnknown = errors.New("nobody knows who asked for the change")
 )

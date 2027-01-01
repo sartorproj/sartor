@@ -27,6 +27,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -124,9 +125,14 @@ type Request struct {
 	VPABounds map[string]map[string]writer.VPABounds
 	// Raise is set when values may only be raised in Git; nil writes Updates as they are.
 	Raise *Raise
-	// Describe renders the description from everything that the open pull request changes. It is
-	// set while that has a fix, and then used for updates without Raise.
+	// Describe renders the description from everything that the pull request changes. Without Raise,
+	// it is used while that has a fix, and when less is written than Updates has.
 	Describe func(Plan) string
+	// KeepHigher leaves values alone that are higher in the base branch than what is running.
+	KeepHigher bool
+	// kept says which ones stay and why, and trimmed that Updates has less than was asked for.
+	kept    []string
+	trimmed bool
 	// onlyRaise is set when nothing may get lower: with Raise, and while the pull request has a fix.
 	onlyRaise bool
 	// limitNotes say which limits are added that only the workload had.
@@ -136,6 +142,22 @@ type Request struct {
 	Trigger *TriggerEdit
 	// Approved are the only values that may change in Git, or nil when nobody has to approve them.
 	Approved []FileEdit
+
+	// Agent is set when the agent of the cluster gives the values to the pods. Nothing is
+	// written to Git then, and everything about Git is empty.
+	Agent *AgentTarget
+}
+
+// AgentTarget is a workload whose pods an agent changes.
+type AgentTarget struct {
+	UID string
+	// Template has what the pod template sets for each container, and Live what new pods get.
+	// They are the same until the agent has changed something.
+	Template, Live map[string]autoscalingv1alpha1.ResourceRequirements
+	// Changed are the containers that an earlier change is about.
+	Changed []string
+	// Limits are what the agent allows, or nil if it hasn't said. It checks them itself too.
+	Limits *podvalues.Limits
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -152,6 +174,9 @@ const (
 	OutcomeUpdated Outcome = "Updated"
 	// OutcomeUnchanged means Git already contains the recommended values; nothing was written.
 	OutcomeUnchanged Outcome = "Unchanged"
+	// OutcomeSent means that the agent has the change, and OutcomeRefused that it doesn't want it.
+	OutcomeSent    Outcome = "Sent"
+	OutcomeRefused Outcome = "Refused"
 )
 
 // Result is the result of Apply.
@@ -167,14 +192,23 @@ type Result struct {
 	// Shortfall is what the open pull request took from containers in
 	// Request.NoShrink; nil without an open pull request.
 	Shortfall *Shortfall
-	// Raised are the updates that were written when OnlyRaised is set.
+	// Raised are the updates that were written when OnlyRaised or Partial is set.
 	Raised []writer.ResourceUpdate
+	// Partial is set when values stay that are higher in the base branch than what is running.
+	// Autoscaler is what was written of that in the request then, and Kept says which values stay and why.
+	Partial    bool
+	Autoscaler *AutoscalerEdit
+	Kept       []string
 	// OnlyRaised is set for a request with Raise, and when the open pull request has a fix.
 	OnlyRaised bool
 	// Higher is set when Git has some of the values of such a request already, or higher ones.
 	Higher bool
 	// ChangeID is the id for the record of the change if it is new, or "".
 	ChangeID string
+	// Message says why the outcome is OutcomeRefused.
+	Message string
+	// Proposed is the record from before an agent was asked, or nil.
+	Proposed *autoscalingv1alpha1.ChangeRecord
 }
 
 // rendered is the outcome of rendering the request at one ref.
@@ -333,14 +367,19 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if req.nothingToRaise() {
 		return &Result{Outcome: OutcomeUnchanged, Higher: higher}, nil
 	}
-	r, err := render(files, req, req.Updates)
+	var r *rendered
+	if req.keeps(nil) {
+		req, r, _, err = req.renderKeeping(files, files[req.Path], nil, false)
+	} else {
+		r, err = render(files, req, req.Updates)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := req.fitsAfter(files[req.Path], r); err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised(), Higher: higher}
+	result := req.partial(&Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised(), Higher: higher})
 	if len(r.changes) == 0 {
 		return result, nil
 	}
@@ -359,7 +398,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.describeGit(req.describe().Body, files[req.Path], files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
+		Body:       req.describeGit(req.describe().Body, files[req.Path], files, r.changes) + keptSection(req) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -381,6 +420,14 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	}
 	result.Outcome, result.PR = OutcomeCreated, pr
 	return result, nil
+}
+
+// partial adds to result which values of r stay as they are in Git.
+func (r Request) partial(result *Result) *Result {
+	if r.trimmed {
+		result.Partial, result.Autoscaler, result.Kept = true, r.Autoscaler, r.kept
+	}
+	return result
 }
 
 // findOpen returns the open pull request of the Tailoring's branch, or nil. It
@@ -428,14 +475,14 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	req, r, short, higher, err := renderOpen(ctx, p, files, req, open)
+	req, r, short, higher, err := renderOpen(ctx, p, files, req, open, false)
 	if err != nil {
 		return nil, err
 	}
 	if req.nothingToRaise() && len(r.changes) == 0 {
 		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher, OnlyRaised: true}, nil
 	}
-	result := &Result{Outcome: OutcomeUnchanged, PR: open, OnlyRaised: req.onlyRaise, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher}
+	result := req.partial(&Result{Outcome: OutcomeUnchanged, PR: open, OnlyRaised: req.onlyRaise, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher})
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
@@ -449,7 +496,8 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		return nil, err
 	}
 	req = req.describeWhole(short.Corrections)
-	text := req.describeGit(req.Body, base, files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	text := req.describeGit(req.Body, base, files, r.changes) + keptSection(req) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording()) +
+		req.emptied(short, open.Body)
 	// The trigger step wrote its section here; a new description must keep it.
 	text = withForecastSection(text, forecastSection(open.Body))
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
@@ -461,9 +509,9 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 }
 
 // renderOpen renders req for the files of open, with the corrections that it needs. The request
-// that it returns has only what is raised, if req only raises values.
+// that it returns has only what is written. correct is set for CorrectOpen.
 func renderOpen(
-	ctx context.Context, p provider.Provider, files map[string][]byte, req Request, open *provider.PullRequest,
+	ctx context.Context, p provider.Provider, files map[string][]byte, req Request, open *provider.PullRequest, correct bool,
 ) (_ Request, r *rendered, short *Shortfall, higher bool, err error) {
 	if req.carriesFix(open) {
 		base, err := readBase(ctx, p, req)
@@ -471,6 +519,14 @@ func renderOpen(
 			return req, nil, nil, false, err
 		}
 		return renderRaising(files, base, req, open)
+	}
+	if req.KeepHigher {
+		base, err := readBase(ctx, p, req)
+		if err != nil {
+			return req, nil, nil, false, err
+		}
+		req, r, short, err = req.renderKeeping(files, base, open, correct)
+		return req, r, short, false, err
 	}
 	if short, err = inspect(files[req.Path], req, open); err != nil {
 		return req, nil, nil, false, err

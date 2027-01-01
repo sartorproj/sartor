@@ -79,3 +79,25 @@ func (s *Service) May(ctx context.Context, tx pgx.Tx, user string, a access.Acti
 	}
 	return scope.Includes(cluster, namespace), nil
 }
+
+// Approvers returns where anybody who has signed in before can approve changes, with the groups
+// from their last sign-in and the current rules.
+func (s *Service) Approvers(ctx context.Context) (access.Scope, error) {
+	var scope access.Scope
+	if s == nil {
+		return scope, nil
+	}
+	current := s.current.Load()
+	err := s.db.Query(ctx, func(rows pgx.Rows) error {
+		var p person
+		if err := rows.Scan(p.fields()...); err != nil {
+			return err
+		}
+		grants, _ := current.grants(&p)
+		for _, g := range grants {
+			scope = scope.Or(g.Scope(access.Approve))
+		}
+		return nil
+	}, "SELECT "+personColumns+" FROM users u")
+	return scope, err
+}

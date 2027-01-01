@@ -667,6 +667,7 @@
    "data": {
     "changes": [
      {
+      "applyWith": "pullRequest",
       "cluster": "",
       "cpuCores": 6,
       "memoryGiB": 8,
@@ -680,6 +681,7 @@
       "tailoring": "web"
      },
      {
+      "applyWith": "pullRequest",
       "cluster": "",
       "cpuCores": 0,
       "memoryGiB": 0,
@@ -724,6 +726,7 @@
    "data": {
     "changes": [
      {
+      "applyWith": "pullRequest",
       "cluster": "",
       "cpuCores": 6,
       "memoryGiB": 8,
@@ -737,6 +740,7 @@
       "tailoring": "web"
      },
      {
+      "applyWith": "pullRequest",
       "cluster": "",
       "cpuCores": 0,
       "memoryGiB": 0,

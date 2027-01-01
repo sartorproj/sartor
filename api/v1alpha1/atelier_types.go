@@ -117,6 +117,13 @@ type PRSettingsConfig struct {
 	// +kubebuilder:validation:Maximum=100
 	MaxChangePercent *int32 `json:"maxChangePercent,omitempty"`
 
+	// KeepHigherGitValues leaves a request or limit in Git alone that is higher than
+	// the one that is running, for example because a change isn't rolled out yet. A PR
+	// doesn't lower it then. Set it to false where the cluster never follows Git.
+	// Unset means true.
+	// +optional
+	KeepHigherGitValues *bool `json:"keepHigherGitValues,omitempty"`
+
 	// BaseBranch is the default base branch for PRs.
 	// +optional
 	// +kubebuilder:default="main"

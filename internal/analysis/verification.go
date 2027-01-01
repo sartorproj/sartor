@@ -35,7 +35,8 @@ const ThrottlingRegression = 10
 
 // ReadSignals returns the safety signals of the last in.Window for the limits
 // in in.View. Containers nothing is known about are left out, which is all of
-// them when src can't provide signals. A failed query is an error.
+// them when src can't provide signals. After a failed query, it returns what is known together
+// with the error.
 func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autoscalingv1alpha1.ContainerSignals, error) {
 	var read map[string]metricsapi.SafetySignals
 	var err error
@@ -46,14 +47,11 @@ func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autosc
 	} else {
 		return nil, nil
 	}
-	switch {
-	case errors.Is(err, metricsapi.ErrNotSupported):
+	if errors.Is(err, metricsapi.ErrNotSupported) {
 		return nil, nil
-	case err != nil:
-		return nil, err
 	}
 	st := settleSafety(read, &in, nil, false)
-	return st.containerSignals(), nil
+	return st.containerSignals(), err
 }
 
 // SignalPeriod is the signals of a workload's containers over a period.
