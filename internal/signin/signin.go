@@ -21,6 +21,7 @@ package signin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -55,6 +56,8 @@ type Service struct {
 	client    *http.Client
 	now       func() time.Time
 	current   atomic.Pointer[state]
+	// largeBody has room for one, see maxSCIMBody.
+	largeBody chan struct{}
 }
 
 // state is what changes with the settings.
@@ -65,7 +68,8 @@ type state struct {
 
 // New reads the settings. No identity provider has to be there.
 func New(o Options) (*Service, error) {
-	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now}
+	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now,
+		largeBody: make(chan struct{}, 1)}
 	loaded, err := load(o.File, o.Dir)
 	if err != nil {
 		return nil, err
@@ -95,8 +99,10 @@ func (s *Service) use(loaded *settings) {
 // Run reads the settings again and again until ctx ends, and calls changed when they are others.
 // Settings that can't be used change nothing.
 func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
-	problem := ""
+	problem, warned := "", ""
 	for {
+		warned = s.warn(ctx, warned)
+		s.renewKeys(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -132,13 +138,16 @@ func (s *Service) Settings() map[string]any {
 	return fields
 }
 
-// Provider is an identity provider that people can choose.
-type Provider struct{ ID, Name string }
+// Provider is an identity provider that people can choose. SCIM means that it sends its people and groups.
+type Provider struct {
+	ID, Name, Issuer string
+	SCIM             bool
+}
 
 // Providers returns the identity providers in the order of the settings.
 func (s *Service) Providers() (list []Provider) {
 	for _, p := range s.current.Load().Providers {
-		list = append(list, Provider{p.ID, p.Name})
+		list = append(list, Provider{p.ID, p.Name, p.Issuer, p.SCIM.Enabled})
 	}
 	return list
 }
@@ -179,7 +188,10 @@ const (
 	refusedExpired = "expired"
 	refusedAway    = "provider_unavailable"
 	refusedFailed  = "failed"
+	refusedUnknown = "not_provisioned"
 )
+
+var errNotProvisioned = errors.New("the identity provider hasn't sent this person over SCIM, or has disabled them")
 
 // Redirect is where a browser goes next, with cookies to set.
 type Redirect struct {
@@ -246,6 +258,9 @@ func (s *Service) Finish(r *http.Request, id string) (Redirect, error) {
 		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
 	}
 	secret, err := s.begin(ctx, c.settings, p, who, s.oldSession(r))
+	if errors.Is(err, errNotProvisioned) {
+		return s.refuse(ctx, c, p, done, refusedUnknown, fmt.Errorf("%w: %s", err, who.subject)), nil
+	}
 	if err != nil {
 		return Redirect{}, err
 	}
@@ -306,7 +321,7 @@ func (s *Service) Recover(r *http.Request, key string) (*http.Cookie, error) {
 // provider, if that offers it, and a cookie to set.
 func (s *Service) Leave(ctx context.Context, i *Identity) (next string, cookie *http.Cookie, err error) {
 	c := s.current.Load()
-	if i != nil && i.Credential != CredentialToken {
+	if i != nil && i.FromBrowser() {
 		sealed, err := s.end(ctx, i)
 		if err != nil {
 			return "", nil, err

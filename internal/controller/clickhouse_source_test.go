@@ -236,9 +236,9 @@ func TestEnvtest_MetricsSourceValidation(t *testing.T) {
 	require.NoError(t, err)
 
 	type object = map[string]any
-	prometheus := object{"url": "http://prometheus:9090"}
+	prometheus := object{"url": refusingURL}
 	clickHouse := func(more object) object {
-		out := object{"url": "http://clickhouse:8123"}
+		out := object{"url": refusingURL}
 		for k, v := range more {
 			out[k] = v
 		}

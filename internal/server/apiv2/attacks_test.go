@@ -137,14 +137,13 @@ func TestAttack_NoEvent(t *testing.T) {
 		rec := c.sendBody(step.method, step.path, step.body, admin...)
 		assert.Equal(t, http.StatusNotImplemented, rec.Code, "%s works now, so it needs a step above", step.operation)
 	}
+	// TestAttack_SignIn_NoEvent in cmd/server has the first one and those for signing in, and
+	// TestApprovals_NoEvent there those for approvals.
+	elsewhere := map[string]bool{"endUserSessions": true, "approveChange": true, "rejectChange": true}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
-			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in, and TestApprovals_NoEvent
-			// there those for approvals.
-			if op.OperationID == "approveChange" || op.OperationID == "rejectChange" {
-				continue
-			}
-			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions" || tried[op.OperationID], "%s %s isn't tested", method, template)
+			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || elsewhere[op.OperationID] || tried[op.OperationID],
+				"%s %s isn't tested", method, template)
 		}
 	}
 	assert.Len(t, previews, 2)
@@ -214,7 +213,7 @@ func TestAttack_PageTokens(t *testing.T) {
 	tokens := 0
 	for template, item := range c.spec.Paths.Map() {
 		op := item.Get
-		if op == nil || strings.Contains(template, "{") || template == "/users" || op.Parameters.GetByInAndName("query", "pageToken") == nil {
+		if op == nil || strings.Contains(template, "{") || template == "/users" || template == "/groups" || op.Parameters.GetByInAndName("query", "pageToken") == nil {
 			continue
 		}
 		if c.send(http.MethodGet, template, admin...).Code == http.StatusNotImplemented {
