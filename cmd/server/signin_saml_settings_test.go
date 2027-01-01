@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -271,6 +272,38 @@ func TestAttack_SAML_BadMetadataStays(t *testing.T) {
 	assert.Contains(t, string(text), fingerprint())
 	assert.NotContains(t, string(text), "CERTIFICATE")
 	_, resp := s.answered(t, func(*etree.Element) {})
+	samlSignedIn(t, resp)
+}
+
+// TestSAML_CertificateRenewed has a provider that renews its certificate and keeps the key. Answers that
+// include the new one are refused until it is in the metadata, and those without any still count.
+func TestSAML_CertificateRenewed(t *testing.T) {
+	s := newSAMLServer(t)
+	s.f.cert = certWith(t, s, time.Now().Add(365*24*time.Hour))
+	s.f.idp.Certificate = s.f.cert
+	_, resp := s.answered(t, func(*etree.Element) {})
+	assert.Equal(t, refusedWith("failed"), resp.Header.Get("Location"))
+
+	client := samlClient(t)
+	form, acs := s.begin(t, client, "main", s.f)
+	raw, err := base64.StdEncoding.DecodeString(form.Get("SAMLResponse"))
+	require.NoError(t, err)
+	// KeyInfo isn't part of what is signed, except for the one of the assertion inside the response.
+	doc := etree.NewDocument()
+	require.NoError(t, doc.ReadFromBytes(raw))
+	doc.Root().RemoveChild(doc.Root().SelectElement("Signature"))
+	signature := doc.Root().FindElement("./Assertion/Signature")
+	require.NotNil(t, signature)
+	signature.RemoveChild(signature.SelectElement("KeyInfo"))
+	text, err := doc.WriteToString()
+	require.NoError(t, err)
+	form.Set("SAMLResponse", base64.StdEncoding.EncodeToString([]byte(text)))
+	samlSignedIn(t, s.post(t, client, acs, form))
+
+	s.settings.Write(t, "main-saml-metadata.xml", s.f.metadataXML(t))
+	next := s.restarted(t)
+	s.f.spBase = next.srv.URL
+	_, resp = next.answered(t, func(*etree.Element) {})
 	samlSignedIn(t, resp)
 }
 

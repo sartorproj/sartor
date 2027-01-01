@@ -121,7 +121,7 @@ type ProviderConfig struct {
 	// validUntil is when the metadata expires, or zero.
 	validUntil time.Time
 	// certExpires is when the last certificate for signing in the metadata expires, or zero when
-	// there is none. Sign-in works after it too: the certificate only carries the key.
+	// there is none. Sign-in works after it too.
 	certExpires time.Time
 	// certificates are the fingerprints (SHA-256 of the DER, as hex) of the certificates for signing
 	// in the metadata, joined with commas. A changed certificate changes the settings in the audit log.
@@ -134,8 +134,8 @@ func (p *ProviderConfig) expired(now time.Time) bool {
 	return !p.validUntil.IsZero() && !now.Before(p.validUntil)
 }
 
-// certProblem is why the certificate of a SAML provider needs attention soon, or empty. The
-// certificate only carries the key, so sign-in works with an expired one too.
+// certProblem is why the certificate of a SAML provider needs attention soon, or empty. Sign-in
+// works with an expired one too.
 func (p *ProviderConfig) certProblem(now time.Time) string {
 	switch {
 	case !p.certExpires.IsZero() && !now.Before(p.certExpires):

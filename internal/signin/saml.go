@@ -90,9 +90,9 @@ func (s *Service) samlConfig(p *provider) (*samlsp.Config, error) {
 			// reach Sartor by different addresses. The cookie of the sign-in and InResponseTo bind
 			// an answer to this browser instead.
 			sp.ClientAddress = func(*http.Request) string { return "" }
-			// The certificate in the metadata only carries the key that signs. It counts, not
-			// the date of the certificate, so an expired one still works. The log, server sign-in
-			// check and the status say when it has expired or expires soon.
+			// The date of the certificate in the metadata doesn't count, so an expired one still
+			// works. An answer that includes another one is refused, also with the same key. The
+			// log, server sign-in check and the status say when it has expired or expires soon.
 			sp.IgnoreCertificateExpiry = true
 			// Our own metadata has no validUntil, so that a copy registered at the provider
 			// doesn't stop working after a few days.
