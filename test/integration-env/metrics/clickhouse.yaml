@@ -1,4 +1,5 @@
-# The collector scrapes what Prometheus scrapes and creates the tables itself.
+# The collector scrapes what Prometheus scrapes and creates the tables itself. The logs
+# that the tests send it also go to Loki.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,6 +20,8 @@ spec:
         - name: CLICKHOUSE_PASSWORD
           valueFrom:
             secretKeyRef: {name: credentials, key: clickhouse-password}
+        # The tests create users with fewer rights.
+        - {name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1"}
         ports:
         - containerPort: 8123
         - containerPort: 9000
@@ -73,14 +76,22 @@ data:
       webhook_event:
         endpoint: 0.0.0.0:8088
         path: /deliveries
+      otlp:
+        protocols:
+          http: {endpoint: 0.0.0.0:4318}
     processors:
       batch: {timeout: 2s}
+      # Loki takes up to 4 MiB at once.
+      batch/logs: {timeout: 1s, send_batch_size: 50, send_batch_max_size: 50}
     exporters:
       clickhouse:
         endpoint: tcp://clickhouse:9000
         username: sartor
         password: ${env:CLICKHOUSE_PASSWORD}
         create_schema: true
+      otlp_http/loki:
+        endpoint: http://loki:3100/otlp
+        headers: {X-Scope-OrgID: collector}
       debug: {verbosity: detailed}
     service:
       pipelines:
@@ -91,6 +102,10 @@ data:
         logs:
           receivers: [webhook_event]
           exporters: [debug]
+        logs/containers:
+          receivers: [otlp]
+          processors: [batch/logs]
+          exporters: [clickhouse, otlp_http/loki]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -130,6 +145,11 @@ metadata:
   name: otel-collector
   namespace: integration-env
 spec:
+  type: NodePort
   selector: {app: otel-collector}
   ports:
-  - port: 8088
+  - name: deliveries
+    port: 8088
+  - name: otlp
+    port: 4318
+    nodePort: 30318

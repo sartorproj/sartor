@@ -80,6 +80,8 @@ const SERVICES: Record<string, string> = {
   alertmanager: 'Alertmanager',
   grafana: 'Grafana',
   datadog: 'Datadog',
+  loki: 'Loki',
+  clickhouse: 'ClickHouse',
   pagerduty: 'PagerDuty',
   'incident-io': 'incident.io',
   incidentio: 'incident.io',

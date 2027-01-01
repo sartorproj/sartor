@@ -25,6 +25,8 @@ pin KUBE_STATE_METRICS_IMAGE "registry.k8s.io/kube-state-metrics/kube-state-metr
 version=$(newest open-telemetry/opentelemetry-collector-releases)
 pin OTEL_COLLECTOR_IMAGE "otel/opentelemetry-collector-contrib:${version#v}"
 pin CLICKHOUSE_IMAGE clickhouse/clickhouse-server:latest
+version=$(newest grafana/loki)
+pin LOKI_IMAGE "grafana/loki:${version#v}"
 
 version=$(newest cert-manager/cert-manager)
 pin CERT_MANAGER_VERSION "$version"

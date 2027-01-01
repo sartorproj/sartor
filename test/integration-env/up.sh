@@ -2,7 +2,7 @@
 # Installs the real tools of one part of the test environment and waits until
 # they are ready:
 #
-#   up.sh metrics    Prometheus, Alertmanager, ClickHouse and example workloads
+#   up.sh metrics    Prometheus, Alertmanager, ClickHouse, Loki and example workloads
 #   up.sh kargo      Kargo with cert-manager and Argo CD
 #   up.sh sartor     Sartor's server and agent, with PostgreSQL. The nodes must have
 #                    the images sartor-server:integration and sartor-agent:integration
@@ -31,7 +31,7 @@ fi
 # tools has variables of its own.
 render() {
   local script="" name value
-  for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE BUSYBOX_IMAGE \
+  for name in HOST_IP PROMETHEUS_IMAGE ALERTMANAGER_IMAGE KUBE_STATE_METRICS_IMAGE OTEL_COLLECTOR_IMAGE CLICKHOUSE_IMAGE LOKI_IMAGE BUSYBOX_IMAGE \
     POSTGRES_IMAGE CHAT_NETWORK; do
     value=${!name:-}
     [ -n "$value" ] || ! grep -qF "\${$name}" "$1" || { echo "$name is needed for $1" >&2; return 1; }
@@ -99,6 +99,7 @@ case "$part" in
     install metrics/workloads.yaml
     install metrics/prometheus.yaml
     install metrics/alertmanager.yaml
+    install metrics/loki.yaml
     install metrics/clickhouse.yaml
     ready integration-env
     ready example-apps ;;

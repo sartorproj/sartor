@@ -139,7 +139,7 @@ var (
 	idRE       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	variableRE = regexp.MustCompile(`^SARTOR_[A-Z0-9]+(_[A-Z0-9]+)*$`)
 	// reserved are used for something else in the API.
-	reserved = []string{"routes", "test", "prometheus", "clickhouse", "kargo"}
+	reserved = []string{"routes", "test", "prometheus", "kargo"}
 )
 
 // Register makes a provider known. It is called while the program starts, and panics

@@ -142,7 +142,7 @@ integration-cluster: integration-tools ## Create a test cluster for the real too
 		kind create cluster --name $(INTEGRATION_CLUSTER) --image "$$NODE_IMAGE" --kubeconfig "$(INTEGRATION_KUBECONFIG)" --wait 2m
 
 .PHONY: integration-metrics
-integration-metrics: integration-tools ## Install Prometheus, Alertmanager and ClickHouse in the test cluster.
+integration-metrics: integration-tools ## Install Prometheus, Alertmanager, ClickHouse and Loki in the test cluster.
 	$(INTEGRATION_ENV) ./test/integration-env/up.sh metrics
 
 .PHONY: integration-kargo
@@ -157,8 +157,8 @@ integration-sartor: integration-tools ## Build Sartor's server and agent and ins
 	$(INTEGRATION_ENV) ./test/integration-env/up.sh sartor
 
 .PHONY: test-integration-metrics
-test-integration-metrics: ## Test Sartor with the real Prometheus, Alertmanager and ClickHouse.
-	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^(TestMetricsSources|TestAlertStory)$$' -count=1 -v -timeout 25m
+test-integration-metrics: ## Test Sartor with the real Prometheus, Alertmanager, ClickHouse and Loki.
+	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^(TestMetricsSources|TestLogSources|TestAlertStory)$$' -count=1 -v -timeout 25m
 
 .PHONY: test-integration-messages
 test-integration-messages: ## Test what Sartor sends to fakes of Slack and Microsoft Teams.

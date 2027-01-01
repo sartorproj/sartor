@@ -38,6 +38,8 @@ type Case struct {
 	// Settings has a value for every setting. The credentials are invented, and at least
 	// eight characters long.
 	Settings map[string]string
+	// Instead has values for those that can't be set together with others in Settings.
+	Instead map[string]string
 	// Service answers like the real one, and refuses other credentials than those in
 	// Settings the way the real one does.
 	Service http.Handler
@@ -89,13 +91,27 @@ func (r *run) configure(t *testing.T, settings map[string]string) integration.Co
 func (r *run) descriptor(t *testing.T) {
 	require.NoError(t, integration.Validate(r.Provider))
 	for _, s := range r.Provider.Descriptor.Settings {
-		value := r.Settings[s.Variable]
+		value := r.value(s.Variable)
 		require.NotEmpty(t, value, "Case.Settings needs %s", s.Variable)
 		if s.Secret {
 			require.GreaterOrEqual(t, len(value), 8, "%s is too short to be found in a text", s.Variable)
 		}
 	}
-	assert.Len(t, r.Settings, len(r.Provider.Descriptor.Settings), "Case.Settings has something that is no setting")
+	assert.Len(t, r.Settings, len(r.Provider.Descriptor.Settings)-len(r.Instead), "Case.Settings has something that is no setting, or that is in Instead too")
+	for variable, value := range r.Instead {
+		both := maps.Clone(r.Settings)
+		both[variable] = value
+		err := r.configure(t, both).Err
+		require.ErrorContains(t, err, variable, "it can't be set together with the others")
+		r.discreet(t, err)
+	}
+}
+
+func (r *run) value(variable string) string {
+	if value, ok := r.Instead[variable]; ok {
+		return value
+	}
+	return r.Settings[variable]
 }
 
 func (r *run) settings(t *testing.T) {
@@ -234,7 +250,7 @@ func (r *run) withoutSecrets(t *testing.T, text string) {
 	t.Helper()
 	for _, s := range r.Provider.Descriptor.Settings {
 		if s.Secret {
-			assert.False(t, strings.Contains(text, r.Settings[s.Variable]), "%s is in %q", s.Variable, text)
+			assert.False(t, strings.Contains(text, r.value(s.Variable)), "%s is in %q", s.Variable, text)
 		}
 	}
 }

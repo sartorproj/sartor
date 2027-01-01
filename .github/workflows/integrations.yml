@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {test: metrics, timeout: 45, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager and ClickHouse"}
+        - {test: metrics, timeout: 45, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager, ClickHouse and Loki"}
         - {test: messages, install: integration-sartor, name: Messages to Slack and Teams}
         - {test: kargo, install: integration-kargo integration-sartor, name: Kargo with Argo CD}
     steps:

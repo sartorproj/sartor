@@ -105,6 +105,20 @@ It only reads. [Documentation](https://github.com/sartorproj/sartor/blob/main/do
 - **Metrics,** in place of Prometheus: a Secret `datadog`, and the source in the settings for metrics. The chart can't combine it with an address of Prometheus or with discovery, so leave both out. Say before that Sartor then only shows workloads that have a Tailoring or that a policy selects, and not what all of them could save.
 - **Logs:** the keys for logs.
 
+## Loki and ClickHouse for logs
+
+They only read. [Loki](https://github.com/sartorproj/sartor/blob/main/docs/loki.md), [ClickHouse](https://github.com/sartorproj/sartor/blob/main/docs/clickhouse-logs.md)
+
+**Say first that alerts don't read these logs yet,** and only have those that the agent reads. Today the connection can only be set up and tested. Ask whether the user still wants it.
+
+1. Ask how the logs get there. That decides the names of the labels or columns. The defaults are for Promtail or Alloy, and for the table `otel_logs` of the OpenTelemetry collector.
+2. Ask whether the logs have the name of the cluster, and whether it is the same as in Sartor. If all logs are from this cluster and none say so, the key that ends with `_CLUSTER` has its name.
+3. The login should only be able to read: for ClickHouse, a user with `SELECT` on this one table.
+4. **Inside of the cluster or a private network,** the address is refused until `server.webhooks.allowedNetworks` has the IP address of the Service. Say before that this exception is also valid for webhooks.
+5. Test it under **Integrations, Connections**. The message of a failed test names the key to change.
+
+Way back: remove the keys, and the exception for the address.
+
 ## GitHub and GitLab
 
 Sartor opens pull requests with new values. It never merges. **Do this last,** when the user has seen recommendations and wants them. [Who may write to Git](https://github.com/sartorproj/sartor/blob/main/docs/policies.md#who-may-write-to-git)

@@ -26,8 +26,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/safehttp"
@@ -108,20 +106,10 @@ func quoted(tag string, values ...string) string {
 func rejected(what string) error { return fmt.Errorf("%w: %s", integration.ErrRejected, what) }
 
 func (l *logReader) query(q integration.LogQuery) (string, error) {
-	switch {
-	case len(q.Pods) == 0 || len(q.Pods) > integration.MaxLogPods:
-		return "", rejected(fmt.Sprintf("logs are for 1 to %d pods", integration.MaxLogPods))
-	case !q.From.Before(q.To) || q.To.Sub(q.From) > integration.MaxLogTime:
-		return "", rejected(fmt.Sprintf("logs are for up to %s", integration.MaxLogTime))
-	case len(validation.IsDNS1123Label(q.Namespace)) > 0:
-		return "", rejected("the namespace is not valid")
-	case q.Container != "" && len(validation.IsDNS1123Label(q.Container)) > 0:
-		return "", rejected("the container is not valid")
-	case slices.ContainsFunc(q.Pods, func(pod string) bool { return len(validation.IsDNS1123Subdomain(pod)) > 0 }):
-		return "", rejected("the name of a pod is not valid")
-	case q.Cluster == "":
-		return "", rejected("logs need the cluster of the pods, because there can be pods with these names in others")
-	case !tagValueRE.MatchString(q.Cluster):
+	if err := q.Validate(); err != nil {
+		return "", err
+	}
+	if !tagValueRE.MatchString(q.Cluster) {
 		return "", rejected("the cluster can't be the value of a tag")
 	}
 	filter := quoted(tagNamespace, q.Namespace) + " AND " + quoted(tagPod, q.Pods...)
@@ -205,13 +193,8 @@ type logResult struct {
 }
 
 func newLogResult(q integration.LogQuery) *logResult {
-	r := &logResult{query: q, maxLines: integration.MaxLogLines, maxBytes: integration.MaxLogBytes}
-	if q.MaxLines > 0 {
-		r.maxLines = min(q.MaxLines, r.maxLines)
-	}
-	if q.MaxBytes > 0 {
-		r.maxBytes = min(q.MaxBytes, r.maxBytes)
-	}
+	r := &logResult{query: q}
+	r.maxLines, r.maxBytes = q.Most()
 	return r
 }
 
