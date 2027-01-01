@@ -844,6 +844,8 @@ The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trig
 2. **The server**, then **the agents**, as [always](agent.md#operation), and turn on [answering KEDA](agent.md#answering-keda-with-the-forecast) in the agents.
 3. **`forecast: write`**, for a few workloads first.
 
+**With a policy that requires [approvals](policies.md#approvals)**, Sartor doesn't write the trigger or its fallback (`NeedsApproval`), because nobody can approve them yet.
+
 Before going back to an agent that can't answer KEDA, set the mode to `show` and merge the pull requests that take the trigger out. With the trigger still there, KEDA treats it like an agent that is away.
 
 **KEDA before 2.17** scales to a fallback after a single failed read, however much load there is. So with such a version, Sartor adds no fallback, and doesn't add the trigger to a ScaledObject that has one (`KedaTooOld`). **On KEDA 2.14 to 2.16, pods are therefore added but not removed while the agent is away.** They are removed again once it answers. After an update of KEDA it adds the fallback; after a downgrade it proposes taking its fallback out, or the trigger when the fallback is somebody else's. If you close that pull request, a new one comes a day after Sartor's last commit, or after the cooldown if that is shorter, because the fallback can remove needed pods; the label `sartor-ignore` stops that. Sartor reads the version from the labels of the autoscalers that KEDA makes, and treats an unknown one as old. KEDA 2.14 is the oldest version that is tested.
