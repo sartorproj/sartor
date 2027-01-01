@@ -592,6 +592,10 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	if err != nil || p == nil {
 		return err
 	}
+	// A status that has lost the id of its change would name one that isn't saved.
+	if err := history.Recognize(ctx, tx, t, g.home); err != nil {
+		return err
+	}
 	into := p.ID
 	for _, c := range history.ChangesOf(t, g.home) {
 		if c.Record.PRNumber == t.Status.PRNumber && c.Record.PRUrl == t.Status.PRUrl {

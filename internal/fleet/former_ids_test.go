@@ -151,3 +151,24 @@ func TestFormerIDs_NotRequired(t *testing.T) {
 		}
 	}
 }
+
+// TestFormerIDs_StatusWithoutID has a status that doesn't know the id of its change any more, as
+// after a Tailoring was created again.
+func TestFormerIDs_StatusWithoutID(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.metrics.CPU = 0.3
+	opened := a.approved().ChangeID
+	a.apply()
+	a.metrics.CPU = 0.2
+	a.later.Add(int64(30 * 24 * time.Hour))
+	a.analyzeNow()
+	r := a.request()
+	require.Equal(t, approval.Pending, r.State, r.Message)
+	a.exec("UPDATE tailoring_status SET status = (status::jsonb #- '{changes,0,id}')::json")
+	require.NoError(t, a.decide(bob, r, true))
+	a.apply()
+	require.Equal(t, 2, a.git.Commits())
+	require.Equal(t, []string{opened}, a.texts("SELECT id FROM changes"))
+	assert.Equal(t, opened, a.leadsTo(r.ChangeID))
+	assert.Equal(t, []string{opened, opened}, a.texts("SELECT change_id FROM approvals ORDER BY id"))
+}

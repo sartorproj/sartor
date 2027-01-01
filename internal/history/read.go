@@ -269,13 +269,16 @@ func (q *ChangeQuery) pullRequests() *conditions {
 
 const joinWorkloads = " h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id WHERE "
 
+// currentChange needs both conditions, because the index only has changes with former ids.
+const currentChange = "SELECT id FROM changes WHERE record ? '" + formerIDs + "' AND record->'" + formerIDs + "' ? $1"
+
 // Current returns the id of the change whose open pull request got the values of the change id, which
 // isn't one of its own any more, or "". The caller has to check who may see it.
 func (r *Reader) Current(ctx context.Context, id string) (current string, err error) {
 	if !strings.HasPrefix(id, idPrefix) {
-		return "", nil // Only those had another id before. This spares looking through all changes.
+		return "", nil // Only those had another id before.
 	}
-	err = r.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&current) }, "SELECT id FROM changes WHERE record->'"+formerIDs+"' ? $1", id)
+	err = r.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&current) }, currentChange, id)
 	return current, err
 }
 

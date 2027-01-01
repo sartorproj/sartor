@@ -550,7 +550,8 @@ paths:
       description: |
         When the change went into a pull request that was open already, the answer is the
         change of that pull request, with another `id`. Events in the audit log and for
-        webhooks keep the id from before.
+        webhooks keep the id from before. It is unknown (404) when that happened before the
+        servers had this, and can be when servers of an older version ran since.
       parameters:
         - $ref: "#/components/parameters/ChangePath"
       responses:
