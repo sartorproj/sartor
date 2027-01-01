@@ -66,6 +66,15 @@ const (
 	PersonalTokenCreate Action = "personal_token.create"
 	PersonalTokenRevoke Action = "personal_token.revoke"
 	UserEndSessions     Action = "user.end_sessions"
+	UserCreate          Action = "user.create"
+	UserUpdate          Action = "user.update"
+	UserDisable         Action = "user.disable"
+	UserEnable          Action = "user.enable"
+	UserDelete          Action = "user.delete"
+	GroupCreate         Action = "group.create"
+	GroupUpdate         Action = "group.update"
+	GroupDelete         Action = "group.delete"
+	SCIMRemoveMembers   Action = "scim.remove_members"
 	ClusterCreate       Action = "cluster.create"
 	ClusterUpdate       Action = "cluster.update"
 	ClusterRevoke       Action = "cluster.revoke"
@@ -138,6 +147,7 @@ var Actions = []Action{
 	AccessRefused, LogExport, LogPrune, SettingsUpdate,
 	APIKeyCreate, APIKeyRevoke, AccessRuleCreate, AccessRuleUpdate, AccessRuleDelete,
 	SessionCreate, SessionRecover, SessionRefused, SessionEnd, SessionEndAll, PersonalTokenCreate, PersonalTokenRevoke, UserEndSessions,
+	UserCreate, UserUpdate, UserDisable, UserEnable, UserDelete, GroupCreate, GroupUpdate, GroupDelete, SCIMRemoveMembers,
 	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
@@ -186,10 +196,12 @@ const (
 	TypeAuditLog          = "auditLog"
 	TypeChange            = "change"
 	TypeCluster           = "cluster"
+	TypeGroup             = "group"
 	TypeIntegration       = "integration"
 	TypeOperation         = "operation"
 	TypePersonalToken     = "personalToken"
 	TypePolicy            = "policy"
+	TypeSCIMProvider      = "scimProvider"
 	TypeSession           = "session"
 	TypeSettings          = "settings"
 	TypeUser              = "user"

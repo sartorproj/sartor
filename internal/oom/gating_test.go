@@ -264,3 +264,32 @@ func TestDeploymentNameFromReplicaSet(t *testing.T) {
 		})
 	}
 }
+
+// Only a limit that is another one now is reported.
+func TestInterceptor_PatchedOnlyWhenChanged(t *testing.T) {
+	largest := resource.MustParse("100Mi")
+	for name, tt := range map[string]struct {
+		container string
+		largest   *resource.Quantity
+		want      []string
+	}{
+		"raised":              {"app", nil, []string{"app 120Mi"}},
+		"already the largest": {"app", &largest, nil},
+		"no such container":   {"old", nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			c := newFakeClient(gatingDeployment(nil), tailoringFor("Deployment", "web", false))
+			interceptor := NewInterceptor(c, InterceptorConfig{Enabled: true, MaxMemory: tt.largest, Patched: func(e OOMEvent, limit *resource.Quantity) {
+				got = append(got, e.ContainerName+" "+limit.String())
+			}})
+			result, err := interceptor.HandleOOMEvent(t.Context(), OOMEvent{
+				Namespace: "default", PodName: "web-1", ContainerName: tt.container, OwnerKind: "Deployment", OwnerName: "web",
+				CurrentMemoryLimit: resource.NewQuantity(100*1024*1024, resource.BinarySI), Timestamp: time.Now(),
+			})
+			require.NoError(t, err)
+			assert.True(t, result.Success)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

@@ -29,7 +29,7 @@ import (
 func (s *Service) Configured() bool { return s != nil }
 
 // May tells whether the person with the id user can do this in a cluster and namespace now, with
-// their groups from the last sign-in and the current rules. The answer stays true until tx ends:
+// their groups at the moment and the current rules. The answer stays true until tx ends:
 // whoever takes the right away at the same time waits for tx, or this waits for them and then
 // sees what they did. It says nothing about sessions: somebody whose sessions were ended has
 // lost no right.
@@ -40,22 +40,34 @@ func (s *Service) May(ctx context.Context, tx pgx.Tx, user string, a access.Acti
 		return false, nil
 	}
 	var p person
-	// In two steps, because the groups that were waited for decide which rules count.
-	err := tx.QueryRow(ctx, "SELECT id, provider, issuer, groups FROM users WHERE id = $1 FOR SHARE", user).Scan(&p.ID, &p.Provider, &p.issuer, &p.Groups)
+	// In several steps, because the groups that were waited for decide which rules count.
+	err := tx.QueryRow(ctx, "SELECT "+userColumns+" FROM users u WHERE u.id = $1 FOR SHARE", user).Scan(p.userFields()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	rows, err := tx.Query(ctx, `SELECT role, clusters, namespaces FROM access_rules r WHERE `+rulesOf("$1", "$2", "$3")+` ORDER BY name FOR SHARE`,
-		p.ID, p.Provider, p.Groups)
+	rows, err := tx.Query(ctx, "SELECT g.id, g.name, coalesce(g.external_id, ''), "+recreated+" FROM users u "+inGroups+
+		" WHERE u.id = $1 ORDER BY g.id FOR SHARE OF m", user)
 	if err != nil {
 		return false, err
 	}
-	p.rules, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (g access.Grant, err error) {
-		err = row.Scan(&g.Role, &g.Clusters, &g.Namespaces)
-		return g, err
+	if p.members, err = pgx.CollectRows(rows, pgx.RowToStructByPos[member]); err != nil {
+		return false, err
+	}
+	in := []string{}
+	for _, g := range p.members {
+		in = append(in, g.ID)
+	}
+	rows, err = tx.Query(ctx, `SELECT subject_type, role, clusters, namespaces FROM access_rules r WHERE `+rulesOf("$1", "$2", "$3", "$4")+
+		` ORDER BY name FOR SHARE`, p.ID, p.Provider, p.Groups, in)
+	if err != nil {
+		return false, err
+	}
+	p.rules, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (r rule, err error) {
+		err = row.Scan(&r.Type, &r.Role, &r.Clusters, &r.Namespaces)
+		return r, err
 	})
 	if err != nil {
 		return false, err

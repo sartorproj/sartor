@@ -551,7 +551,7 @@ func TestAttack_ApprovalSignInOff(t *testing.T) {
 func TestAttack_ApprovalRestored(t *testing.T) {
 	ways := map[string]func(*approving){
 		"end-all": func(a *approving) {
-			_, _, err := signin.EndAll(a.t.Context(), a.db, actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand})
+			_, _, err := signin.EndAll(a.t.Context(), a.db, actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand}, false)
 			require.NoError(a.t, err)
 		},
 		"noticed by an agent": func(a *approving) {
@@ -898,7 +898,7 @@ func TestApproval_RaiseStays(t *testing.T) {
 		},
 		"all sessions end": func(a *approving) {
 			require.NoError(a.t, a.decide(bob, a.request(), true))
-			_, _, err := signin.EndAll(a.t.Context(), a.db, actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand})
+			_, _, err := signin.EndAll(a.t.Context(), a.db, actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand}, true)
 			require.NoError(a.t, err)
 		},
 	} {

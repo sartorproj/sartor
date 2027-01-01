@@ -31,11 +31,15 @@ func (h *handler) GetSession(ctx context.Context, _ GetSessionRequestObject) (Ge
 	if h.SignIn != nil {
 		out.SignIn.Enabled, out.SignIn.Recovery = true, h.SignIn.HasRecovery()
 		for _, p := range h.SignIn.Providers() {
-			out.SignIn.Providers = append(out.SignIn.Providers, IdentityProvider{ID: p.ID, Name: p.Name})
+			provider := IdentityProvider{ID: p.ID, Name: p.Name, Scim: p.SCIM, Type: p.Type}
+			if p.Problem != "" {
+				provider.Problem = &p.Problem
+			}
+			out.SignIn.Providers = append(out.SignIn.Providers, provider)
 		}
 	}
 	if auth.CallerOf(ctx).Authenticated {
-		out.Caller = new(callerOf(ctx))
+		out.Caller = new(h.callerOf(ctx))
 	}
 	return out, nil
 }
@@ -70,8 +74,9 @@ func (r redirect) visit(w http.ResponseWriter) error {
 	return nil
 }
 
-func (r redirect) VisitStartLoginResponse(w http.ResponseWriter) error  { return r.visit(w) }
-func (r redirect) VisitFinishLoginResponse(w http.ResponseWriter) error { return r.visit(w) }
+func (r redirect) VisitStartLoginResponse(w http.ResponseWriter) error      { return r.visit(w) }
+func (r redirect) VisitFinishLoginResponse(w http.ResponseWriter) error     { return r.visit(w) }
+func (r redirect) VisitFinishSAMLLoginResponse(w http.ResponseWriter) error { return r.visit(w) }
 
 func (h *handler) StartLogin(ctx context.Context, r StartLoginRequestObject) (StartLoginResponseObject, error) {
 	if h.SignIn == nil {
@@ -93,6 +98,38 @@ func (h *handler) FinishLogin(ctx context.Context, r FinishLoginRequestObject) (
 		return nil, signInProblem(err)
 	}
 	return redirect(next), nil
+}
+
+func (h *handler) FinishSAMLLogin(ctx context.Context, r FinishSAMLLoginRequestObject) (FinishSAMLLoginResponseObject, error) {
+	if h.SignIn == nil {
+		return nil, signInProblem(signin.ErrProvider)
+	}
+	next, err := h.SignIn.FinishSAML(requestOf(ctx).WithContext(ctx), r.Provider)
+	if err != nil {
+		return nil, signInProblem(err)
+	}
+	return redirect(next), nil
+}
+
+// samlMetadata is the metadata of Sartor for a SAML identity provider.
+type samlMetadata []byte
+
+func (m samlMetadata) VisitGetSAMLMetadataResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/samlmetadata+xml")
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write(m)
+	return err
+}
+
+func (h *handler) GetSAMLMetadata(ctx context.Context, r GetSAMLMetadataRequestObject) (GetSAMLMetadataResponseObject, error) {
+	if h.SignIn == nil {
+		return nil, signInProblem(signin.ErrProvider)
+	}
+	metadata, err := h.SignIn.SAMLMetadata(ctx, r.Provider)
+	if err != nil {
+		return nil, signInProblem(err)
+	}
+	return samlMetadata(metadata), nil
 }
 
 // loggedOut is the answer of Logout with a cookie.
@@ -199,12 +236,26 @@ func (h *handler) ListUsers(ctx context.Context, r ListUsersRequestObject) (List
 		}
 	}
 	for _, u := range users {
-		out.Items = append(out.Items, User{
-			ID: u.ID, Provider: u.Provider, Name: u.Name, UserName: optional(u.UserName), Email: optional(u.Email), Groups: u.Groups,
-			Sessions: u.Sessions, PersonalTokens: u.Tokens, CreatedAt: u.CreatedAt.UTC(), LastSignInAt: u.LastSignInAt.UTC(),
-		})
+		item := User{
+			ID: u.ID, Provider: u.Provider, Name: u.Name, UserName: optional(u.UserName), Email: optional(u.Email),
+			Groups: u.Groups, GroupDetails: groupDetails(&u), Active: !u.Disabled, Scim: u.Provisioned,
+			Sessions: u.Sessions, PersonalTokens: u.Tokens, CreatedAt: u.CreatedAt.UTC(),
+		}
+		if u.LastSignInAt != nil {
+			item.LastSignInAt = utc(*u.LastSignInAt)
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out, nil
+}
+
+// groupDetails returns the groups of u with the names that are known.
+func groupDetails(u *signin.User) GroupDetails {
+	list := make(GroupDetails, 0, len(u.Groups))
+	for _, id := range u.Groups {
+		list = append(list, GroupDetail{ID: id, Name: optional(u.GroupNames[id])})
+	}
+	return list
 }
 
 func (h *handler) EndUserSessions(ctx context.Context, r EndUserSessionsRequestObject) (EndUserSessionsResponseObject, error) {

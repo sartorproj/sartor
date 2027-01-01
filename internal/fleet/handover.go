@@ -38,7 +38,8 @@ import (
 // handOverTimeout is for one result, which only needs the database.
 const handOverTimeout = 30 * time.Second
 
-// heir is a Tailoring for the workload of one in the same namespace that is deleted.
+// heir is a Tailoring for the workload of one in the same namespace that is deleted, or
+// what the server uses without one.
 type heir struct {
 	place
 	from former
@@ -49,6 +50,9 @@ type heir struct {
 // handOver gives the results of deleted Tailorings to others for the same workloads.
 // Their next analysis would do that too, but until then nobody follows the pull request.
 // It looks at what is there, so it doesn't matter how the server learns of a deletion.
+//
+// What the server uses without a Tailoring is among them. Its next analysis can be hours
+// away when a Tailoring took its result and was deleted before selectWorkloads saw it.
 //
 // Tailorings in other clusters wait for their analysis: those of a whole cluster can be
 // missing for a while.
@@ -88,10 +92,10 @@ func (f *Fleet) heirs(ctx context.Context) (list []heir, err error) {
 			COALESCE(NULLIF(i.cluster, ''), c.name), COALESCE(i."group", ''), i.kind, i.namespace, i.name, COALESCE(i.component, '')
 		FROM orphans s JOIN clusters c ON c.id = s.cluster_id
 			CROSS JOIN json_to_record(s.status->'observedTarget') i ("group" text, kind text, namespace text, name text, component text, cluster text)
-			JOIN cluster_objects o ON o.cluster_id = s.cluster_id AND o.api_group = $2 AND o.kind = 'Tailoring' AND o.namespace = s.namespace
+			JOIN tailorings o ON o.cluster_id = s.cluster_id AND o.namespace = s.namespace
 				AND o.content->'spec'->'target'->>'name' = i.name
 		WHERE i.kind <> '' AND i.namespace <> ''
-		ORDER BY s.updated_at DESC, o.name`, store.PolicyUID, tailoringResource.Group)
+		ORDER BY s.updated_at DESC, o.name`, store.PolicyUID)
 	return list, err
 }
 

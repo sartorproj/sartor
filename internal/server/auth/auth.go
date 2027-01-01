@@ -48,10 +48,11 @@ const (
 	None access.Role = "none"
 )
 
-// PathLogin and PathCallback are below PathV2, with the id of an identity provider behind them.
+// PathLogin, PathCallback and PathSAML are below PathV2, with the id of an identity provider behind them.
 const (
 	PathLogin    = PathV2 + "/auth/login/"
 	PathCallback = PathV2 + "/auth/callback/"
+	PathSAML     = PathV2 + "/saml/"
 )
 
 // public are the paths for who hasn't signed in yet.
@@ -66,7 +67,27 @@ func isPublic(path string) bool {
 			return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 		}
 	}
-	return false
+	_, saml := samlRoute(path)
+	return saml
+}
+
+// samlRoute splits a path below PathSAML into the provider and acs or metadata.
+func samlRoute(path string) (kind string, ok bool) {
+	rest, found := strings.CutPrefix(path, PathSAML)
+	if !found {
+		return "", false
+	}
+	id, kind, found := strings.Cut(rest, "/")
+	if !found || id == "" || id == "." || id == ".." || (kind != "acs" && kind != "metadata") {
+		return "", false
+	}
+	return kind, true
+}
+
+// isSAMLACS tells whether path is where a SAML identity provider sends its answer.
+func isSAMLACS(path string) bool {
+	kind, ok := samlRoute(path)
+	return ok && kind == "acs"
 }
 
 // Keys says which API keys are valid. The zero value means that no request
@@ -196,6 +217,13 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 			return
 		}
 		c, refused := keys.admit(r)
+		again := func() (Caller, error) {
+			c, refused := keys.admit(r)
+			if refused != nil {
+				return Caller{}, errors.New(refused.message)
+			}
+			return c, nil
+		}
 		c.Actor.Origin = originOf(r)
 		if c.fromBrowser() {
 			c.Actor.Origin = actor.OriginUI
@@ -207,18 +235,18 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		if refused != nil && refused.code == CodeForbidden && !access.Reading(r.Method) && keys.Refused != nil {
 			keys.Refused(WithCaller(r.Context(), c), r.Method+" "+operationV1(r.URL.Path))
 		}
+		if refused != nil && refused.status == http.StatusUnauthorized && !isV1(r) {
+			keys.challenge(w, r, refused)
+		}
 		switch {
 		case refused == nil:
-			ctx := WithCaller(r.Context(), c)
+			ctx := context.WithValue(WithCaller(r.Context(), c), againKey{}, again)
 			if c.Identity != nil {
 				// It can end while the request is served.
 				ctx = database.WithCheck(ctx, keys.SignIn.Check(c.Identity))
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		case isV2(r):
-			if refused.status == http.StatusUnauthorized {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="sartor"`)
-			}
 			WriteProblem(w, Problem{Status: refused.status, Code: refused.code, Detail: refused.message})
 		default:
 			status := refused.status
@@ -262,8 +290,35 @@ func originOf(r *http.Request) string {
 
 // fromBrowser tells whether the caller has a session.
 func (c Caller) fromBrowser() bool {
-	return c.Identity != nil && c.Identity.Credential != signin.CredentialToken
+	return c.Identity != nil && c.Identity.FromBrowser()
 }
+
+// challenge says how to authenticate. A client of MCP finds the way to sign in with it.
+func (k Keys) challenge(w http.ResponseWriter, r *http.Request, refused *refusal) {
+	text := `Bearer realm="sartor"`
+	if k.SignIn != nil && k.SignIn.Challenge() != "" {
+		if refused.code == CodeIDPTokenInvalid {
+			text += `, error="invalid_token"`
+		}
+		text += ", " + k.SignIn.Challenge()
+	} else if !isV2(r) {
+		return
+	}
+	w.Header().Set("WWW-Authenticate", text)
+}
+
+type againKey struct{}
+
+// Again finds out once more who sent the request of ctx, for one that takes long. It returns an error
+// if the caller couldn't send it any more.
+func Again(ctx context.Context) (Caller, error) {
+	if again, ok := ctx.Value(againKey{}).(func() (Caller, error)); ok {
+		return again()
+	}
+	return CallerOf(ctx), nil
+}
+
+func isV1(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r) }
 
 func isV2(r *http.Request) bool {
 	return r.URL.Path == PathV2 || strings.HasPrefix(r.URL.Path, PathV2+"/")
@@ -346,7 +401,8 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 		sessions = nil
 	}
 	switch {
-	case (len(sessions) > 0 || isV2(r) && isPublic(r.URL.Path)) && !access.Reading(r.Method) && !k.sameOrigin(r):
+	// The answer of a SAML identity provider comes from another address by design.
+	case (len(sessions) > 0 || isV2(r) && isPublic(r.URL.Path)) && !access.Reading(r.Method) && !k.sameOrigin(r) && !isSAMLACS(r.URL.Path):
 		return Caller{}, &refusal{http.StatusForbidden, CodeCrossOrigin, "Only a page of " + k.SignIn.PublicURL() + " can do this"}
 	case len(sessions)+others > 1:
 		return Caller{}, &refusal{http.StatusBadRequest, CodeSeveralCredentials,
@@ -365,6 +421,11 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 	case signin.Issued(bearer):
 		i, err := k.SignIn.PersonalToken(r.Context(), bearer)
 		return identified(i, err, CodeTokenInvalid)
+	case !k.Secret[bearer] && k.SignIn.TakesIDPToken(bearer) && strings.HasPrefix(r.URL.Path, "/api/") && !isV2(r):
+		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden, "Tokens of an identity provider can only be used with " + PathV2 + " and MCP"}
+	case !k.Secret[bearer] && k.SignIn.TakesIDPToken(bearer):
+		i, err := k.SignIn.IDPToken(r.Context(), bearer)
+		return identified(i, err, CodeIDPTokenInvalid)
 	case len(r.Header.Values("Sec-Fetch-Site")) > 0 && !k.withOwnKey(r):
 		// Pages of Sartor send no key, so a proxy adds one, with which everybody would be the same.
 		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden,
@@ -393,8 +454,11 @@ func (k Keys) sameOrigin(r *http.Request) bool {
 }
 
 func identified(i *signin.Identity, err error, code string) (Caller, *refusal) {
+	var unusable *signin.IDPTokenError
 	switch {
-	case errors.Is(err, signin.ErrSession), errors.Is(err, signin.ErrToken), errors.Is(err, signin.ErrAbsent):
+	case errors.Is(err, signin.ErrIDPAway):
+		return Caller{}, &refusal{http.StatusServiceUnavailable, CodeProviderUnavailable, "The identity provider doesn't answer, so its tokens can't be checked at the moment"}
+	case errors.As(err, &unusable), errors.Is(err, signin.ErrSession), errors.Is(err, signin.ErrToken), errors.Is(err, signin.ErrAbsent):
 		message := err.Error()
 		return Caller{}, &refusal{http.StatusUnauthorized, code, strings.ToUpper(message[:1]) + message[1:]}
 	case err != nil:

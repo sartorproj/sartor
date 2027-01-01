@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -178,7 +179,17 @@ func (h *Handler) mcpApplyRecommendations(writes *service.ApplyOptions) mcp.Tool
 		ctx, cancel := context.WithTimeout(ctx, mcpApplyTimeout)
 		defer cancel()
 		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
-		out, err := h.serviceFor(access.Write).Apply(ctx, writes, f, in.Offset, write, logger)
+		own := *writes
+		own.Allowed = func(cluster, namespace string) error {
+			switch caller, err := auth.Again(ctx); {
+			case err != nil:
+				return err
+			case !caller.May(access.Write, auth.Object{Cluster: cluster, Namespace: namespace}):
+				return errors.New("you don't have the right for it any more")
+			}
+			return nil
+		}
+		out, err := h.serviceFor(access.Write).Apply(ctx, &own, f, in.Offset, write, logger)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -78,6 +78,14 @@ type Collector struct {
 	targetkind.Object
 	Capability string
 
+	// pageSize is how many objects are listed at once, or 0 for the default, which can
+	// be all of them.
+	pageSize int64
+	// selector limits by fields which objects are read.
+	selector string
+	observer Observer
+	// paged is for collectors that keep nothing: the observer gets one page after the other.
+	paged  bool
 	reduce func(*unstructured.Unstructured) reduced
 	// skip is true for objects that are never sent.
 	skip func(*unstructured.Unstructured) bool
@@ -89,6 +97,34 @@ type Collector struct {
 	status  Status
 	objects map[agentlink.Key]*Item
 	omitted map[agentlink.Key]bool
+}
+
+// Observer sees the objects as they are in the cluster, with everything that isn't sent.
+// It is never called twice at once for a collector, and must not keep the objects.
+type Observer interface {
+	// Seen is called for every object of a list, and for every one that is new or changed.
+	Seen(*unstructured.Unstructured)
+	Deleted(agentlink.Key)
+	// Listed is called after everything was listed. What isn't in there is gone.
+	Listed(there map[agentlink.Key]bool)
+	// Watching is called with false when a watch ended, and before every new one, and with
+	// true when that goes on where the last one ended. The API server accepts a watch before
+	// it finds out that it can't go on from there, so true comes a little later.
+	Watching(ok bool)
+}
+
+// Observe passes on what the collector reads. It must be called before the collector is
+// used.
+func (c *Collector) Observe(o Observer) { c.observer = o }
+
+// Observed returns a collector for the objects with these fields, or for all if selector is
+// empty. It keeps and sends nothing itself. At most pageSize objects are in memory at once
+// while they are listed.
+func Observed(o targetkind.Object, capability, selector string, pageSize int64, observer Observer) *Collector {
+	c := newCollector(o, capability, fields())
+	c.skip = func(*unstructured.Unstructured) bool { return true }
+	c.pageSize, c.selector, c.observer, c.paged = pageSize, selector, observer, true
+	return c
 }
 
 // Status is what a collector is doing.
@@ -297,9 +333,17 @@ func (s store) Transformer() cache.TransformFunc { return s.transform }
 
 // transform returns an Item, also for an object that is skipped.
 func (s store) transform(obj any) (any, error) {
+	if o, ok := obj.(*metav1.PartialObjectMetadata); ok { // from pages
+		i := &Item{Key: agentlink.Key{Group: s.Group, Kind: s.Kind, Namespace: o.Namespace, Name: o.Name}, skipped: true}
+		i.ObjectMeta = metav1.ObjectMeta{Namespace: o.Namespace, Name: o.Name}
+		return i, nil
+	}
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		return obj, nil // It was transformed already.
+	}
+	if s.observer != nil {
+		s.observer.Seen(u)
 	}
 	if s.skip(u) {
 		i := s.empty(u)
@@ -340,6 +384,9 @@ func (s store) Delete(obj any) error {
 		return fmt.Errorf("unexpected object %T", obj)
 	}
 	k := agentlink.Key{Group: s.Group, Kind: s.Kind, Namespace: o.GetNamespace(), Name: o.GetName()}
+	if s.observer != nil {
+		s.observer.Deleted(k)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.objects, k)
@@ -365,6 +412,13 @@ func (s store) Replace(list []any, _ string) error {
 	version := s.status.Version
 	s.mu.Unlock()
 	s.set(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE, version, "", false)
+	if s.observer != nil {
+		there := make(map[agentlink.Key]bool, len(items))
+		for _, i := range items {
+			there[i.Key] = true
+		}
+		s.observer.Listed(there)
+	}
 	return nil
 }
 
