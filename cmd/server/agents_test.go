@@ -101,7 +101,7 @@ func TestAgentServer(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		logs := newAlertLogs(db, nil, a, logr.Discard())
+		logs := newAlertLogs(db, nil, a, nil, logr.Discard())
 		done <- useDatabase(ctx, db, auditLog, a, nil, logs, nil, nil, logr.Discard(), nothingAtStart)
 	}()
 	proxy.Restore()
