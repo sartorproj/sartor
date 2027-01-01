@@ -53,10 +53,11 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
 | `/cluster-changes` | [What changed in the clusters](agent.md#recorded-changes), the newest first. Needs an agent with `--record-changes` |
 | `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first |
+| `/alerts/{alert}/evidence` | [What happened around the start of an alert](alerts.md#evidence), and its likely cause |
+| `POST /alerts/{alert}/fix` | [Opens a pull request with the fix of an alert](alerts.md#fixes). Needs the role `operator` |
+| `/alert-routes` | [Which chat gets which alerts](alerts.md#routes). Needs a key for all clusters, and the role `admin` to change them |
 | `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
 | `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
-
-The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/fix` and `/alert-routes`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -110,4 +111,4 @@ When the database is away, `/clusters` still answers, but without what the datab
 
 ## Without a database
 
-Everything works, except for `/alerts`, `/incidents`, `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/alerts`, `/alert-routes`, `/cluster-changes`, `/incidents`, `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

@@ -185,12 +185,20 @@ func ReadHelmRelease(content []byte, release FluxRelease, container string) (Res
 	if err != nil {
 		return ResourceUpdate{}, err
 	}
-	return readResources(container, nodeAt(v.root, slices.Concat(v.base, steps))), nil
+	return readResources(container, valueNodeAt(v.root, slices.Concat(v.base, steps))), nil
 }
 
 func nodeAt(n *yaml.Node, p targetkind.Place) *yaml.Node {
 	for _, s := range p {
 		n = stepInto(n, s)
+	}
+	return n
+}
+
+// valueNodeAt is nodeAt for those who only read.
+func valueNodeAt(n *yaml.Node, p targetkind.Place) *yaml.Node {
+	for _, s := range p {
+		n = readStep(n, s)
 	}
 	return n
 }

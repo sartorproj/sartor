@@ -805,6 +805,76 @@ spec:
                         before records were kept it is the last known write or merge time.
                       format: date-time
                       type: string
+                    fix:
+                      description: |-
+                        Fix is what somebody asked for because of an alert. It stays in the open PR
+                        or MR: later updates write nothing lower and keep its reason. The controller
+                        doesn't set it.
+                      properties:
+                        closedBecause:
+                          description: ClosedBecause says why Sartor closed the PR
+                            or MR.
+                          type: string
+                        values:
+                          description: Values are the requests and limits that were
+                            asked for.
+                          items:
+                            description: ContainerResourcesRecord is the requests
+                              and limits of one container.
+                            properties:
+                              limits:
+                                description: Limits describes the maximum amount of
+                                  compute resources allowed.
+                                properties:
+                                  cpu:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: CPU is the CPU resource value.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  memory:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: Memory is the memory resource value.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                type: object
+                              name:
+                                description: Name is the container name.
+                                type: string
+                              requests:
+                                description: Requests describes the minimum amount
+                                  of compute resources required.
+                                properties:
+                                  cpu:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: CPU is the CPU resource value.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  memory:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: Memory is the memory resource value.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                type: object
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        why:
+                          description: Why explains it in the description of the PR
+                            or MR, as Markdown.
+                          type: string
+                      required:
+                      - values
+                      type: object
                     id:
                       description: |-
                         ID is what a Sartor server calls the change, already before there is a PR or

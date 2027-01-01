@@ -17,10 +17,14 @@ limitations under the License.
 package writer
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestReadContainers(t *testing.T) {
@@ -72,4 +76,31 @@ func TestReadHelmValues(t *testing.T) {
 
 	_, err = ReadHelmValues([]byte("- a\n"), "api.resources")
 	assert.Error(t, err)
+}
+
+// TestReadHelmValues_NestedMerges has mappings that merge the one before many times, and loops.
+func TestReadHelmValues_NestedMerges(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("a0: &a0 {x: 1}\n")
+	for i := 1; i <= 30; i++ {
+		fmt.Fprintf(&b, "a%d: &a%d {<<: [%s]}\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*a%d , ", i-1), 6), ", "))
+	}
+	b.WriteString("last: &last {memory: 1Gi}\nloop: &loop {<<: *loop }\n")
+	b.WriteString("api: {resources: {limits: {<<: [*loop , *a30 , *last ]}, requests: {<<: *a30 }}}\n")
+	content := []byte(b.String())
+	start := time.Now()
+	got, err := ReadHelmValues(content, "api.resources")
+	require.NoError(t, err)
+	assert.Equal(t, "1Gi", got.Limits.Memory.String())
+	assert.Nil(t, got.Requests.Memory)
+
+	f, err := parseYAMLFile(content)
+	require.NoError(t, err)
+	root, err := f.rootMapping(0)
+	require.NoError(t, err)
+	for key, has := range map[string]bool{"x": true, "memory": false} {
+		assert.Equal(t, has, inMergeKey(findKey(root, "a30"), key, map[*yaml.Node]bool{}))
+	}
+	assert.False(t, inMergeKey(findKey(root, "loop"), "memory", map[*yaml.Node]bool{}))
+	assert.Less(t, time.Since(start), 5*time.Second)
 }

@@ -28,7 +28,10 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
@@ -224,4 +227,79 @@ func TestOpen_InvalidURL(t *testing.T) {
 		assert.NotContains(t, err.Error(), "w%rd")
 		assert.ErrorContains(t, err, database.URLVariable)
 	}
+}
+
+// TestPrepare_FormerIDs adds the index for former ids of changes while somebody else reads and
+// writes them for long. The server gives up, lets others write, and tries again.
+func TestPrepare_FormerIDs(t *testing.T) {
+	url := databasetest.URL(t)
+	db, err := pgxpool.New(t.Context(), url)
+	require.NoError(t, err)
+	defer db.Close()
+	before, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(db), os.DirFS("migrations"))
+	require.NoError(t, err)
+	_, err = before.UpTo(t.Context(), 18)
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), `INSERT INTO clusters (name) VALUES ('east');
+		INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters`)
+	require.NoError(t, err)
+	number := func(query string) (n int) {
+		require.NoError(t, db.QueryRow(t.Context(), query).Scan(&n))
+		return n
+	}
+	const write = `INSERT INTO changes (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record)
+		SELECT $1, id, 'east', 'shop', 'web', 'open', now(), '{"formerIds": ["chg_old"]}' FROM workloads`
+	const valid = "SELECT count(*) FROM pg_index WHERE indexrelid = to_regclass('changes_former_ids') AND indisvalid"
+
+	reader, err := db.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer func() { _ = reader.Rollback(context.Background()) }()
+	_, err = reader.Exec(t.Context(), "SELECT count(*) FROM changes")
+	require.NoError(t, err)
+	writer, err := db.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	_, err = writer.Exec(t.Context(), write, "chg_slow")
+	require.NoError(t, err)
+
+	server, err := database.Open(url)
+	require.NoError(t, err)
+	defer server.Close()
+	gaveUp := make(chan string, 10)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Prepare(t.Context(), funcr.New(func(_, args string) {
+			if strings.Contains(args, "trying again") {
+				gaveUp <- args
+			}
+		}, funcr.Options{}))
+	}()
+	select {
+	case why := <-gaveUp:
+		assert.Contains(t, why, "lock timeout")
+	case err := <-done:
+		require.Fail(t, "it didn't wait for the writer", "%v", err)
+	case <-time.After(20 * time.Second):
+		require.Fail(t, "it waits for too long")
+	}
+	assert.False(t, server.Ready())
+	assert.Zero(t, number("SELECT count(*) FROM pg_class WHERE relname LIKE 'changes_former_ids%'"))
+	assert.Equal(t, 18, number("SELECT max(version_id) FROM goose_db_version"))
+	// At the latest when the next attempt has given up too.
+	waiting, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	_, err = db.Exec(waiting, write, "chg_meanwhile")
+	require.NoError(t, err, "nobody else can write")
+
+	require.NoError(t, writer.Commit(t.Context()))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		require.Fail(t, "it doesn't try again, or waits for the reader")
+	}
+	assert.True(t, server.Ready())
+	assert.Equal(t, 1, number(valid))
+	assert.Equal(t, migrations(t), number(appliedMigrations))
+	assert.Equal(t, 2, number("SELECT count(*) FROM changes"))
 }

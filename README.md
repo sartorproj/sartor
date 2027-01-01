@@ -49,12 +49,12 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[Policies](docs/policies.md)** size many workloads at once, without a resource for each.
 - **[Sign-in](docs/sign-in.md)** with OpenID Connect or SAML, people and groups over SCIM, and [roles](docs/database.md#access-rules) for clusters and namespaces.
 - **[Audit events and webhooks](docs/webhooks.md)**: who changed what, kept in the database and sent to other systems.
-- **Integrations**: receives alerts from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md), and incidents from incident.io and [PagerDuty](docs/pagerduty.md). They are in the API, with the workload an alert is about and, if you allow it, its pod logs. Connections to [Slack and Microsoft Teams](docs/messages.md) can be set up, but nothing sends messages yet.
+- **[Alerts](docs/alerts.md)** from [Alertmanager](docs/alertmanager.md) and [incident.io](docs/incident-io.md): what changed before one and what probably caused it, and, if you allow it, the pod logs. Routes send a message to [Slack or Microsoft Teams](docs/messages.md). For memory and CPU alerts, Sartor proposes a [fix](docs/alerts.md#fixes), and opens a pull request with it when someone asks for it. Incidents come from incident.io and [PagerDuty](docs/pagerduty.md).
 - **[MCP server](docs/mcp.md)** for AI agents, read-only by default.
 
 ### What is released
 
-These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Scaling ahead with KEDA, pod logs for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
+These features are on `main`. The last release, v0.3.0, only has part of them: the controller with the three strategies, pull requests on GitHub for raw YAML, Helm and Kustomize, higher limits after OOM kills, and a first version of the API server. For everything else, use images built from `main`, as the quick start does. Scaling ahead with KEDA, causes, messages and fixes for alerts, recorded changes, Kargo promotions and the start times of pods came after the images in the quick start, and the chart has no values for them yet.
 
 ## Quick Start
 
@@ -201,6 +201,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 - [GPUs](docs/gpu.md) - How GPUs are used, and which nodes can go
 - [Nodes That Can't Be Removed](docs/consolidation.md) - What keeps Karpenter or the Cluster Autoscaler from removing nodes, and what they cost
 - [Configuration Reference](docs/configuration.md)
+- [Alerts](docs/alerts.md) - What happened around an alert, and which chat hears of it
 - [Messages](docs/messages.md) - Set up Slack and Microsoft Teams
 - [Developing Integrations](docs/developing-integrations.md) - Add a service for messages, alerts, logs or metrics
 - [Target Kinds](docs/target-kinds.md) - Resources of operators, and definitions for your own kinds

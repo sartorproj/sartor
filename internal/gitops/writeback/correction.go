@@ -65,6 +65,9 @@ type Shortfall struct {
 	// Kept describes the values that stay too low, because Sartor cannot tell
 	// that it wrote them.
 	Kept []string
+	// Restored are the values that were raised to what the base branch has or what is live,
+	// because the pull request has a fix.
+	Restored []Restored
 }
 
 // OpenLowers reports whether the recorded values of an open pull request are
@@ -120,20 +123,31 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	if err != nil {
 		return nil, err
 	}
-	short, err := inspect(files[req.Path], req, open)
+	var r *rendered
+	var short *Shortfall
+	if req.carriesFix(open) {
+		req, r, short, _, err = renderOpen(ctx, p, files, req, open)
+	} else {
+		short, err = inspect(files[req.Path], req, open)
+	}
 	if err != nil {
 		return nil, err
 	}
 	result := &Result{Outcome: OutcomeUnchanged, Shortfall: short}
-	if len(short.Corrections) == 0 {
+	if len(short.Corrections)+len(short.Restored) == 0 {
 		if len(short.Kept)+len(short.Edited)+len(short.Found) > 0 {
 			result.PR = open
 		}
 		return result, nil
 	}
 
-	req.VPABounds = boundsOf(req.VPABounds, short.Corrections)
-	r, err := render(files, req, short.Corrections)
+	if r == nil {
+		req.VPABounds = boundsOf(req.VPABounds, short.Corrections)
+		if r, err = render(files, req, short.Corrections); err != nil {
+			return nil, err
+		}
+	}
+	base, err := readBase(ctx, p, req)
 	if err != nil {
 		return nil, err
 	}
@@ -144,14 +158,14 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	result.Outcome, result.PR, result.CommitSHA, result.Autoscalers = OutcomeUpdated, open, sha, r.autoscalers
 
 	plan, noop, small := pullRequestPlan(req.Change, short.Corrections, req.MinChangePercent)
-	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil
+	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil && !req.hasFix()
 	req.Updates, req.Current = plan.Updates, plan.Current
-	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	text := req.describeGit(body(plan), base, files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	if section := forecastSection(open.Body); section != "" {
 		// While the trigger is in it, this pull request can do more than change
 		// requests, so the texts below must not say it can be closed.
 		text = withForecastSection(text, section)
-	} else if noop && req.converted() == nil {
+	} else if noop && req.converted() == nil && !req.hasFix() {
 		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
 	} else if short.CanClose {
 		text += fmt.Sprintf("What this %s still changes is less than %d%%, so it can be closed.\n", req.wording().Name, req.MinChangePercent)
@@ -496,6 +510,7 @@ func shortfallSection(short *Shortfall, wording provider.Wording) string {
 		}
 	}
 	list("Set back to the running values. This "+wording.Name+" no longer lowers:", short.Corrected)
+	list("Set back to what Git has or what is running, because a fix for an alert doesn't lower anything. This "+wording.Name+" no longer lowers:", short.NoLonger())
 	list("Raised, because the workload needs more now than when this "+wording.Name+" was last updated:", short.Raised)
 	list("Check before merging. Somebody else changed these values, so Sartor left them. This "+wording.Name+" sets:", short.Edited)
 	list("Check before merging. This "+wording.Name+" still lowers these values of containers that ran short, and Sartor cannot tell that it wrote them:", short.Kept)

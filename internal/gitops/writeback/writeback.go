@@ -122,6 +122,15 @@ type Request struct {
 	// VPABounds are the recommended VPA bounds by VPA name and container,
 	// applied by raw write-back.
 	VPABounds map[string]map[string]writer.VPABounds
+	// Raise is set when values may only be raised in Git; nil writes Updates as they are.
+	Raise *Raise
+	// Describe renders the description from everything that the open pull request changes. It is
+	// set while that has a fix, and then used for updates without Raise.
+	Describe func(Plan) string
+	// onlyRaise is set when nothing may get lower: with Raise, and while the pull request has a fix.
+	onlyRaise bool
+	// limitNotes say which limits are added that only the workload had.
+	limitNotes []string
 	// Trigger is what ApplyTrigger does besides the requests; Apply leaves
 	// it alone, because the engine writes it in its own step.
 	Trigger *TriggerEdit
@@ -158,6 +167,12 @@ type Result struct {
 	// Shortfall is what the open pull request took from containers in
 	// Request.NoShrink; nil without an open pull request.
 	Shortfall *Shortfall
+	// Raised are the updates that were written when OnlyRaised is set.
+	Raised []writer.ResourceUpdate
+	// OnlyRaised is set for a request with Raise, and when the open pull request has a fix.
+	OnlyRaised bool
+	// Higher is set when Git has some of the values of such a request already, or higher ones.
+	Higher bool
 	// ChangeID is the id for the record of the change if it is new, or "".
 	ChangeID string
 }
@@ -286,6 +301,10 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err := req.CheckContainers(); err != nil {
 		return nil, err
 	}
+	if req.Raise != nil {
+		// What they hold can be lower than what Git has.
+		req.VPABounds, req.Autoscaler, req.AlignedResources = nil, nil, nil
+	}
 	return retryMoved(func() (*Result, error) { return apply(ctx, p, req) })
 }
 
@@ -307,13 +326,28 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
+	req, higher, err := req.onlyRaising(files[req.Path])
+	if err != nil {
+		return nil, err
+	}
+	if req.nothingToRaise() {
+		return &Result{Outcome: OutcomeUnchanged, Higher: higher}, nil
+	}
 	r, err := render(files, req, req.Updates)
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped}
+	if err := req.fitsAfter(files[req.Path], r); err != nil {
+		return nil, err
+	}
+	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		return result, nil
+	}
+
+	r.notes = append(r.notes, req.limitNotes...)
+	if higher {
+		r.notes = append(r.notes, "Git has some of these values already, or higher ones. This "+req.wording().Name+" doesn't change those.")
 	}
 
 	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{StartSHA: base})
@@ -325,7 +359,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
+		Body:       req.describeGit(req.describe().Body, files[req.Path], files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -394,20 +428,28 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	r, short, err := renderOpen(files, req, open)
+	req, r, short, higher, err := renderOpen(ctx, p, files, req, open)
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short}
+	if req.nothingToRaise() && len(r.changes) == 0 {
+		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher, OnlyRaised: true}, nil
+	}
+	result := &Result{Outcome: OutcomeUnchanged, PR: open, OnlyRaised: req.onlyRaise, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
+	}
+	base, err := readBase(ctx, p, req)
+	if err != nil {
+		return nil, err
 	}
 	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
 		return nil, err
 	}
-	text := req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	req = req.describeWhole(short.Corrections)
+	text := req.describeGit(req.Body, base, files, r.changes) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	// The trigger step wrote its section here; a new description must keep it.
 	text = withForecastSection(text, forecastSection(open.Body))
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
@@ -418,14 +460,23 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	return result, nil
 }
 
-// renderOpen renders req for the files of open, with the corrections that it needs.
-func renderOpen(files map[string][]byte, req Request, open *provider.PullRequest) (*rendered, *Shortfall, error) {
-	short, err := inspect(files[req.Path], req, open)
-	if err != nil {
-		return nil, nil, err
+// renderOpen renders req for the files of open, with the corrections that it needs. The request
+// that it returns has only what is raised, if req only raises values.
+func renderOpen(
+	ctx context.Context, p provider.Provider, files map[string][]byte, req Request, open *provider.PullRequest,
+) (_ Request, r *rendered, short *Shortfall, higher bool, err error) {
+	if req.carriesFix(open) {
+		base, err := readBase(ctx, p, req)
+		if err != nil {
+			return req, nil, nil, false, err
+		}
+		return renderRaising(files, base, req, open)
 	}
-	r, err := render(files, req, slices.Concat(req.Updates, short.Corrections))
-	return r, short, err
+	if short, err = inspect(files[req.Path], req, open); err != nil {
+		return req, nil, nil, false, err
+	}
+	r, err = render(files, req, slices.Concat(req.Updates, short.Corrections))
+	return req, r, short, false, err
 }
 
 // updateWarning adds or removes the warning about unknown throttling in the
@@ -452,6 +503,7 @@ func renderResources(content []byte, req Request, updates []writer.ResourceUpdat
 		SkipMissingContainers:  req.LiveFromPods,
 		KeepUtilizationTargets: req.AlignedResources,
 		VPABounds:              req.VPABounds,
+		OnlyRaise:              req.Raise != nil || req.onlyRaise,
 	}
 	if req.Definition != nil && (req.Type == autoscalingv1alpha1.WriteBackTypeRaw || req.Type == autoscalingv1alpha1.WriteBackTypeKustomize) {
 		res, err := writer.UpdateDefined(content, target, updates, writer.DefinedOptions{

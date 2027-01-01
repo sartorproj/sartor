@@ -16,10 +16,12 @@ limitations under the License.
 package history
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -104,4 +106,40 @@ func TestRecorder_Events(t *testing.T) {
 	require.NoError(t, err)
 	actions, _ = news(c, old)
 	assert.Empty(t, actions)
+}
+
+// TestCurrent_Index asks for ids that nobody has in a large table, which must not be read for that.
+func TestCurrent_Index(t *testing.T) {
+	db := databasetest.New(t)
+	for _, sql := range []string{
+		"INSERT INTO clusters (name) VALUES ('east')",
+		"INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters",
+		`INSERT INTO changes (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record)
+			SELECT 'chg_' || i, w.id, 'east', 'shop', 'web', 'merged', now(), CASE WHEN i % 100 = 0
+				THEN jsonb_build_object('formerIds', jsonb_build_array('chg_a' || i, 'chg_b' || i)) ELSE '{}' END
+			FROM workloads w, generate_series(1, 20000) i`,
+	} {
+		_, err := db.Exec(t.Context(), sql)
+		require.NoError(t, err)
+	}
+	for _, statistics := range []bool{false, true} {
+		if statistics {
+			_, err := db.Exec(t.Context(), "ANALYZE changes")
+			require.NoError(t, err)
+		}
+		var plan strings.Builder
+		require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error {
+			var line string
+			err := rows.Scan(&line)
+			plan.WriteString(line + "\n")
+			return err
+		}, "EXPLAIN "+currentChange, "chg_none"))
+		assert.Contains(t, plan.String(), "changes_former_ids")
+		assert.NotContains(t, plan.String(), "Seq Scan")
+	}
+	for id, want := range map[string]string{"chg_a300": "chg_300", "chg_b300": "chg_300", "chg_300": "", "chg_none": "", "none": ""} {
+		current, err := NewReader(db).Current(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, want, current, id)
+	}
 }

@@ -379,6 +379,13 @@ func autoscalerEdit(t *autoscalingv1alpha1.Tailoring, path string, plan writebac
 		if target.State != autoscalingv1alpha1.TargetConverted || old == nil && !slices.Contains(changed, target.Resource) {
 			continue
 		}
+		if openFix(t) != nil {
+			// A new target can be lower. It waits until the pull request is merged or closed.
+			if old != nil {
+				converted = append(converted, *old.DeepCopy())
+			}
+			continue
+		}
 		edit := writeback.TargetEdit{From: []writer.ScalingTarget{writeback.TargetOf(target, &target.Before)}, To: writeback.TargetOf(target, target.After)}
 		if old != nil {
 			edit.From = append(edit.From, writeback.TargetOf(old, old.After), writeback.TargetOf(old, &old.Before))

@@ -348,6 +348,7 @@ status:
 | `replicas`, `podSecondsPerDay` | `status.lastAnalysis.replicas`, or for jobs `podSecondsPerDay`, when the merge was seen; until then, when the PR or MR was opened |
 | `before` | Live requests and limits of the written containers, from before Sartor's first commit |
 | `written` | The last values Sartor wrote to Git. A value that is absent was not written |
+| `fix` | Only when somebody asked for a [fix for an alert](alerts.md) in it: `why` is its reason, `values` are the requests and limits that were asked for. While the PR or MR is open, later updates write nothing lower and keep the reason |
 | `autoscaling` | Only when it converts [scaling targets](#fixed-scaling-targets): the `path` of the file, the `targets` with `before` and `after`, and `liveAt`, when an analysis first saw all of them in the cluster |
 | `trigger` | Only when it changes the trigger with which KEDA scales on the forecast; see [below](#the-trigger-of-the-forecast) |
 | `rolledOutAt` | When an analysis first saw the written values live, so up to one analysis interval after the rollout |

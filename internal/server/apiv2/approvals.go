@@ -74,6 +74,7 @@ func (h *handler) decide(ctx context.Context, d approval.Decision) (*Change, err
 	if w := before.Workload; !permitted(ctx).Includes(w.Cluster, w.Namespace) {
 		return nil, decisionProblem(approval.ErrForbidden)
 	}
+	d.Change = before.ID
 	if err := approval.Decide(ctx, h.Database, h.SignIn, d); err != nil {
 		return nil, decisionProblem(err)
 	}
@@ -106,13 +107,20 @@ func decisionProblem(err error) error {
 	return err
 }
 
-// oneChange returns the change with this id if the caller can see it.
+// oneChange returns the change with this id if the caller can see it. The id of one that went into
+// an open pull request leads to the change of that, for those who can see it.
 func (h *handler) oneChange(ctx context.Context, id string) (*history.Change, error) {
 	scope, err := scopeOf(ctx, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	changes, _, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Scope: scope}, ID: id, Limit: 1})
+	query := history.ChangeQuery{Filter: history.Filter{Scope: scope}, ID: id, Limit: 1}
+	changes, _, err := h.changes(ctx, query)
+	if err == nil && len(changes) == 0 && h.history != nil {
+		if query.ID, err = h.history.Current(ctx, id); err == nil && query.ID != "" {
+			changes, _, err = h.changes(ctx, query)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +148,7 @@ func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 			c.Approval = approvalOf(r, readable(ctx), time.Now())
 			if r.Open() {
 				// The change was read before, and can have other values than those of the digest.
-				c.Before, c.Written = engine.RecordsOf(r.Content.Updates, r.Content.Live)
+				c.Before, c.Written = engine.RecordsOf(r.Content.Writes(), r.Content.Live)
 				c.Autoscaling = nil
 				if a := r.Content.Autoscaler; a != nil {
 					c.Autoscaling = changedTargets(a.Converted)
@@ -199,6 +207,25 @@ func approvalOf(r *approval.Request, scope access.Scope, now time.Time) *ChangeA
 		a.Decision = &ApprovalDecision{By: *r.DecidedBy, At: r.DecidedAt.UTC(), Comment: optional(r.Comment)}
 	}
 	return a
+}
+
+// approvable returns the ids of the changes in scope that wait for an approval and that the caller
+// may approve. It is never nil.
+func (h *handler) approvable(ctx context.Context, scope access.Scope) ([]string, error) {
+	ids := []string{}
+	if h.Database == nil || personWithSession(ctx) == nil {
+		return ids, nil
+	}
+	waiting, err := approval.Waiting(ctx, h.Database, scope)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range waiting {
+		if h.mayDecide(ctx, r).Approve {
+			ids = append(ids, r.ChangeID)
+		}
+	}
+	return ids, nil
 }
 
 // mayDecide returns what the caller can do about the pending request r.

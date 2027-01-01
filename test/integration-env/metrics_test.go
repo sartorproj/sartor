@@ -193,14 +193,12 @@ func TestAlertStory(t *testing.T) {
 	assert.Equal(t, "connected", receiver.State, receiver.Message)
 
 	t.Run("cause", func(t *testing.T) {
-		s.skipWithout(t, "/api/v2/alerts/"+fired[outOfMemory].ID+"/evidence")
 		for _, a := range fired {
 			chat.told(t, a, s.explained(t, a, changed))
 		}
 	})
 	t.Run("logs", func(t *testing.T) {
 		operator := s.with(newKey(t, "--role", "operator"))
-		operator.skipWithout(t, "/api/v2/alerts/"+fired[outOfMemory].ID+"/logs")
 		s.checkLogsOfWorker(t, operator, fired[outOfMemory])
 	})
 
@@ -280,7 +278,6 @@ func TestAlertStory(t *testing.T) {
 	})
 	t.Run("messages", func(t *testing.T) {
 		// What people hear about an alert came together with its evidence.
-		s.skipWithout(t, "/api/v2/alerts/"+fired[outOfMemory].ID+"/evidence")
 		for _, a := range fired {
 			chat.over(t, a)
 		}

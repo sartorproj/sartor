@@ -4,7 +4,7 @@ Sartor's server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp
 
 ## Tools
 
-By default there are seven read-only tools:
+By default there are ten read-only tools:
 
 - `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
 - `get_tailoring`: the full status of one Tailoring (without `recommendationHistory`), the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
@@ -13,8 +13,11 @@ By default there are seven read-only tools:
 - `get_gpu_report`: how the [GPUs](gpu.md) of every cluster are used and what could change, from the last `--auto-discover` scan.
 - `get_consolidation_blockers`: [what keeps nodes from being removed](consolidation.md), how to fix it and what the nodes cost, for clusters whose agent has `--collect-nodes`. The arguments are `cluster` and `limit`, the number of blockers per cluster (default 20, at most 100).
 - `list_recommendations`: the recommendation of every workload matching the filters below: cluster, Tailoring, target workload, current vs. recommended requests and limits per container, estimated saving (`(current - recommended requests) x replicas`, in cores and GiB; for [jobs](target-kinds.md#savings) times the average number of running pods), a short reason built from `status.lastAnalysis.explanation`, the [confidence](configuration.md#confidence), and whether it can be applied. Sorted by cluster, workload namespace and workload name, and paginated with `limit` (default 50, at most 200) and `offset`; `nextOffset` is set while more entries remain.
+- `list_alerts`: the [alerts](alerts.md) that Sartor received, filtered by `cluster`, `namespace`, `workload`, `state`, `severity` and `since`. `limit` is 20 by default and at most 100.
+- `get_alert`: one alert by `id`, with what happened around its start and what probably caused it. It never has logs.
+- `list_cluster_changes`: what [agents recorded](agent.md#recorded-changes) in their clusters, filtered by `cluster`, `namespace`, `workload`, `types`, `since` and `before` (default: the last 24 hours), and the gaps in it. `limit` is 50 by default and at most 200.
 
-With `--mcp-allow-writes`, an eighth tool writes recommendations to Git:
+With `--mcp-allow-writes`, an eleventh tool writes recommendations to Git:
 
 - `apply_recommendations`: the same filters, plus `dryRun` (default `true`) and `confirm`. With `dryRun=true`, or without `confirm=true`, it returns the plan (every workload and every value `from` → `to`) and changes nothing: no Kubernetes write, no Git call. With `dryRun=false` and `confirm=true` it writes each workload through the controller's Git write-back and returns per workload `applied` (with the write-back outcome `Created`, `Updated` or `Unchanged`, the pull request and the commit), `skipped` (with the reason) or `failed` (with the error). For clusters that the server analyzes, it needs `--enable-git-writeback`, and [policies, overrides and annotations](policies.md#who-may-write-to-git) can stop it.
 

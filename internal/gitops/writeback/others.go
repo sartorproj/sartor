@@ -18,6 +18,9 @@ package writeback
 
 import (
 	"cmp"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
@@ -28,7 +31,8 @@ const kindKustomization = "Kustomization"
 // markOthers sets OtherObject of the edits that are for something else than the workload.
 //
 // A manifest without a namespace is where that of the workload in the same file is, if that has
-// none either. Otherwise nobody can tell where it is.
+// none either. Otherwise nobody can tell where it is, and neither for a patch whose target has no
+// namespace or a regular expression for it.
 func (r Request) markOthers(edits []FileEdit) {
 	type place struct {
 		path  string
@@ -47,13 +51,14 @@ func (r Request) markOthers(edits []FileEdit) {
 					e.OtherObject.Namespace = s.Into // Its own namespace says nothing about what it applies.
 				}
 			}
-		case s != nil && s.Namespace == "" && r.owns(s):
+		case s != nil && s.Namespace == "" && !s.Selected && r.owns(s):
 			nearby[place{e.Path, e.Inner != nil}] = true
 		}
 	}
 	for i := range edits {
 		e := &edits[i]
-		if o := e.OtherObject; o != nil && o.Namespace == "" && o.Kind != kindKustomization && nearby[place{e.Path, e.Inner != nil}] {
+		unknown := e.Inner != nil && e.Inner.Selected
+		if o := e.OtherObject; o != nil && o.Namespace == "" && o.Kind != kindKustomization && !unknown && nearby[place{e.Path, e.Inner != nil}] {
 			o.Namespace = r.Target.Namespace
 		}
 		e.Outer, e.Inner = nil, nil
@@ -78,11 +83,30 @@ func (r Request) subject(e FileEdit) (s *writer.Subject, own bool) {
 		}
 		patched := *inner
 		patched.Into = outer.Into
+		if patched.Selected && !r.selects(&patched) {
+			return &patched, false
+		}
 		return &patched, r.owns(&patched)
 	case inner != nil:
 		return inner, r.owns(inner)
 	}
 	return outer, r.owns(outer) || r.hasValues(outer)
+}
+
+// selects tells whether the target s of a patch is only for one namespace, or doesn't say any. It
+// replaces what s has as its namespace by the only one, or by nothing.
+func (r Request) selects(s *writer.Subject) bool {
+	switch {
+	case s.Into != "" || s.Namespace == "":
+		s.Namespace = ""
+	case s.Namespace == r.Target.Namespace+"|default":
+		// The writer adds such a target, because kustomize takes default for a manifest without one.
+		s.Namespace = r.Target.Namespace
+	case len(validation.IsDNS1123Label(s.Namespace)) > 0:
+		s.Namespace = ""
+		return false
+	}
+	return true
 }
 
 // owns tells whether s is the workload or scales it.
@@ -92,6 +116,9 @@ func (r Request) owns(s *writer.Subject) bool {
 	}
 	is := func(o *writer.EditedObject) bool {
 		return o != nil && o.Name == r.Target.Name && (r.Target.Kind == "" || o.Kind == r.Target.Kind)
+	}
+	if is(&s.EditedObject) && s.Into == "" && slices.Contains(s.Placed, r.Target.Namespace) {
+		return false // The other manifest is the workload.
 	}
 	return is(&s.EditedObject) || is(s.Scales) ||
 		s.Kind == writer.KindVerticalPodAutoscaler && r.VPABounds[s.Name] != nil ||
