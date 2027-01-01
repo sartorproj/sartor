@@ -450,9 +450,12 @@ func readRecoveryKey(dir string) ([]byte, error) {
 	return key, err
 }
 
-// chosen are texts that people write, and that no random key has. Shorter ones from the characters of
-// hex, such as 123456, are in one of many random keys by chance.
-var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "1234567890", "abcdefgh"}
+// chosen are texts that people write, and that practically no random key has.
+var chosen = []string{"password", "secret", "recovery", "changeme", "change-me", "sartor", "example", "admin", "qwerty", "123456789", "abcdefgh"}
+
+// chosenOutsideHex are too short for a key of only hex characters: about one of 140000 random ones with
+// 64 characters has one of them by chance. Of other random keys, practically none has.
+var chosenOutsideHex = []string{"123456", "abcdef"}
 
 // random is false for a key that somebody has obviously made up.
 func random(key string) bool {
@@ -470,9 +473,12 @@ func random(key string) bool {
 			return false // The first n characters again and again.
 		}
 	}
-	lower := strings.ToLower(key)
+	lower, texts := strings.ToLower(key), chosen
+	if strings.Trim(lower, "0123456789abcdef") != "" {
+		texts = slices.Concat(chosen, chosenOutsideHex)
+	}
 	return len(different) >= 8 && inOrder*3 < len(key)*2 &&
-		!slices.ContainsFunc(chosen, func(text string) bool { return strings.Contains(lower, text) })
+		!slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(lower, text) })
 }
 
 func (c *Config) check() error {
