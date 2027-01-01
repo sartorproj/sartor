@@ -91,6 +91,8 @@ type syncing struct {
 	started  bool
 	reported *agentv1.Report
 	at       time.Time
+	// saidOff is true when the server knows that changes aren't recorded.
+	saidOff bool
 }
 
 func (s *session) syncAll() error {
@@ -111,6 +113,9 @@ func (s *session) syncAll() error {
 		y.started = true
 		sentObjects.Set(float64(len(s.sync.sent)))
 		if err := y.sendNodes(); err != nil {
+			return ignoreEnd(s.ctx, err)
+		}
+		if err := y.sendChanges(); err != nil {
 			return ignoreEnd(s.ctx, err)
 		}
 		err := y.wait(s.timing.sync)
@@ -234,6 +239,7 @@ func (y *syncing) report() (report *agentv1.Report, unread map[*collect.Collecto
 		})
 	}
 	report.Collectors = append(report.Collectors, y.nodeCollectors()...)
+	report.Collectors = append(report.Collectors, y.changeCollectors()...)
 	return report, unread
 }
 

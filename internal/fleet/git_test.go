@@ -102,6 +102,7 @@ func (f *fixture) syncAlways(server *Fleet) {
 		for ctx.Err() == nil {
 			_ = server.selectWorkloads(ctx, server.DB.InTx)
 			_ = server.syncJobs(ctx)
+			_ = server.handOver(ctx)
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
