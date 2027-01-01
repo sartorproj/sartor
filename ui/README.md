@@ -35,7 +35,7 @@ docker run --read-only --tmpfs /tmp -p 5173:5173 \
   ghcr.io/sartorproj/sartor-ui:main
 ```
 
-Then open <http://localhost:5173>. `main` is the newest commit that changed the UI. Releases after v0.3.0 also have their version as a tag, and `latest` is the newest of them. The server needs the API v2, which came after v0.3.0. It can be older than the UI, which then leaves out what the server has no data for.
+Then open <http://localhost:5173>. `main` is the newest commit that changed the UI. Releases after v0.3.0 also have their version as a tag, and `latest` is the newest of them. The server has to be newer than v0.3.0, and a build of `main` has to be `4a7ec6e` or newer. It can be older than the UI, which then leaves out what the server has no data for.
 
 **Everyone who can open the UI can use its key**, so never expose it publicly without sign-in.
 
