@@ -32,6 +32,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/drains"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -149,7 +150,7 @@ func (f *agentFlags) start(db *database.DB, log logr.Logger) (*agentServer, erro
 	}
 	a := &agentServer{db: db, store: clusters.NewStore(db), tunnel: tunnel.NewListener(), log: log.WithName("agents")}
 	a.store.Log = a.log
-	a.hub = agents.NewHub(agents.Options{Store: a.store, Authority: authority, Name: name, Version: version, Log: a.log})
+	a.hub = agents.NewHub(agents.Options{Store: a.store, Drains: &drains.Store{DB: db}, Authority: authority, Name: name, Version: version, Log: a.log})
 	a.access = apiv2.AgentAccess{CAHash: authority.Pin(), Servers: f.addresses}
 	if f.addr != "" {
 		if a.listener, err = net.Listen("tcp", f.addr); err != nil {

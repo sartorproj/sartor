@@ -23,6 +23,9 @@ message DrainPlanQuery {
   bool only = 2;
   // removal_timeout is how long the agent would wait until an empty node is removed.
   google.protobuf.Duration removal_timeout = 3;
+  // skip are nodes that aren't tried, because somebody decided against them or because it
+  // didn't work the last time.
+  repeated string skip = 4;
 }
 
 // StartDrain asks for a drain that somebody has approved. The agent answers when it has

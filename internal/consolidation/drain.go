@@ -155,13 +155,16 @@ type DrainAnswer struct {
 const maxBlocked, maxBlockers = 50, 10
 
 // Answer plans for the first of these nodes that can go. Without only, it tries the others
-// afterwards.
-func (d *Drains) Answer(names []string, only bool) *DrainAnswer {
+// afterwards, except for those in skip.
+func (d *Drains) Answer(names, skip []string, only bool) *DrainAnswer {
 	a := &DrainAnswer{Blocked: []*DrainPlan{}}
 	if !only {
 		names = append(slices.Clone(names), d.Nodes()...)
 	}
 	tried := map[string]bool{}
+	for _, name := range skip {
+		tried[name] = true
+	}
 	for _, name := range names {
 		if tried[name] {
 			continue

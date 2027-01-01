@@ -126,7 +126,8 @@ type Drains interface {
 	Stop(ctx context.Context, m *agentv1.StopDrain) error
 	// Heard says that the server is there. Without it, a drain is taken back.
 	Heard()
-	// Report is what the server should know, and Changed is readable after that changed.
+	// Report is what the server should know, or nil before that is clear. Changed is readable
+	// after it changed.
 	Report() *agentv1.DrainReport
 	Changed() <-chan struct{}
 }

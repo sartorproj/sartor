@@ -66,6 +66,9 @@ type Content struct {
 	// RequesterUnknown is that of the request, so that nobody approves without having seen it.
 	RequesterUnknown bool  `json:"requesterUnknown,omitempty"`
 	Texts            Texts `json:"texts"`
+	// Drain is set when it is about a node, and then only Place.Workload.Cluster and
+	// RequesterUnknown count besides it.
+	Drain *Drain `json:"drain,omitempty"`
 }
 
 // Place is where the values go, and how.

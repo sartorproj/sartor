@@ -568,7 +568,7 @@ func Sweep(ctx context.Context, db *database.DB) error {
 		err := rows.Scan(&id)
 		changes = append(changes, id)
 		return err
-	}, `SELECT change_id FROM approvals a WHERE state IN ('pending', 'approved') AND (expires_at <= now()
+	}, `SELECT change_id FROM approvals a WHERE workload_id IS NOT NULL AND state IN ('pending', 'approved') AND (expires_at <= now()
 			OR NOT EXISTS (SELECT FROM change_proposals WHERE id = a.change_id)
 			OR state = 'approved' AND decided_at <= (SELECT approvals_ended_at FROM sign_in))
 		ORDER BY id LIMIT 500`)

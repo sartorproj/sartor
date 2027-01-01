@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/drains"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
@@ -75,6 +76,10 @@ type Agents interface {
 	ApplyChange(ctx context.Context, cluster string, m *agentv1.ApplyChange) error
 	UndoChange(ctx context.Context, cluster string, m *agentv1.UndoChange) error
 	SetBrake(ctx context.Context, cluster string, m *agentv1.SetBrake) error
+	// These are for clusters with agentlink.CapabilityDrain, and the last two answer like those before.
+	DrainPlan(ctx context.Context, cluster string, q *agentv1.DrainPlanQuery) (*consolidation.DrainAnswer, error)
+	StartDrain(ctx context.Context, cluster string, m *agentv1.StartDrain) error
+	StopDrain(ctx context.Context, cluster string, m *agentv1.StopDrain) error
 	// Session tells one connection of an agent from the next, and SendForecasts fails
 	// when that is another one now.
 	Session(cluster, capability string) (int64, error)
@@ -129,6 +134,8 @@ type Fleet struct {
 	timeout, saving time.Duration
 
 	policies *policies.Store
+	// Drains has the nodes that agents empty.
+	Drains *drains.Store
 
 	list list
 	// places are the clusters as they were last read.
@@ -171,7 +178,7 @@ func New(o Options) *Fleet {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Fleet{Options: o, policies: policies.NewStore(o.DB), started: o.Now(), timeout: analysisTimeout, saving: savingTime}
+	return &Fleet{Options: o, policies: policies.NewStore(o.DB), Drains: &drains.Store{DB: o.DB, People: o.People}, started: o.Now(), timeout: analysisTimeout, saving: savingTime}
 }
 
 // Run analyzes until ctx ends.
@@ -189,6 +196,8 @@ func (f *Fleet) Run(ctx context.Context) {
 		l.running.Wait()
 	}
 	running.Go(func() { inLanes("find the agents to tell what to undo, pause or stop", sendEvery, f.sendOrders) })
+	running.Go(func() { inLanes("find the clusters with nodes to empty", drainEvery, f.drainNodes) })
+	running.Go(func() { f.repeat(ctx, "end the plans for nodes that are over", checkEvery, f.Drains.Sweep) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { f.repeat(ctx, "check the metrics backend", checkEvery, f.checkSource) })
 	running.Go(func() { f.repeat(ctx, "check the connection to Git", checkEvery, f.checkGit) })

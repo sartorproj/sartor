@@ -84,6 +84,9 @@ type session struct {
 	// toStore are messages in their order. There is room for as many as an agent
 	// can send without an Ack, and for those that need none.
 	toStore chan received
+	// drainReport is the last one, and drained is readable until it is stored.
+	drainReport atomic.Pointer[agentv1.DrainReport]
+	drained     chan struct{}
 	// optional is how many of toStore need no Ack.
 	optional atomic.Int32
 	// heard is when the last message came, in Unix nanoseconds.
@@ -220,7 +223,7 @@ func (h *Hub) open(ctx context.Context, start clusters.SessionStart, log logr.Lo
 	s := &session{
 		recorder: recorder,
 		hub:      h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
-		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan received, agentlink.MaxUnacknowledged+maxOptional),
+		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan received, agentlink.MaxUnacknowledged+maxOptional), drained: make(chan struct{}, 1),
 		state: newStoredState(hashes), mark: start.Mark, marking: make(chan struct{}, 1),
 	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
@@ -397,6 +400,12 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 			return
 		case *agentv1.ConnectRequest_CertificateRequest:
 			s.storeOptional(m) // The agent asks again when it gets no answer.
+		case *agentv1.ConnectRequest_DrainReport:
+			s.drainReport.Store(v.DrainReport) // Only the last one counts.
+			select {
+			case s.drained <- struct{}{}:
+			default:
+			}
 		case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects,
 			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_NodeSnapshot, *agentv1.ConnectRequest_ChangeBatch:
 			select {
@@ -476,6 +485,11 @@ func (s *session) storeAll() {
 			return
 		case <-s.ctx.Done():
 			return
+		case <-s.drained:
+			if last, done := s.storeDrains(); done {
+				s.end(last)
+				return
+			}
 		case m := <-s.toStore:
 			switch m.GetMessage().(type) {
 			case *agentv1.ConnectRequest_Heartbeat, *agentv1.ConnectRequest_CertificateRequest:
@@ -628,6 +642,24 @@ func (s *session) nodeSnapshot(part *agentv1.NodeSnapshot) (last *agentv1.Connec
 		return nil, false
 	}
 	return s.write(func(ctx context.Context) error { return s.hub.options.Store.SetNodes(ctx, s.stored, snapshot) })
+}
+
+// storeDrains stores what the agent said last about the nodes that it empties.
+func (s *session) storeDrains() (last *agentv1.ConnectResponse, done bool) {
+	store := s.hub.options.Drains
+	if store == nil {
+		return nil, false
+	}
+	return s.write(func(ctx context.Context) error {
+		err := s.hub.options.Store.InSession(ctx, s.stored, func(tx pgx.Tx, cluster int64) error {
+			return store.Report(ctx, tx, cluster, s.drainReport.Load())
+		})
+		if database.Refused(err) {
+			s.log.Error(err, "The database can't keep what the agent said about its drains")
+			return nil
+		}
+		return err
+	})
 }
 
 // changes stores what an agent recorded.

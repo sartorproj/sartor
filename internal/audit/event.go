@@ -140,6 +140,15 @@ const (
 	ChangesPause  Action = "changes.pause"
 	ChangesStop   Action = "changes.stop"
 	ChangesResume Action = "changes.resume"
+
+	DrainSettings Action = "drain.settings"
+	DrainRequest  Action = "drain.request"
+	// DrainStarting comes before the agent is asked to empty a node. Webhooks don't get it.
+	DrainStarting Action = "drain.starting"
+	// DrainStarted means that the node is cordoned.
+	DrainStarted Action = "drain.started"
+	DrainStop    Action = "drain.stop"
+	DrainEnded   Action = "drain.ended"
 )
 
 // Actions has every action. The OpenAPI document describes them.
@@ -158,6 +167,7 @@ var Actions = []Action{
 	AlertFired, AlertResolved, AlertLogsRead,
 	ChangeApplying, ChangeAccepted, ChangeApplied, ChangeRolledOut, ChangeFailed, ChangeUndone, ChangeSuperseded, ChangeUndo,
 	ChangesPause, ChangesStop, ChangesResume,
+	DrainSettings, DrainRequest, DrainStarting, DrainStarted, DrainStop, DrainEnded,
 }
 
 // onlyWhenNamed are the groups that a webhook doesn't get when it asks for all
@@ -198,6 +208,7 @@ const (
 	TypeCluster           = "cluster"
 	TypeGroup             = "group"
 	TypeIntegration       = "integration"
+	TypeNode              = "node"
 	TypeOperation         = "operation"
 	TypePersonalToken     = "personalToken"
 	TypePolicy            = "policy"

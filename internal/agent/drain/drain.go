@@ -112,6 +112,7 @@ type Drainer struct {
 	// current is the drain that goes on here, or nil.
 	current *run
 	known   state
+	looked  bool
 	changed chan struct{}
 }
 
@@ -148,10 +149,13 @@ func (d *Drainer) disconnected() bool {
 // Changed is readable after the report has changed.
 func (d *Drainer) Changed() <-chan struct{} { return d.changed }
 
-// Report returns the drain that goes on and the last ones.
+// Report returns the drain that goes on and the last ones, or nil before they were read.
 func (d *Drainer) Report() *agentv1.DrainReport {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if !d.looked {
+		return nil
+	}
 	return d.known.report()
 }
 
@@ -161,8 +165,8 @@ func (d *Drainer) publish(s state) {
 		next.Active = s.Active.clone()
 	}
 	d.mu.Lock()
-	same := reflect.DeepEqual(next, d.known)
-	d.known = next
+	same := d.looked && reflect.DeepEqual(next, d.known)
+	d.known, d.looked = next, true
 	d.mu.Unlock()
 	if same {
 		return
@@ -214,7 +218,7 @@ func (d *Drainer) Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.
 	}
 	var data []byte
 	if err == nil {
-		data, err = json.Marshal(drains.Answer(ask.GetNodes(), ask.GetOnly()))
+		data, err = json.Marshal(drains.Answer(ask.GetNodes(), ask.GetSkip(), ask.GetOnly()))
 	}
 	if err != nil {
 		reason := agentv1.QueryError_QUERY_ERROR_UNREACHABLE

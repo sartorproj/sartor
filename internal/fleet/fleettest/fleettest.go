@@ -398,13 +398,14 @@ type Agents struct {
 	forecasts    map[string][]*agentv1.Forecasts
 	refuseSecure error
 	appliers     map[string]*Applier
+	drainers     map[string]*Drainer
 }
 
 // NewAgents returns agents without a connection.
 func NewAgents() *Agents {
 	return &Agents{
 		metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{},
-		secured: map[string]int{}, appliers: map[string]*Applier{},
+		secured: map[string]int{}, appliers: map[string]*Applier{}, drainers: map[string]*Drainer{},
 		sessions: map[string]int64{}, forecasts: map[string][]*agentv1.Forecasts{},
 	}
 }
@@ -544,6 +545,8 @@ func (a *Agents) Connected(capability string) []string {
 			can = a.runners[name] != nil
 		case agentlink.CapabilityApply:
 			can = a.appliers[name] != nil
+		case agentlink.CapabilityDrain:
+			can = a.drainers[name] != nil
 		}
 		if can {
 			out = append(out, name)

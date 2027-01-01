@@ -300,8 +300,11 @@ type DrainPlanQuery struct {
 	Only  bool     `protobuf:"varint,2,opt,name=only,proto3" json:"only,omitempty"`
 	// removal_timeout is how long the agent would wait until an empty node is removed.
 	RemovalTimeout *durationpb.Duration `protobuf:"bytes,3,opt,name=removal_timeout,json=removalTimeout,proto3" json:"removal_timeout,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// skip are nodes that aren't tried, because somebody decided against them or because it
+	// didn't work the last time.
+	Skip          []string `protobuf:"bytes,4,rep,name=skip,proto3" json:"skip,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DrainPlanQuery) Reset() {
@@ -351,6 +354,13 @@ func (x *DrainPlanQuery) GetOnly() bool {
 func (x *DrainPlanQuery) GetRemovalTimeout() *durationpb.Duration {
 	if x != nil {
 		return x.RemovalTimeout
+	}
+	return nil
+}
+
+func (x *DrainPlanQuery) GetSkip() []string {
+	if x != nil {
+		return x.Skip
 	}
 	return nil
 }
@@ -833,11 +843,12 @@ var File_v1_drain_proto protoreflect.FileDescriptor
 
 const file_v1_drain_proto_rawDesc = "" +
 	"\n" +
-	"\x0ev1/drain.proto\x12\x0fsartor.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"~\n" +
+	"\x0ev1/drain.proto\x12\x0fsartor.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x92\x01\n" +
 	"\x0eDrainPlanQuery\x12\x14\n" +
 	"\x05nodes\x18\x01 \x03(\tR\x05nodes\x12\x12\n" +
 	"\x04only\x18\x02 \x01(\bR\x04only\x12B\n" +
-	"\x0fremoval_timeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x0eremovalTimeout\"\xed\x03\n" +
+	"\x0fremoval_timeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x0eremovalTimeout\x12\x12\n" +
+	"\x04skip\x18\x04 \x03(\tR\x04skip\"\xed\x03\n" +
 	"\n" +
 	"StartDrain\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +

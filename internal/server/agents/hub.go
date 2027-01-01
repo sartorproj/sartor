@@ -42,6 +42,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/drains"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/tunnel"
 )
@@ -94,7 +95,9 @@ var defaultTiming = timing{
 
 // Options are what a Hub needs.
 type Options struct {
-	Store     *clusters.Store
+	Store *clusters.Store
+	// Drains keeps what the agents report about the nodes that they empty, or is nil.
+	Drains    *drains.Store
 	Authority *pki.Authority
 	// Name identifies this server among several.
 	Name string

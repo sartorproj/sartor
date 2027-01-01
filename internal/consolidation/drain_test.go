@@ -255,6 +255,22 @@ func TestDrainPlan(t *testing.T) {
 	assert.NotEqual(t, plan.Digest(), same.Digest())
 }
 
+func TestDrainAnswer(t *testing.T) {
+	w := drainWorlds([]corev1.Pod{aPod("once", "a", bare), aPod("web", "b"), aPod("api", "c")}, nil)["cluster autoscaler"]
+	w.nodes = append(w.nodes, aNode("d", inGroup))
+	w.pods = append(w.pods, aPod("x", "d"))
+	d := w.drains(t)
+	a := d.Answer([]string{"gone", "a", "d"}, nil, false)
+	require.NotNil(t, a.Plan)
+	assert.Equal(t, "d", a.Plan.Node)
+	assert.Equal(t, 2, a.Nodes)
+	require.Len(t, a.Blocked, 1)
+	assert.Equal(t, "a", a.Blocked[0].Node)
+	assert.Empty(t, a.Blocked[0].Evict)
+	assert.Equal(t, "c", d.Answer(nil, []string{"d"}, false).Plan.Node, "b has the agent")
+	assert.Nil(t, d.Answer([]string{"a"}, nil, true).Plan)
+}
+
 // While Sartor drains a node, its own cordon and the pods that it evicted hold nothing up.
 func TestRunningDrain(t *testing.T) {
 	pods := []corev1.Pod{aPod("web", "a", stopping), aPod("api", "a")}

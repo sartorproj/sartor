@@ -413,8 +413,10 @@ func (s *session) reportDrains() error {
 		return nil
 	}
 	for {
-		if err := s.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: s.options.Drains.Report()}}); err != nil {
-			return nil // The connection is over.
+		if r := s.options.Drains.Report(); r != nil {
+			if err := s.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: r}}); err != nil {
+				return nil // The connection is over.
+			}
 		}
 		select {
 		case <-s.options.Drains.Changed():
