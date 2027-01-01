@@ -35,7 +35,17 @@ export const SETTING_FIELDS: readonly SizingField[] = [
     label: 'Apply changes with',
     kind: 'select',
     options: APPLY_WITH,
-    hint: 'The agent gives the values to running pods, after somebody has approved each change. It needs an agent with that right, and Kubernetes 1.36 or newer.',
+    hint: 'The agent gives the values to running pods. It needs that right, and a cluster that can change running pods.',
+  },
+  {
+    path: 'applyAutomatically',
+    label: 'Without an approval',
+    kind: 'select',
+    options: [
+      { value: 'true', label: 'Yes, what Sartor recommends' },
+      { value: 'false', label: 'No, somebody approves each change' },
+    ],
+    hint: 'No if not set. With Yes, the agent applies each recommendation within the guardrails, one pod first, and undoes what isn’t good. Git gets the values in a pull request. Where the cluster can’t change running pods, there is only the pull request. What a person asks for still needs an approval.',
   },
   { path: 'strategy', label: 'Strategy', kind: 'strategy', hint: 'Only for workloads without a Tailoring. The others have a Fit Profile.' },
   { path: 'strategyParameters', label: 'Strategy parameters', kind: 'object', hint: 'As JSON. Needs a strategy.', example: '{"cpuPercentile": 95}' },
@@ -125,7 +135,7 @@ export const GUARDRAIL_FIELDS: readonly SizingField[] = [
   { path: 'pullRequestOnly', label: 'Only pull requests', kind: 'select', options: YES_NO, hint: 'Yes keeps agents from applying changes, whatever other policies say' },
 ];
 
-const APPLYING_FIELDS: ReadonlySet<string> = new Set(['applyWith', 'pullRequestOnly']);
+const APPLYING_FIELDS: ReadonlySet<string> = new Set(['applyWith', 'applyAutomatically', 'pullRequestOnly']);
 
 /** Leaves out what only matters with agents that apply changes, unless there is one or it is set already. */
 export const usedFields = (fields: readonly SizingField[], applies: boolean, drafts: Drafts): SizingField[] => fields.filter((f) => applies || !APPLYING_FIELDS.has(f.path) || !!drafts[f.path]);
@@ -238,6 +248,7 @@ export function parseDrafts<T extends object>(fields: readonly SizingField[], dr
     write(value, field.path.split('.'), parsed.value);
   }
   if (drafts.strategyParameters?.trim() && !drafts.strategy?.trim()) errors.strategyParameters ??= 'Needs a strategy';
+  if (drafts.applyAutomatically === 'true' && drafts.applyWith !== 'agent') errors.applyAutomatically ??= 'Only when the agent applies the changes';
   for (const path of ['approval.allowSelf', 'approval.expiresAfter']) if (drafts[path]?.trim() && drafts['approval.required'] !== 'true') errors[path] ??= 'Only when an approval is needed';
   for (const [low, high] of [
     ['minCPU', 'maxCPU'],

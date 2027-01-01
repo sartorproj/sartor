@@ -77,6 +77,29 @@ function DiffersFromGit({ change, canApply }: { change: Schemas['Change']; canAp
   );
 }
 
+const IN_GIT: Record<string, string> = {
+  Waiting: 'Sartor opens a pull request with the values, but that did not work yet.',
+  Opened: 'Sartor opened a pull request with the values. Until it is merged, Git has the old ones. A sync from Git changes nothing about the pods.',
+  NotNeeded: 'There is no pull request.',
+  Closed: 'Sartor closed the pull request with the values, because the change was undone.',
+};
+
+/** What became of the pull request that Sartor opens by itself. */
+function InGit({ state, message, change, tryAt }: Schemas['AppliedInGit']) {
+  return (
+    <p className="[overflow-wrap:anywhere]">
+      <span className="font-medium">In Git:</span> {Object.hasOwn(IN_GIT, state) ? IN_GIT[state] : state}
+      {message && <span className="text-muted-foreground"> {sentence(message)}</span>}
+      {state === 'Waiting' && tryAt && <span className="text-muted-foreground"> It tries again after {when(tryAt)}.</span>}{' '}
+      {change && (
+        <Link to={`/changes/${encodeURIComponent(change)}`} className="text-primary underline underline-offset-2">
+          Show the pull request
+        </Link>
+      )}
+    </p>
+  );
+}
+
 /** That all changes there are paused or stopped, which counts more than how far this one is. */
 function Held({ cluster, place: { state, brake } }: { cluster: string; place: Place }) {
   return (
@@ -118,6 +141,7 @@ export function AppliedPanel({ change }: { change: Schemas['Change'] }) {
             <div className="min-w-0 max-w-[70ch]">
               <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <Pill tone={tone}>{label}</Pill>
+                {applied.automatic && <Pill>Automatic</Pill>}
                 {held && <Pill tone="warn">Held up</Pill>}
                 {paused && <Pill tone={place.state.tone}>{place.state.label}</Pill>}
                 {live && <span className="font-medium">{live}</span>}
@@ -141,6 +165,7 @@ export function AppliedPanel({ change }: { change: Schemas['Change'] }) {
           </div>
           {paused && <Held cluster={workload.cluster} place={place} />}
           {place && !place.canApply && <p className="border-l-2 border-warn pl-3">The agent can&apos;t apply changes now, so it doesn&apos;t go on with this one. This is what it reported last.</p>}
+          {applied.inGit && <InGit {...applied.inGit} />}
           {applied.undo && <Undo undo={applied.undo} over={over || (rest && applied.undo.onlyMore)} waits={place?.undoWaits} />}
           {!!applied.notices?.length && (
             <div className="grid gap-2">
@@ -150,7 +175,7 @@ export function AppliedPanel({ change }: { change: Schemas['Change'] }) {
           )}
         </div>
       </Panel>
-      {!loading && differsFromGit(change, { entry, stopped }) && <DiffersFromGit change={change} canApply={place?.canApply ?? true} />}
+      {!loading && applied.inGit?.state !== 'Opened' && differsFromGit(change, { entry, stopped }) && <DiffersFromGit change={change} canApply={place?.canApply ?? true} />}
     </>
   );
 }

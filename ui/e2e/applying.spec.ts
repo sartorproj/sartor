@@ -228,3 +228,46 @@ test('a policy says how changes are applied only where an agent can', async ({ p
   await page.getByLabel('Apply changes with').click();
   await expect(page.getByRole('option')).toHaveText(['Left to other policies', 'A pull request', 'The agent, without Git']);
 });
+
+test('a policy can let the agent apply changes without an approval, and only the agent', async ({ page }) => {
+  await open(page, '/new-policy', { scenario: 'applying' });
+  const automatic = page.getByLabel('Without an approval');
+  await expect(automatic).toHaveCount(0);
+  await page.getByLabel('Apply changes with').click();
+  await page.getByRole('option', { name: 'The agent, without Git' }).click();
+  await expect(automatic).toHaveText('Left to other policies');
+  await automatic.click();
+  await page.getByRole('option', { name: 'Yes, what Sartor recommends' }).click();
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  expect(await problems(page)).toEqual([]);
+  await page.getByRole('textbox', { name: 'Name' }).fill('apply-by-itself');
+  await page.getByLabel('Priority').fill('50');
+  const sent = page.waitForRequest((r) => r.url().includes('/policies') && r.method() !== 'GET' && !!r.postData()?.includes('apply'));
+  await page.getByRole('button', { name: 'Preview the changes' }).click();
+  expect(JSON.stringify((await sent).postDataJSON())).toContain('"settings":{"applyWith":"agent","applyAutomatically":true}');
+
+  await page.getByLabel('Apply changes with').click();
+  await page.getByRole('option', { name: 'A pull request' }).click();
+  await expect(automatic).toHaveCount(0);
+});
+
+test('the page of a cluster says whether it can change running pods', async ({ page }) => {
+  for (const [cluster, text] of [
+    ['prod-east', 'Supported, also for new pods'],
+    ['staging', 'Supported'],
+    ['prod-west', 'Not supported'],
+  ]) {
+    await open(page, `/clusters/${cluster}`, { scenario: 'applying' });
+    await expect(page.getByText('Change running pods').locator('..')).toContainText(text);
+    expect(await problems(page)).toEqual([]);
+  }
+});
+
+test('an automatic change leads to its pull request', async ({ page }) => {
+  await open(page, '/changes/chg_3', { scenario: 'applying' });
+  expect(await problems(page)).toEqual([]);
+  await expect(page.getByRole('region', { name: 'In the cluster' })).toContainText('Automatic');
+  await expect(page.getByRole('button', { name: 'Open a pull request' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Show the pull request' }).click();
+  await expect(page).toHaveURL(/chg_automatic/);
+});

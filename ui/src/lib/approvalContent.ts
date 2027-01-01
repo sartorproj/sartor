@@ -76,6 +76,7 @@ const APPROVAL: Record<keyof Approval, Shape> = {
   requesters: true,
   requesterUnknown: true,
   allowSelf: true,
+  automatic: true,
   policies: true,
   requestedAt: true,
   expiresAt: true,

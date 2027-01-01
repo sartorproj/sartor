@@ -146,8 +146,8 @@ func (f *flags) bind(fs *flag.FlagSet) {
 			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
 	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
-			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
-			"namespaces, and the permissions in apply_role.yaml.")
+			"in Git. Empty means nowhere. Requires a cluster that can change running pods, the permissions in apply_role.yaml and, "+
+			"from Kubernetes 1.36 on, the policy in apply_policy.yaml with the same namespaces.")
 	fs.IntVar(&f.applyMaxDecrease, "apply-max-decrease-percent", 50,
 		"How much less one change can give a container, in percent.")
 	fs.StringVar(&f.applyFloor, "apply-floor", "cpu=10m,memory=32Mi",

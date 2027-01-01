@@ -34,7 +34,7 @@ const MADE: Record<string, Made> = {
       ],
     }),
   },
-  'prod-east/pricing-worker': { phase: 'verified', applied: (pods, ago) => ({ phase: 'Done', since: ago(18), wanted: pods, live: pods }) },
+  'prod-east/pricing-worker': { phase: 'verified', applied: (pods, ago) => ({ phase: 'Done', since: ago(18), wanted: pods, live: pods, automatic: true, inGit: { state: 'Opened', change: OPENED } }) },
   'prod-east/ledger': {
     phase: 'undone',
     applied: (pods, ago) => ({
@@ -62,6 +62,10 @@ const MADE: Record<string, Made> = {
   'staging/checkout-api': { phase: 'rolledOut', applied: (pods, ago) => ({ phase: 'Watching', since: ago(4), wanted: pods, live: pods }) },
 };
 
+/** The pull request of the automatic one. */
+const OPENED = 'chg_automatic';
+export const AUTOMATIC = 'prod-east/pricing-worker';
+
 /** It lowered CPU and raised memory. Sartor's own undo gave the CPU back, and new pods keep the memory. */
 const PARTLY = 'prod-east/ledger';
 
@@ -85,7 +89,7 @@ function waitingForAgent(change: Change, { approval, waitingFor }: Change): Chan
 /** The same changes, but some were made by the agent. */
 export function withoutGit(changes: Change[], clusters: string[], ago: Ago): Change[] {
   const waiting = changes.find((c) => c.approval && clusters.includes(c.workload.cluster));
-  return changes.map((change) => {
+  return changes.flatMap((change) => {
     const { cluster, name } = change.workload;
     const made = clusters.includes(cluster) ? MADE[`${cluster}/${name}`] : undefined;
     const asks = waiting && `${cluster}/${name}` === ASKS && change.phase === 'opened';
@@ -98,7 +102,11 @@ export function withoutGit(changes: Change[], clusters: string[], ago: Ago): Cha
     const applied = { ...made.applied(change.replicas ?? 1, ago), over: false };
     if (phase === 'applying' || phase === 'failed') delete rest.mergedAt;
     if (phase !== 'verified' && phase !== 'rolledOut') delete rest.rolledOutAt;
-    return { ...rest, phase, applyWith: 'agent', applied };
+    const out: Change = { ...rest, phase, applyWith: 'agent', applied };
+    if (!applied.automatic) return out;
+    const open: Change = { ...change, id: OPENED, phase: 'opened', state: 'open', createdAt: ago(20) };
+    for (const field of ['verification', 'rolledOutAt', 'mergedAt'] as const) delete open[field];
+    return [open, out];
   });
 }
 

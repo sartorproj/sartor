@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Urgent } from '@/components/Urgent';
 import { mayRenewTokens } from '@/lib/access';
 import { agentState, collectorNotes, isAway, NEEDS_TOKEN, shellWord, tokenNote, type Agent } from '@/lib/agent';
+import { resizeText } from '@/lib/applying';
 import { clusterProblems } from '@/lib/clusterProblems';
 import type { ClusterView } from '@/lib/clusters';
 import type { ClusterNodes } from '@/lib/consolidation';
@@ -56,9 +57,11 @@ function AgentHelp({ cluster, agent, now }: { cluster: string; agent: Agent; now
 }
 
 function agentFacts(agent: Agent, now: number): Fact[] {
+  const resize = resizeText(agent);
   const facts: Array<Fact | false | undefined> = [
     !!agent.version && { label: 'Version', value: agent.version, note: agent.updateAvailable ? 'update available' : undefined },
     !!agent.kubernetesVersion && { label: 'Kubernetes', value: agent.kubernetesVersion },
+    resize && { label: 'Change running pods', ...resize },
     !!agent.lastSeenAt && { label: 'Last contact', value: <span title={full(agent.lastSeenAt)}>{agent.state === 'connected' ? 'Now' : formatDistance(new Date(agent.lastSeenAt), now, { addSuffix: true })}</span> },
     !!agent.connectedAt && agent.state === 'connected' && { label: 'Connected since', value: full(agent.connectedAt) },
     !!agent.transport && { label: 'Connection', value: agent.transport === 'grpc' ? 'gRPC' : agent.transport === 'websocket' ? 'WebSocket' : agent.transport },

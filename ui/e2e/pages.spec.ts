@@ -89,6 +89,8 @@ const STATES: Array<[name: string, path: string, view: View]> = [
   ['applying-dark', '/changes/without-git', { scenario: 'applying', theme: 'dark' }],
   ['applying-off', '/changes/without-git', {}],
   ['applying-change', '/changes/chg_2', { scenario: 'applying' }],
+  ['applying-automatic', '/changes/chg_3', { scenario: 'applying' }],
+  ['applying-cluster', '/clusters/staging', { scenario: 'applying' }],
   ['applying-undone', '/changes/chg_4', { scenario: 'applying' }],
   ['applying-approval', '/changes/chg_7', { scenario: 'applying' }],
   ['applying-new-policy', '/new-policy', { scenario: 'applying' }],

@@ -119,6 +119,22 @@ describe('the page of one change', () => {
     expect(text).not.toMatch(/merged/i);
   });
 
+  test('an automatic change says so, and has its pull request', async () => {
+    const id = ((await get('/changes?limit=100', 'applying')) as { items: Schemas['Change'][] }).items.find((c) => c.applied?.automatic)!.id;
+    const change: Schemas['ChangeDetail'] = await get(`/changes/${id}`, 'applying');
+    const page = async (inGit?: Schemas['AppliedInGit']) =>
+      (await show(<ChangeDetail />, 'applying', { url: `/changes/${id}`, path: '/changes/:change', change: id, detail: { ...change, applied: { ...change.applied!, inGit } } })).text;
+    const opened = await page(change.applied!.inGit);
+    expect(opened).toContain('Applied by The agent, without an approval');
+    expect(opened).toMatch(/In the cluster .*Applied Automatic .*In Git: Sartor opened a pull request with the values\. .*Show the pull request/);
+    expect(opened).not.toContain('The cluster differs from Git');
+    const tryAt = '2026-12-30T14:10:00Z';
+    expect(await page({ state: 'Waiting', message: 'the Git provider is busy', tryAt })).toContain(`did not work yet. the Git provider is busy. It tries again after ${when(tryAt)}.`);
+    expect(await page({ state: 'NotNeeded', message: 'Git has these values already' })).toContain('There is no pull request. Git has these values already.');
+    expect(await page({ state: 'SomethingNew' })).toContain('In Git: SomethingNew');
+    expect(await page()).not.toContain('In Git:');
+  });
+
   test('while one pod is tried nothing differs from Git yet', async () => {
     const { text } = await detail('chg_1');
     expect(text).toContain('Undo');
@@ -174,7 +190,7 @@ describe('the page of one change', () => {
     for (const id of ['chg_2', 'chg_4']) {
       const { html, text } = await show(<ChangeDetail />, 'applying', { url: `/changes/${id}`, path: '/changes/:change', change: id, applying });
       expect(text).toMatch(/Stopped .*New pods start with the values of their workload\. .*Stopped by Alex/);
-      expect(text).not.toMatch(/Open a pull request|New pods get|new ones start with them/);
+      expect(text).not.toMatch(/Open a pull request|New pods get:|new ones get them too/);
       expect(html).toContain('</svg> Undo');
     }
   });

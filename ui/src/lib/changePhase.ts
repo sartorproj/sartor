@@ -21,7 +21,7 @@ const PHASES: Record<Phase, { label: string; tone: Tone; hint: string }> = {
   failed: { label: 'Failed', tone: 'bad', hint: "The agent couldn't apply it" },
 };
 
-const FOR_NEW_PODS = { label: 'For new pods', tone: 'info', hint: 'New pods start with the new values' } as const;
+const FOR_NEW_PODS = { label: 'For new pods', tone: 'info', hint: 'New pods get the new values' } as const;
 
 /** Phases a newer server may add keep their name. What is merged in Git is given to new pods by an agent. */
 export const changePhase = (phase: string, inCluster = false): { label: string; tone: Tone; hint?: string } =>

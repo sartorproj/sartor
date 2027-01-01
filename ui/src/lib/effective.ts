@@ -68,7 +68,7 @@ export function blockText({ code, source }: Block, hasTailoring: boolean): { why
     case 'kindNotSupported':
       return { why: "The agent can't change workloads of this kind.", help: 'A policy or the override can choose pull requests.' };
     case 'kubernetesTooOld':
-      return { why: 'Kubernetes is too old in this cluster for changes without Git.', help: 'They need version 1.36 or newer. A policy can also choose pull requests.' };
+      return { why: "This cluster can't change running pods, so the agent can't apply anything.", help: 'That usually comes with Kubernetes 1.33. A policy can also choose pull requests.' };
     case 'changesPaused':
       return { why: 'The changes without Git are paused here.', help: 'An admin lets them go on under Changes, Without Git.' };
     case 'changesStopped':

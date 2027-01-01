@@ -39,7 +39,9 @@ export function WritesCard({ settings, workload, beyond = [] }: { settings: Sche
         {writes.enabled ? <CircleCheck className="mt-0.5 h-4 w-4 shrink-0 text-good" /> : <CircleSlash className="mt-0.5 h-4 w-4 shrink-0 text-warn" />}
         {inCluster
           ? writes.enabled
-            ? 'The agent applies changes to this workload, once somebody has approved them.'
+            ? writes.automatic
+              ? 'The agent applies what Sartor recommends to this workload by itself, and Sartor opens a pull request for Git.'
+              : 'The agent applies changes to this workload, once somebody has approved them.'
             : 'The agent applies no changes to this workload.'
           : writes.enabled
             ? 'Sartor opens pull requests for this workload.'

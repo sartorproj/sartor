@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { mayResumeChanges, mayStopChanges } from './access';
-import { agentIsAsked, brakeFor, brakeNote, canApply, differsFromGit, hasApplying, hasEarlierValues, isHeldUp, isUndoable, lessMemory, liveText, namespaceState, newPodsTexts, noticePods, placeOf, stageOf, stageOfChange } from './applying';
+import { agentIsAsked, brakeFor, brakeNote, canApply, differsFromGit, hasApplying, hasEarlierValues, isHeldUp, isUndoable, lessMemory, liveText, namespaceState, newPodsTexts, noticePods, placeOf, resizeText, stageOf, stageOfChange } from './applying';
 import { changePhase } from './changePhase';
 import { blocksOf } from './effective';
 import { when } from './format';
 import { OVERRIDE_FIELDS } from './overrides';
-import { SETTING_FIELDS, usedFields } from './sizing';
+import { parseDrafts, SETTING_FIELDS, usedFields } from './sizing';
 import type { Schemas } from './v2/client';
 import { agent, change, cluster, serverInfo } from './v2/testFixtures';
 
@@ -27,6 +27,23 @@ describe('changes that an agent applies', () => {
     expect(canApply(cluster('a'))).toBe(false);
     expect(canApply(cluster('a', { agent: agent('connected', { capabilities: ['other/v1'] }) }))).toBe(false);
     expect(canApply(cluster('a', { agent: agent('connected', { capabilities: ['apply/v1'] }) }))).toBe(true);
+  });
+
+  test('what the cluster can do with running pods, and whether the agent may', () => {
+    const text = (inPlaceResize?: Schemas['Agent']['inPlaceResize'], ...capabilities: string[]) => resizeText(agent('connected', { inPlaceResize, capabilities }));
+    expect(text()).toBeUndefined();
+    expect(text('none', 'apply/v1')).toEqual({ value: 'Not supported', note: 'changes go through Git' });
+    expect(text('runningPods')).toEqual({ value: 'Supported', note: 'not turned on in the agent' });
+    expect(text('allPods', 'apply/v1')).toEqual({ value: 'Supported, also for new pods', note: 'the agent may apply changes' });
+    expect(text('constructor' as 'none')!.value).toBe('constructor');
+  });
+
+  test('without an approval only where the agent applies the changes, and an override can only forbid it', () => {
+    const fields = SETTING_FIELDS.filter((f) => f.path.startsWith('apply'));
+    expect(parseDrafts(fields, { applyWith: 'agent', applyAutomatically: 'true' }, {})).toEqual({ value: { applyWith: 'agent', applyAutomatically: true }, errors: {} });
+    expect(parseDrafts(fields, { applyWith: 'pullRequest', applyAutomatically: 'true' }, {}).errors).toEqual({ applyAutomatically: 'Only when the agent applies the changes' });
+    expect(parseDrafts(fields, { applyAutomatically: 'false' }, {}).errors).toEqual({});
+    expect(OVERRIDE_FIELDS.find((f) => f.path === 'applyAutomatically')!.options).toEqual([{ value: 'false', label: 'No, somebody approves each change' }]);
   });
 
   test('what an agent left stays visible when it may not apply changes any more', () => {
@@ -170,7 +187,7 @@ describe('changes that an agent applies', () => {
 
   test('nothing is called merged, because there is no pull request', () => {
     expect(changePhase('merged').label).toBe('Merged');
-    expect(changePhase('merged', true)).toMatchObject({ label: 'For new pods', hint: 'New pods start with the new values' });
+    expect(changePhase('merged', true)).toMatchObject({ label: 'For new pods', hint: 'New pods get the new values' });
     expect(changePhase('verified', true)).toEqual(changePhase('verified'));
   });
 });

@@ -110,7 +110,7 @@ Without `SARTOR_TEST_DATABASE_URL` they are skipped, and `SARTOR_REQUIRE_POSTGRE
 
 ### Changes of Running Pods
 
-Most tests in `internal/agent/apply` need envtest, which has no kubelet. `TestReal` and `TestReal_FullNode` use a real cluster with one node, from Kubernetes 1.36: they change running pods, let one run out of memory, and fill the node. They delete the namespaces `shop` and `sartor-agent`, so only use a cluster that can be thrown away:
+Most tests in `internal/agent/apply` need envtest, which has no kubelet. `TestReal` and `TestReal_FullNode` use a real cluster with one node: they change running pods, let one run out of memory, and fill the node. What they expect depends on what the API of the cluster has: in Kubernetes 1.32, running pods can't be changed; from 1.33 on they can; and from 1.36 on, new pods get the values from an admission policy. CI uses the oldest and the newest of those that can for pull requests, and all of them on `main`. They delete the namespaces `shop` and `sartor-agent`, so only use a cluster that can be thrown away:
 
 ```bash
 kind create cluster --kubeconfig /tmp/kubeconfig
