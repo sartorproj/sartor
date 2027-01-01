@@ -179,4 +179,4 @@ unchanged() {
   diff -rq "$1" "$2" >/dev/null 2>&1
 }
 
-main "$@"
+{ main "$@"; }

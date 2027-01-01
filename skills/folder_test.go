@@ -407,7 +407,7 @@ func TestInstall(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		fakeTools(t, map[string]string{"curl": "exit 1"})
-		for _, end := range []int{len(script) / 3, len(script) / 2, strings.LastIndex(script, "main \"$@\"")} {
+		for _, end := range []int{len(script) / 3, len(script) / 2, strings.LastIndex(script, "{ main \"$@\"; }")} {
 			cmd := exec.Command("sh")
 			cmd.Stdin = strings.NewReader(script[:end])
 			_ = cmd.Run()
