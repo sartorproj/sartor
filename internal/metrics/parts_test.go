@@ -62,7 +62,8 @@ func TestReadInParts_Stops(t *testing.T) {
 	require.ErrorIs(t, ReadInParts(t.Context(), 24*time.Hour, &length, func(time.Duration, time.Duration) error { return broken }), broken)
 }
 
-// TestPartQuantile compares the highest quantile of the parts with that of the window.
+// TestPartQuantile compares the highest quantile of the parts with that of the window, also
+// when there is usage for only some of the time.
 func TestPartQuantile(t *testing.T) {
 	quantile := func(q float64, values []float64) float64 {
 		values = slices.Sorted(slices.Values(values))
@@ -74,6 +75,10 @@ func TestPartQuantile(t *testing.T) {
 	for range 300 {
 		const window = 24 * time.Hour
 		values := make([]float64, window/partStep)
+		up := 1 + random.IntN(12)
+		if random.IntN(3) == 0 {
+			up = 12
+		}
 		for i := range values {
 			values[i] = math.Pow(random.Float64(), 20)
 			if random.IntN(2) == 0 && i >= 12 {
@@ -83,14 +88,27 @@ func TestPartQuantile(t *testing.T) {
 		for _, length := range []time.Duration{time.Hour, 2 * time.Hour, 6 * time.Hour, 12 * time.Hour} {
 			for _, q := range []float64{0.5, 0.9, 0.95, 0.99, 1} {
 				highest := 0.0
+				var all []float64
 				for part := range slices.Chunk(values, int(length/partStep)) {
-					highest = max(highest, quantile(PartQuantile(q, window, length), part))
+					var found []float64
+					for i, v := range part {
+						if i%12 < up {
+							found = append(found, v)
+						}
+					}
+					raised, samples := PartQuantile(q, window, length)
+					if len(found) < samples {
+						raised = 1
+					}
+					all, highest = append(all, found...), max(highest, quantile(raised, found))
 				}
-				assert.GreaterOrEqual(t, highest+1e-12, quantile(q, values), "%v in parts of %s", q, length)
+				assert.GreaterOrEqual(t, highest+1e-12, quantile(q, all), "%v in parts of %s, %d of 12 samples", q, length, up)
 			}
 		}
 	}
-	assert.InDelta(t, 0.95, PartQuantile(0.95, time.Hour, time.Hour), 0)
+	whole, samples := PartQuantile(0.95, time.Hour, time.Hour)
+	assert.InDelta(t, 0.95, whole, 0)
+	assert.Zero(t, samples)
 }
 
 func TestWindowText(t *testing.T) {

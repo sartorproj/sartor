@@ -82,6 +82,7 @@ A container without any requests gets a recommendation, but doesn't open a pull 
 |-------------------|---------|
 | `InvalidTarget` | `spec.target` must be changed: the API group is wrong, a component is missing or not allowed, or no definition covers the kind. The message says what to set |
 | `TargetNotFound` | The resource, its component or the workload the operator creates for it does not exist |
+| `TargetHasNoPods` | The resource has no pods of its own |
 | `TargetForbidden` | The [permission](#permissions) to read the resource is missing. The last analysis stays |
 | `TargetImmutable` | The target is a [Job of its own](#a-job-of-its-own), whose resources can't be changed |
 | `ResourcesOverridden` | The pods have other values than the resource sets. Something else sets them, such as an override in the resource or an admission webhook, or the operator has not applied the last change yet. The message names the values |

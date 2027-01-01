@@ -273,7 +273,7 @@ All metrics need the tag `kube_cluster_name`, also if there is only one cluster,
 
 ### Queries that are too large
 
-A metrics backend with the Prometheus API can refuse a query that needs more memory or samples than it allows, often with HTTP 422. Sartor then reads the same window again in shorter parts and uses the highest part of each percentile. That is never lower than the percentile over the whole window, so the recommendation can only be more careful, and its explanation says that the window was read in parts. When the parts are too large as well, the analysis fails with a short reason; the whole answer of the backend is in the log. To avoid it, raise the limit of the backend or use a shorter `defaultAnalysisWindow`.
+A metrics backend with the Prometheus API can refuse a query that needs more memory or samples than it allows, often with HTTP 422. Sartor then reads the same window again in shorter parts and uses the highest part of each percentile. Each part is read at a slightly higher percentile, or at its maximum when the workload ran for less than half of it, so the result is never lower than the percentile over the whole window. The recommendation can only be more careful, and its explanation says that the window was read in parts. OOM kills, throttling and the usage for autoscalers are read in parts too. When the parts are too large as well, nothing is written and the reason is short; the whole answer of the backend is in the log. To avoid it, raise the limit of the backend or use a shorter `defaultAnalysisWindow`.
 
 ### GPU metrics
 

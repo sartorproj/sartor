@@ -43,7 +43,7 @@ type partQuery struct {
 	at       float64
 }
 
-var partRE = regexp.MustCompile(`^quantile_over_time\(([0-9.]+), .*\[(\w+):5m\]\)$`)
+var partRE = regexp.MustCompile(`^\(?quantile_over_time\(([0-9.]+), .*\[(\w+):5m\]\)$`)
 
 // limited answers queries over at most allowed, and refuses the others. value returns the
 // usage in a part that ends that long before the first query.

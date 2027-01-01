@@ -32,7 +32,7 @@
     "git": [],
     "log": [
       "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",
-      "\"msg\"=\"Failed to read target workload\" \"error\"=\"target workload not found: no kube-state-metrics series for Deployment apps/web\""
+      "\"msg\"=\"Failed to read target workload\" \"error\"=\"the metrics don't have the workload: no kube-state-metrics series for Deployment apps/web\""
     ],
     "queries": 1,
     "requeue": "10m0s",
@@ -40,15 +40,15 @@
       "conditions": [
         {
           "lastTransitionTime": "\u003cnow\u003e",
-          "message": "target workload not found: no kube-state-metrics series for Deployment apps/web",
-          "reason": "TargetNotFound",
+          "message": "the metrics don't have the workload: no kube-state-metrics series for Deployment apps/web",
+          "reason": "TargetNotReported",
           "status": "False",
           "type": "Ready"
         },
         {
           "lastTransitionTime": "\u003cnow\u003e",
-          "message": "target workload not found: no kube-state-metrics series for Deployment apps/web",
-          "reason": "TargetNotFound",
+          "message": "the metrics don't have the workload: no kube-state-metrics series for Deployment apps/web",
+          "reason": "TargetNotReported",
           "status": "False",
           "type": "TargetFound"
         }
@@ -70,15 +70,15 @@
       "conditions": [
         {
           "lastTransitionTime": "\u003cnow\u003e",
-          "message": "target workload not found: no kube-state-metrics series for Deployment apps/web",
-          "reason": "TargetNotFound",
+          "message": "the metrics don't have the workload: no kube-state-metrics series for Deployment apps/web",
+          "reason": "TargetNotReported",
           "status": "False",
           "type": "Ready"
         },
         {
           "lastTransitionTime": "\u003cnow\u003e",
-          "message": "target workload not found: no kube-state-metrics series for Deployment apps/web",
-          "reason": "TargetNotFound",
+          "message": "the metrics don't have the workload: no kube-state-metrics series for Deployment apps/web",
+          "reason": "TargetNotReported",
           "status": "False",
           "type": "TargetFound"
         },

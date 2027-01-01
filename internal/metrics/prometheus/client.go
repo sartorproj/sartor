@@ -237,7 +237,7 @@ func (c *Client) GetContainerMetrics(ctx context.Context, namespace string, work
 		return nil, err
 	}
 
-	at := time.Now()
+	at := offStep(c.now())
 	metrics := make(map[string]*ContainerMetrics)
 	var length time.Duration
 	for i, q := range containerMetricQueries(sel, window, window) {
@@ -275,7 +275,7 @@ func (c *Client) GetPeakPodMemory(
 		return nil, err
 	}
 	metrics := make(map[string]*ContainerMetrics)
-	at := time.Now()
+	at := offStep(c.now())
 	var length time.Duration
 	err = metricsapi.ReadInParts(ctx, window, &length, func(before, length time.Duration) error {
 		return c.queryAndExtract(ctx, peakPodMemoryQuery(sel, window, length, percentile), at.Add(-before), metrics, func(m *ContainerMetrics, v float64) {
@@ -299,8 +299,13 @@ func peakPodMemoryQuery(sel podSelector, window, length time.Duration, percentil
 }
 
 func quantileQuery(q float64, expr string, window, length time.Duration) string {
-	return fmt.Sprintf(`quantile_over_time(%s, (%s)[%s:5m])`,
-		strconv.FormatFloat(metricsapi.PartQuantile(q, window, length), 'f', -1, 64), expr, formatDuration(length))
+	q, samples := metricsapi.PartQuantile(q, window, length)
+	part := fmt.Sprintf(`(%s)[%s:5m]`, expr, formatDuration(length))
+	query := fmt.Sprintf(`quantile_over_time(%s, %s)`, strconv.FormatFloat(q, 'f', -1, 64), part)
+	if samples == 0 || q >= 1 {
+		return query
+	}
+	return fmt.Sprintf(`(%s and count_over_time(%s) >= %d) or max_over_time(%s)`, query, part, samples, part)
 }
 
 type containerMetricQuery struct {

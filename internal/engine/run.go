@@ -134,7 +134,7 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	target, view, err := e.readWorkload(ctx, t, source, logger)
 	if err != nil {
 		logger.Error(err, "Failed to read target workload")
-		return nil, e.targetFailure(t, err)
+		return nil, e.targetFailure(ctx, t, err)
 	}
 	if e.Overlay != nil {
 		if err := e.Overlay(ctx, t, view); err != nil {
@@ -145,7 +145,9 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	t.Status.TargetFound = true
 	t.Status.PodSource = target.PodSource()
 	e.setCondition(t, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
-	clearNotReady(t, ReasonTargetNotFound)
+	for _, reason := range []string{ReasonTargetNotFound, ReasonTargetHasNoPods, ReasonTargetNotReported} {
+		clearNotReady(t, reason)
+	}
 	clearUnusableTarget(t)
 	if t.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
