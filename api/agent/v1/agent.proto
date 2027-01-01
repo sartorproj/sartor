@@ -297,7 +297,6 @@ message SetMark {
   string mark = 2;
 }
 
-// CertificateRequest asks for a certificate that replaces the one in use.
 // Forecasts are what the agent answers KEDA. It uses them without the server until
 // they expire.
 message Forecasts {
@@ -337,6 +336,7 @@ enum ForecastWithheld {
   FORECAST_WITHHELD_NOT_ACCURATE = 2;
 }
 
+// CertificateRequest asks for a certificate that replaces the one in use.
 message CertificateRequest {
   // certificate_request is a PKCS #10 request in DER. Only its key counts.
   bytes certificate_request = 1;

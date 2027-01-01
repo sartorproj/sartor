@@ -10,7 +10,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 |---|---|
 | **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, and with [`--measure-pod-starts`](#start-times-of-pods) pods |
 | **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
-| **Writes** | The status of Tailorings. The server can't make it change a workload |
+| **Writes** | The status of Tailorings, and with [`--forecast-bind-address`](#answering-keda-with-the-forecast) the forecasts, in ConfigMaps. The server can't make it change a workload. A forecast only has an effect where the ScaledObject has the trigger from Git: KEDA then scales on it, within the limits of that ScaledObject |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
 

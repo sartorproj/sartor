@@ -35,5 +35,8 @@ func TestMessagesToAgents(t *testing.T) {
 		"tailoring_status", "reconnect", "set_mark",
 		// Only a time, since which the agent looks for rollouts.
 		"recorder_settings",
+		// Only numbers that the agent answers KEDA. They count for a workload once its trigger is in Git,
+		// and stay within the limits of its ScaledObject.
+		"forecasts",
 	}, names)
 }

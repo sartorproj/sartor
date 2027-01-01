@@ -2318,7 +2318,6 @@ func (x *SetMark) GetMark() string {
 	return ""
 }
 
-// CertificateRequest asks for a certificate that replaces the one in use.
 // Forecasts are what the agent answers KEDA. It uses them without the server until
 // they expire.
 type Forecasts struct {
@@ -2540,6 +2539,7 @@ func (x *PodRun) GetPods() int32 {
 	return 0
 }
 
+// CertificateRequest asks for a certificate that replaces the one in use.
 type CertificateRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// certificate_request is a PKCS #10 request in DER. Only its key counts.
