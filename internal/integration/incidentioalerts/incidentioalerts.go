@@ -131,7 +131,7 @@ func (i *instance) Fires(ctx context.Context, key string) (bool, error) {
 	}
 	fires := false
 	for _, a := range *answer.Alerts {
-		if a.Key != key {
+		if a.Key != key || a.Source != i.source {
 			continue
 		}
 		if a.Status != firing {

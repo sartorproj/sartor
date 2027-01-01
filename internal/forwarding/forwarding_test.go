@@ -730,6 +730,24 @@ func TestUpdate(t *testing.T) {
 }
 
 // When the service can't be asked, alerts are still sent.
+func TestUpdate_RetryAfterFailure(t *testing.T) {
+	w := newWorld(t)
+	w.fire("A")
+	w.run()
+	w.io.sent()
+	w.io.fail(integration.ErrUnavailable)
+	w.text = "more"
+	w.due()
+	w.run()
+	assert.Len(t, w.io.sent(), 1)
+	w.io.fail(nil)
+	w.exec("UPDATE forward_destinations SET paused_until = NULL")
+	w.due()
+	w.run()
+	assert.Equal(t, []string{"firing A 1"}, w.io.sent(), "failed update is sent on the next tick")
+	assert.Equal(t, "more", w.io.last.Message.Text)
+}
+
 func TestUpdate_Unreadable(t *testing.T) {
 	w := newWorld(t)
 	w.fire("A")

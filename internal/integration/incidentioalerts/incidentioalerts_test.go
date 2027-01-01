@@ -154,12 +154,14 @@ func TestMarkup(t *testing.T) {
 }
 
 func TestFires(t *testing.T) {
-	one := func(key, status string) string {
-		return fmt.Sprintf(`{"id": "1", "deduplication_key": %q, "status": %q}`, key, status)
+	one := func(source, key, status string) string {
+		return fmt.Sprintf(`{"id": "1", "alert_source_id": %q, "deduplication_key": %q, "status": %q}`, source, key, status)
 	}
 	for alerts, want := range map[string]bool{
-		"": false, one("k", firing): true, one("k", resolved): false, one("k", "new"): false, one("another", firing): false,
-		one("k", firing) + "," + one("k", resolved): false,
+		"": false, one(source, "k", firing): true, one(source, "k", resolved): false, one(source, "k", "new"): false,
+		one(source, "another", firing): false, one("01OTHER", "k", firing): false,
+		one(source, "k", firing) + "," + one("01OTHER", "k", resolved): true,
+		one(source, "k", firing) + "," + one(source, "k", resolved):    false,
 	} {
 		fake := integrationtest.NewFake(t, service(alerts))
 		got, err := with(t, fake.Deps()).Instance.(integration.StateReader).Fires(t.Context(), "k")

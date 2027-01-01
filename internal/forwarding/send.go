@@ -341,13 +341,13 @@ func (d *destination) update(ctx context.Context, lease *jobs.Lease) (sent, more
 	var problem error
 	if unreadable == nil && fires {
 		err := lease.InTx(ctx, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `UPDATE alert_forwards f SET content_hash = $4 WHERE alert_id = $1 AND integration = $2 AND generation = $3
-				AND state = 'sent' AND `+firesSQL, f.alert, d.id, f.generation, hashOf(a))
-			if err == nil && tag.RowsAffected() == 0 {
-				return errOver
-			}
-			if err != nil {
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM alert_forwards f WHERE alert_id = $1 AND integration = $2 AND generation = $3
+				AND state = 'sent' AND `+firesSQL+`)`, f.alert, d.id, f.generation).Scan(&ok); err != nil {
 				return err
+			}
+			if !ok {
+				return errOver
 			}
 			return d.recordLogs(ctx, tx, f, a)
 		})
@@ -376,6 +376,7 @@ func (d *destination) update(ctx context.Context, lease *jobs.Lease) (sent, more
 			_, err := tx.Exec(ctx, "UPDATE alert_forwards SET update_at = NULL WHERE alert_id = $1 AND integration = $2 AND generation = $3", f.alert, d.id, f.generation)
 			return err
 		}
-		return nil
+		_, err := tx.Exec(ctx, "UPDATE alert_forwards SET content_hash = $4 WHERE alert_id = $1 AND integration = $2 AND generation = $3", f.alert, d.id, f.generation, hashOf(a))
+		return err
 	})
 }

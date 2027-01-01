@@ -102,7 +102,7 @@ PagerDuty has no severity `unknown`, so it gets `error` for that.
 - **With its end.** When the alert is over in Sartor, the service hears of it. An alert that was over before it was sent is never sent. One that is [`lost`](alertmanager.md) stays open in the service, because nobody knows whether it is over.
 - **Again when it fails.** Sartor tries for a day, first after 10 seconds and then up to every 10 minutes. When the service says how long to wait, Sartor does. What is refused for good, for example with the status 400, isn't sent again. The queue is in the database, so restarts lose nothing, and several replicas share it.
 - **Without holding up anything.** Alerts are received and stored also while the service is away.
-- **Cut to size.** When something is too large, Sartor leaves out log lines and evidence first, then labels. The title, the severity and the link stay.
+- **Cut to size.** When something is too large, Sartor leaves out log lines first, then labels, then evidence, and only as a last resort the link. The title and severity stay.
 
 In rare cases, such as a crash right after sending, the same alert is sent twice. The key makes that one alert.
 
