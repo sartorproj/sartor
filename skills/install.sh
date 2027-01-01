@@ -37,7 +37,7 @@ cleanup() {
 # Everything is in a function that the last line calls, so that a part of this file, from a
 # download that broke off, does nothing.
 main() {
-  skill=sartor-setup ref=main dir='' work='' keep_work='' backup='' old_in_work=''
+  skill=sartor-setup ref=main dir='' work='' keep_work='' backup='' old_in_work='' saved=''
   while [ $# -gt 0 ]; do
     case $1 in
       --ref) [ $# -ge 2 ] || usage; ref=$2; shift 2 ;;
@@ -114,6 +114,16 @@ main() {
     if [ -n "$old_in_work" ]; then
       if mv "$work/old" "$target"; then
         fail "Can't write $target. Your old skill is unchanged."
+      fi
+      # The old skill is only in the working folder now. Keep it beside DIRECTORY when
+      # that works, so that its path stays valid after this run.
+      if backup=$(mktemp -d "$(dirname "$dir")/.sartor-setup-backup.XXXXXX" 2>/dev/null); then
+        if mv "$work/old" "$backup/$skill" 2>/dev/null; then
+          saved=$backup/$skill
+        fi
+      fi
+      if [ -n "$saved" ]; then
+        fail "Can't write $target, and can't put your old skill back. It is kept at $saved"
       fi
       keep_work=$work/old
       fail "Can't write $target, and can't put your old skill back. It is kept at $work/old"

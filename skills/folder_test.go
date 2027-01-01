@@ -176,12 +176,32 @@ func TestInstall(t *testing.T) {
 		"skills/sartor-setup/references/a b.md": "new",
 	}
 	// run runs the installer with a curl that runs a script, where $file is the output.
-	run := func(t *testing.T, curl string, args ...string) (string, error) {
-		fakeTools(t, map[string]string{
+	runWith := func(t *testing.T, tools map[string]string, curl string, args ...string) (string, error) {
+		all := map[string]string{
 			"curl": `while [ "$1" != -o ]; do shift; done; file=$2; ` + curl,
-		})
+		}
+		for name, script := range tools {
+			all[name] = script
+		}
+		fakeTools(t, all)
 		out, err := exec.Command("sh", append([]string{"install.sh"}, args...)...).CombinedOutput()
 		return string(out), err
+	}
+	run := func(t *testing.T, curl string, args ...string) (string, error) {
+		return runWith(t, nil, curl, args...)
+	}
+	// mvFailing refuses to write the new folder over the target and to put the old
+	// folder back. With alsoBackup it also refuses to keep the old folder aside.
+	realMv, err := exec.LookPath("mv")
+	require.NoError(t, err)
+	mvFailing := func(target string, alsoBackup bool) map[string]string {
+		script := "last=${!#}\n"
+		if alsoBackup {
+			script += "case \"$last\" in *backup*) exit 1 ;; esac\n"
+		}
+		script += "if [ \"$last\" = \"" + target + "\" ]; then case \"$1\" in *\"/old\"|*\"/skills/\"*) exit 1 ;; esac; fi\n"
+		script += "exec " + realMv + " \"$@\"\n"
+		return map[string]string{"mv": script}
 	}
 	old := func(t *testing.T, dir string) {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, skill, "scripts"), 0o755))
@@ -206,6 +226,11 @@ func TestInstall(t *testing.T) {
 	before := []string{"sartor-setup/SKILL.md=old", "sartor-setup/scripts/gone.sh=old"}
 	v1 := archive(t, map[string]string{"skills/sartor-setup/SKILL.md": "one", "skills/sartor-setup/scripts/look.sh": "one"})
 	v2 := archive(t, map[string]string{"skills/sartor-setup/SKILL.md": "new", "skills/sartor-setup/scripts/look.sh": "new"})
+	readDir := func(t *testing.T, dir string) []os.DirEntry {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		return entries
+	}
 	// backups are the entries beside the directory of the skills that begin with a dot.
 	backups := func(t *testing.T, beside string) []string {
 		entries, err := os.ReadDir(beside)
@@ -337,6 +362,44 @@ func TestInstall(t *testing.T) {
 		require.Len(t, kept, 1)
 		assert.Equal(t, before, content(t, kept[0]))
 		assert.Equal(t, []string{"sartor-setup/SKILL.md=new", "sartor-setup/scripts/look.sh=new"}, content(t, dir))
+	})
+
+	t.Run("an old folder survives beside the skills when putting it back fails", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "skills")
+		out, err := run(t, "cp "+v1+` "$file"`, dir)
+		require.NoError(t, err, out)
+		target := filepath.Join(dir, skill)
+
+		out, err = runWith(t, mvFailing(target, false), "cp "+v2+` "$file"`, dir)
+		require.Error(t, err, out)
+		kept := backups(t, filepath.Dir(dir))
+		require.Len(t, kept, 1)
+		assert.Contains(t, out, "kept at "+filepath.Join(kept[0], skill))
+		assert.Equal(t, "one", read(t, filepath.Join(kept[0], skill, "SKILL.md")))
+		_, statErr := os.Stat(target)
+		assert.ErrorIs(t, statErr, os.ErrNotExist)
+		for _, entry := range readDir(t, dir) {
+			assert.False(t, entry.IsDir() && strings.HasPrefix(entry.Name(), ".sartor-setup."), "working folder %s is left", entry.Name())
+		}
+	})
+
+	t.Run("an old folder survives in the working folder when keeping it aside fails", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "skills")
+		out, err := run(t, "cp "+v1+` "$file"`, dir)
+		require.NoError(t, err, out)
+		target := filepath.Join(dir, skill)
+
+		out, err = runWith(t, mvFailing(target, true), "cp "+v2+` "$file"`, dir)
+		require.Error(t, err, out)
+		var work string
+		for _, entry := range readDir(t, dir) {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".sartor-setup.") {
+				work = filepath.Join(dir, entry.Name())
+			}
+		}
+		require.NotEmpty(t, work, "the working folder with the old skill is gone")
+		assert.Contains(t, out, filepath.Join(work, "old"))
+		assert.Equal(t, "one", read(t, filepath.Join(work, "old", "SKILL.md")))
 	})
 
 	t.Run("a part of the installer does nothing", func(t *testing.T) {
