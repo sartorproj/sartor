@@ -171,7 +171,7 @@ jobs:
     - name: Run govulncheck
       shell: bash
       run: |
-        go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+        go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
         status=0
         govulncheck ./... | tee "$RUNNER_TEMP/govulncheck.txt" || status=$?
         { echo '```'; cat "$RUNNER_TEMP/govulncheck.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
