@@ -169,6 +169,199 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/clusters/{cluster}/draining": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The nodes that Sartor empties in a cluster, and its settings for that
+         * @description Sartor empties a node whose pods fit on others, and its autoscaler removes it then. It is
+         *     off until somebody turns it on for the cluster. Nodes have workloads of any namespace, so
+         *     this needs the right to read the whole cluster.
+         */
+        get: operations["getDraining"];
+        /**
+         * Change whether and how Sartor empties nodes in a cluster
+         * @description Needs the role `admin` for the whole cluster. A plan that waits is withdrawn. A node that is
+         *     being emptied goes on with the settings it began with, except when `mode` isn't `on`
+         *     any more: then it is stopped. Saving also ends the pause after pods that didn't get ready.
+         *
+         *     `on` is refused with `409` and `approvals_unavailable` when nobody can sign in to approve a
+         *     plan, and with `changes_disabled` when the server must not change anything.
+         */
+        put: operations["putDraining"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{cluster}/drains": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask for a plan to empty a node
+         * @description Needs the role `operator` for the whole cluster. It changes nothing in the cluster. The
+         *     agent makes the plan in a moment, and until then `search.wanted` has the node. The plan
+         *     replaces one that nobody has approved yet. When something keeps the node, it is in
+         *     `last` with the result `blocked`.
+         *
+         *     When `mode` is `off`, the answer is `409` and `draining_off`, and while another node is
+         *     being emptied, it is `409` and `drain_busy`.
+         */
+        post: operations["requestDrain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{cluster}/drains/{drain}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        /** A plan to empty a node, and what became of it */
+        get: operations["getDrain"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{cluster}/drains/{drain}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Let Sartor empty the node
+         * @description Needs the role `approver` for the whole cluster, and somebody who is signed in with a
+         *     browser. It is like the approval of a change, with the same errors. The agent plans again
+         *     before it begins and before each pod, and does nothing when that isn't the approved plan
+         *     any more. An approval counts for an hour.
+         */
+        post: operations["approveDrain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{cluster}/drains/{drain}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep the node
+         * @description Like the approval. Sartor doesn't propose the node again for 7 days.
+         */
+        post: operations["rejectDrain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{cluster}/drains/{drain}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop emptying the node
+         * @description Needs the role `operator`, `approver` or `admin` for the whole cluster. No more pods are
+         *     evicted, and the node is uncordoned if Sartor has cordoned it. Pods that were evicted stay
+         *     where they are. A plan that waits is withdrawn. When the agent is away, it stops by itself
+         *     after 2 minutes. When it is over already, the answer is `409` and `drain_ended`.
+         */
+        post: operations["stopDrain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{cluster}/blocker-fixes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a pull request that ends what keeps nodes
+         * @description For blockers whose `fix` has `git`. Needs the role `operator` for the namespace of `object`.
+         *     The pull or merge request goes to the repository in which Sartor changes the workload, and
+         *     somebody has to merge it there. When one is open for the blocker already, the answer has that.
+         *
+         *     If the file can't be changed, the answer is `409` and `fix_not_possible`, and `detail` says why.
+         */
+        post: operations["proposeBlockerFix"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workloads": {
         parameters: {
             query?: never;
@@ -946,7 +1139,8 @@ export interface paths {
          * What keeps nodes from being removed, and what that costs, per cluster
          * @description Lower requests only lower the bill when nodes go away. Karpenter and the
          *     Cluster Autoscaler remove nodes whose pods fit elsewhere, unless something
-         *     keeps a node. This says what that is. Nothing is ever changed in a cluster.
+         *     keeps a node. This says what that is, and changes nothing. `/clusters/{cluster}/draining` is
+         *     for emptying nodes that the autoscaler leaves half empty.
          *
          *     **Amounts** are for whole nodes that could go. Don't add them to the
          *     savings for CPU, memory or GPUs, because they can be about the same nodes.
@@ -2132,7 +2326,8 @@ export interface components {
              *     `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`,
              *     `scim_not_configured`, `idp_token_invalid`, `identity_provider_unavailable`, `change_differs`,
              *     `already_decided`, `approval_ended`, `own_request`, `approvals_unavailable`, `requester_unknown`,
-             *     `not_applied`, `changes_stopped`, `brake_differs` or `pull_request_refused`. There can be others.
+             *     `not_applied`, `changes_stopped`, `brake_differs`, `pull_request_refused`, `changes_disabled`,
+             *     `draining_off`, `drain_busy` or `drain_ended`. There can be others.
              */
             code: string;
             detail: string;
@@ -2186,7 +2381,7 @@ export interface components {
              * @description `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
              *     `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals`,
              *     `gitWriteback`, `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
-             *     `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+             *     `alertFixes`, `alertRoutes`, `clusterChanges`, `promotions` or `draining`. There can
              *     be others.
              */
             feature: string;
@@ -5152,6 +5347,253 @@ export interface components {
             effect: components["schemas"]["ConsolidationEffect"];
             object: components["schemas"]["ConsolidationObject"];
         };
+        /** @description What the node costs. Absent when that isn't known. */
+        ConsolidationNodePrice: {
+            perMonth: number;
+            /**
+             * @description `units` for own or OpenCost prices of CPU, memory and GPUs. `machineType` for the
+             *     list price of the machine type. `estimated` for average list prices of CPU and
+             *     memory, when the machine type has none.
+             * @enum {string}
+             */
+            basis: "units" | "machineType" | "estimated";
+            currency?: string;
+            /** @description The day of the list price. */
+            asOf?: string;
+        };
+        /**
+         * @description - `off`: Nothing is planned.
+         *     - `dryRun`: Plans are only shown. They are what would be executed.
+         *     - `on`: A plan is executed after somebody has approved it.
+         * @enum {string}
+         */
+        DrainMode: "off" | "dryRun" | "on";
+        DrainingSettings: {
+            mode: components["schemas"]["DrainMode"];
+            /** @description How many nodes are cordoned in 24 hours at most. It is always one at a time. */
+            maxNodesPerDay: number;
+            /** @description How long the pods that replace an evicted one can take to get ready. After that, nothing more is evicted, and no other node is emptied until somebody saves the settings. */
+            readyTimeoutSeconds: number;
+            /** @description How long the autoscaler can take to remove the empty node. After that it is uncordoned. */
+            removalTimeoutSeconds: number;
+            /** @description Whether somebody can approve a plan that they asked for. */
+            allowSelfApproval: boolean;
+        };
+        DrainRequest: {
+            node: string;
+        };
+        DrainStopInput: {
+            /** @description Why. */
+            message?: string;
+        };
+        ClusterDraining: {
+            cluster: string;
+            /** @description Whether the agent was installed with the right to empty nodes. Without it nothing is planned. */
+            canDrain: boolean;
+            /** @description Whether the agent is connected at the moment. */
+            connected: boolean;
+            /** @description Whether this server can change anything in clusters. Without it, `mode` can't be `on`. */
+            canStart: boolean;
+            settings: components["schemas"]["DrainingSettings"];
+            /** @description Who saved the settings last. Absent when nobody has. */
+            settingsBy?: components["schemas"]["AuditActor"];
+            /** Format: date-time */
+            settingsAt?: string;
+            /** @description Why no node is emptied at the moment although `mode` is `on`. Absent when nothing is in the way. */
+            hold?: {
+                /**
+                 * @description `budget` until fewer nodes were cordoned in the last 24 hours. `notReady` after pods
+                 *     didn't get ready, until somebody saves the settings. `brake` while the changes in the
+                 *     cluster, or in a namespace of the plan, are paused or stopped. There can be others.
+                 */
+                code: string;
+                message: string;
+            };
+            /** @description What the agent said when it last looked for a node that can go. */
+            search: {
+                /**
+                 * Format: date-time
+                 * @description Absent before the first time.
+                 */
+                at?: string;
+                /** @description How many nodes it looked at. */
+                nodes: number;
+                /** @description Nodes that can't go and why, the most expensive ones first, at most 20. */
+                blocked: components["schemas"]["DrainPlan"][];
+                /** @description Why there is no answer. */
+                error?: string;
+                /** @description The node that somebody has asked for and that has no plan yet. */
+                wanted?: string;
+            };
+            /** @description The plan that waits or that is being executed. Absent when there is none. */
+            current?: components["schemas"]["NodeDrain"];
+            /** @description The last ones that ended, the newest first. */
+            last: components["schemas"]["NodeDrain"][];
+        };
+        NodeDrain: {
+            id: string;
+            node: string;
+            /**
+             * @description `planned`, `starting` once the agent is asked to begin, `running`, or `ended`.
+             * @enum {string}
+             */
+            state: "planned" | "starting" | "running" | "ended";
+            /** @description True when it is only shown. */
+            dryRun: boolean;
+            plan: components["schemas"]["DrainPlan"];
+            /** @description What the node costs. Absent when that isn't known. */
+            price?: components["schemas"]["ConsolidationNodePrice"];
+            /** @description Absent when Sartor proposed it. */
+            requestedBy?: components["schemas"]["AuditActor"];
+            /** Format: date-time */
+            plannedAt: string;
+            /**
+             * Format: date-time
+             * @description When the agent last found the same plan.
+             */
+            checkedAt: string;
+            approval?: components["schemas"]["DrainApproval"];
+            /** @description Absent unless somebody wants it to stop. */
+            stop?: {
+                by: components["schemas"]["AuditActor"];
+                /** Format: date-time */
+                at: string;
+                message?: string;
+            };
+            progress?: components["schemas"]["DrainProgress"];
+            /** @description Why the agent couldn't be asked the last time. It is tried again. */
+            error?: string;
+            /**
+             * @description How it ended:
+             *     - `removed`: The autoscaler has removed the node.
+             *     - `notStarted`: The agent found a reason not to begin, and changed nothing.
+             *     - `rolledBack`: The node was uncordoned. Pods that were evicted before stay where they are.
+             *     - `left`: The node is as somebody else left it, who cordoned or uncordoned it meanwhile.
+             *     - `withdrawn`, `rejected`, `blocked` and `refused`: Nothing was changed.
+             *     - `unknown`: The agent doesn't know it any more.
+             *
+             *     There can be others.
+             */
+            result?: string;
+            /**
+             * @description Why it didn't get to the end: `changed`, `blocked`, `notReady`, `notRemoved`, `stopped`, `restarted`,
+             *     `disconnected`, `takenOver` or `failed`. There can be others.
+             */
+            reason?: string;
+            message?: string;
+            /** Format: date-time */
+            endedAt?: string;
+        };
+        DrainApproval: {
+            state: components["schemas"]["ApprovalState"];
+            /** @description Send it with the decision. */
+            digest: string;
+            /** Format: date-time */
+            requestedAt: string;
+            /**
+             * Format: date-time
+             * @description Absent when it is over.
+             */
+            expiresAt?: string;
+            requesterUnknown: boolean;
+            allowSelf: boolean;
+            decision?: components["schemas"]["ApprovalDecision"];
+            message?: string;
+            mayDecide?: components["schemas"]["MayDecide"];
+        };
+        /** @description What the agent reported last. */
+        DrainProgress: {
+            /** @description `checking`, `cordoning`, `evicting`, `waiting` for the autoscaler, `rollingBack` or `ended`. There can be others. */
+            phase: string;
+            message?: string;
+            /** Format: date-time */
+            startedAt: string;
+            /**
+             * Format: date-time
+             * @description Absent when the node wasn't cordoned.
+             */
+            cordonedAt?: string;
+            /** Format: date-time */
+            updatedAt: string;
+            pods: {
+                namespace: string;
+                name: string;
+                /** @description `waiting`, `evicting`, `gone`, or `ready` when its workload has all its pods again. There can be others. */
+                state: string;
+            }[];
+        };
+        DrainPlan: {
+            node: string;
+            nodeUID: string;
+            autoscaler?: components["schemas"]["ConsolidationAutoscaler"];
+            pool?: string;
+            /**
+             * Format: date-time
+             * @description When the cluster was read for it.
+             */
+            collectedAt: string;
+            /** @description The pods that are evicted, one after the other in this order. */
+            evict: components["schemas"]["DrainPod"][];
+            /** @description The pods that go with the node, such as those of DaemonSets. */
+            stay: components["schemas"]["DrainPod"][];
+            /** @description What keeps the node. Empty when it can go. */
+            blockers: components["schemas"]["DrainBlocker"][];
+        };
+        DrainPod: {
+            namespace: string;
+            name: string;
+            uid: string;
+            workload: components["schemas"]["ConsolidationObject"];
+            /** @description A node with room for it. Kubernetes can choose another one. */
+            fitsOn?: string;
+            /** @description Its volumes whose content is lost. */
+            dataLost?: string[];
+        };
+        DrainBlocker: {
+            /**
+             * @description One of `ConsolidationBlockerCode`, or `notReadable`, `notManaged`, `nodeState`, `otherNode`, `poolMinimum`,
+             *     `tooBusy`, `nothingToMove`, `job`, `localVolume`, `gpu`, `podNotReady`, `podLeaving`, `toleratesCordon`,
+             *     `agent`, `noRoom` or `notSure`. There can be others.
+             */
+            code: string;
+            object: components["schemas"]["ConsolidationObject"];
+            workload?: components["schemas"]["ConsolidationObject"];
+            message: string;
+            fix?: components["schemas"]["ConsolidationFix"];
+            /** @description Whether it goes by itself. */
+            temporary: boolean;
+        };
+        /** @description What somebody could do. Absent when it goes by itself. */
+        ConsolidationFix: {
+            text: string;
+            /** @description What can go wrong with that. Some blockers are there on purpose. */
+            warning?: string;
+            /** @description What `POST /clusters/{cluster}/blocker-fixes` would change in Git. Absent when Sartor can't offer that. */
+            git?: {
+                /** @description An annotation of the pods in the manifest of the workload. */
+                annotation?: string;
+                /** @description What it is set to. Absent when it is removed. */
+                value?: string;
+                /** @description Whether the PodDisruptionBudget gets `maxUnavailable: 1` in place of what it has. */
+                oneAtATime?: boolean;
+            };
+        };
+        BlockerFixRequest: {
+            code: string;
+            object: components["schemas"]["ConsolidationObject"];
+            /**
+             * @description The YAML file with the manifest, in the same repository. Without it, it is the file in which
+             *     Sartor changes the workload. A PodDisruptionBudget is often in another one.
+             */
+            path?: string;
+        };
+        BlockerFixPullRequest: {
+            number: number;
+            url: string;
+            title: string;
+            /** @description False when it was open already. */
+            created: boolean;
+        };
         ConsolidationBlocker: {
             cluster: string;
             /** @description Stays the same as long as the blocker is there. Unique across all clusters. */
@@ -5175,12 +5617,7 @@ export interface components {
             workloadCount: number;
             /** @description What is wrong, in a sentence. */
             message: string;
-            /** @description What somebody could do. Absent when it goes by itself. */
-            fix?: {
-                text: string;
-                /** @description What can go wrong with that. Some blockers are there on purpose. */
-                warning?: string;
-            };
+            fix?: components["schemas"]["ConsolidationFix"];
             /** @description How many nodes it holds. */
             nodes: number;
             /** @description How many pods it is about. */
@@ -5272,20 +5709,7 @@ export interface components {
             message: string;
             /** @description All of its blockers, those with the effect `blocks` first. Empty when nothing holds it. */
             blockers: components["schemas"]["ConsolidationBlockerRef"][];
-            /** @description What the node costs. Absent when that isn't known. */
-            price?: {
-                perMonth: number;
-                /**
-                 * @description `units` for own or OpenCost prices of CPU, memory and GPUs. `machineType` for the
-                 *     list price of the machine type. `estimated` for average list prices of CPU and
-                 *     memory, when the machine type has none.
-                 * @enum {string}
-                 */
-                basis: "units" | "machineType" | "estimated";
-                currency?: string;
-                /** @description The day of the list price. */
-                asOf?: string;
-            };
+            price?: components["schemas"]["ConsolidationNodePrice"];
             /**
              * @description Why there is no price: `spot`, `unknown`, or `perPod` when the provider bills pods and not nodes.
              * @enum {string}
@@ -5641,7 +6065,7 @@ export interface components {
         };
         /** @description What it was done with, as it was called at that time. */
         AuditObject: {
-            /** @description `accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `group`, `integration`, `operation`, `personalToken`, `policy`, `scimProvider`, `session`, `settings`, `user`, `webhook` or `workload`. There can be others. */
+            /** @description `accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `group`, `integration`, `node`, `operation`, `personalToken`, `policy`, `scimProvider`, `session`, `settings`, `user`, `webhook` or `workload`. There can be others. */
             type: string;
             id?: string;
             /** @description Absent for what isn't in a single cluster. */
@@ -5719,9 +6143,12 @@ export interface components {
              *     - `changes.pause`, `changes.stop` and `changes.resume`: For all changes of the agent in a cluster, or in
              *       the namespace of `object`. `details.inCluster` is true when the agent paused by itself, or when
              *       somebody did it in the cluster.
+             *     - `drain.settings`, `drain.request` and `drain.stop`: What somebody wants for the nodes that Sartor empties.
+             *       `drain.starting`: The agent is about to be asked. The result is `started`, and webhooks don't get it.
+             *       `drain.started`: The agent has begun. `drain.ended`: `details.result` says how.
              *     - `integration.test`
              *     - `alert_route.create`, `alert_route.update` and `alert_route.delete`
-             *     - `fix.propose`: Somebody sent the fix of an alert to Git.
+             *     - `fix.propose`: Somebody sent the fix of an alert to Git, or that of what keeps nodes, which has `details.blockerCode`.
              *     - `alert.fired`, `alert.resolved` and `alert.logs_read`: webhooks get
              *       these only if their `actions` name them or `alert.*`.
              *
@@ -6638,6 +7065,8 @@ export interface components {
         AlertRoutePath: string;
         /** @description The name of the cluster. */
         ClusterPath: string;
+        /** @description The id of the plan. */
+        DrainPath: string;
         /** @description The namespace of the workload. */
         NamespacePath: string;
         /**
@@ -6900,6 +7329,230 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Applying"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getDraining: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterDraining"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putDraining: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DrainingSettings"];
+            };
+        };
+        responses: {
+            /** @description The state of the cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterDraining"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    requestDrain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DrainRequest"];
+            };
+        };
+        responses: {
+            /** @description The state of the cluster */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterDraining"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getDrain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDrain"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    approveDrain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeApprovalInput"];
+            };
+        };
+        responses: {
+            /** @description The state of the cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterDraining"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    rejectDrain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeRejectionInput"];
+            };
+        };
+        responses: {
+            /** @description The state of the cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterDraining"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    stopDrain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+                /** @description The id of the plan. */
+                drain: components["parameters"]["DrainPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DrainStopInput"];
+            };
+        };
+        responses: {
+            /** @description The state of the cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterDraining"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    proposeBlockerFix: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the cluster. */
+                cluster: components["parameters"]["ClusterPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlockerFixRequest"];
+            };
+        };
+        responses: {
+            /** @description The pull request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockerFixPullRequest"];
                 };
             };
             default: components["responses"]["Problem"];

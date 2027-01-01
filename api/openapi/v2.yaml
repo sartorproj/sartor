@@ -7456,7 +7456,7 @@ components:
               `drain.started`: The agent has begun. `drain.ended`: `details.result` says how.
             - `integration.test`
             - `alert_route.create`, `alert_route.update` and `alert_route.delete`
-            - `fix.propose`: Somebody sent the fix of an alert to Git, or that of what keeps nodes, which has `details.blocker`.
+            - `fix.propose`: Somebody sent the fix of an alert to Git, or that of what keeps nodes, which has `details.blockerCode`.
             - `alert.fired`, `alert.resolved` and `alert.logs_read`: webhooks get
               these only if their `actions` name them or `alert.*`.
 
