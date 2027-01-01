@@ -702,23 +702,6 @@ func TestRecorder_ConfigMapOfManyWorkloads(t *testing.T) {
 	assert.Equal(t, "data.a", changes[0].GetFields()[0].GetPath())
 	assert.Equal(t, "data[b.yaml]", changes[0].GetFields()[1].GetPath())
 
-	names := forecast.ConfigMaps()
-	require.Len(t, names, 8)
-	r.IgnoreConfigMaps("sartor", names...)
-	forecasts := `{apiVersion: v1, kind: ConfigMap, metadata: {name: ` + names[0] + `, namespace: sartor}, binaryData: {forecasts: YQ==}}`
-	for _, name := range names {
-		r.see(edit(t, forecasts, names[0], name))
-		r.see(edit(t, forecasts, names[0], name, "YQ==", "Yg=="))
-	}
-	r.clock = r.clock.Add(repeatWithin)
-	r.flush()
-	assert.Empty(t, r.take())
-
-	// Nobody hides a change with a name from another namespace or with a label.
-	r.see(edit(t, forecasts, "namespace: sartor", "namespace: shop"))
-	r.see(edit(t, config, "namespace: shop}", "namespace: shop, labels: {app.kubernetes.io/managed-by: sartor-agent}}", `a: "1"`, `a: "9"`))
-	assert.Len(t, r.take(), 2)
-
 	own := parse(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: kube-root-ca.crt, namespace: new}, data: {a: b}}`)
 	r.see(own)
 	assert.Empty(t, r.take())
@@ -741,6 +724,23 @@ func TestRecorder_ConfigMapOfManyWorkloads(t *testing.T) {
 	require.Len(t, changes, 1)
 	require.Len(t, changes[0].GetFields(), 1)
 	assert.Equal(t, "data.a", changes[0].GetFields()[0].GetPath())
+
+	names := forecast.ConfigMaps()
+	require.Len(t, names, 8)
+	r.IgnoreConfigMaps("sartor", names...)
+	forecasts := `{apiVersion: v1, kind: ConfigMap, metadata: {name: ` + names[0] + `, namespace: sartor}, binaryData: {forecasts: YQ==}}`
+	for _, name := range names {
+		r.see(edit(t, forecasts, names[0], name))
+		r.see(edit(t, forecasts, names[0], name, "YQ==", "Yg=="))
+	}
+	r.clock = r.clock.Add(repeatWithin)
+	r.flush()
+	assert.Empty(t, r.take())
+
+	// Nobody hides a change with a name from another namespace or with a label.
+	r.see(edit(t, forecasts, "namespace: sartor", "namespace: shop"))
+	r.see(edit(t, config, "namespace: shop}", "namespace: shop, labels: {app.kubernetes.io/managed-by: sartor-agent}}", `a: "1"`, `a: "9"`))
+	assert.Len(t, r.take(), 2)
 }
 
 // Warnings belong to the workload of the pod, as far as its name tells.
