@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,6 +219,50 @@ func TestPlace_LogsOfAnotherWorkload(t *testing.T) {
 			assert.Equal(t, []bool{c.kept, c.kept}, []bool{logs, reads})
 		})
 	}
+}
+
+// Two alerts move, and the one with the smaller id needs the key that the other one leaves.
+// Their jobs go in the order of the ids all the same, as those who add them expect.
+func TestPlace_JobsInOrder(t *testing.T) {
+	f := placesFixture(t)
+	for _, name := range []string{"cart", "late"} {
+		f.object(groupApps, "v1", kindDeployment, "shop", name, nil, nil)
+	}
+	about := func(id, name string) integration.Signal {
+		s := aboutWebSignal(id)
+		s.Labels = labels("namespace", "shop", "deployment", name)
+		return s
+	}
+	f.signed("1", about("web", "web"), about("cart", "cart"))
+	list := f.list()
+	require.Len(t, list, 2)
+	slices.SortFunc(list, func(a, b Alert) int { return strings.Compare(a.ID, b.ID) })
+	first, second := list[0].Name, list[1].Name
+	f.exec("INSERT INTO jobs (kind, key, cluster_id, version) SELECT 'alert-logs', id, cluster_id, '1' FROM alerts")
+
+	sent := make(chan error, 1)
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		lock := func(id string) {
+			_, err := tx.Exec(t.Context(), "SELECT FROM jobs WHERE key = $1 FOR UPDATE", id)
+			require.NoError(t, err)
+		}
+		lock(list[0].ID)
+		body, err := json.Marshal(integration.Delivery{ID: "2", Signals: []integration.Signal{about(first, second), about(second, "late")}})
+		require.NoError(t, err)
+		go func() {
+			sent <- f.send(signed, map[string][]string{"Signature": {fmt.Sprint("signed ", len(body))}}, string(body))
+		}()
+		require.Eventually(t, func() (waits bool) {
+			require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&waits) },
+				"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')"))
+			return waits
+		}, 10*time.Second, 5*time.Millisecond)
+		lock(list[1].ID)
+		return nil
+	}))
+	require.NoError(t, <-sent)
+	assert.Equal(t, second, f.detail(list[0].ID).Name)
+	assert.Equal(t, "late", f.detail(list[1].ID).Name)
 }
 
 // The evidence is for those who may see the workload it is of. The router

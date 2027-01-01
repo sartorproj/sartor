@@ -63,6 +63,9 @@ const answerTimeout = 12 * time.Second
 // maxBody is the largest body of a request.
 const maxBody = 64 << 10
 
+// samlRoute takes the answers of SAML identity providers, which are long for somebody in many groups.
+const samlRoute = "POST " + auth.PathSAML + "{provider}/acs"
+
 // Options configure the API.
 type Options struct {
 	Service *service.Service
@@ -170,8 +173,11 @@ func (h *handler) routes() http.Handler {
 			timeout = exportTimeout
 		}
 		limit := int64(maxBody)
-		if strings.HasPrefix(route, "POST "+auth.PathReceivers) {
+		switch {
+		case strings.HasPrefix(route, "POST "+auth.PathReceivers):
 			limit = maxDelivery
+		case route == samlRoute:
+			limit = signin.MaxSAMLResponse
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()

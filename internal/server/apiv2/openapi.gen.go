@@ -3303,9 +3303,23 @@ type IdentityProvider struct {
 	// Name For the button.
 	Name string `json:"name"`
 
+	// Problem Why nobody can sign in with it at the moment, or what an admin should look at. Absent
+	// when nothing is known to be wrong or to need attention. There can be others.
+	//
+	// - `metadata_expired`: the SAML metadata of the provider is too old. An admin has to
+	//   replace the file.
+	// - `certificate_expired`: the certificate for signing in the metadata has expired. Sign-in
+	//   still works with it, but an admin should replace the file with new metadata.
+	// - `certificate_expiring`: that certificate expires within 30 days. An admin should replace
+	//   the file with new metadata before then.
+	Problem *string `json:"problem,omitempty"`
+
 	// Scim Whether it sends people and groups over SCIM. Then only those groups count, as
 	// `scimGroup`, and rules for a `group` of it have no effect.
 	Scim bool `json:"scim"`
+
+	// Type `oidc` or `saml`. Both are used by opening `/auth/login/{id}`.
+	Type string `json:"type"`
 }
 
 // Incident defines model for Incident.
@@ -5868,6 +5882,12 @@ type ServerInterface interface {
 	// ListPromotions The promotions of Kargo
 	// (GET /promotions)
 	ListPromotions(w http.ResponseWriter, r *http.Request, params ListPromotionsParams)
+	// FinishSAMLLogin Where a SAML identity provider sends people back to
+	// (POST /saml/{provider}/acs)
+	FinishSAMLLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath)
+	// GetSAMLMetadata The metadata of Sartor for a SAML identity provider
+	// (GET /saml/{provider}/metadata)
+	GetSAMLMetadata(w http.ResponseWriter, r *http.Request, provider ProviderPath)
 	// ListScimProviders The identity providers that send people and groups over SCIM
 	// (GET /scim-providers)
 	ListScimProviders(w http.ResponseWriter, r *http.Request)
@@ -10344,6 +10364,58 @@ func (siw *ServerInterfaceWrapper) ListPromotions(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// FinishSAMLLogin operation middleware
+func (siw *ServerInterfaceWrapper) FinishSAMLLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider ProviderPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishSAMLLogin(w, r, provider)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSAMLMetadata operation middleware
+func (siw *ServerInterfaceWrapper) GetSAMLMetadata(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider ProviderPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSAMLMetadata(w, r, provider)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListScimProviders operation middleware
 func (siw *ServerInterfaceWrapper) ListScimProviders(w http.ResponseWriter, r *http.Request) {
 
@@ -11092,6 +11164,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/session", wrapper.GetSession)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/login/{provider}", wrapper.StartLogin)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/callback/{provider}", wrapper.FinishLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/saml/{provider}/acs", wrapper.FinishSAMLLogin)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/saml/{provider}/metadata", wrapper.GetSAMLMetadata)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/logout", wrapper.Logout)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/recovery", wrapper.Recover)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/tokens", wrapper.ListPersonalTokens)
@@ -14461,6 +14535,98 @@ func (response ListPromotionsdefaultApplicationProblemPlusJSONResponse) VisitLis
 	return err
 }
 
+type FinishSAMLLoginRequestObject struct {
+	Provider ProviderPath `json:"provider"`
+}
+
+type FinishSAMLLoginResponseObject interface {
+	VisitFinishSAMLLoginResponse(w http.ResponseWriter) error
+}
+
+type FinishSAMLLogin302ResponseHeaders struct {
+	Location *string
+}
+
+type FinishSAMLLogin302Response struct {
+	Headers FinishSAMLLogin302ResponseHeaders
+}
+
+func (response FinishSAMLLogin302Response) VisitFinishSAMLLoginResponse(w http.ResponseWriter) error {
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
+}
+
+type FinishSAMLLogindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response FinishSAMLLogindefaultApplicationProblemPlusJSONResponse) VisitFinishSAMLLoginResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSAMLMetadataRequestObject struct {
+	Provider ProviderPath `json:"provider"`
+}
+
+type GetSAMLMetadataResponseObject interface {
+	VisitGetSAMLMetadataResponse(w http.ResponseWriter) error
+}
+
+type GetSAMLMetadata200ApplicationSamlmetadataXMLResponse struct {
+	Body          io.Reader
+	ContentLength int64
+}
+
+func (response GetSAMLMetadata200ApplicationSamlmetadataXMLResponse) VisitGetSAMLMetadataResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/samlmetadata+xml")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type GetSAMLMetadatadefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSAMLMetadatadefaultApplicationProblemPlusJSONResponse) VisitGetSAMLMetadataResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListScimProvidersRequestObject struct {
 }
 
@@ -15285,6 +15451,12 @@ type StrictServerInterface interface {
 	// ListPromotions The promotions of Kargo
 	// (GET /promotions)
 	ListPromotions(ctx context.Context, request ListPromotionsRequestObject) (ListPromotionsResponseObject, error)
+	// FinishSAMLLogin Where a SAML identity provider sends people back to
+	// (POST /saml/{provider}/acs)
+	FinishSAMLLogin(ctx context.Context, request FinishSAMLLoginRequestObject) (FinishSAMLLoginResponseObject, error)
+	// GetSAMLMetadata The metadata of Sartor for a SAML identity provider
+	// (GET /saml/{provider}/metadata)
+	GetSAMLMetadata(ctx context.Context, request GetSAMLMetadataRequestObject) (GetSAMLMetadataResponseObject, error)
 	// ListScimProviders The identity providers that send people and groups over SCIM
 	// (GET /scim-providers)
 	ListScimProviders(ctx context.Context, request ListScimProvidersRequestObject) (ListScimProvidersResponseObject, error)
@@ -17454,6 +17626,58 @@ func (sh *strictHandler) ListPromotions(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListPromotionsResponseObject); ok {
 		if err := validResponse.VisitListPromotionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// FinishSAMLLogin operation middleware
+func (sh *strictHandler) FinishSAMLLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath) {
+	var request FinishSAMLLoginRequestObject
+
+	request.Provider = provider
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.FinishSAMLLogin(ctx, request.(FinishSAMLLoginRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "FinishSAMLLogin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(FinishSAMLLoginResponseObject); ok {
+		if err := validResponse.VisitFinishSAMLLoginResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSAMLMetadata operation middleware
+func (sh *strictHandler) GetSAMLMetadata(w http.ResponseWriter, r *http.Request, provider ProviderPath) {
+	var request GetSAMLMetadataRequestObject
+
+	request.Provider = provider
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSAMLMetadata(ctx, request.(GetSAMLMetadataRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSAMLMetadata")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSAMLMetadataResponseObject); ok {
+		if err := validResponse.VisitGetSAMLMetadataResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -110,7 +110,7 @@ var publicHosts = []string{
 	"akuity.io", "apache.org", "azure.com", "clickhouse.com", "cloud.google.com", "datadoghq.com", "datadoghq.eu", "github.com",
 	"githubusercontent.com", "gitlab.com", "googleapis.com",
 	"incident.io", "k8s.io", "kubernetes.io", "microsoft.com", "opentelemetry.io", "pagerduty.com", "prometheus.io", "sartorproj.io", "slack.com",
-	"standardwebhooks.com",
+	"standardwebhooks.com", "w3.org",
 }
 
 // publicTenants also has the regions of Datadog.

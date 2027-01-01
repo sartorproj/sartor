@@ -75,6 +75,7 @@ func (s *Store) due(ctx context.Context) ([]int64, error) {
 		WHERE a.ended_at IS NULL AND a.name <> '' AND a.cluster_id = ANY($2) AND `+startedSQL+` > now() - $3::interval
 			AND NOT EXISTS (SELECT FROM alert_logs l WHERE l.alert_id = a.id AND l.pod = '' AND l.generation = a.generation)
 			AND NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = a.id AND j.version = a.generation::text AND j.cluster_id = a.cluster_id)
+		ORDER BY a.id COLLATE "C"
 		ON CONFLICT (kind, key) DO UPDATE SET version = excluded.version, cluster_id = excluded.cluster_id, run_at = now(), failures = 0
 			WHERE (jobs.version, jobs.cluster_id) <> (excluded.version, excluded.cluster_id)`, jobKind, ids, latest)
 	return ids, err
@@ -127,17 +128,23 @@ func finish(ctx context.Context, tx pgx.Tx, id string, generation int) error {
 	return err
 }
 
-// Forget removes the logs of an alert that is about another workload from now on, which
-// change says in the same batch. They are for those who may see the one before. The logs of
-// the new one are read next.
+// Forget removes the logs of alerts that are about other workloads from now on, which change
+// says in the same batch. They are for those who may see the ones before. The logs of the
+// new ones are read next.
 //
-// The job goes before the change, because one that saves locks its job and then the alert.
-// In another order, each could wait for the other. The logs go after the change: save holds
-// the alert until what it stored can be seen, and is deleted too.
-func Forget(changes *pgx.Batch, id string, change func()) {
-	changes.Queue("DELETE FROM jobs WHERE kind = $1 AND key = $2", jobKind, id)
+// The jobs go before the change, because one that saves locks its job and then the alert.
+// In another order, each could wait for the other. They go in the order in which due adds
+// them. The logs go after the change: save holds the alert until what it stored can be seen,
+// and is deleted too.
+func Forget(changes *pgx.Batch, ids []string, change func()) {
+	ids = slices.Sorted(slices.Values(ids))
+	for _, id := range ids {
+		changes.Queue("DELETE FROM jobs WHERE kind = $1 AND key = $2", jobKind, id)
+	}
 	change()
-	changes.Queue("DELETE FROM alert_logs WHERE alert_id = $1", id)
+	for _, id := range ids {
+		changes.Queue("DELETE FROM alert_logs WHERE alert_id = $1", id)
+	}
 }
 
 // save stores what was read, unless the alert was deleted, fired again or is about another
@@ -175,13 +182,14 @@ func (s *Store) save(ctx context.Context, tx pgx.Tx, a Alert, r *result) error {
 	return insert(Item{Source: sourceAgent, Redacted: redacted, ReadAt: now}, lines, r.outcome())
 }
 
-// Cleanup returns the job that deletes logs that are too old, and jobs without an alert.
+// Cleanup returns the job that deletes logs that are too old, and jobs without an alert. It
+// leaves out what others work with, because both could wait for each other.
 func Cleanup() jobs.Kind {
 	return jobs.Kind{Name: "alert-logs-cleanup", Every: 10 * time.Minute, Timeout: 5 * time.Minute, Run: func(ctx context.Context, lease *jobs.Lease) error {
 		for deleted := int64(deleteAtOnce); deleted == deleteAtOnce; {
 			err := lease.InTx(ctx, func(tx pgx.Tx) error {
 				tag, err := tx.Exec(ctx, `DELETE FROM alert_logs WHERE ctid = ANY(ARRAY(
-					SELECT ctid FROM alert_logs WHERE expires_at <= now() ORDER BY expires_at LIMIT $1))`, deleteAtOnce)
+					SELECT ctid FROM alert_logs WHERE expires_at <= now() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED))`, deleteAtOnce)
 				deleted = tag.RowsAffected()
 				return err
 			})
@@ -190,8 +198,9 @@ func Cleanup() jobs.Kind {
 			}
 		}
 		return lease.InTx(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `DELETE FROM jobs j WHERE kind = $1 AND (leased_until IS NULL OR leased_until <= now())
-				AND NOT EXISTS (SELECT FROM alerts a WHERE a.id = j.key AND a.ended_at IS NULL)`, jobKind)
+			_, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id = ANY(ARRAY(
+				SELECT id FROM jobs j WHERE kind = $1 AND (leased_until IS NULL OR leased_until <= now())
+					AND NOT EXISTS (SELECT FROM alerts a WHERE a.id = j.key AND a.ended_at IS NULL) FOR UPDATE SKIP LOCKED))`, jobKind)
 			return err
 		})
 	}}

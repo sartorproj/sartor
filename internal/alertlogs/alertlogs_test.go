@@ -569,9 +569,81 @@ const move = "UPDATE alerts SET namespace = 'bank', name = 'api' WHERE id = 'a'"
 func (f *fixture) move() error {
 	return f.db.InTx(context.Background(), func(tx pgx.Tx) error {
 		changes := &pgx.Batch{}
-		Forget(changes, "a", func() { changes.Queue(move) })
+		Forget(changes, []string{"a"}, func() { changes.Queue(move) })
 		return tx.SendBatch(context.Background(), changes).Close()
 	})
+}
+
+// waits returns when a transaction waits for another one.
+func (f *fixture) waits() {
+	f.Helper()
+	require.Eventually(f, func() (waits bool) {
+		f.scan("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')", &waits)
+		return waits
+	}, 10*time.Second, 5*time.Millisecond)
+}
+
+// Jobs are added and removed in the same order, whichever alert was first.
+func TestForget_WhileAdding(t *testing.T) {
+	for _, ids := range [][]string{{"a", "b"}, {"b", "a"}} {
+		f := newFixture(t)
+		for _, id := range ids {
+			f.alert(id, time.Minute, labels(pod, ""))
+			f.exec("INSERT INTO jobs (kind, key, cluster_id, version) VALUES ($1, $2, $3, '0')", jobKind, id, f.id)
+		}
+		added := make(chan error, 1)
+		require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+			changes := &pgx.Batch{}
+			Forget(changes, []string{"b", "a"}, func() {})
+			for i, q := range changes.QueuedQueries {
+				if _, err := tx.Exec(t.Context(), q.SQL, q.Arguments...); err != nil {
+					return err
+				}
+				if i == 0 {
+					go func() { _, err := f.due(context.Background()); added <- err }()
+					f.waits()
+				}
+			}
+			return nil
+		}))
+		require.NoError(t, <-added)
+	}
+}
+
+// Cleaning up waits for nobody, so nobody can wait for it in turn.
+func TestCleanup_LeavesOutWhatIsUsed(t *testing.T) {
+	f := newFixture(t)
+	for _, id := range []string{"a", "b"} {
+		f.alert(id, time.Minute, labels(pod, ""))
+		f.exec("INSERT INTO jobs (kind, key, cluster_id, version) VALUES ($1, $2, $3, '1')", jobKind, id, f.id)
+		f.exec(`INSERT INTO alert_logs (alert_id, pod, container, previous, generation, source, sealed, line_count, truncated, redacted, expires_at)
+			VALUES ($1, '', '', false, 1, 'agent', '', 1, false, 0, now() - interval '1 minute')`, id)
+	}
+	f.exec("UPDATE alerts SET state = 'resolved', ended_at = now()")
+	clean := func() {
+		f.exec("DELETE FROM jobs WHERE kind = $1", Cleanup().Name)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); jobs.NewRunner(f.db, f.Store.Log).Run(ctx, Cleanup()) }()
+		assert.Eventually(t, func() bool {
+			return f.count("jobs WHERE kind = 'alert-logs-cleanup' AND run_at > now() AND leased_until IS NULL") == 1
+		}, 10*time.Second, 5*time.Millisecond)
+		cancel()
+		<-done
+	}
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		changes := &pgx.Batch{}
+		Forget(changes, []string{"a"}, func() {})
+		if err := tx.SendBatch(t.Context(), changes).Close(); err != nil {
+			return err
+		}
+		clean()
+		assert.Equal(t, 1, f.count("alert_logs"))
+		assert.Equal(t, 1, f.count("jobs WHERE kind = 'alert-logs'"))
+		return nil
+	}))
+	assert.Zero(t, f.count("alert_logs"))
+	assert.Zero(t, f.count("jobs WHERE kind = 'alert-logs'"))
 }
 
 // An alert moves while its logs are saved. The move waits and then deletes them.
@@ -587,10 +659,7 @@ func TestForget_WhileSaving(t *testing.T) {
 	require.NoError(t, jobs.Now(t.Context(), f.db, jobKind, "a", jobTime, func(ctx context.Context, lease *jobs.Lease) error {
 		return lease.InTx(ctx, func(tx pgx.Tx) error {
 			go func() { moved <- f.move() }()
-			require.Eventually(t, func() (waits bool) {
-				f.scan("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')", &waits)
-				return waits
-			}, 10*time.Second, 5*time.Millisecond)
+			f.waits()
 			return f.save(ctx, tx, a, &result{})
 		})
 	}))

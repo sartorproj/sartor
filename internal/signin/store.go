@@ -268,6 +268,17 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 	if err != nil {
 		return "", err
 	}
+	// The session lasts at most as long as the settings say, and no longer than the identity
+	// provider allows.
+	lasts := time.Duration(c.Session.MaxAge)
+	if !who.sessionUntil.IsZero() {
+		if d := who.sessionUntil.Sub(s.now()); d < lasts {
+			lasts = d
+		}
+	}
+	if lasts <= 0 {
+		return "", errSessionOver
+	}
 	// The old session ends here, so nothing depends on it.
 	err = s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {
 		user, first, err := arrived(ctx, tx, p, &who)
@@ -279,7 +290,7 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 			return err
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO sessions (id, secret_hash, user_id, expires_at, id_token) VALUES ($1, $2, $3, now() + $4::interval, $5)",
-			id, token.Hash(secret), user, time.Duration(c.Session.MaxAge), idToken); err != nil {
+			id, token.Hash(secret), user, lasts, idToken); err != nil {
 			return err
 		}
 		details := map[string]any{detailProvider: p.ID, "groups": len(who.groups)}
@@ -719,6 +730,7 @@ func Prune() jobs.Kind {
 				"DELETE FROM sessions WHERE expires_at <= now()",
 				"DELETE FROM personal_tokens WHERE expires_at <= now()",
 				"DELETE FROM recovery_attempts WHERE at < now() - interval '1 hour'",
+				"DELETE FROM saml_replay WHERE expires_at <= now()",
 			} {
 				if _, err := tx.Exec(ctx, statement); err != nil {
 					return err
