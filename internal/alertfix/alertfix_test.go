@@ -826,6 +826,8 @@ func TestFix_LimitInGit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, limitOf(w.file()), "memory: 2Gi")
 	assert.Contains(t, w.file(), "memory: 615Mi")
+	assert.Contains(t, w.git.Body(1), "never lowered below the current values. This change sets the request to 615Mi.")
+	assert.NotContains(t, w.git.Body(1), "were raised to")
 	for _, x := range []*Fix{w.fix(), w.again()} {
 		assert.Equal(t, AlreadyOpen, x.State)
 		onlyRequest(x)
@@ -1026,6 +1028,10 @@ func TestFix_NeedsMoreWhileOpen(t *testing.T) {
 	assert.Contains(t, limitOf(w.file()), "memory: 738Mi")
 	assert.True(t, strings.HasPrefix(w.git.Body(1), reason), w.git.Body(1))
 	assert.NotContains(t, w.git.Body(1), "can be closed")
+	why, _, _ := strings.Cut(strings.TrimPrefix(w.git.Body(1), reason), "\n\n## ")
+	const more = "The pull request has more than this fix asked for by now: " +
+		"a memory request of 738Mi instead of 615Mi for the container app and a memory limit of 738Mi instead of 615Mi for the container app"
+	assert.Equal(t, "\n- "+more, why)
 	w.analyze()
 	assert.Equal(t, commits+1, w.git.Commits(), "it isn't raised twice")
 
@@ -1037,6 +1043,33 @@ func TestFix_NeedsMoreWhileOpen(t *testing.T) {
 	assert.Equal(t, c.Record.Fix, now.Record.Fix)
 	assert.Len(t, w.git.PullRequests(), 1)
 	assert.Equal(t, provider.StateOpen, w.git.PullRequests()[0].State)
+
+	// The alert shows what the pull request has, also when nothing looks at it any more, and what
+	// was running before it, like its description.
+	w.workload = deployment("600Mi")
+	w.east.Send(w.T, w.objects()...)
+	assert.Contains(t, w.git.Body(1), "| 512Mi | 738Mi |")
+	cost := first.Cost.Difference * (738 - 512) / (615 - 512)
+	shows := func(x *Fix) {
+		t.Helper()
+		assert.Equal(t, AlreadyOpen, x.State, x.Message)
+		require.Len(t, x.After, 1)
+		assert.Equal(t, "738Mi", x.After[0].Limits.Memory.String())
+		assert.Equal(t, "738Mi", x.After[0].Requests.Memory.String())
+		assert.Nil(t, x.After[0].Requests.CPU, "the fix isn't about it")
+		assert.Equal(t, "512Mi", x.Before[0].Limits.Memory.String())
+		assert.Equal(t, "512Mi", x.Before[0].Requests.Memory.String())
+		assert.Equal(t, 1, strings.Count(x.Message, "The higher requests cost about"), x.Message)
+		require.NotNil(t, x.Cost)
+		assert.InDelta(t, cost, x.Cost.Difference, 1e-9, "from 512Mi to 738Mi")
+	}
+	shows(w.fix())
+	assert.Contains(t, w.fix().Message, ". "+more+". The higher requests cost about")
+	shows(w.again())
+	w.exec("UPDATE alerts SET state = 'resolved', ended_at = now()")
+	shows(w.fix())
+	w.refire()
+	shows(w.fix())
 }
 
 // TestFix_AfterMoreWasNeeded asks for a fix when the pull request was raised to more already.
@@ -1055,7 +1088,8 @@ func TestFix_AfterMoreWasNeeded(t *testing.T) {
 	w.signals["oom_memory"] = 512 << 20
 	w.mu.Unlock()
 	x := w.again()
-	assert.Equal(t, "615Mi", x.After[0].Limits.Memory.String())
+	assert.Equal(t, "738Mi", x.After[0].Limits.Memory.String())
+	assert.Contains(t, x.Message, "a memory limit of 738Mi instead of 615Mi")
 	assert.Equal(t, AlreadyOpen, x.State, x.Message)
 	_, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.NoError(t, err)

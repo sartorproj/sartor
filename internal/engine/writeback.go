@@ -40,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/pattern"
+	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -251,12 +252,13 @@ func (e *Engine) prepareWriteBack(
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
-	req.Body = fixReason(tailoring) + buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
-	if fix := openFix(tailoring); fix != nil {
-		why, target, git := fix.Why, req.TargetName(), req.Provider
+	fix := openFix(tailoring) != nil
+	req.Body = fixReason(tailoring, plan) + buildPRBody(tailoring, plan, req.TargetName(), req.Provider, fix)
+	if fix {
+		target, git := req.TargetName(), req.Provider
 		req.Describe = func(p writeback.Plan) string {
 			p.Notes = plan.Notes
-			return why + buildPRBody(tailoring, p, target, git)
+			return fixReason(tailoring, p) + buildPRBody(tailoring, p, target, git, true)
 		}
 	}
 	return req, plan, nil
@@ -468,8 +470,9 @@ func (e *Engine) WriteBackGuard(
 	return guard
 }
 
-// buildPRBody renders the PR description.
-func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName, providerType string) string {
+// buildPRBody renders the PR description. With onlyRaises, plan can have less than what is
+// recommended, and the description leaves the rest out.
+func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName, providerType string, onlyRaises bool) string {
 	opts := prDescriptionOptions(tailoring, plan, target, providerType)
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
@@ -484,12 +487,17 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, 
 		for _, c := range ex.Containers {
 			var notes []string
 			for _, g := range c.Guards {
-				if g.Clamped {
+				if onlyRaises && g.Clamped {
+					request, limit := writtenTo(plan, c.Name, g.Resource)
+					g.Message = policy.WrittenOnly(g, request, limit)
+				}
+				if g.Clamped && g.Message != "" {
 					notes = append(notes, fmt.Sprintf("%s guard (%s): %s", g.Guard, g.Resource, g.Message))
 				}
 			}
 			for _, w := range c.Warnings {
-				if w != analysis.ThrottlingNotDetected {
+				request, limit := writtenTo(plan, c.Name, policy.ResourceMemory)
+				if w != analysis.ThrottlingNotDetected && (!onlyRaises || policy.WarnsAboutWritten(w, request, limit)) {
 					notes = append(notes, w)
 				}
 			}
@@ -501,6 +509,23 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, 
 		opts.Notes[name] = append(opts.Notes[name], n...)
 	}
 	return writer.GeneratePRDescriptionDetailed(plan.Updates, opts)
+}
+
+// writtenTo returns the request and limit that plan has for a container.
+func writtenTo(plan writeback.Plan, container, res string) (request, limit *resource.Quantity) {
+	for _, u := range plan.Updates {
+		if u.ContainerName == container {
+			request, limit = plannedValue(u.Requests, res), plannedValue(u.Limits, res)
+		}
+	}
+	return request, limit
+}
+
+func plannedValue(v *writer.ResourceValues, res string) *resource.Quantity {
+	if v == nil {
+		return nil
+	}
+	return *writerValue(v, res)
 }
 
 // undetectedThrottling returns the containers in the pull request that have a cpu

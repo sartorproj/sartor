@@ -241,7 +241,7 @@ func (e *Engine) correctOpenPullRequest(
 	}
 	result, err := e.writeToGit(ctx, tailoring, atelier, &req, true, func(gitProvider provider.Provider, _ time.Time) (*writeback.Result, error) {
 		return writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
-			return fixReason(tailoring) + writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
+			return fixReason(tailoring, plan) + writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
 		})
 	})
 	var refused *NotAllowedError

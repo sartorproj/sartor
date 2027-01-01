@@ -6980,10 +6980,15 @@ components:
         message: {type: string, description: The same for people.}
         before:
           type: array
-          description: The resources of the containers that would change.
+          description: |
+            What the containers that would change run with now. When `change` has an open
+            pull request, it is what ran when that was opened, like in its description.
           items: {$ref: "#/components/schemas/NamedResources"}
         after:
           type: array
+          description: |
+            What they would get. When `change` has an open pull request, it is what that
+            has by now, which can be more than the fix asked for.
           items: {$ref: "#/components/schemas/NamedResources"}
         costPerMonth:
           type: object

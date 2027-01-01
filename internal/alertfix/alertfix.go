@@ -117,6 +117,9 @@ type Fix struct {
 	Change                   string
 	Outcome                  Outcome
 	ComputedAt               *time.Time
+
+	// opened is true when Before and After are those of its open pull request.
+	opened bool
 }
 
 // proposal is what is kept of a fix.
@@ -295,6 +298,7 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		}
 		// What waits by now is something else if the request for the fix has ended.
 		if c != nil && (ended == "" || !undecided(c)) && fix.follow(c, r, p.Asked.waits(a.now)) {
+			f.sayOpened(ctx, fix, p)
 			return fix, c, nil
 		}
 		p.Ended = ended
@@ -341,7 +345,28 @@ func (f *Fixer) earlier(ctx context.Context, a *alert) (*Fix, *history.Change, e
 	if !fix.follow(c, a.row, a.row.proposal.Asked.waits(a.now)) {
 		return nil, nil, nil
 	}
+	f.sayOpened(ctx, fix, &a.row.proposal)
 	return fix, c, nil
+}
+
+// sayOpened says what the open pull request has higher than the fix p, and what its values cost.
+func (f *Fixer) sayOpened(ctx context.Context, x *Fix, p *proposal) {
+	asked := p.seen()
+	if !x.opened || equality.Semantic.DeepEqual(x.Before, asked.Before) && equality.Semantic.DeepEqual(x.After, asked.After) {
+		return
+	}
+	for _, text := range []string{costMore, costNothing, costUnknown} {
+		x.Message, _, _ = strings.Cut(x.Message, ". "+text)
+	}
+	if more := engine.Higher(p.After, x.After); more != "" {
+		x.Message += ". " + more
+	}
+	x.Cost = nil
+	if p.Basis != nil && p.Basis.Analysis != nil {
+		var text string
+		x.Cost, text = f.costOf(ctx, &fleet.Fix{Basis: p.Basis}, &engine.Raised{Before: x.Before, After: x.After})
+		x.Message += ". " + text
+	}
 }
 
 // ended says why the last request for an approval of the fix in r ended without a decision, or why
@@ -384,8 +409,10 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 	link := func(state State, reason, message string) bool {
 		x.State, x.Reason, x.Message, x.Change = state, reason, message, c.ID
 		// The pull request can have less, because Git had the rest.
-		if after := onlyIn(r.proposal.After, c.Record.Written); c.Phase() != history.Proposed && len(after) > 0 {
-			x.Before, x.After = beforeOf(r.proposal.Before, after), after
+		// It can also have more by now, and is compared with what was running when Sartor opened it,
+		// like in its description.
+		if after := onlyIn(c.Record.Written, r.proposal.After); c.Phase() != history.Proposed && len(after) > 0 {
+			x.Before, x.After = beforeChange(c, r.proposal.Before, after), after
 		}
 		return true
 	}
@@ -421,7 +448,9 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		if !carries(&c.Record, r.proposal.After) {
 			return link(AlreadyOpen, alreadyInGit, "The open pull request has these values already, or higher ones that somebody else set there")
 		}
-		return link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), r.message)
+		link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), r.message)
+		x.opened = true
+		return true
 	case history.Withdrawn:
 		return c.Withdrawn.Reason == fleet.NothingToRaise && link(NotPossible, alreadyInGit, c.Withdrawn.Reason)
 	case history.Closed:
@@ -467,6 +496,11 @@ func beforeOf(before, after []autoscalingv1alpha1.ContainerResourcesRecord) []au
 		}
 	}
 	return out
+}
+
+// beforeChange returns what was running before the change c for each of after.
+func beforeChange(c *history.Change, fix, after []autoscalingv1alpha1.ContainerResourcesRecord) []autoscalingv1alpha1.ContainerResourcesRecord {
+	return beforeOf(slices.Concat(fix, c.Record.Before), after)
 }
 
 func valuesIn(v, by *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {

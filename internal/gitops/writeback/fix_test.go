@@ -560,6 +560,25 @@ func TestFix_CapsOfVPA(t *testing.T) {
 	}
 }
 
+// TestFix_CapsWithFixBefore sets a request back in a pull request that had a fix already.
+func TestFix_CapsWithFixBefore(t *testing.T) {
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+	req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": recordFor("", both("400m", "256Mi"), both("800m", "512Mi")).ResourceRequirements}
+	req.VPABounds = map[string]map[string]writer.VPABounds{"api": {"api": {MaxAllowed: both("200m", "200Mi")}}}
+	p, req := openWith(t, scaled, req, writer.ResourceUpdate{ContainerName: "api", Requests: both("100m", "100Mi")})
+	content, _ := p.File(req.Branch, "a.yaml")
+	require.Contains(t, content, "maxAllowed")
+	p.SetFile(req.Branch, "a.yaml", strings.Replace(content, `containerName: "*"`, "containerName: proxy\n        maxAllowed: {memory: 1Gi}\n      - containerName: \"*\"", 1))
+	req.Change.Fix = &autoscalingv1alpha1.ChangeFix{}
+	req.Updates = []writer.ResourceUpdate{{ContainerName: "proxy", Limits: both("", "200Mi")}}
+	req.Raise = &Raise{Why: "An alert", Describe: describeAll}
+	_, err := Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	content, _ = p.File(req.Branch, "a.yaml")
+	assert.Equal(t, 1, strings.Count(content, "maxAllowed"), content)
+	assert.Contains(t, content, "maxAllowed: {memory: 1Gi}", "somebody set that after the fix")
+}
+
 // TestFix_LimitOnlyLive adds a limit to Git that only the workload has.
 func TestFix_LimitOnlyLive(t *testing.T) {
 	const note = "Git has no memory limit for container `api`, but it runs with one of 512Mi. This pull request adds the limit to Git."

@@ -18,6 +18,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -55,12 +56,46 @@ func openFix(t *autoscalingv1alpha1.Tailoring) *autoscalingv1alpha1.ChangeFix {
 	return nil
 }
 
-// fixReason is the part of the description that explains the fix in the open pull request.
-func fixReason(t *autoscalingv1alpha1.Tailoring) string {
-	if fix := openFix(t); fix != nil {
+// fixReason is the part of the description that explains the fix in the open pull request, which
+// has the values of plan by now.
+func fixReason(t *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
+	fix := openFix(t)
+	if fix == nil {
+		return ""
+	}
+	_, now := RecordsOf(plan.Updates, nil)
+	more := Higher(fix.Values, now)
+	if more == "" {
 		return fix.Why
 	}
-	return ""
+	return strings.TrimRight(fix.Why, "\n") + "\n- " + more + "\n\n"
+}
+
+// Higher says which values of a fix its pull request has higher, or "". Sartor can have raised them
+// later, or they were there before.
+func Higher(fix, now []autoscalingv1alpha1.ContainerResourcesRecord) string {
+	var all []string
+	for i := range fix {
+		has := containerRecord(now, fix[i].Name)
+		if has == nil {
+			continue
+		}
+		for _, v := range []struct {
+			what     string
+			was, now *resource.Quantity
+		}{
+			{"memory request", memoryIn(fix[i].Requests), memoryIn(has.Requests)}, {"memory limit", memoryIn(fix[i].Limits), memoryIn(has.Limits)},
+			{"CPU request", cpuIn(fix[i].Requests), cpuIn(has.Requests)}, {"CPU limit", cpuIn(fix[i].Limits), cpuIn(has.Limits)},
+		} {
+			if v.was != nil && v.now != nil && v.now.Cmp(*v.was) > 0 {
+				all = append(all, fmt.Sprintf("a %s of %s instead of %s for the container %s", v.what, v.now, v.was, fix[i].Name))
+			}
+		}
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	return "The pull request has more than this fix asked for by now: " + strings.Join(all, " and ")
 }
 
 // keepFix raises what plan would write lower than the fix in the open pull request.

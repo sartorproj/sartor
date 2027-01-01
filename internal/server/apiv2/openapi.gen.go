@@ -1514,9 +1514,12 @@ type AlertEvidence struct {
 
 // AlertFix What Sartor would change in Git, to read before it is sent.
 type AlertFix struct {
+	// After What they would get. When `change` has an open pull request, it is what that
+	// has by now, which can be more than the fix asked for.
 	After *[]NamedResources `json:"after,omitempty"`
 
-	// Before The resources of the containers that would change.
+	// Before What the containers that would change run with now. When `change` has an open
+	// pull request, it is what ran when that was opened, like in its description.
 	Before *[]NamedResources `json:"before,omitempty"`
 
 	// Change The `id` of the change with its pull request.

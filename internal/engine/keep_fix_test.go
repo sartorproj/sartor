@@ -43,7 +43,7 @@ func TestKeepFix(t *testing.T) {
 	tl.Status.PRNumber, tl.Status.PRUrl, tl.Status.PRState = 7, pr.URL, autoscalingv1alpha1.PRStateOpen
 	require.Len(t, tl.Status.Changes, 1)
 	require.Len(t, tl.Status.Changes[0].Fix.Values, 2)
-	assert.Equal(t, "Because of 100Mi", fixReason(tl))
+	assert.Equal(t, "Because of 100Mi", fixReason(tl, writeback.Plan{}))
 
 	plan := func(name, memory string) *writeback.Plan {
 		return &writeback.Plan{Updates: []writer.ResourceUpdate{{
@@ -78,7 +78,7 @@ func TestKeepFix(t *testing.T) {
 	merged := plan("app", "520Mi")
 	keepFix(tl, merged, false)
 	assert.Equal(t, "520Mi", merged.Updates[0].Limits.Memory.String())
-	assert.Empty(t, fixReason(tl))
+	assert.Empty(t, fixReason(tl, writeback.Plan{}))
 }
 
 // TestRestoredRecord has a normal change that wrote less, and then a fix in the same pull request that

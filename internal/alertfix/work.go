@@ -450,6 +450,13 @@ func targetOf(r *writeback.Request) *Target {
 	return &Target{Repository: r.Repository, Branch: r.BaseBranch, Path: r.Path}
 }
 
+// The last part of a message starts with one of these.
+const (
+	costMore    = "The higher requests cost about"
+	costNothing = "It costs nothing more, because the requests stay the same"
+	costUnknown = "What the higher requests cost isn't known, because there are no prices or no number of pods"
+)
+
 // costOf returns what the higher requests cost in a month, and says it.
 func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix, changes *engine.Raised) (*Cost, string) {
 	var cores, gib float64
@@ -468,7 +475,7 @@ func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix, changes *engine.Rais
 		gib += more(func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.Memory }) / (1 << 30)
 	}
 	if cores == 0 && gib == 0 {
-		return &Cost{}, "It costs nothing more, because the requests stay the same"
+		return &Cost{}, costNothing
 	}
 	pods := savings.Pods(fix.Basis.Analysis.Replicas, fix.Basis.Analysis.PodSecondsPerDay)
 	var prices pricing.Prices
@@ -476,7 +483,7 @@ func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix, changes *engine.Rais
 		prices = f.Prices(ctx)
 	}
 	if pods == nil || cores != 0 && prices.CPUPricePerCoreHour == nil || gib != 0 && prices.MemPricePerGiBHour == nil {
-		return nil, "What the higher requests cost isn't known, because there are no prices or no number of pods"
+		return nil, costUnknown
 	}
 	cost := &Cost{Currency: prices.Currency}
 	if cores != 0 {
@@ -490,7 +497,7 @@ func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix, changes *engine.Rais
 	if number == "1 pods" {
 		number = "1 pod"
 	}
-	return cost, strings.TrimSpace(fmt.Sprintf("The higher requests cost about %.2f %s", cost.Difference, cost.Currency)) + " more in a month, with " + number
+	return cost, strings.TrimSpace(fmt.Sprintf(costMore+" %.2f %s", cost.Difference, cost.Currency)) + " more in a month, with " + number
 }
 
 // goOn tries a fix again that waits for Git. It returns when to look again while it waits.
