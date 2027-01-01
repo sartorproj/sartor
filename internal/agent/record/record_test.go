@@ -1446,8 +1446,8 @@ func TestRecorder_CompletedBecomesKnownWithItsRevision(t *testing.T) {
 			r.of(tt.kind).Seen(object(3, 960, 3, tt.done))
 			assert.Empty(t, r.take(), "it isn't completed again")
 
-			// Revision 4 is finished before the one that it replaced arrives.
-			r.of(tt.kind).Seen(object(4, 960, 4, tt.done))
+			// Revision 5 is finished before the one that it replaced arrives.
+			r.of(tt.kind).Seen(object(5, 960, 5, tt.done))
 			r.take()
 			reasons := func() (out []string) {
 				for _, c := range r.take() {
@@ -1455,12 +1455,12 @@ func TestRecorder_CompletedBecomesKnownWithItsRevision(t *testing.T) {
 				}
 				return out
 			}
-			r.of("ControllerRevision").Seen(revision(3, 950))
-			assert.Equal(t, []string{"3 Started"}, reasons(), "nobody saw how it ended")
-			r.of(tt.kind).Seen(object(4, 970, 4, tt.done))
+			r.of("ControllerRevision").Seen(revision(4, 950))
+			assert.Equal(t, []string{"4 Started"}, reasons(), "nobody saw how it ended")
+			r.of(tt.kind).Seen(object(5, 970, 5, tt.done))
 			assert.Empty(t, reasons(), "also not with a later status")
-			r.of("ControllerRevision").Seen(revision(4, 955))
-			assert.Equal(t, []string{"4 Started", "4 Completed"}, reasons())
+			r.of("ControllerRevision").Seen(revision(5, 955))
+			assert.Equal(t, []string{"5 Started", "5 Completed"}, reasons())
 		})
 	}
 }

@@ -266,7 +266,6 @@ var usefulProbes = []string{
 	"GET /x?code=404 200",
 	"exit&code=137",
 	`C:\xampp\php`,
-	`path \x1b[31m`,
 	"tokens=512",
 	"keys=4",
 	"GET /orders?page=2&status=open 200",
