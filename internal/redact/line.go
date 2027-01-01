@@ -197,7 +197,7 @@ func withoutBare(s, with string) string {
 	start, open := 0, false
 	for _, at := range bareRE.FindAllStringSubmatchIndex(s, -1) {
 		reset := at[2] < 0 || resetRE.MatchString(s[at[2]:at[3]])
-		if !(reset && open) && closedRE.MatchString(s[at[1]:]) {
+		if (!reset || !open) && closedRE.MatchString(s[at[1]:]) {
 			continue
 		}
 		open = !reset

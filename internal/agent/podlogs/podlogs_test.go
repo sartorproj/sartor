@@ -682,11 +682,7 @@ func TestCleanLine_NoColours(t *testing.T) {
 
 // Times in brackets begin like colours.
 func TestCleanLine_Times(t *testing.T) {
-	numbers := []int{0, 5, 30, 38, 40, 90, 98}
-	for n := range 7 {
-		numbers = append(numbers, 31+n, 91+n)
-	}
-	for _, n := range numbers {
+	for _, n := range []int{0, 5, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 90, 91, 92, 93, 94, 95, 96, 97, 98} {
 		for _, format := range []string{
 			"[%dm]", "[%dms]", "[%dm3s]", "[%dm30s]", "[%dm1.5s]", "[%dm3s20ms]", "[%dms total]", "[%dm3s total]", "[%dm ago]", "[%dms, 2 rows]", "[%dm, 5m]",
 			"took [%dms]", "took [%dms] for it", "[%dms] GET /", "a[%dms]", "rate(x[%dm])", "rate(x[%dm30s])", "x[%dm:1m]", "x[%dm:]", "(x[%dm]) > 1", "[1/3] [%dms] [main]",
