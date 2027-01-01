@@ -43,17 +43,45 @@ func Line(raw string) (text string, n, times int) {
 	if swallowsRE.MatchString(raw) {
 		return LeftOutUnclear, 0, 0
 	}
+	unwrapped, hasSeq, unfinished := stringSequence(raw)
+	if unfinished {
+		return LeftOutUnclear, 0, 0
+	}
 	all := readings(strings.ToValidUTF8(raw, "\uFFFD"))
 	if all == nil {
 		return LeftOutUnclear, 0, 0
 	}
 	text, n = Log(all[0])
+	separate := text // In the last reading, all parts are.
 	for i, reading := range all[1:] {
-		if other, m := Log(reading); m != n || withoutSpaces(other) != withoutSpaces(text) {
+		other, m := Log(reading)
+		if m != n || withoutSpaces(other) != withoutSpaces(text) {
 			return LeftOutUnclear, 0, i + 2
 		}
+		separate = other
 	}
-	return text, n, len(all)
+	if !hasSeq {
+		return text, n, len(all)
+	}
+	with, _ := Log(WithoutControls(strings.ToValidUTF8(unwrapped, "\uFFFD"), " "))
+	if !hasWords(with, separate) {
+		return LeftOutUnclear, 0, len(all) + 1
+	}
+	return text, n, len(all) + 1
+}
+
+// hasWords reports whether all words of part are in s, in the same order. What the text of
+// a sequence says about the words after it can remove them. Equal numbers don't say that:
+// it can also keep another secret from being found.
+func hasWords(s, part string) bool {
+	for word := range strings.FieldsSeq(part) {
+		at := strings.Index(s, word)
+		if at < 0 {
+			return false
+		}
+		s = s[at+len(word):]
+	}
+	return true
 }
 
 // swallowsRE is an ESC that takes the first letter of a word with it in a terminal. It can
@@ -223,6 +251,55 @@ func MayHaveControls[T string | []byte](s T) bool {
 	return false
 }
 
+// stringSequence looks for OSC (ESC ]) and DCS/SOS/PM/APC (ESC P, X, ^, _) sequences.
+// It reports whether any is unfinished, and otherwise returns s with their delimiters
+// replaced by spaces so their content can be checked for secret names.
+func stringSequence(s string) (unwrapped string, has, unfinished bool) {
+	if strings.IndexByte(s, '\x1b') < 0 {
+		return "", false, false
+	}
+	var out strings.Builder
+	start := 0
+	for i := 0; i+1 < len(s); {
+		if s[i] != '\x1b' {
+			i++
+			continue
+		}
+		kind := s[i+1]
+		if kind != ']' && kind != 'P' && kind != 'X' && kind != '^' && kind != '_' {
+			i++ // The next one can be an ESC too.
+			continue
+		}
+		j := i + 2
+		for j < len(s) && s[j] != '\x1b' && (kind != ']' || s[j] != 0x07) {
+			j++
+		}
+		var end int
+		switch {
+		case kind == ']' && j < len(s) && s[j] == 0x07:
+			end = j + 1
+		case j+1 < len(s) && s[j] == '\x1b' && s[j+1] == '\\':
+			end = j + 2
+		default:
+			return "", true, true
+		}
+		if !has {
+			out.Grow(len(s))
+			has = true
+		}
+		out.WriteString(s[start:i])
+		out.WriteByte(' ')
+		out.WriteString(WithoutControls(s[i+2:j], ""))
+		out.WriteByte(' ')
+		i, start = end, end
+	}
+	if !has {
+		return "", false, false
+	}
+	out.WriteString(s[start:])
+	return out.String(), true, false
+}
+
 // WithoutControls replaces what can't be seen, and what changes how the rest is shown.
 func WithoutControls(s, with string) string {
 	// Sequences of terminals begin with ESC or with CSI, and are the only ones that
@@ -344,4 +421,10 @@ func scanRange(s string, i int, lo, hi byte) int {
 		i++
 	}
 	return i
+}
+
+// Readings says how many times Line would look for secrets in the same text because of its
+// control characters, or 0 if there are too many of them. One is as fast as ordinary text.
+func Readings(s string) int {
+	return len(readings(strings.ToValidUTF8(s, "\uFFFD")))
 }

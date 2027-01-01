@@ -31,6 +31,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/integrationtest"
+	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
@@ -348,28 +349,36 @@ func TestLogs_Colours(t *testing.T) {
 	assert.Len(t, got.Lines, 2)
 }
 
-// A large message with control characters is left out quickly, and doesn't drop others.
+// A large message with control characters is replaced with a note quickly, while large
+// ordinary JSON with non-ASCII letters, brackets or comparisons still shows its first 2 KiB.
 func TestLogs_LongColoured(t *testing.T) {
 	at := integrationtest.Now.Add(-time.Minute)
 	f := newFakeDatadog(t)
 	i, _ := newLogs(t, f, nil)
 	tags := logTags("web-1", tagCluster+":one")
-	big := "a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me " + strings.Repeat("x", 500<<10)
+	big := "a\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me " + strings.Repeat("x", 200<<10)
+	bigInvisible := "a\u200bb\u200bc\u200bd\u200be " + strings.Repeat("token: a ", 35<<10)
+	ordinary := `{"msg":"café 🎉 [5] a<1 took [31ms]","pad":"` + strings.Repeat("a", 70<<10) + `"}`
 	f.logs = []fakeLog{
 		{at: at, message: big, tags: tags},
-		{at: at.Add(time.Second), message: "after", tags: tags},
+		{at: at.Add(time.Second), message: bigInvisible, tags: tags},
+		{at: at.Add(2 * time.Second), message: ordinary, tags: tags},
+		{at: at.Add(3 * time.Second), message: "after", tags: tags},
 	}
 	began := time.Now()
 	got, err := i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
 	assert.Less(t, time.Since(began), 500*time.Millisecond)
 	assert.True(t, got.Truncated)
-	require.Len(t, got.Lines, 1)
-	assert.Equal(t, "after", got.Lines[0].Text)
+	require.Len(t, got.Lines, 4)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[0].Text)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[1].Text)
+	assert.Equal(t, ordinary[:integration.MaxLogLine], got.Lines[2].Text)
+	assert.Equal(t, "after", got.Lines[3].Text)
 }
 
-// A bad word or an unfinished sequence on one line leaves the rest of a message, while
-// names and values across two lines are still removed.
+// If any line of a message can't be cleaned, the whole message is left out so a value on
+// the next line doesn't stay readable.
 func TestLogs_Multiline(t *testing.T) {
 	at := integrationtest.Now.Add(-time.Minute)
 	f := newFakeDatadog(t)
@@ -377,20 +386,25 @@ func TestLogs_Multiline(t *testing.T) {
 	tags := logTags("web-1", tagCluster+":one")
 	const secret = "Zq7unlikely9Kw3"
 	f.logs = []fakeLog{
-		{at: at, message: "panic: boom\na\x1b[0mb\x1b[0mc\x1b[0md\x1b[0me\x1b[0mf\n\tat main.go:10", tags: tags},
-		{at: at.Add(time.Second), message: "\x1b]0;unfinished title\n\tat main.go:20", tags: tags},
-		{at: at.Add(2 * time.Second), message: "password:\n  " + secret, tags: tags},
-		{at: at.Add(3 * time.Second), message: "password\n= " + secret, tags: tags},
-		{at: at.Add(4 * time.Second), message: "password: |\n  " + secret, tags: tags},
-		{at: at.Add(5 * time.Second), message: "-----BEGIN PRI\x1b[0mVATE KEY-----\n" + secret + "\n-----END PRIVATE KEY-----", tags: tags},
+		{at: at, message: "p\x1b[0ma\x1b[0ms\x1b[0ms\x1b[0mw\x1b[0mord:\n  " + secret, tags: tags},
+		{at: at.Add(time.Second), message: "\x1bpassword:\n  " + secret, tags: tags},
+		{at: at.Add(2 * time.Second), message: "password:\x00\n  " + secret, tags: tags},
+		{at: at.Add(3 * time.Second), message: "password:\x1b]0;unfinished title\n  " + secret, tags: tags},
+		{at: at.Add(4 * time.Second), message: "before\n\x1b]0;unfinished title\nafter", tags: tags},
+		{at: at.Add(5 * time.Second), message: "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("A", 64) + "\n" + secret + "\n-----END PRIVATE KEY-----", tags: tags},
+		{at: at.Add(6 * time.Second), message: "password:\n  " + secret, tags: tags},
+		{at: at.Add(7 * time.Second), message: "password\n= " + secret, tags: tags},
+		{at: at.Add(8 * time.Second), message: "password: |\n  " + secret, tags: tags},
 	}
 	got, err := i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
-	require.Len(t, got.Lines, 6)
-	assert.Contains(t, got.Lines[0].Text, "panic: boom\n")
-	assert.Contains(t, got.Lines[0].Text, "\n\tat main.go:10")
-	assert.Equal(t, "\n\tat main.go:20", got.Lines[1].Text)
-	for _, line := range got.Lines[2:] {
+	require.Len(t, got.Lines, 9)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[0].Text)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[1].Text)
+	assert.Equal(t, redact.LeftOutBinary, got.Lines[2].Text)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[3].Text)
+	assert.Equal(t, redact.LeftOutUnclear, got.Lines[4].Text)
+	for _, line := range got.Lines {
 		assert.NotContains(t, line.Text, secret)
 	}
 }

@@ -2,7 +2,7 @@ module github.com/sartorproj/sartor
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // An npm package of the UI has Go code.
 ignore ./ui

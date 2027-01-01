@@ -127,7 +127,7 @@ A weekly workflow runs them with the newest releases. When it fails, an operator
 
 ### Real Tools in a Test Cluster
 
-`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs all parts on every pull request and on `main`:
+`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs all parts for pull requests and on `main` when the code changed:
 
 | Part | Tools | What it tests |
 |------|-------|---------------|
@@ -157,7 +157,7 @@ On a local machine, containerd may not report `OOMKilled` while `fs.inotify.max_
 
 ### Scaling on the Forecast with KEDA
 
-`test/keda` runs the server, the agent and a real KEDA, and `.github/workflows/keda.yml` runs it with the oldest supported KEDA and the newest, and the outages also with 2.17.0, the first version where Sartor adds a fallback:
+`test/keda` runs the server, the agent and a real KEDA, and `.github/workflows/keda.yml` runs it when the forecast or its trigger changed: for pull requests with the newest KEDA, and on `main` and every week also with the oldest one that is supported. The outages also run with 2.17.0, the first version where Sartor adds a fallback:
 
 | Test | What it tests |
 |------|---------------|
@@ -354,13 +354,25 @@ for _, tt := range tests {
 
 ## Continuous Integration
 
-Tests run automatically on:
+`.github/workflows/ci.yml` checks every pull request and `main`. Its job "Changes" decides with [`.github/scripts/changes.sh`](.github/scripts/changes.sh) what a change needs, and "CI result" always reports, also when everything else is skipped:
 
-- Every push to main
-- Every pull request
-- Nightly builds
+| Change | What runs |
+|--------|-----------|
+| Only documentation or the skill | The tests that read them |
+| Only `ui/` | Lint, types, unit and browser tests, and the image of the UI |
+| Only Go tests | Generated files, lint, unit tests and builds |
+| Code, or a file that no rule knows | Also the images, the real tools and the security scans, and the real cluster if `internal/agent/apply` uses the code |
+| `ci.yml`, and the scripts and actions of the workflows | Everything |
 
-See `.github/workflows/ci.yml` for CI configuration, `integrations.yml` for the real tools and `live.yml` for the live tests.
+On `main`, CI compares with the last commit that passed. When several commits wait, only the newest is checked, together with the changes of the others. `test/workflows` tests these rules. To see what your branch runs:
+
+```bash
+git diff --name-only origin/main... | .github/scripts/changes.sh
+```
+
+`images.yml` and `ui.yml` publish the images. Every commit on `main` gets the images of the controller, the server and the agent, and a commit that changes `ui/` that of the UI. Nothing cancels them, and a late run of an older commit doesn't take the tag `main` back.
+
+`security.yml`, `keda.yml` and the other workflows say at their top when they run. The Docker layers, the Git mirror and the compiled Go packages are cached; only runs on `main` may write what `main` reads.
 
 ## Debugging Tests
 

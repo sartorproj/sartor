@@ -241,16 +241,20 @@ func (r *logResult) add(got *logAnswer) {
 			r.Truncated, r.full = true, true
 			return
 		}
-		if len(line.Text) > maxColouredLine && redact.MayHaveControls(line.Text) {
+		var text string
+		var removed int
+		if len(line.Text) > maxColouredLine && redact.Readings(line.Text) != 1 {
+			text = redact.LeftOutUnclear
 			r.Truncated = true
-			continue
+		} else {
+			if r.again > maxAgain {
+				r.Truncated, r.full = true, true
+				return
+			}
+			var times int
+			text, removed, times = redact.Line(line.Text)
+			r.again += max(0, times-1) * len(line.Text)
 		}
-		if r.again > maxAgain {
-			r.Truncated, r.full = true, true
-			return
-		}
-		text, removed, again := cleanMessage(line.Text)
-		r.again += again
 		line.Text = cut(text, integration.MaxLogLine)
 		if len(line.Text) > r.maxBytes {
 			// Half a line is better than none.
@@ -284,36 +288,4 @@ func cut(text string, most int) string {
 		most--
 	}
 	return text[:most]
-}
-
-// cleanMessage cleans a message line by line when it has more than one, so that one
-// unclear line or an unfinished sequence doesn't affect the rest, and then cleans the
-// joined lines for secrets that span them.
-func cleanMessage(raw string) (text string, removed, again int) {
-	if !strings.Contains(raw, "\n") {
-		text, removed, times := redact.Line(raw)
-		return text, removed, max(0, times-1) * len(raw)
-	}
-	inKey := false
-	parts := strings.Split(raw, "\n")
-	for i, part := range parts {
-		before := inKey
-		if redact.MayBeKeyEdge(part) || strings.IndexByte(part, 'P') >= 0 && redact.MayHaveControls(part) {
-			inKey = redact.InPrivateKey(redact.WithoutControls(part, ""), before)
-			if inKey == before {
-				inKey = redact.InPrivateKey(redact.WithoutControls(part, " "), before)
-			}
-		}
-		if before || inKey {
-			parts[i] = "REDACTED"
-			removed++
-			continue
-		}
-		clean, n, times := redact.Line(part)
-		parts[i] = clean
-		removed += n
-		again += max(0, times-1) * len(part)
-	}
-	text, n := redact.Log(strings.Join(parts, "\n"))
-	return text, removed + n, again
 }
