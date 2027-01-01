@@ -1,6 +1,6 @@
 # Sign-in
 
-People can sign in to the API v2, and to a UI in front of it, with OpenID Connect (OIDC). An identity provider can also [send people and groups](#people-and-groups-over-scim) over SCIM, and [MCP clients](#mcp-clients) can sign in there. It is all off by default. Without `--sign-in-config` nothing changes: [API keys](database.md#api-keys) work as before.
+People can sign in to the API v2, and to a UI in front of it, with OpenID Connect (OIDC) or with SAML. An identity provider can also [send people and groups](#people-and-groups-over-scim) over SCIM, and [MCP clients](#mcp-clients) can sign in there. It is all off by default. Without `--sign-in-config` nothing changes: [API keys](database.md#api-keys) work as before.
 
 With sign-in on, every request needs a session, a personal token or an API key, also when the server has no API keys. It needs a [PostgreSQL database](database.md) and a host name of its own with HTTPS. Only `localhost` works without HTTPS.
 
@@ -47,7 +47,10 @@ The server uses changes of these files within 30 seconds. If the new settings ar
 | `personalTokens.maxAbsence` | `7d` | Personal tokens stop working when their owner hasn't signed in for this long, from `1d` to `90d` |
 | `providers[].id` | | Part of the redirect URI. Changing it makes everybody somebody new |
 | `providers[].name` | the `id` | What the button to sign in says |
-| `providers[].issuer` | | The address of the identity provider, exactly as it writes it itself |
+| `providers[].type` | `oidc` | How the provider speaks: `oidc` or `saml` |
+| `providers[].issuer` | | The address of the identity provider, exactly as it writes it itself. With SAML: its entity ID |
+| `providers[].saml.metadataFile` | | With SAML: the name of a file in the directory with the secrets, with the metadata of the provider as XML |
+| `providers[].saml.subjectAttribute` | | With SAML: the name of an attribute whose value identifies a person and never changes. Without it, the persistent NameID does |
 | `providers[].scopes` | `[profile, email]` | What to ask for besides `openid` |
 | `providers[].subjectClaim` | `sub` | The claim that identifies a person and never changes |
 | `providers[].groupsClaim` | `groups` | The claim with the groups |
@@ -58,6 +61,35 @@ The server uses changes of these files within 30 seconds. If the new settings ar
 | `mcp.resource` | `publicURL` with `/mcp` | The address of MCP, as clients know it |
 | `mcp.audience` | `mcp.resource` | What the provider writes in `aud` of these tokens |
 | `mcp.authorizationServer` | the `issuer` | The address that clients are told, if it is another one |
+
+## Sign-in with SAML
+
+A provider with `type: saml` is another kind of provider in the same settings. It needs no client secret:
+
+```yaml
+providers:
+  - id: main
+    name: Example SSO
+    type: saml
+    issuer: https://idp.example.com/metadata
+    saml:
+      metadataFile: main-saml-metadata.xml
+```
+
+1. Put the metadata of the identity provider as XML in a file in the directory with the secrets, with the name from `saml.metadataFile`. Its entity ID must be the `issuer`. The server checks it while loading and with `server sign-in check`, and refuses it when it is missing, for another provider, without a certificate for signing, with one that can't be read (also beside others that can), or without a sign-in address with the redirect binding. A file that can't be used never replaces metadata that works. Some providers make their metadata only for a registered service provider: give them the entity ID `https://sartor.example.com/api/v2/saml/main/metadata` and the address for answers `https://sartor.example.com/api/v2/saml/main/acs` first, and ask for the metadata after that.
+2. Register the metadata of Sartor at the identity provider. Download it from `https://sartor.example.com/api/v2/saml/main/metadata` (it has no `validUntil`, so the copy doesn't stop working), or write it from the two addresses above: its entity ID is the first one, and the address for answers is the second one, with the HTTP-POST binding.
+
+Sartor sends an unsigned request by redirect, and only accepts signed answers that belong to a sign-in it began in that browser. The address of the client in an answer is not compared: behind a proxy it is the address of the proxy, not of the browser. Each answer counts once, on all servers together. Encrypted assertions are not accepted, so turn encryption off at the identity provider and sign the answers there. A session lasts at most `session.maxAge`, and less when the answer says when it ends (`SessionNotOnOrAfter`). A new sign-in ends the session that the browser had when it began. If somebody signs in in two tabs at the same time, the browser keeps the last session, and the other one stays until it expires. An admin can end it with all sessions of the person.
+
+A person counts by a persistent NameID, or by the attribute from `saml.subjectAttribute` when that is set. A transient NameID changes with every sign-in and is refused. The groups of a person come from the attribute with the name of `groupsClaim` (default `groups`); their values are the ids that access rules use, as with OIDC. An answer can have about 900 of them; one with more is refused, so let the provider send only the groups that Sartor needs. It can be 1 MiB long, and the server checks two at a time: when it is busy for more than 5 seconds, people see `busy` and can try again. With SCIM, the `externalId` of a person must be the persistent NameID, or the value of `saml.subjectAttribute`.
+
+**When the metadata expires.** Metadata can have a time in `validUntil`. After it, nobody can sign in with this provider, and every answer from it is refused. The server still starts and runs: API keys, sessions, personal tokens, the recovery key and other providers work. It says so in the log, in `server sign-in check` and in `problem` of the provider in `GET /api/v2/auth/session`. Replace the file, and the server uses it within about 30 seconds.
+
+**When the certificate expires.** The date of the certificate in the metadata doesn't count, so sign-in works with an expired one too. When it has expired or expires within 30 days, the log, `server sign-in check` and `problem` of the provider in `GET /api/v2/auth/session` (`certificate_expired` or `certificate_expiring`) say so. Get new metadata from the provider and replace the file, so that a new certificate is in place before the provider stops using the old key.
+
+**When the provider changes its certificate.** The server accepts answers signed with any certificate in the metadata. Put in metadata with the old and the new one before the change, and metadata with only the new one after it. That is also needed when the provider renews the certificate and keeps the key: if its answers include the certificate, as those of Keycloak do, it must be one from the metadata, and sign-in is refused until the file is replaced. The audit log records the fingerprints of the certificates in the metadata, so a change is visible there.
+
+Signing out ends the session at Sartor only. There is no single logout with SAML here, so the session at the identity provider goes on.
 
 ## Rights
 
@@ -107,7 +139,7 @@ The log at the start says how many rules have no effect. `GET /scim-providers` h
 
 ### What counts
 
-- **People** are found by `externalId`. It must be what the provider writes into `subjectClaim`, is required, and can't be changed later. If you change `subjectClaim`, everybody is somebody new: rules for a single `person` have to be made again, and personal tokens too.
+- **People** are found by `externalId`. It must be what the provider writes into `subjectClaim`, or with SAML into the persistent NameID or `saml.subjectAttribute`, is required, and can't be changed later. If you change `subjectClaim`, or `saml.subjectAttribute` with SAML, everybody is somebody new: rules for a single `person` have to be made again, and personal tokens too. With SAML, give the provider a new `id` for such a change, when a value of the attribute could also be a NameID: people are found by provider, issuer and subject, so somebody new could otherwise get the rights of the person who had that subject before.
 - **Groups** are known by the `id` that Sartor gives them, never by the name. A rule doesn't move to another group with the same name or the same `externalId`.
 - **The admin group** is found by its `externalId` or its `id`. If it is deleted and created again, the new one **isn't** the admin group. Enter its `id` from `GET /groups`, or give it a rule, with the recovery key or an API key.
 - **When the admin group doesn't count,** the log, `GET /scim-providers` (`adminGroupProblem`) and, for admins, `problems` in `/server-info` say why: it is `not_sent`, `deleted`, `recreated` or `empty`.
@@ -246,4 +278,4 @@ The client secret is `client-secret-for-tests`. For a UI on another port use `pu
 | `bob` | `shop` | No rights until a rule gives the group some |
 | `carol` | none | No rights, with the reason `no_groups` |
 
-`SARTOR_TEST_KEYCLOAK_URL=http://localhost:8180 go test ./cmd/server -run Keycloak` runs the test with it.
+`SARTOR_TEST_KEYCLOAK_URL=http://localhost:8180 go test ./cmd/server -run Keycloak` runs the test with it. The realm also has a SAML client for Sartor at `http://localhost:8080`: its metadata is the file to put in `saml.metadataFile`, from `http://localhost:8180/realms/sartor/protocol/saml/descriptor`.
