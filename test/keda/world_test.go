@@ -93,6 +93,7 @@ type world struct {
 type options struct {
 	clusters []*cluster
 	// peak is when the load goes up for peakFor, on this day and on every day before.
+	// Without it, there is too little load for a forecast until serveMetrics gets one.
 	peak time.Time
 }
 
@@ -131,7 +132,11 @@ spec:
 	w.line = watchPods(t, w, o.clusters[0])
 	for _, c := range o.clusters {
 		for _, name := range forecasted {
-			w.wantReady(c, name)
+			if o.peak.IsZero() {
+				w.wantTooShort(c, name)
+			} else {
+				w.wantReady(c, name)
+			}
 		}
 	}
 	return w
@@ -222,17 +227,22 @@ func (w *world) stopServer() {
 	_ = w.server.Wait()
 }
 
-// serveMetrics starts a Prometheus with the load of 16 days, and of the hours to come.
+// serveMetrics starts a Prometheus with the load of 16 days, and of the hours to come. It
+// replaces the one before. Without a peak, it has only 2 quiet days.
 func (w *world) serveMetrics(c *cluster, port int, peak time.Time) {
 	w.t.Helper()
-	dir := filepath.Join(w.dir, "metrics-"+c.name)
-	require.NoError(w.t, os.Mkdir(dir, 0o750))
+	dir, err := os.MkdirTemp(w.dir, "metrics-"+c.name+"-")
+	require.NoError(w.t, err)
 	user := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()) // So that the test can remove the files.
 	file, err := os.Create(filepath.Join(dir, "load.om"))
 	require.NoError(w.t, err)
 	out := bufio.NewWriter(file)
 	end := time.Now().Add(6*time.Hour).Unix() / 60 * 60
-	start := end - int64((16*24+6)*time.Hour/time.Second)
+	days := 16
+	if peak.IsZero() {
+		days = 2
+	}
+	start := end - int64(time.Duration(days*24+6)*time.Hour/time.Second)
 	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // Noise of the load.
 	_, _ = fmt.Fprintln(out, "# TYPE container_cpu_usage_seconds counter")
 	for _, name := range forecasted {
@@ -264,6 +274,9 @@ func (w *world) serveMetrics(c *cluster, port int, peak time.Time) {
 
 // loadAt returns the load at a time, in thousandths of a core.
 func loadAt(at, peak time.Time) int {
+	if peak.IsZero() {
+		return quiet
+	}
 	since := at.Sub(peak) % (24 * time.Hour)
 	if since < 0 {
 		since += 24 * time.Hour
@@ -481,9 +494,22 @@ type report struct {
 
 func (w *world) wantReady(c *cluster, name string) {
 	w.t.Helper()
-	eventually(w.t, c.name+": the server has a forecast for "+name, 10*time.Minute, func() error {
+	w.wantReport(c, name, "the server has a forecast for "+name, func(r report) bool { return r.State == "ready" })
+}
+
+// wantTooShort waits until only more load is missing for a forecast.
+func (w *world) wantTooShort(c *cluster, name string) {
+	w.t.Helper()
+	w.wantReport(c, name, "the server waits for more load of "+name, func(r report) bool {
+		return r.State == "waiting" && len(r.Reasons) == 1 && r.Reasons[0].Code == "NotEnoughHistory"
+	})
+}
+
+func (w *world) wantReport(c *cluster, name, what string, is func(report) bool) {
+	w.t.Helper()
+	eventually(w.t, c.name+": "+what, 10*time.Minute, func() error {
 		r, err := w.report(c, name)
-		if err != nil || r.State == "ready" {
+		if err != nil || is(r) {
 			return err
 		}
 		// It needs the cpu usage in the status of the autoscaler, which the agent

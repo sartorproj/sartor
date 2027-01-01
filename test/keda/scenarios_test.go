@@ -34,9 +34,13 @@ const (
 // is. They go away when it has gone.
 func TestBeforeTheLoad(t *testing.T) {
 	east := openCluster(t, "east", eastEnv)
-	build(t, east)
-	peak := time.Now().Add(22 * time.Minute).Truncate(5 * time.Minute)
-	w := newWorld(t, options{clusters: []*cluster{east}, peak: peak})
+	w := newWorld(t, options{clusters: []*cluster{east}})
+	// Only now, because nobody knows how long the start takes.
+	peak := time.Now().Add(14 * time.Minute).Truncate(5 * time.Minute).Add(5 * time.Minute)
+	w.serveMetrics(east, 19095, peak)
+	for _, name := range forecasted {
+		w.wantReady(east, name)
+	}
 	start := time.Now()
 	require.Greater(t, time.Until(peak), 11*time.Minute, "the test started too late")
 	t.Logf("the load goes up at %s for %s", peak.UTC().Format(time.TimeOnly), peakFor)
