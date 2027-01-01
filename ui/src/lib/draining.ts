@@ -53,7 +53,8 @@ const RESULTS: Record<string, Look> = {
 };
 
 /** What a plan waits for, or what the agent does, or how it ended. */
-export function drainState({ state, dryRun, approval, progress, stop, result }: Drain): Look {
+export function drainState({ state, dryRun, approval, progress, stop, result, reason }: Drain): Look {
+  if (state === 'ended' && result === 'removed' && reason === 'notReady') return { label: 'Node removed, pods not ready', tone: 'bad' };
   if (state === 'ended') return named(RESULTS, result ?? 'unknown');
   if (state === 'planned') return dryRun ? { label: 'Only shown', tone: 'info' } : approval?.state === 'pending' ? { label: 'Waits for an approval', tone: 'warn' } : approval?.state === 'approved' ? { label: 'Approved, begins soon', tone: 'good' } : { label: 'Is planned again', tone: 'neutral' };
   if (stop && progress?.phase !== 'rollingBack') return { label: 'Is asked to stop', tone: 'warn' };

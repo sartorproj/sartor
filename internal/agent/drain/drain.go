@@ -125,6 +125,8 @@ type run struct {
 	stop           sync.Once
 	stoppedBy      string
 	blockedSince   time.Time
+	// planned are the pods of the plan by their UID.
+	planned map[string]consolidation.DrainPod
 }
 
 // New returns a Drainer.
@@ -187,6 +189,13 @@ func (d *Drainer) drains(ctx context.Context, o consolidation.DrainOptions) (*co
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.timing.read)
 	defer cancel()
+	if o.Running == "" {
+		owing, err := d.owing(ctx)
+		if err != nil {
+			return nil, err
+		}
+		o.General = owing
+	}
 	kinds := d.Reader.Check(ctx)
 	snapshot, err := d.Reader.Read(ctx, kinds)
 	if err != nil {
@@ -580,7 +589,7 @@ func (d *Drainer) takeBack(ctx context.Context, r *run, e *end) error {
 	if done.CordonedAt == nil && result != NotStarted {
 		done.CordonedAt = &now // The agent didn't get to writing it down.
 	}
-	if result == Removed {
+	if result == Removed && done.Reason != NotReady { // Nothing may begin after that, however fast the node went.
 		done.Reason, done.Message = "", ""
 	}
 	if err := d.lock.finish(ctx, func(s *state) { s.end(done) }); err != nil {

@@ -52,8 +52,8 @@ spec:
 func TestSetUnblock(t *testing.T) {
 	const safe = "cluster-autoscaler.kubernetes.io/safe-to-evict"
 	const volumes = "cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"
-	web := Unblock{Kind: "Deployment", Namespace: "shop", Name: "web"}
-	budget := Unblock{Kind: "PodDisruptionBudget", Namespace: "shop", Name: "web", OneAtATime: true}
+	web := Unblock{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "web"}
+	budget := Unblock{Group: "policy", Kind: "PodDisruptionBudget", Namespace: "shop", Name: "web", OneAtATime: true}
 	remove, add := web, web
 	remove.Annotation = safe
 	add.Annotation, add.Value = volumes, "cache,tmp"
@@ -71,8 +71,8 @@ func TestSetUnblock(t *testing.T) {
 		},
 		"adds an annotation": {unblockFile, add, replace(safe+": \"false\"\n", safe+": \"false\"\n        "+volumes+": \"cache,tmp\"\n")},
 		"adds the first one": {
-			"kind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers: []\n", add,
-			"kind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers: []\n    metadata:\n      annotations:\n        " + volumes + ": \"cache,tmp\"\n",
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers: []\n", add,
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers: []\n    metadata:\n      annotations:\n        " + volumes + ": \"cache,tmp\"\n",
 		},
 		"budget":                  {unblockFile, budget, replace("minAvailable: 2 #", "maxUnavailable: 1 #")},
 		"budget that allows none": {replace("minAvailable: 2", "maxUnavailable: 0"), budget, replace("minAvailable: 2", "maxUnavailable: 1")},
@@ -93,6 +93,8 @@ func TestSetUnblock(t *testing.T) {
 
 	elsewhere := budget
 	elsewhere.Namespace = "bank"
+	apart, core := budget, budget
+	apart.Elsewhere, core.Group = true, ""
 	missing := remove
 	missing.Annotation = "karpenter.sh/do-not-disrupt"
 	for name, tt := range map[string]struct {
@@ -100,8 +102,10 @@ func TestSetUnblock(t *testing.T) {
 		u       Unblock
 		want    string
 	}{
-		"another object":         {unblockFile, Unblock{Kind: "StatefulSet", Name: "web"}, "no StatefulSet web"},
+		"another object":         {unblockFile, Unblock{Group: "apps", Kind: "StatefulSet", Name: "web"}, "no StatefulSet web"},
 		"another namespace":      {replace("name: web\nspec:\n  minAvailable", "name: web\n  namespace: shop\nspec:\n  minAvailable"), elsewhere, "no PodDisruptionBudget web"},
+		"no namespace":           {unblockFile, apart, "doesn't say its namespace"},
+		"another group":          {unblockFile, core, "no PodDisruptionBudget web"},
 		"twice":                  {unblockFile + "---\n" + unblockFile, remove, "more than once"},
 		"set by something else":  {unblockFile, missing, "something else sets it"},
 		"Helm values":            {"replicas: 2\n", remove, "no Deployment web"},
@@ -109,7 +113,7 @@ func TestSetUnblock(t *testing.T) {
 		"an annotation variable": {replace(`"false"`, "${safe}"), remove, "comes from a variable"},
 		"no limits":              {replace("  minAvailable: 2 # all of them\n", ""), budget, "neither"},
 		"a merge": {
-			"x: &x {" + safe + ": \"false\", a: b}\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    metadata:\n      annotations:\n        <<: *x\n        " + safe + ": \"false\"\n        c: d\n",
+			"x: &x {" + safe + ": \"false\", a: b}\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    metadata:\n      annotations:\n        <<: *x\n        " + safe + ": \"false\"\n        c: d\n",
 			remove, "another place",
 		},
 	} {

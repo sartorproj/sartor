@@ -18,6 +18,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,7 +53,8 @@ spec:
 func TestUnblockInGit(t *testing.T) {
 	a := newAsking(t)
 	a.git.SetFile("main", "east.yaml", unblockManifest)
-	a.git.SetFile("main", "budgets/api.yaml", unblockBudget)
+	a.git.SetFile("main", "budgets/api.yaml", strings.Replace(unblockBudget, "  name: api\n", "  name: api\n  namespace: "+appNamespace+"\n", 1))
+	a.git.SetFile("main", "elsewhere/api.yaml", unblockBudget)
 	api := consolidation.Object{Group: "apps", Kind: "Deployment", Namespace: appNamespace, Name: "api"}
 	budget := consolidation.Object{Group: "policy", Kind: "PodDisruptionBudget", Namespace: appNamespace, Name: "api"}
 	other := consolidation.Object{Group: "apps", Kind: "Deployment", Namespace: appNamespace, Name: "other"}
@@ -98,6 +100,8 @@ func TestUnblockInGit(t *testing.T) {
 
 	_, _, err = a.server.UnblockInGit(t.Context(), "east", find(consolidation.CodePDBNeverAllows, budget), "")
 	assert.ErrorContains(t, err, "east.yaml: the file has no PodDisruptionBudget api")
+	_, _, err = a.server.UnblockInGit(t.Context(), "east", find(consolidation.CodePDBNeverAllows, budget), "elsewhere/api.yaml")
+	assert.ErrorContains(t, err, "doesn't say its namespace")
 	_, created, err = a.server.UnblockInGit(t.Context(), "east", find(consolidation.CodePDBNeverAllows, budget), "budgets/api.yaml")
 	require.NoError(t, err)
 	assert.True(t, created)
@@ -111,4 +115,13 @@ func TestUnblockInGit(t *testing.T) {
 	_, _, err = a.server.UnblockInGit(t.Context(), "east", annotated, "")
 	assert.Error(t, err)
 	assert.Zero(t, a.count("changes"), "it isn't a change of the resources")
+}
+
+func TestNextTo(t *testing.T) {
+	assert.True(t, nextTo("east.yaml", "budget.yaml"))
+	assert.False(t, nextTo("east.yaml", "other/budget.yaml"))
+	assert.True(t, nextTo("shop/web.yaml", "shop/budget.yaml"))
+	assert.True(t, nextTo("shop/values.yaml", "shop/templates/budget.yaml"))
+	assert.False(t, nextTo("shop/web.yaml", "shop-two/budget.yaml"))
+	assert.False(t, nextTo("shop/web.yaml", "budget.yaml"))
 }

@@ -161,7 +161,8 @@ const (
 	DrainReason_DRAIN_REASON_CHANGED DrainReason = 1
 	// Something keeps the node.
 	DrainReason_DRAIN_REASON_BLOCKED DrainReason = 2
-	// A pod didn't go or didn't get ready in time. No other drain starts after this.
+	// A pod didn't go or didn't get ready in time. No other drain starts after this. The node can
+	// be gone all the same.
 	DrainReason_DRAIN_REASON_NOT_READY DrainReason = 3
 	// The autoscaler didn't remove the empty node in time.
 	DrainReason_DRAIN_REASON_NOT_REMOVED DrainReason = 4

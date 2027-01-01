@@ -29,6 +29,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/sartorproj/sartor/internal/consolidation"
 )
 
 const (
@@ -102,6 +104,14 @@ type Pod struct {
 	Name      string   `json:"name"`
 	UID       string   `json:"uid"`
 	State     PodState `json:"state"`
+	// Owed is there from before the eviction until the workload has its pods back.
+	Owed *Owed `json:"owed,omitempty"`
+}
+
+// Owed is how many ready pods a workload had before one of them was evicted.
+type Owed struct {
+	Workload consolidation.Object `json:"workload"`
+	Ready    int                  `json:"ready"`
 }
 
 // Record is a drain as it is stored in the cluster, before each thing that is done for it.
@@ -153,7 +163,7 @@ func (s *state) end(r *Record) {
 		s.Results = slices.Delete(s.Results, i, i+1)
 	}
 	for i := keptPods; i < len(s.Results); i++ {
-		s.Results[i].Pods = nil
+		s.Results[i].Pods = slices.DeleteFunc(s.Results[i].Pods, func(p Pod) bool { return p.Owed == nil })
 	}
 }
 

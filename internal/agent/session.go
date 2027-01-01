@@ -407,7 +407,10 @@ func (s *session) drain(id uint64, fn func(context.Context) error) {
 	}
 }
 
-// reportDrains sends what the server should know about drains now, and when it changes.
+// drainReportEvery is how often a server that waits for a drain hears that the agent doesn't know it.
+const drainReportEvery = 5 * time.Minute
+
+// reportDrains sends what the server should know about drains now, when it changes, and from time to time.
 func (s *session) reportDrains() error {
 	if s.options.Drains == nil {
 		return nil
@@ -420,6 +423,7 @@ func (s *session) reportDrains() error {
 		}
 		select {
 		case <-s.options.Drains.Changed():
+		case <-time.After(drainReportEvery):
 		case <-s.ctx.Done():
 			return nil
 		}

@@ -539,7 +539,8 @@ func openFor(ctx context.Context, tx pgx.Tx, cluster int64) (*Drain, error) {
 
 func (d *Drain) report(ctx context.Context, tx pgx.Tx, now drain.Record) error {
 	last := d.Progress
-	if last != nil && now.UpdatedAt.Before(last.UpdatedAt) {
+	// The clock of an agent that took over can be behind, so an end always counts.
+	if last != nil && now.Phase != drain.Ended && now.UpdatedAt.Before(last.UpdatedAt) {
 		return nil
 	}
 	if len(now.Pods) == 0 && last != nil {

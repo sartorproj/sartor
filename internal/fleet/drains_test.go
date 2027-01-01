@@ -588,3 +588,57 @@ func TestDrain_AgentForgets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, gone)
 }
+
+// An agent that takes a drain over can have a clock that is behind.
+func TestDrain_ClocksDiffer(t *testing.T) {
+	r := newDrainRig(t)
+	d := r.running()
+	ahead := record(d, drain.Evicting)
+	ahead.UpdatedAt = ahead.UpdatedAt.Add(3 * time.Minute)
+	r.report(ahead.Proto())
+	r.report(record(d, drain.RollingBack).Proto())
+	assert.Equal(t, drain.Evicting, r.get(d.ID).Progress.Phase, "what is older doesn't count")
+	end := record(d, drain.Ended)
+	end.Result, end.Reason = drain.RolledBack, drain.Restarted
+	r.report(end.Proto())
+	assert.Equal(t, drains.Ended, r.get(d.ID).State)
+}
+
+// The agent is never asked for something else than what was approved.
+func TestDrain_TimeoutsAreTheApprovedOnes(t *testing.T) {
+	r := newDrainRig(t)
+	r.agent.Plan(planFor("a", "web"))
+	r.save(drains.On)
+	r.step()
+	approved := r.current().Approval.Content.Drain
+	require.NoError(t, r.decide(r.current(), annDrains, true))
+	r.agent.Fail(errors.New("no answer"))
+	_ = r.fleet.drainIn(t.Context(), clusters.Place{Name: "east", UID: "uid-east"})
+	require.Equal(t, drains.Starting, r.current().State)
+	r.agent.Started()
+	r.save(drains.On, func(s *drains.Settings) { s.ReadyTimeout, s.RemovalTimeout = 59*time.Minute, 2*time.Hour })
+	r.agent.Fail(nil)
+	r.later()
+	r.step()
+	sent := r.agent.Started()
+	require.Len(t, sent, 1)
+	assert.Equal(t, approved.ReadyTimeout, sent[0].GetReadyTimeout().AsDuration())
+	assert.Equal(t, approved.RemovalTimeout, sent[0].GetRemovalTimeout().AsDuration())
+}
+
+// A node that is gone doesn't make up for pods that didn't get ready.
+func TestDrain_RemovedWithPodsNotReady(t *testing.T) {
+	r := newDrainRig(t)
+	d := r.running()
+	end := record(d, drain.Ended)
+	end.Result, end.Reason, end.Message = drain.Removed, drain.NotReady, "late"
+	r.report(end.Proto())
+	r.agent.Plan(planFor("b", "api"))
+	r.later()
+	r.step()
+	assert.Nil(t, r.current())
+	hold, err := r.fleet.Drains.Held(t.Context(), "east", drains.Defaults(), nil)
+	require.NoError(t, err)
+	require.NotNil(t, hold)
+	assert.Equal(t, drains.HoldNotReady, hold.Code)
+}

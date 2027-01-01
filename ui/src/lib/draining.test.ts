@@ -44,6 +44,7 @@ test('the state never claims more than is known', () => {
   expect(label({ state: 'running', progress: { ...progress, phase: 'rollingBack' }, stop: { by: { kind: 'person', name: 'Sam Rivera' }, at: AT } })).toBe('Rolls back');
   expect(label({ state: 'ended' })).toBe('End not known');
   expect(label({ state: 'ended', result: 'removed' })).toBe('Node removed');
+  expect(label({ state: 'ended', result: 'removed', reason: 'notReady' })).toBe('Node removed, pods not ready');
   expect(label({ state: 'ended', result: 'toString' })).toBe('toString');
 });
 

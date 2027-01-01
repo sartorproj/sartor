@@ -104,7 +104,8 @@ enum DrainReason {
   DRAIN_REASON_CHANGED = 1;
   // Something keeps the node.
   DRAIN_REASON_BLOCKED = 2;
-  // A pod didn't go or didn't get ready in time. No other drain starts after this.
+  // A pod didn't go or didn't get ready in time. No other drain starts after this. The node can
+  // be gone all the same.
   DRAIN_REASON_NOT_READY = 3;
   // The autoscaler didn't remove the empty node in time.
   DRAIN_REASON_NOT_REMOVED = 4;

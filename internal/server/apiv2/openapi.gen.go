@@ -4391,7 +4391,7 @@ type NodeDrain struct {
 	RequestedBy *AuditActor `json:"requestedBy,omitempty"`
 
 	// Result How it ended:
-	// - `removed`: The autoscaler has removed the node.
+	// - `removed`: The autoscaler has removed the node. With the `reason` `notReady`, a workload didn't get its pods back in time.
 	// - `notStarted`: The agent found a reason not to begin, and changed nothing.
 	// - `rolledBack`: The node was uncordoned. Pods that were evicted before stay where they are.
 	// - `left`: The node is as somebody else left it, who cordoned or uncordoned it meanwhile.

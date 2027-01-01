@@ -122,7 +122,7 @@ Saving the settings withdraws a plan that waits. With another mode than `on`, it
 
 1. **The plan** is made from what the agent reads at that moment, and made again every 10 minutes while it waits. When it gets another one, it needs a new approval.
 2. **Before it begins,** the agent makes the plan once more. It only goes on when the node and its pods are exactly the approved ones and nothing keeps the node. Then it cordons the node, if that hasn't changed since either.
-3. **Before each pod,** it does the same again, with the pods that are left. It evicts the pod, and waits until it is gone and its workload has as many ready pods as before.
+3. **Before each pod,** it does the same again, with the pods that are left. It evicts the pod, and waits until it is gone and its workload has as many ready pods as before. It also waits like that for a pod that somebody else has deleted.
 4. **The autoscaler** removes the empty node by its own rules. Sartor only waits for it. Neither Karpenter nor the Cluster Autoscaler has an annotation that asks for the removal of a node, so Sartor sets none. It respects those that forbid it.
 
 A budget that allows no eviction at the moment is waited for, as long as `readyTimeoutSeconds`.
@@ -131,13 +131,15 @@ A budget that allows no eviction at the moment is waited for, as long as `readyT
 
 **Evicted pods can't be put back.** To roll back means exactly this: Sartor evicts no more pods, and uncordons the node. Pods that were evicted stay where they run now, and the others stay on the node. Data in an `emptyDir` of an evicted pod is gone.
 
+When it ends while a workload has fewer ready pods than before, no other node is emptied until the workload has them again, for at most a day.
+
 It rolls back by itself when:
 
 | `reason` | |
 |----------|---|
 | `changed` | The node or its pods aren't those of the plan any more, for example because a new pod came |
 | `blocked` | Something keeps the node now, such as a changed budget or an annotation |
-| `notReady` | An evicted pod didn't stop, or its workload doesn't have enough ready pods in time. **No other node of the cluster is emptied** until somebody has saved the settings again |
+| `notReady` | An evicted pod didn't stop, or its workload doesn't have enough ready pods in time. **No other node of the cluster is emptied** until somebody has saved the settings again. That also counts when the autoscaler has removed the node in the meantime: then the `result` is `removed` |
 | `notRemoved` | The node was empty, and nothing removed it in time |
 | `stopped` | Somebody stopped it, or the [changes of the agent](policies.md#changes-without-git) were paused or stopped in the cluster or in a namespace of the plan |
 | `disconnected` | The agent had no server for 2 minutes, so nobody could have stopped it. An empty node isn't uncordoned for that: it still waits for its autoscaler |
@@ -172,10 +174,10 @@ Sartor is stricter here than the autoscalers, and all rules count for both of th
 | `nothingToMove` | The node is empty already |
 | `podWithoutController` | Nothing would create the pod again |
 | `job` | The work of a Job would be lost |
-| `localStorage` | An `emptyDir` that isn't in memory, or a `hostPath`. The annotation `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes` allows it by the name of the volume. The plan always says which data is lost, also of volumes in memory |
+| `localStorage` | An `emptyDir` that isn't in memory, or a `hostPath`. The annotation `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes` allows it by the name of the volume. The plan always says which data is lost, also of volumes in memory and of every `hostPath` |
 | `localVolume` | A PersistentVolume that is on the node |
 | `gpu` | The pod uses a GPU |
-| `podNotReady`, `podLeaving` | A pod isn't ready or is stopping |
+| `podNotReady`, `podLeaving` | A pod isn't ready or is stopping, or a workload still has fewer ready pods than before the last node was emptied |
 | `toleratesCordon` | The pod could come back to the cordoned node |
 | `agent` | The agent itself runs there |
 | `noRoom`, `notSure` | A pod fits on no other node, or that can't be told |
@@ -195,4 +197,4 @@ Some blockers can go with a change of a manifest. Where Sartor can [write to Git
 | `localStorage` | Adds the names of the volumes to `safe-to-evict-local-volumes` |
 | `customController`, `gpu` | Sets `safe-to-evict: "true"` |
 
-A budget is often in another file than its workload. If Sartor doesn't find it, name the `file` in the same repository. These pull requests are in the [audit events](webhooks.md#audit-events), but not under *Changes*. They need no approval in Sartor, because you review them in Git.
+A budget is often in another file than its workload. If Sartor doesn't find it, name the `file` in the same repository. When that isn't in the directory of the workload's file or below it, the manifest has to have its `metadata.namespace`, so that Sartor never changes one of another namespace. These pull requests are in the [audit events](webhooks.md#audit-events), but not under *Changes*. They need no approval in Sartor, because you review them in Git.

@@ -163,10 +163,18 @@ func (f *Fleet) unblockInGit(
 	return pr, created, err
 }
 
+// nextTo is true for a file in the directory of another one or below. Below the root is everything.
+func nextTo(workload, file string) bool {
+	dir := path.Dir(workload)
+	return path.Dir(file) == dir || dir != "." && strings.HasPrefix(file, dir+"/")
+}
+
 func unblockRequest(place writeback.Request, b *Unblocking, file string) writeback.UnblockRequest {
+	file = path.Clean(file)
 	change := writer.Unblock{
-		Kind: b.Object.Kind, Namespace: b.Object.Namespace, Name: b.Object.Name,
+		Group: b.Object.Group, Kind: b.Object.Kind, Namespace: b.Object.Namespace, Name: b.Object.Name,
 		Annotation: b.Fix.Git.Annotation, Value: b.Fix.Git.Value, OneAtATime: b.Fix.Git.OneAtATime,
+		Elsewhere: !nextTo(path.Clean(place.Path), file),
 	}
 	what := "Sets `maxUnavailable: 1` in place of what " + b.Object.String() + " has."
 	switch {
@@ -188,7 +196,7 @@ func unblockRequest(place writeback.Request, b *Unblocking, file string) writeba
 	}
 	title := fmt.Sprintf("chore(sartor): let the pods of %s %s/%s move", b.Object.Kind, b.Object.Namespace, b.Object.Name)
 	return writeback.UnblockRequest{
-		Provider: place.Provider, Repository: place.Repository, BaseBranch: place.BaseBranch, Branch: place.Branch, Path: path.Clean(file),
+		Provider: place.Provider, Repository: place.Repository, BaseBranch: place.BaseBranch, Branch: place.Branch, Path: file,
 		Labels: place.Labels, Change: change, Title: title, Body: body,
 	}
 }

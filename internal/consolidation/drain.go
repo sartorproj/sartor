@@ -201,6 +201,8 @@ type DrainOptions struct {
 	Evicted map[string]bool
 	// RemovalTimeout is how long Sartor waits for an empty node to be removed.
 	RemovalTimeout time.Duration
+	// General are blockers of every node that the facts don't show.
+	General []DrainBlocker
 }
 
 // Drains makes plans for the nodes of a cluster as it was read.
@@ -212,7 +214,7 @@ type Drains struct {
 
 // NewDrains needs facts with the UIDs of the nodes and pods.
 func NewDrains(facts *agentv1.NodeFacts, opts DrainOptions) *Drains {
-	d := &Drains{assessment: newAssessment(facts, Options{CollectedAt: opts.CollectedAt}), opts: opts}
+	d := &Drains{assessment: newAssessment(facts, Options{CollectedAt: opts.CollectedAt}), opts: opts, general: slices.Clone(opts.General)}
 	for _, kind := range facts.Missing {
 		d.general = append(d.general, DrainBlocker{
 			Code: CodeNotReadable, Object: Object{Kind: kind}, Message: fmt.Sprintf("The objects of the kind %s couldn't be read.", kind),
@@ -450,9 +452,7 @@ func (c *drainCheck) checkPods() {
 		}
 		p.movable = true // Also what an autoscaler doesn't wait for.
 		for _, v := range p.shape.LocalVolumes {
-			if v.Kind != agentv1.LocalVolumeKind_LOCAL_VOLUME_KIND_HOST_PATH {
-				out.DataLost = append(out.DataLost, v.Name)
-			}
+			out.DataLost = append(out.DataLost, v.Name) // What a hostPath has goes with the node.
 		}
 		slices.Sort(out.DataLost)
 		c.checkPod(p)

@@ -142,12 +142,13 @@ func (f *Fleet) nodePricesIn(ctx context.Context, cluster string) (prices map[st
 
 func (f *Fleet) startDrain(ctx context.Context, p clusters.Place, ask *drains.Ask) error {
 	d, s := ask.Start, ask.Settings
+	approved := d.Approval.Content.Drain
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	refused, err := answerOf(f.Agents.StartDrain(ctx, p.Name, &agentv1.StartDrain{
 		ClusterUid: p.UID, Drain: d.ID, Node: d.Node, NodeUid: d.Plan.NodeUID, Digest: d.Plan.Digest(),
 		SentAt: timestamppb.New(f.Now()), StartBefore: timestamppb.New(*d.StartBefore), MaxPerDay: int32(s.MaxPerDay), //nolint:gosec // At most 20.
-		SettledAt: timestamppb.New(s.SettledAt), ReadyTimeout: durationpb.New(s.ReadyTimeout), RemovalTimeout: durationpb.New(s.RemovalTimeout),
+		SettledAt: timestamppb.New(s.SettledAt), ReadyTimeout: durationpb.New(approved.ReadyTimeout), RemovalTimeout: durationpb.New(approved.RemovalTimeout),
 	}))
 	if err != nil {
 		return err // Nobody knows whether the agent has it, so it is asked again.

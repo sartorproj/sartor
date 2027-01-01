@@ -22,12 +22,16 @@ import (
 	"slices"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // Unblock changes what keeps pods on their node.
 type Unblock struct {
-	// Kind, Namespace and Name are those of the object in the manifest.
-	Kind, Namespace, Name string
+	// Group, Kind, Namespace and Name are those of the object in the manifest.
+	Group, Kind, Namespace, Name string
+	// Elsewhere says that the file isn't next to the one of the workload. A manifest there has to say
+	// its namespace, because it can be of somebody else.
+	Elsewhere bool
 	// Annotation is one of the pods of a workload, which gets Value, or goes when that is empty.
 	Annotation, Value string
 	// OneAtATime makes a PodDisruptionBudget allow that one pod is away.
@@ -81,6 +85,12 @@ func (u Unblock) find(content []byte) (*yamlFile, *yaml.Node, error) {
 		doc, err := f.rootMapping(i)
 		if err != nil || !documentMatches(doc, ManifestTarget{Kind: u.Kind, Name: u.Name}) || !namespaceMatches(doc, u.Namespace) {
 			continue
+		}
+		if gv, err := schema.ParseGroupVersion(scalarValue(findKey(doc, "apiVersion"))); err != nil || gv.Group != u.Group {
+			continue
+		}
+		if u.Elsewhere && scalarValue(findKey(findKey(doc, metadataKey), "namespace")) == "" {
+			return nil, nil, fmt.Errorf("%s %s doesn't say its namespace, and the file isn't next to the one of the workload, so it can be of another namespace", u.Kind, u.Name)
 		}
 		if found != nil {
 			return nil, nil, fmt.Errorf("the file has %s %s more than once", u.Kind, u.Name)

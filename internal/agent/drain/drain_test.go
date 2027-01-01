@@ -197,6 +197,12 @@ func (w *world) deployment(name string, on ...string) {
 	}, "%s isn't ready", name)
 }
 
+func (w *world) scaleTo(name string, replicas int32) {
+	w.t.Helper()
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name}}
+	require.NoError(w.t, w.admin.Patch(w.t.Context(), d, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"replicas":%d}}`, replicas))))
+}
+
 func (w *world) pdb(app string, least int) {
 	w.t.Helper()
 	m := intstr.FromInt(least)
@@ -403,12 +409,17 @@ func (w *world) agent(id string, change ...func(*timing)) *agent {
 // order returns the message for a drain of the node a as its plan is now.
 func (a *agent) order(id string, change ...func(*agentv1.StartDrain)) *agentv1.StartDrain {
 	a.w.t.Helper()
+	require.Empty(a.w.t, a.planOf("a").Blockers)
+	return a.orderFor("a", id, change...)
+}
+
+func (a *agent) orderFor(node, id string, change ...func(*agentv1.StartDrain)) *agentv1.StartDrain {
+	a.w.t.Helper()
 	m := &agentv1.StartDrain{
-		ClusterUid: uidOfCluster, Drain: id, Node: "a", SentAt: timestamppb.Now(), StartBefore: timestamppb.New(time.Now().Add(time.Hour)),
+		ClusterUid: uidOfCluster, Drain: id, Node: node, SentAt: timestamppb.Now(), StartBefore: timestamppb.New(time.Now().Add(time.Hour)),
 		SettledAt: timestamppb.New(time.Now().Add(-time.Hour)), MaxPerDay: 3, ReadyTimeout: durationpb.New(5 * time.Second), RemovalTimeout: durationpb.New(5 * time.Second),
 	}
-	plan := a.planOf("a")
-	require.Empty(a.w.t, plan.Blockers)
+	plan := a.planOf(node)
 	m.NodeUid, m.Digest = plan.NodeUID, plan.Digest()
 	for _, fn := range change {
 		fn(m)
@@ -525,6 +536,111 @@ func TestPodsNotReady(t *testing.T) {
 	assert.True(t, apply.Refused(err))
 	require.NoError(t, a.Begin(t.Context(), a.order("d3", func(m *agentv1.StartDrain) { m.SettledAt = timestamppb.Now() })))
 	w.ended("d3", Removed, "")
+}
+
+// The autoscaler can be faster than the pods, which doesn't make the drain a good one.
+func TestRemovedWithPodsNotReady(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a")
+	w.deployment("api", "b")
+	a := w.agent("one")
+	w.unready.Store(true)
+	require.NoError(t, a.Begin(t.Context(), a.order("d1")))
+	r := w.ended("d1", Removed, NotReady)
+	assert.Contains(t, r.Message, "as many ready pods as before")
+	assert.Nil(t, w.getNode("a"))
+	m := a.orderFor("b", "d2", func(*agentv1.StartDrain) {})
+	assert.ErrorContains(t, a.Begin(t.Context(), m), "save the settings")
+}
+
+// A request without an answer can still evict the pod a moment later.
+func TestEvictionWithoutAnAnswer(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a", "b")
+	w.deployment("zoo", "a")
+	a := w.agent("one")
+	w.unready.Store(true)
+	var tries atomic.Int32
+	var late atomic.Bool
+	a.setBefore(func(what string) error {
+		switch {
+		case what == "evict" && tries.Add(1) == 1:
+			late.Store(true)
+			return apierrors.NewTimeoutError("slow", 0)
+		case what == "update" && late.CompareAndSwap(true, false):
+			for _, p := range w.pods() {
+				if p.Name == "web-5d9-first0" {
+					assert.NoError(t, w.admin.SubResource("eviction").Create(t.Context(), &p, &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: p.Name}}))
+				}
+			}
+		}
+		return nil
+	})
+	require.NoError(t, a.Begin(t.Context(), a.order("d1")))
+	r := w.ended("d1", RolledBack, NotReady)
+	assert.EqualValues(t, 1, tries.Load())
+	assert.Equal(t, []PodState{PodGone, PodWaiting}, []PodState{r.Pods[0].State, r.Pods[1].State}, "the other pod stays")
+	w.assertFree()
+}
+
+// Somebody can delete a pod that waits for its turn.
+func TestPodDeletedBySomebody(t *testing.T) {
+	for _, recovers := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovers %v", recovers), func(t *testing.T) {
+			w := newWorld(t)
+			w.deployment("web", "a", "b")
+			w.deployment("yak", "a", "b")
+			w.deployment("zoo", "a")
+			a := w.agent("one")
+			w.stuck.Store(true)
+			require.NoError(t, a.Begin(t.Context(), a.order("d1")))
+			w.eventually(func() bool { s := w.stored("d1"); return len(s.Pods) > 0 && s.Pods[0].State == PodEvicting }, "nothing was evicted")
+			w.unready.Store(!recovers)
+			for _, p := range w.pods() {
+				if p.Name == "yak-5d9-first0" {
+					require.NoError(t, w.admin.Delete(t.Context(), &p, client.GracePeriodSeconds(0)))
+				}
+				if !recovers && p.Name == "web-5d9-first1" {
+					w.scaleTo("web", 1) // So that only yak is short.
+				}
+			}
+			w.stuck.Store(false)
+			if recovers {
+				w.ended("d1", Removed, "")
+				return
+			}
+			r := w.ended("d1", RolledBack, NotReady)
+			assert.Contains(t, r.Message, "yak")
+			assert.Equal(t, PodWaiting, r.Pods[2].State, "the next pod stays")
+			w.assertFree()
+		})
+	}
+}
+
+// Whatever ended a drain, the next one waits until the workload has its pods back.
+func TestPodsOwedByTheLastDrain(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a", "b")
+	w.deployment("zoo", "a")
+	a := w.agent("one")
+	w.unready.Store(true)
+	require.NoError(t, a.Begin(t.Context(), a.order("d1")))
+	w.eventually(func() bool { s := w.stored("d1"); return len(s.Pods) > 0 && s.Pods[0].State == PodGone }, "nothing was evicted")
+	a.stop()
+	w.ended("d1", RolledBack, Restarted)
+	w.assertFree()
+
+	b := w.agent("two")
+	for _, node := range []string{"a", "b"} {
+		i := slices.IndexFunc(b.planOf(node).Blockers, func(o consolidation.DrainBlocker) bool {
+			return o.Code == consolidation.CodePodNotReady && o.Object.Name == "web" && o.Temporary
+		})
+		assert.GreaterOrEqual(t, i, 0, node)
+	}
+	w.unready.Store(false)
+	w.eventually(func() bool { return len(b.planOf("a").Blockers) == 0 }, "blocked")
+	require.NoError(t, b.Begin(t.Context(), b.order("d2")))
+	w.ended("d2", Removed, "")
 }
 
 // What changes while a node is drained.

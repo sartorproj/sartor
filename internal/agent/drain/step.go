@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -132,6 +133,10 @@ func (d *Drainer) start(ctx context.Context, r *run) *end {
 		case !time.Now().Before(r.startBefore):
 			return &end{reason: Changed, message: "The time in which the drain had to begin is over."}
 		}
+		r.planned = map[string]consolidation.DrainPod{}
+		for _, p := range plan.Evict {
+			r.planned[p.UID] = p
+		}
 		if e := d.persist(ctx, r, func(o *Record) {
 			o.Phase, o.Pods = Cordoning, nil
 			for _, p := range plan.Evict {
@@ -174,6 +179,9 @@ func (d *Drainer) evictNext(ctx context.Context, r *run) (done bool, e *end) {
 		if !slices.ContainsFunc(r.record.Pods, func(o Pod) bool { return o.UID == p.UID }) {
 			return false, &end{reason: Changed, message: fmt.Sprintf("The pod %s/%s came to the node after the plan was approved.", p.Namespace, p.Name)}
 		}
+	}
+	if waited, e := d.settle(ctx, r, plan); waited || e != nil {
+		return false, e
 	}
 	if len(plan.Evict) == 0 {
 		return true, nil
@@ -220,15 +228,110 @@ func (d *Drainer) hold(ctx context.Context, r *run, why string) *end {
 	return nil
 }
 
-func setPod(uid string, s PodState) func(*Record) {
+func setPod(uid string, s PodState, owed *Owed) func(*Record) {
 	return func(o *Record) {
 		o.Message = ""
 		for i := range o.Pods {
 			if o.Pods[i].UID == uid {
-				o.Pods[i].State = s
+				o.Pods[i].State, o.Pods[i].Owed = s, owed
 			}
 		}
 	}
+}
+
+// settle waits for the workload of a pod that has gone although its eviction had failed, or that
+// something else has deleted. Without that, the next pod would be evicted too early.
+func (d *Drainer) settle(ctx context.Context, r *run, plan *consolidation.DrainPlan) (waited bool, e *end) {
+	for _, o := range r.record.Pods {
+		p, known := r.planned[o.UID]
+		stays := slices.ContainsFunc(plan.Evict, func(p consolidation.DrainPod) bool { return p.UID == o.UID })
+		if !known || o.State != PodWaiting || stays && o.Owed == nil {
+			continue
+		}
+		w, err := d.workload(ctx, p)
+		if err != nil {
+			return true, d.hold(ctx, r, err.Error())
+		}
+		if w.pod == nil || w.pod.DeletionTimestamp != nil {
+			return true, d.vanished(ctx, r, p, o.Owed, w)
+		}
+	}
+	return false, nil
+}
+
+// vanished goes on as after an eviction. When nobody has counted the pods before, the workload needs
+// as many as it wants.
+func (d *Drainer) vanished(ctx context.Context, r *run, p consolidation.DrainPod, owed *Owed, w *workload) *end {
+	if owed == nil {
+		ready, err := d.wanted(ctx, p.Workload, math.MaxInt)
+		if err != nil {
+			return d.hold(ctx, r, err.Error())
+		}
+		if ready == math.MaxInt {
+			ready = w.ready
+		}
+		owed = &Owed{Workload: p.Workload, Ready: ready}
+	}
+	if e := d.persist(ctx, r, setPod(p.UID, PodEvicting, owed)); e != nil {
+		return e
+	}
+	until := time.Now().Add(d.timing.stop)
+	if w.pod != nil {
+		until = until.Add(gracePeriod(w.pod))
+	}
+	return d.replaced(ctx, r, p, owed, until)
+}
+
+// replaced waits until a pod is gone, and then until its workload has as many ready pods as before.
+func (d *Drainer) replaced(ctx context.Context, r *run, p consolidation.DrainPod, owed *Owed, gone time.Time) *end {
+	r.blockedSince = time.Time{}
+	if e := d.waitGone(ctx, r, p, owed, gone); e != nil {
+		return e
+	}
+	return d.waitReady(ctx, r, p, owed.Ready)
+}
+
+// owing finds the workloads that still don't have their pods back after the drains of the last day.
+// When pods weren't ready in time, somebody has to save the settings instead.
+func (d *Drainer) owing(ctx context.Context) (list []consolidation.DrainBlocker, err error) {
+	_, s, err := d.lock.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range s.Results {
+		if r.Reason == NotReady || r.EndedAt == nil || time.Since(*r.EndedAt) > budgetTime {
+			continue
+		}
+		for _, p := range r.Pods {
+			if p.Owed == nil {
+				continue
+			}
+			of := p.Owed.Workload
+			w, err := d.workload(ctx, consolidation.DrainPod{Namespace: p.Namespace, Name: p.Name, UID: p.UID, Workload: of})
+			if err != nil {
+				return nil, err
+			}
+			enough, err := d.enough(ctx, w, of, p.Owed.Ready)
+			if err != nil {
+				return nil, err
+			}
+			if !enough {
+				list = append(list, consolidation.DrainBlocker{
+					Code: consolidation.CodePodNotReady, Object: of, Workload: &of, Temporary: true,
+					Message: fmt.Sprintf("%s has fewer ready pods than before Sartor evicted one from the node %s.", of, r.Node),
+				})
+			}
+		}
+	}
+	return list, nil
+}
+
+func (d *Drainer) enough(ctx context.Context, w *workload, of consolidation.Object, before int) (bool, error) {
+	if w.ready >= before {
+		return true, nil
+	}
+	wanted, err := d.wanted(ctx, of, before)
+	return err == nil && w.ready >= wanted, err
 }
 
 // move evicts a pod, and waits until its workload has as many ready pods as before.
@@ -238,9 +341,10 @@ func (d *Drainer) move(ctx context.Context, r *run, p consolidation.DrainPod) *e
 		return d.hold(ctx, r, err.Error())
 	}
 	if before.pod == nil {
-		return d.persist(ctx, r, setPod(p.UID, PodGone))
+		return d.vanished(ctx, r, p, nil, before)
 	}
-	if e := d.persist(ctx, r, setPod(p.UID, PodEvicting)); e != nil {
+	owed := &Owed{Workload: p.Workload, Ready: before.ready}
+	if e := d.persist(ctx, r, setPod(p.UID, PodEvicting, owed)); e != nil {
 		return e
 	}
 	if e := d.interrupted(ctx, r); e != nil {
@@ -261,17 +365,13 @@ func (d *Drainer) move(ctx context.Context, r *run, p consolidation.DrainPod) *e
 			return d.failed(ctx, "It isn't known whether a pod was evicted", errors.Join(err, readErr))
 		}
 		if now.pod != nil && now.pod.DeletionTimestamp == nil {
-			if e := d.persist(ctx, r, setPod(p.UID, PodWaiting)); e != nil {
+			if e := d.persist(ctx, r, setPod(p.UID, PodWaiting, owed)); e != nil {
 				return e
 			}
 			return d.hold(ctx, r, messageOf(fmt.Sprintf("The pod %s/%s couldn't be evicted yet", p.Namespace, p.Name), err))
 		}
 	}
-	r.blockedSince = time.Time{}
-	if e := d.waitGone(ctx, r, p, time.Now().Add(gracePeriod(before.pod)+d.timing.stop)); e != nil {
-		return e
-	}
-	return d.waitReady(ctx, r, p, before.ready)
+	return d.replaced(ctx, r, p, owed, time.Now().Add(gracePeriod(before.pod)+d.timing.stop))
 }
 
 // look waits for something about the pods of a workload until the time is over.
@@ -297,27 +397,23 @@ func (d *Drainer) look(ctx context.Context, r *run, p consolidation.DrainPod, un
 	}
 }
 
-func (d *Drainer) waitGone(ctx context.Context, r *run, p consolidation.DrainPod, until time.Time) *end {
+func (d *Drainer) waitGone(ctx context.Context, r *run, p consolidation.DrainPod, owed *Owed, until time.Time) *end {
 	late := fmt.Sprintf("The pod %s/%s was evicted, but didn't stop in time.", p.Namespace, p.Name)
 	if e := d.look(ctx, r, p, until, late, func(w *workload) (bool, error) { return w.pod == nil, nil }); e != nil {
 		return e
 	}
-	return d.persist(ctx, r, setPod(p.UID, PodGone))
+	return d.persist(ctx, r, setPod(p.UID, PodGone, owed))
 }
 
 func (d *Drainer) waitReady(ctx context.Context, r *run, p consolidation.DrainPod, before int) *end {
 	late := fmt.Sprintf("%s doesn't have as many ready pods as before %s after the pod %s was evicted.", p.Workload, r.ready, p.Name)
 	e := d.look(ctx, r, p, time.Now().Add(r.ready), late, func(w *workload) (bool, error) {
-		if w.ready >= before {
-			return true, nil
-		}
-		wanted, err := d.wanted(ctx, p.Workload, before)
-		return err == nil && w.ready >= wanted, err
+		return d.enough(ctx, w, p.Workload, before)
 	})
 	if e != nil {
 		return e
 	}
-	return d.persist(ctx, r, setPod(p.UID, PodReady))
+	return d.persist(ctx, r, setPod(p.UID, PodReady, nil))
 }
 
 // wait gives the autoscaler time to remove the empty node. Nobody is hurt by that, so it
