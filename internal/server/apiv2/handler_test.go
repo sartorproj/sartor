@@ -63,7 +63,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 19)
+	assert.Len(t, info.Missing, 20)
 	assert.Equal(t, []string{"accessRules", "agents", "alertEvidence", "alertFixes", "alertLogs", "alertRoutes", "alerts", "apiKeys", "approvals", "auditEvents", "clusterChanges", "consolidation", "discovery", "gitWriteback", "incidents", "integrations", "longHistory", "messages", "policies", "promotions", "webhooks"}, *info.Features)
 	assert.Equal(t, Caller{Role: "admin", Grants: []Grant{{Role: access.Admin}}}, info.Caller)
 
