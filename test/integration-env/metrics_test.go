@@ -436,8 +436,16 @@ func (s *sartor) checkLogsOfWorker(t *testing.T, operator *sartor, a alert) {
 	}
 	// While Kubernetes waits to start the container again, its current log is that
 	// of the one that was killed. After that it is the previous one.
-	require.NoError(t, operator.request(t.Context(), http.MethodGet, path, &logs))
-	assert.Equal(t, "ready", logs.Status)
+	eventually(t, "the logs of "+a.Title+" are ready", 2*time.Minute, func(ctx context.Context) error {
+		logs.Status, logs.Items = "", nil
+		if err := operator.request(ctx, http.MethodGet, path, &logs); err != nil {
+			return err
+		}
+		if logs.Status != "ready" {
+			return fmt.Errorf("status is %q", logs.Status)
+		}
+		return nil
+	})
 	killed := false
 	for _, item := range logs.Items {
 		assert.Equal(t, "worker", item.Container)
