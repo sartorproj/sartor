@@ -39,6 +39,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/kargo/promotions"
@@ -691,7 +692,7 @@ func (t *Troubleshooter) sizing(ctx context.Context, a *subject, e *Evidence) er
 	return nil
 }
 
-// sartorChanges are pull requests that are open, or that went live shortly before.
+// sartorChanges are those that are open, or that pods got shortly before.
 func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evidence) error {
 	s := &e.Sartor
 	s.Status = Ready
@@ -703,24 +704,89 @@ func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evide
 		return err
 	}
 	if n := len(all); n == readAtMost && all[n-1].Record.CreatedAt.After(a.started.Add(-deployed)) {
-		s.Status, s.Message = Partial, fmt.Sprintf("Only the last %d pull requests were looked at", n)
+		s.Status, s.Message = Partial, fmt.Sprintf("Only the last %d changes of Sartor were looked at", n)
 	}
+	now, missing, err := t.appliedNow(ctx, a)
+	if err != nil {
+		return err
+	}
+	if missing != "" {
+		if s.Message != "" {
+			missing = s.Message + ". " + missing
+		}
+		s.Status, s.Message = Partial, missing
+	}
+	steps := s.applied(a, all, now)
 	all = slices.DeleteFunc(all, func(c history.Change) bool {
 		if c.Withdrawn != nil {
 			return true
+		}
+		if c.Record.Applied != nil && !c.Proposed {
+			return len(steps[c.ID]) == 0 && c.Record.State != provider.StateOpen
 		}
 		at := liveAt(&c)
 		return at.IsZero() && !c.Proposed && c.Record.State != "open" ||
 			!at.IsZero() && (at.After(a.started.Add(after)) || at.Before(a.started.Add(-deployed)))
 	})
+	at := func(c *history.Change) time.Time {
+		if list := steps[c.ID]; len(list) > 0 {
+			return list[0].At
+		}
+		return liveAt(c)
+	}
 	slices.SortStableFunc(all, func(x, y history.Change) int {
-		return cmp.Or(liveAt(&y).Compare(liveAt(&x)), y.Record.CreatedAt.Compare(x.Record.CreatedAt.Time))
+		return cmp.Or(at(&y).Compare(at(&x)), y.Record.CreatedAt.Compare(x.Record.CreatedAt.Time))
 	})
 	s.Items = all[:min(len(all), maxSartorChanges)]
+	for i := range s.Items {
+		s.Applied = append(s.Applied, steps[s.Items[i].ID]...)
+	}
 	if more := len(all) - len(s.Items); more > 0 && s.Status == Ready {
-		s.Status, s.Message = Partial, "Left out: "+plural(more, "more pull request")
+		s.Status, s.Message = Partial, "Left out: "+plural(more, "more change")+" of Sartor"
 	}
 	return nil
+}
+
+// applied returns the steps of the changes without Git by their ids, and sets since when which of
+// them don't apply any more. now is what the agent says about the last one, or nil.
+func (s *SartorChanges) applied(a *subject, all []history.Change, now *autoscalingv1alpha1.AppliedWorkload) map[string][]clusterchanges.Change {
+	steps, known := map[string][]clusterchanges.Change{}, false
+	add := func(id string, c *history.Change, last *autoscalingv1alpha1.AppliedWorkload) []clusterchanges.Change {
+		if at := endOf(c, last); !at.IsZero() {
+			if s.Ended == nil {
+				s.Ended = map[string]time.Time{}
+			}
+			s.Ended[id] = at
+		}
+		return stepsOf(a, c, last)
+	}
+	for i := range all {
+		c := &all[i]
+		if c.Record.Applied == nil || c.Proposed || c.Withdrawn != nil {
+			continue
+		}
+		last := now
+		if now == nil || now.Change != c.ID {
+			last = nil
+		}
+		known = known || last != nil
+		steps[c.ID] = add(c.ID, c, last)
+	}
+	if now != nil && !known {
+		s.Applied = add("", nil, now)
+	}
+	if now != nil && !now.Active && now.ActiveAt != nil {
+		// New pods get nothing from the changes before either.
+		for id, list := range steps {
+			if _, ok := s.Ended[id]; !ok && id != now.Change && len(list) > 0 && !list[0].At.After(now.Since.Time) {
+				if s.Ended == nil {
+					s.Ended = map[string]time.Time{}
+				}
+				s.Ended[id] = now.Since.Time
+			}
+		}
+	}
+	return steps
 }
 
 // liveAt is when the pods got a change, or when it was merged if that isn't known.

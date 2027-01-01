@@ -1467,6 +1467,10 @@ type AlertCause struct {
 	// Reasons What speaks for it.
 	Reasons []string `json:"reasons"`
 
+	// SartorChange The `id` of the one of `sartorChanges` that it is about, if Sartor made that without Git.
+	// Agents don't record those, so they aren't in `changes`.
+	SartorChange *string `json:"sartorChange,omitempty"`
+
 	// Summary One sentence.
 	Summary string `json:"summary"`
 }
@@ -4549,8 +4553,9 @@ type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
 type SartorChangeEvidence struct {
 	CollectedAt *time.Time `json:"collectedAt,omitempty"`
 
-	// Items The pull requests of Sartor that went live in the 24 hours before the alert,
-	// the last first, and those that are open or wait. At most 5.
+	// Items The changes of Sartor that pods got in the 24 hours before the alert, the last
+	// first, and those that are open or wait. At most 5. Those with `applyWith` `agent`
+	// were made without Git, and have no pull request.
 	Items   []Change `json:"items"`
 	Message *string  `json:"message,omitempty"`
 

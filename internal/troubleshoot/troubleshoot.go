@@ -192,10 +192,15 @@ type Sizing struct {
 	Containers []ContainerSizing `json:"containers"`
 }
 
-// SartorChanges are the pull requests of Sartor.
+// SartorChanges are those that Sartor made, as a pull request or without Git.
 type SartorChanges struct {
 	Part
 	Items []history.Change `json:"items"`
+	// Applied are the steps of those without Git, see stepsOf.
+	Applied []clusterchanges.Change `json:"applied,omitempty"`
+	// Ended says by the id of such a change when it no longer counted, because the workload
+	// itself got other values. An undo is a step instead.
+	Ended map[string]time.Time `json:"ended,omitempty"`
 }
 
 // Promotions are those of Kargo that change the workload.

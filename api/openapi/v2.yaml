@@ -7471,6 +7471,11 @@ components:
         reasons: {type: array, items: {type: string}, description: What speaks for it.}
         missing: {type: array, items: {type: string}, description: "What couldn't be looked at, so that another cause can be hidden there."}
         change: {type: string, description: The `id` of the one of `changes` that it is about.}
+        sartorChange:
+          type: string
+          description: |
+            The `id` of the one of `sartorChanges` that it is about, if Sartor made that without Git.
+            Agents don't record those, so they aren't in `changes`.
     ChangeEvidence:
       allOf:
         - $ref: "#/components/schemas/EvidencePart"
@@ -7514,8 +7519,9 @@ components:
             items:
               type: array
               description: |
-                The pull requests of Sartor that went live in the 24 hours before the alert,
-                the last first, and those that are open or wait. At most 5.
+                The changes of Sartor that pods got in the 24 hours before the alert, the last
+                first, and those that are open or wait. At most 5. Those with `applyWith` `agent`
+                were made without Git, and have no pull request.
               items: {$ref: "#/components/schemas/Change"}
     PromotionEvidence:
       allOf:

@@ -72,6 +72,9 @@ func (t *Troubleshooter) message(a *subject, e *Evidence) integration.Message {
 		m.Facts = append(m.Facts, integration.Fact{Label: "More changes", Value: strconv.Itoa(more) + ", which aren't in this message"})
 	}
 	m.Links = t.link("Open in Sartor", "alerts", a.id)
+	if id := e.Cause.SartorChange; id != "" {
+		m.Links = append(m.Links, t.link("Open the change", "changes", id)...)
+	}
 	if u, err := url.Parse(a.sourceURL); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
 		m.Links = append(m.Links, integration.Link{Text: "Open the source", URL: a.sourceURL})
 	}
@@ -184,7 +187,13 @@ func restartsOf(e *Evidence) string {
 // changeLines are the nearest changes, what changed before what failed, and how many more
 // there are.
 func changeLines(a *subject, e *Evidence) (out []integration.ChangeLine, more int) {
-	list := slices.DeleteFunc(slices.Clone(e.Changes.Items), func(c clusterchanges.Change) bool {
+	all := make([]clusterchanges.Change, 0, len(e.Changes.Items)+len(e.Sartor.Applied))
+	for _, c := range everything(a, e) {
+		if c.Kind != appliedStep || c.At.Sub(a.started) >= -before {
+			all = append(all, *c)
+		}
+	}
+	list := slices.DeleteFunc(all, func(c clusterchanges.Change) bool {
 		// The rollout that follows from a change says nothing more.
 		return c.Kind == clusterchanges.Rollout && c.Reason == "Started" && slices.ContainsFunc(e.Changes.Items, func(o clusterchanges.Change) bool {
 			return o.Kind == clusterchanges.Spec && o.Object == c.Object && !onlyReplicas(&o) && o.At.Sub(c.At).Abs() < time.Minute

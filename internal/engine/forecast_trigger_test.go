@@ -1097,6 +1097,11 @@ func TestForecastTriggerStep_Held(t *testing.T) {
 			assert.Equal(t, tt.reason, tl.Status.ForecastTrigger.Reason)
 			assert.Equal(t, tt.urgent, strings.HasPrefix(tl.Status.ForecastTrigger.Message, "Take the fallback"), tl.Status.ForecastTrigger.Message)
 			assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+			if tt.reason == ReasonNeedsApproval {
+				without := strings.HasPrefix(name, "without Git")
+				assert.Equal(t, without, strings.Contains(tl.Status.ForecastTrigger.Message, "The agent applies the changes of this workload without Git"))
+				assert.Equal(t, !without, strings.Contains(tl.Status.ForecastTrigger.Message, "A policy requires an approval"))
+			}
 		})
 	}
 	t.Run("approval, merged meanwhile, then taken out by hand", func(t *testing.T) {

@@ -43,6 +43,13 @@ Metrics often don't have an OOM kill, or only later. If the name or the title of
 
 A rollout that doesn't finish in time is a failure and never a cause.
 
+[Changes without Git](policies.md#changes-without-git) count too. Agents don't record those, so Sartor takes them from what it knows itself, and the message links to the change:
+
+- The first pod that gets the values, new pods that get them, the last pod that got them, and an undo each have their own time.
+- Such a change is only a cause of failing containers and probes if it gives pods less, and of pods without a node only if they ask for more. It never explains an image that can't be pulled.
+- When both such a change and something else came before a failure, each is at most **possible**, unless Sartor's came last. Less memory only comes with new pods, so for that it can have been up to a day before.
+- When the agent of the cluster is away, **Not everything is known** says that its last steps can be missing.
+
 ## Evidence
 
 `GET /api/v2/alerts/{alert}/evidence` has everything. `startsAt` is the start that it is about. When an alert [fires again](alertmanager.md) within 30 minutes of its end, it keeps its `openedAt`, and the evidence, the messages and the logs are about the new start. If it also ended before Sartor noticed, for example while the servers were away, nobody knows when that start was. Then `startsAt` is absent, the evidence is about the time around the end, a cause is never more than possible, and the message says only that the alert is over:
@@ -52,7 +59,7 @@ A rollout that doesn't finish in time is a failure and never a cause.
 | `changes` | What the agent recorded for the workload, and for ConfigMaps it uses, from 2 hours before the start to 15 minutes after it. At most 50, the nearest first |
 | `usage` | CPU and memory from an hour before to an hour after, restarts, OOM kills and throttling. From the metrics that also [recommendations](agent.md#recommendations) use, so it needs an Atelier, and `--enable-analysis` to ask an agent |
 | `sizing` | The last recommendation for the workload |
-| `sartorChanges` | Sartor's pull requests that are open, or went live within a day before. At most 5 |
+| `sartorChanges` | Sartor's pull requests and [changes without Git](policies.md#changes-without-git) that are open, or that pods got within a day before. At most 5 |
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
 | `logs` | Only whether there are logs, how many lines and until when, never what is in them. When something is missing, for example because all lines are from before the alert, `status` is `partial` and `message` says it. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
 

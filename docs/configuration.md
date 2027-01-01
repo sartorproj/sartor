@@ -857,7 +857,7 @@ The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trig
 2. **The server**, then **the agents**, as [always](agent.md#operation), and turn on [answering KEDA](agent.md#answering-keda-with-the-forecast) in the agents.
 3. **`forecast: write`**, for a few workloads first.
 
-**With a policy that requires [approvals](policies.md#approvals)**, Sartor doesn't write the trigger or its fallback (`NeedsApproval`), because nobody can approve them yet. It doesn't take them out either, also not with `forecast: off` or after a downgrade of KEDA. So before you downgrade KEDA below 2.17 there, take the fallback out by hand.
+**With a policy that requires [approvals](policies.md#approvals)**, Sartor doesn't write the trigger or its fallback (`NeedsApproval`), because nobody can approve them yet. It doesn't take them out either, also not with `forecast: off` or after a downgrade of KEDA. So before you downgrade KEDA below 2.17 there, take the fallback out by hand. **The same is true when an agent applies the changes of a workload [without Git](policies.md#changes-without-git),** also when no policy asks for approvals: Sartor doesn't write the trigger then, and `message` says so.
 
 Before going back to an agent that can't answer KEDA, set the mode to `show` and merge the pull requests that take the trigger out. With the trigger still there, KEDA treats it like an agent that is away.
 
