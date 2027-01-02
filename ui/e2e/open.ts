@@ -25,10 +25,16 @@ export async function open(page: Page, path: string, { theme = 'light', size = '
   await expect(page.locator('html')).toHaveClass(new RegExp(theme));
 }
 
+/** The navigation that frames the page on this viewport. */
+export function appNavigation(page: Page) {
+  const { width } = page.viewportSize() ?? { width: 1440 };
+  return page.getByRole('navigation', { name: width >= 1024 ? 'Sidebar' : 'Main' });
+}
+
 /** The part of the screen beside the navigation, which has its own picture: a new entry there would change all others. */
 export async function besideNavigation(page: Page) {
   const { width, height } = page.viewportSize()!;
-  const navigation = page.getByRole('navigation', { name: 'Main' });
+  const navigation = appNavigation(page);
   // The page for signing in has none.
   if ((await navigation.count()) === 0) return {};
   const nav = (await navigation.boundingBox())!;

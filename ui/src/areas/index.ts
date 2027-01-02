@@ -12,4 +12,4 @@ import { workloads } from '@/pages/workloads/area';
 import type { Area } from './types';
 
 /** All areas, in the order of the navigation. */
-export const AREAS: Area[] = [home, alerts, changes, workloads, savings, nodes, clusters, policies, integrations, access, settings];
+export const AREAS: Area[] = [home, workloads, savings, nodes, changes, alerts, clusters, policies, integrations, access, settings];

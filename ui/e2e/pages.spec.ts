@@ -1,59 +1,16 @@
 import { expect, test } from '@playwright/test';
-import type { ScenarioName } from '../src/mocks/scenarios';
 import { besideNavigation, open, problems, SIZES, type Theme, type View } from './open';
-
-const WORKLOAD = '/clusters/prod-east/namespaces/shop/workloads/Deployment/checkout-api';
+import { FOUNDATION_PAGES, FOUNDATION_SCENARIOS } from './routes';
 
 /** One of each kind of page. The name is the one of its picture. */
-const PAGES: Record<string, string> = {
-  home: '/',
-  clusters: '/clusters',
-  cluster: '/clusters/prod-west',
-  'new-cluster': '/new-cluster',
-  workloads: '/workloads',
-  workload: WORKLOAD,
-  'workload-sizing': `${WORKLOAD}/sizing`,
-  'workload-usage': `${WORKLOAD}/usage`,
-  'workload-scaling': `${WORKLOAD}/scaling`,
-  'workload-forecast': '/clusters/prod-east/namespaces/shop/workloads/Deployment/catalog/scaling',
-  'workload-settings': `${WORKLOAD}/settings`,
-  changes: '/changes',
-  change: '/changes/chg_4',
-  policies: '/policies',
-  'new-policy': '/new-policy',
-  policy: '/policies/production-guardrails',
-  overrides: '/overrides',
-  'fit-profiles': '/fitprofiles',
-  'fit-profile': '/clusters/prod-east/namespaces/sartor-system/fit-profiles/balanced',
-  savings: '/savings',
-  'not-followed': '/workloads/not-followed',
-  'left-out': '/workloads/left-out',
-  'node-blockers': '/node-blockers',
-  nodes: '/node-blockers/nodes',
-  costs: '/savings/costs',
-  generator: '/generator',
-  access: '/access',
-  'access-rule': '/access/shop-operators',
-  people: '/people',
-  groups: '/groups',
-  'personal-tokens': '/personal-tokens',
-  audit: '/audit',
-  settings: '/settings',
-  alerts: '/alerts',
-  alert: '/alerts/alr_0',
+const PAGES = {
+  ...FOUNDATION_PAGES,
   'alert-incomplete': '/alerts/alr_1',
-  incidents: '/incidents',
-  integrations: '/integrations',
-  integration: '/integrations/kargo',
-  'alert-routes': '/integrations/routes',
-  'alert-route': '/integrations/routes/payments-on-call',
-  'sign-in': '/sign-in',
   approvals: '/changes?phase=approval',
-  approval: '/changes/chg_26',
 };
 
 /** Pages that have something to show only where people sign in. */
-const SCENARIOS: Partial<Record<string, ScenarioName>> = { people: 'person', groups: 'person', 'personal-tokens': 'person', 'sign-in': 'signedout', approvals: 'person', approval: 'person' };
+const SCENARIOS = { ...FOUNDATION_SCENARIOS, approvals: 'person' } as Partial<Record<string, import('../src/mocks/scenarios').ScenarioName>>;
 
 const VIEWS = (['light', 'dark'] as Theme[]).flatMap((theme) => (Object.keys(SIZES) as Array<keyof typeof SIZES>).map((size) => ({ theme, size })));
 

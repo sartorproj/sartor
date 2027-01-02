@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { open, problems, type Theme } from './open';
+import { appNavigation, open, problems, type Theme } from './open';
 
 const WORKLOAD = '/clusters/prod-east/namespaces/shop/workloads/Deployment/checkout-api';
-const navigation = (page: Page) => page.getByRole('navigation', { name: 'Main' });
+const navigation = appNavigation;
 const search = (page: Page) => page.getByRole('combobox', { name: 'Search pages, workloads and clusters' });
 
 for (const theme of ['light', 'dark'] as Theme[]) {
@@ -16,6 +16,25 @@ for (const theme of ['light', 'dark'] as Theme[]) {
     expect(await problems(page)).toEqual([]);
   });
 }
+
+for (const theme of ['light', 'dark'] as Theme[]) {
+  test(`collapsed navigation, ${theme}`, async ({ page }) => {
+    await open(page, '/changes', { theme });
+    await page.evaluate(() => localStorage.setItem('sartor-ui-sidebar-collapsed', '1'));
+    await page.reload();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(navigation(page)).toHaveScreenshot(`navigation-collapsed-${theme}.png`);
+    expect(await problems(page)).toEqual([]);
+  });
+}
+
+test('the collapsed menu stays after a reload', async ({ page }) => {
+  await open(page, '/workloads');
+  await page.locator('header').getByRole('button', { name: 'Collapse the menu' }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Expand the menu' })).toBeVisible();
+});
 
 test('a phone has a bar at the bottom, and all pages under More', async ({ page }) => {
   await open(page, WORKLOAD, { size: 'phone' });

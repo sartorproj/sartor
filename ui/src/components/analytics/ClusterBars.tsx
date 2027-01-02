@@ -22,7 +22,7 @@ function Bar({ requested, recommended }: { requested: number; recommended: numbe
   const change = 100 - kept;
   return (
     <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
-      <div className="h-full bg-zinc-500/60" style={{ width: `${kept}%` }} />
+      <div className="h-full bg-chart-bar/60" style={{ width: `${kept}%` }} />
       <div className={cn('h-full', recommended < requested ? 'bg-good' : 'bg-warn')} style={{ width: `${change}%` }} />
     </div>
   );

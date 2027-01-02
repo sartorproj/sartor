@@ -3,7 +3,7 @@ import { open, problems, SIZES, type View } from './open';
 
 /** Many clusters that report to one server, each with something else that is wrong. */
 
-const LONG = 'example-cluster-with-a-very-long-name-in-a-region-far-away';
+import { LONG_CLUSTER as LONG } from '../src/mocks/trouble';
 const multi = (page: Page, path: string, view: View = {}) => open(page, path, { scenario: 'multi', ...view });
 const workload = (cluster: string, rest = 'shop/workloads/Deployment/checkout-api') => `/clusters/${cluster}/namespaces/${rest}`;
 
