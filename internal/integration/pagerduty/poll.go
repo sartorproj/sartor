@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -61,11 +62,11 @@ func (i *instance) Poll(ctx context.Context, from integration.PollFrom) (integra
 	if err != nil {
 		return integration.PollPage{}, err
 	}
-	if from.Cursor == "" {
-		i.mu.Lock()
-		i.unreadable = nil
-		i.mu.Unlock()
-	}
+	i.mu.Lock()
+	i.page = from.Cursor
+	// A page that is read again counts again, because nobody knows whether it was saved.
+	maps.DeleteFunc(i.unreadable, func(_, page string) bool { return i.page == "" || page == i.page })
+	i.mu.Unlock()
 	if kind == cursorOpen {
 		return i.pollOpen(ctx, offset)
 	}
@@ -129,15 +130,14 @@ func (i *instance) list(ctx context.Context, path string, query url.Values, offs
 func (i *instance) count(page *integration.PollPage, id string) {
 	if id != "" {
 		i.mu.Lock()
-		if i.unreadable == nil {
-			i.unreadable = map[string]bool{}
+		_, known := i.unreadable[id]
+		if !known {
+			i.unreadable[id] = i.page
 		}
-		if i.unreadable[id] {
-			i.mu.Unlock()
+		i.mu.Unlock()
+		if known {
 			return
 		}
-		i.unreadable[id] = true
-		i.mu.Unlock()
 	}
 	page.Unreadable++
 }

@@ -97,14 +97,16 @@ type instance struct {
 	// listing keeps lists from taking what PagerDuty allows for everything else.
 	listing *rate.Limiter
 	pages   *hosted.Pages
-	// unreadable are the ids already counted in this pass, because the same incident
-	// is in both lists and many times in the log entries.
-	mu         sync.Mutex
-	unreadable map[string]bool
+
+	mu sync.Mutex
+	// unreadable has the incidents that were counted in this pass, and the cursor of the page
+	// where, because the same one is in both lists and many times in the log entries.
+	unreadable map[string]string
+	page       string
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {
-	i := &instance{now: deps.Clock, listing: rate.NewLimiter(rate.Every(listEvery), listAtOnce)}
+	i := &instance{now: deps.Clock, unreadable: map[string]string{}, listing: rate.NewLimiter(rate.Every(listEvery), listAtOnce)}
 	if i.now == nil {
 		i.now = time.Now
 	}

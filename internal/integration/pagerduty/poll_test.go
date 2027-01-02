@@ -341,3 +341,22 @@ func TestPoll_CutOff(t *testing.T) {
 	assert.Empty(t, page.Next, "nothing has a time")
 	assert.True(t, page.CutOff)
 }
+
+// A page is read again when it couldn't be saved. What is left out on it counts again then.
+func TestPoll_UnreadableAgain(t *testing.T) {
+	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/log_entries" {
+			_, _ = io.WriteString(w, `{"log_entries": [{"incident": {"id": "A", "title": 7}}, {"incident": {"id": "A", "title": 7}}, {"incident": {"id": "B", "title": 7}}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"incidents": [{"id": "A", "title": 7}]}`)
+	})
+	for _, c := range []struct {
+		cursor string
+		want   int
+	}{{"", 1}, {"log:0", 1}, {"log:0", 1}, {"", 1}, {"log:0", 1}} {
+		page, err := i.Poll(t.Context(), integration.PollFrom{Since: integrationtest.Now, Cursor: c.cursor})
+		require.NoError(t, err)
+		assert.Equal(t, c.want, page.Unreadable, c.cursor)
+	}
+}
