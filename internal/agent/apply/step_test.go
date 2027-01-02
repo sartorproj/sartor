@@ -354,6 +354,62 @@ func TestStep_NothingInPlace(t *testing.T) {
 	}
 }
 
+// The pod that replaces the first one is tried before new pods get the values.
+func TestStep_FirstPodEvicted(t *testing.T) {
+	const git = "200m//256Mi/256Mi"
+	for _, to := range []string{"400m//256Mi/256Mi", "400m//128Mi/128Mi"} {
+		for _, starts := range []corev1.PodPhase{corev1.PodPending, corev1.PodRunning} {
+			evicted := func() (*sim, *corev1.Pod) {
+				s := newSim(t, 1, git, to)
+				s.until(first)
+				s.run(time.Minute)
+				require.NotEqual(t, []string{git}, s.have())
+				p := s.newPod()
+				p.Status.Phase = starts
+				s.setReady(p, false)
+				return s, p
+			}
+			s, p := evicted()
+			if starts == corev1.PodPending || lowers(s.e.Containers) {
+				s.run(20 * time.Minute)
+				assert.Equal(t, first, s.e.Phase)
+				assert.Equal(t, []string{git}, s.have())
+			}
+			assert.False(t, s.e.Active)
+			p.Status.Phase = corev1.PodRunning
+			s.setReady(p, true)
+			s.run(time.Minute)
+			assert.NotEqual(t, []string{git}, s.have())
+			assert.False(t, s.e.Active)
+			s.until(batches)
+			assert.True(t, s.e.Active)
+
+			if starts == corev1.PodPending {
+				s, _ = evicted()
+				s.until(failed) // It doesn't wait forever.
+				assert.Equal(t, reasonFirstPodUnclear, s.e.Reason)
+				assert.False(t, s.e.Active)
+			}
+		}
+	}
+
+	// One can't be changed, and the other isn't there yet.
+	s := newSim(t, 2, git, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.w.pods = slices.DeleteFunc(s.w.pods, func(p corev1.Pod) bool { own, _ := resizedAt(&p); return !own.IsZero() })
+	require.Len(t, s.w.pods, 1)
+	s.m.block(&s.w.pods[0], reasonNoRoom, "", s.now.Add(time.Hour))
+	s.run(5 * time.Minute)
+	assert.Equal(t, first, s.e.Phase)
+	assert.False(t, s.e.Active)
+	s.start("v1")
+	s.run(time.Minute)
+	assert.False(t, s.e.Active)
+	assert.Equal(t, 1, s.count("400m//256Mi/256Mi"))
+	s.until(batches)
+}
+
 func TestStep_Checking(t *testing.T) {
 	for name, tt := range map[string]struct {
 		change func(s *sim)

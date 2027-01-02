@@ -542,7 +542,9 @@ type progress struct {
 	tried []*corev1.Pod
 	live  int
 	busy  bool
-	notes notes
+	// starting is true when a pod is missing or isn't ready yet, so that it can soon be changed.
+	starting bool
+	notes    notes
 }
 
 // forward gives running pods the values, and watches them.
@@ -652,10 +654,12 @@ func (s *stepper) first(p *progress) {
 		if s.now.Sub(latest(at, e.Since.Time)) >= s.timing.first {
 			s.activate()
 		}
-	case s.now.Sub(e.StartedAt.Time) >= s.firstMost && len(p.can) > 0:
+	case s.now.Sub(e.StartedAt.Time) >= s.firstMost && (len(p.can) > 0 || p.starting):
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
 		s.pods = p.can[:1]
+	case p.starting:
+		// It can be the one that replaces the first pod, which was evicted before its time was over.
 	case s.onlyRunning, e.Automatic && p.notes.stuck():
 		// Nobody has looked at an automatic change, so a pod has to show first that the values are good.
 		if s.now.Sub(e.StartedAt.Time) >= s.firstMost {
@@ -678,7 +682,7 @@ func (s *stepper) activate() {
 }
 
 func (s *stepper) progress(goals map[string]values) progress {
-	var out progress
+	out := progress{starting: len(s.workload.pods) < int(s.workload.wanted)}
 	less := lowers(s.decision.entry.Containers)
 	for i := range s.workload.pods {
 		p := &s.workload.pods[i]
@@ -720,7 +724,10 @@ func (s *stepper) progress(goals map[string]values) progress {
 		for _, r := range reasons {
 			out.notes.add(r, "", p.Name)
 		}
-		if len(next) > 0 && (ready(p) || !less) {
+		switch {
+		case p.Status.Phase == corev1.PodPending, len(next) > 0 && less && !ready(p):
+			out.starting = true
+		case len(next) > 0:
 			out.can = append(out.can, podWrite{pod: p, next: next})
 		}
 	}
