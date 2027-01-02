@@ -35,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -625,9 +626,8 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		startAgent()
 		e.waits("the agent may apply changes", func() bool {
 			applied := &autoscalingv1alpha1.AppliedResources{ObjectMeta: inShop("applied")}
-			return client.IgnoreNotFound(e.kube.Get(t.Context(), client.ObjectKeyFromObject(applied), applied)) == nil
+			return e.kube.Get(t.Context(), client.ObjectKeyFromObject(applied), applied) == nil
 		})
-		slow()
 		name := "memlift"
 		e.place(a, deployed(name, 0, func(p *corev1.PodTemplateSpec) {
 			p.Spec.Containers[0].Resources = corev1.ResourceRequirements{
@@ -643,12 +643,21 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 		large := autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("20m")), MemoryRequest: new(resource.MustParse("128Mi")), MemoryLimit: new(resource.MustParse("128Mi"))}
 		now := metav1.Now()
 		require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			require.NoError(t, read())
-			applied.Workloads = map[string]autoscalingv1alpha1.AppliedWorkload{"Deployment/" + name: {
+			err := read()
+			work := map[string]autoscalingv1alpha1.AppliedWorkload{"Deployment/" + name: {
 				UID: string(dep.UID), Change: "chg_mem", Revision: 1, Active: true, Phase: autoscalingv1alpha1.AppliedDone, Since: now, StartBefore: metav1.NewTime(time.Now().Add(time.Hour)),
 				StartedAt: &now, Containers: map[string]autoscalingv1alpha1.AppliedContainer{"app": {Template: small, From: small, To: large, NewPods: &large}},
 			}}
-			return e.kube.Update(t.Context(), applied)
+			switch {
+			case apierrors.IsNotFound(err):
+				applied.Workloads = work
+				return e.kube.Create(t.Context(), applied)
+			case err != nil:
+				return err
+			default:
+				applied.Workloads = work
+				return e.kube.Update(t.Context(), applied)
+			}
 		}))
 		mem := func(p corev1.Pod) string {
 			if len(p.Spec.Containers) == 0 {
