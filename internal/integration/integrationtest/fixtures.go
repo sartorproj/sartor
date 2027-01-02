@@ -26,7 +26,7 @@ import (
 // The hosts of services are part of what they send. Only those that everybody has are
 // here, and never that of a customer.
 var hosts = []string{
-	"api.incident.io", "api.pagerduty.com", "events.pagerduty.com", "slack.com", "api.datadoghq.com", "api.datadoghq.eu",
+	"api.incident.io", "api.pagerduty.com", "events.pagerduty.com", "events.eu.pagerduty.com", "slack.com", "api.datadoghq.com", "api.datadoghq.eu",
 	"adaptivecards.io", "www.w3.org", "localhost", "127.0.0.1",
 }
 

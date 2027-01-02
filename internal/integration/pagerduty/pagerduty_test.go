@@ -74,7 +74,7 @@ func at(s string) *time.Time {
 	return &t
 }
 
-const answer = `{"incident": {"id": "PEXINC1", "type": "incident", "title": "Checkout is down", "status": %q, "urgency": "low", "priority": null,
+const answer = `{"incident": {"id": "PEXINC1", "type": "incident", "incident_key": "shop/web", "title": "Checkout is down", "status": %q, "urgency": "low", "priority": null,
 	"html_url": "https://pagerduty.example.com/incidents/PEXINC1", "created_at": "2026-03-04T04:30:00Z", "updated_at": "2026-03-04T04:50:00Z",
 	"last_status_change_at": "2026-03-04T05:00:00Z", "resolved_at": %s}}`
 
@@ -105,7 +105,6 @@ func TestProvider(t *testing.T) {
 	merged := signalAt(integration.Resolved, integration.Warning, "2026-03-04T05:00:00.789Z")
 	merged.EndsAt = &merged.At
 	refreshed := signalAt(integration.Resolved, integration.Warning, "2026-03-04T05:00:00.999999Z")
-	refreshed.Key = ""
 	refreshed.EndsAt = at("2026-03-04T05:00:00Z")
 	integrationtest.Run(t, integrationtest.Case{
 		Provider: Provider,

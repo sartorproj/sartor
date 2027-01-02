@@ -23,6 +23,16 @@ test('the line says what is wrong, or what was heard last', () => {
   expect(contactText(integration({ state: 'notConfigured', checkedAt: ago(1) }), NOW)).toBeUndefined();
 });
 
+test('forwarding says what was sent and what was not', () => {
+  const to = (forwarding: Schemas['ForwardingStatus'], more: Partial<Integration> = {}) => contactText(integration({ kinds: ['forwarding'], testable: false, forwarding, ...more }), NOW);
+  expect(to({ waiting: 0, failed: 0 })).toBe('Nothing was sent yet');
+  expect(to({ waiting: 0, failed: 0, lastSentAt: ago(3) })).toBe('Last alert sent 3 minutes ago');
+  expect(to({ waiting: 4, failed: 1, lastSentAt: ago(3) })).toBe('Last alert sent 3 minutes ago, 4 waiting, 1 given up today');
+  expect(to({ waiting: 4, failed: 1 }, { state: 'failed', message: 'the credential was refused' })).toBe('The credential was refused');
+  expect(kindText(['forwarding'])).toBe('Forwarding');
+  expect(groupIntegrations([integration({ kinds: ['forwarding'] })], undefined, NOW).map((g) => g.id)).toEqual(['forwarding']);
+});
+
 const settings = {
   gitProvider: { type: 'gitlab', connected: false, message: 'The token expired' },
   argoCD: { enabled: true, connected: true },

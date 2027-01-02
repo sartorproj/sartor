@@ -454,3 +454,18 @@ test('servers of before show no alerts and no integrations, and everything else 
     await expect(page.locator('main')).not.toContainText('Could not load');
   }
 });
+
+test('the connections say how alerts are sent on, and an incident leads to its alert', async ({ page }) => {
+  await open(page, '/integrations');
+  await expect(page.getByRole('link', { name: /incident\.io alert source.*Last alert sent/ })).toBeVisible();
+  await page.getByRole('link', { name: /PagerDuty events/ }).click();
+  await expect(page.getByRole('heading', { name: 'Forwarding' })).toBeVisible();
+  await expect(page.getByText('Given up in the last 24 hours')).toBeVisible();
+  await expect(page.getByText('Sartor waits before it sends anything again.')).toBeVisible();
+  expect(await problems(page)).toEqual([]);
+
+  await open(page, '/incidents');
+  await page.getByRole('link', { name: 'Alert in Sartor' }).click();
+  await expect(page).toHaveURL(/\/alerts\/alr_0/);
+  await expect(page.getByText('incident.io alert source')).toBeVisible();
+});

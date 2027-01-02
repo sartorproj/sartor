@@ -9,7 +9,7 @@ const KEPT = 30 * 24 * 3_600_000;
 
 const WHEN: Record<string, string> = { sent: 'Sent', failed: 'Given up', pending: 'Waiting for' };
 
-/** Who got a message about the alert. */
+/** Who got a message about the alert, or the alert itself. */
 export function MessagesPanel({ alert: { messages, openedAt, endedAt }, now }: { alert: Schemas['AlertDetail']; now: number }) {
   return (
     <Panel title="Messages" flush>
@@ -17,7 +17,7 @@ export function MessagesPanel({ alert: { messages, openedAt, endedAt }, now }: {
         endedAt && now - Date.parse(openedAt) > KEPT ? (
           <State kind="empty" title="No messages are kept any more">When an alert is over, Sartor deletes those that are older than 30 days. So it isn't known who got one.</State>
         ) : (
-          <State kind="empty" title="No message yet">It can take a moment. It can also be that no route and no default channel is for this alert, or that no service for messages is connected.</State>
+          <State kind="empty" title="No message yet">It can take a moment. It can also be that no route and no default channel is for this alert, or that no service for messages or for forwarding is connected.</State>
         )
       ) : (
         <ul>

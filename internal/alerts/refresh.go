@@ -64,6 +64,8 @@ type question struct {
 	fingerprint string
 	// stale means that it is asked because nothing was heard of it.
 	stale bool
+	// alerts means that it is an incident, and that only its alerts are asked for.
+	alerts bool
 }
 
 // asker asks one service for the state of alerts and incidents, one after the other. It
@@ -88,6 +90,9 @@ type asker struct {
 	added  chan struct{}
 	// quiet is until when the service wants nothing to be sent, for whatever reason.
 	quiet time.Time
+
+	// untraced is until when nobody asks for the alerts of incidents.
+	untraced time.Time
 }
 
 func newAsker(a *Alerts, receiver string, r integration.Refresher) *asker {
@@ -182,6 +187,7 @@ func (a *Alerts) Run(ctx context.Context) {
 			// Several servers don't look at the same moment.
 			for wait(ctx, staleEvery/2+rand.N(staleEvery)) {
 				q.addStale(ctx)
+				q.addUnlinked(ctx)
 			}
 		})
 	}
@@ -213,6 +219,10 @@ func (q *asker) run(ctx context.Context) {
 // ask asks until there is an answer or no hope for one. All others wait for that, because
 // a service that is away is away for them too.
 func (q *asker) ask(ctx context.Context, n question) {
+	if n.alerts {
+		q.trace(ctx, n.fingerprint)
+		return
+	}
 	for attempt := range askAttempts {
 		if d := q.held(); d > 0 && !wait(ctx, d) {
 			return
@@ -265,7 +275,13 @@ func (q *asker) once(ctx context.Context, n question) error {
 			q.site = cmp.Or(siteOf(s.SourceURL), q.site)
 		}
 	}
-	return q.alerts.refreshed(asking, q.receiver, s)
+	if err := q.alerts.refreshed(asking, q.receiver, s); err != nil {
+		return err
+	}
+	if n.kind == integration.IncidentSignal && q.tracer() != nil {
+		q.add(question{kind: n.kind, fingerprint: n.fingerprint, alerts: true})
+	}
+	return nil
 }
 
 // errOtherAccount is for incidents that the service can't know with this credential. They
@@ -361,6 +377,9 @@ func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.S
 	return a.DB.InTx(ctx, func(tx pgx.Tx) error {
 		u, err := a.begin(ctx, tx, receiver)
 		if err != nil {
+			return err
+		}
+		if err := u.link(ctx, s); err != nil {
 			return err
 		}
 		// Most answers have nothing new.

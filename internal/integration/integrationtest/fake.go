@@ -163,6 +163,19 @@ func status(code int, header ...string) func(http.ResponseWriter, *http.Request,
 	}
 }
 
+// smaller refuses what has more bytes.
+func smaller(limit int) func(http.ResponseWriter, *http.Request, http.Handler) {
+	return func(w http.ResponseWriter, r *http.Request, service http.Handler) {
+		body, _ := io.ReadAll(r.Body)
+		if len(body) > limit {
+			status(http.StatusRequestEntityTooLarge)(w, r, service)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		service.ServeHTTP(w, r)
+	}
+}
+
 const retryAfter = 7 * time.Second
 
 // failures don't include an answer that can't be read, because some services answer with

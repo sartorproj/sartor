@@ -280,6 +280,9 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 	if d := a.doors[receiver]; err == nil && len(list) > 0 && a.asking[receiver] != nil && !integration.Receives(d.receiver) && (page.Account != "" || state.account == "") {
 		a.asking[receiver].proven.Store(true)
 	}
+	if err == nil {
+		a.asking[receiver].addUnlinked(ctx)
+	}
 	return err
 }
 

@@ -831,6 +831,7 @@ func (e IncidentState) Valid() bool {
 // Defines values for IntegrationKind.
 const (
 	IntegrationAlerts     IntegrationKind = "alerts"
+	IntegrationForwarding IntegrationKind = "forwarding"
 	IntegrationLogs       IntegrationKind = "logs"
 	IntegrationMessaging  IntegrationKind = "messaging"
 	IntegrationMetrics    IntegrationKind = "metrics"
@@ -841,6 +842,8 @@ const (
 func (e IntegrationKind) Valid() bool {
 	switch e {
 	case IntegrationAlerts:
+		return true
+	case IntegrationForwarding:
 		return true
 	case IntegrationLogs:
 		return true
@@ -1740,7 +1743,7 @@ type AlertMatch struct {
 	Severities *[]AlertSeverity   `json:"severities,omitempty"`
 }
 
-// AlertMessage Where a message about the alert went.
+// AlertMessage Where a message about the alert went, or the alert itself if it is forwarded.
 type AlertMessage struct {
 	// At When it was sent, when Sartor gave up, or since when it waits.
 	At time.Time `json:"at"`
@@ -3789,6 +3792,23 @@ type ForecastTrigger struct {
 //     write to Git, such as `RecommendOnly`, `WriteBackOff`, `Paused` or `Ignored`.
 type ForecastTriggerState string
 
+// ForwardingStatus How sending alerts on to a service goes.
+type ForwardingStatus struct {
+	// Failed How many Sartor gave up on in the last day.
+	Failed int `json:"failed"`
+
+	// LastError The last problem, also if it is over.
+	LastError   *string    `json:"lastError,omitempty"`
+	LastErrorAt *time.Time `json:"lastErrorAt,omitempty"`
+	LastSentAt  *time.Time `json:"lastSentAt,omitempty"`
+
+	// PausedUntil Nothing is sent before, because the service is away or wants fewer requests.
+	PausedUntil *time.Time `json:"pausedUntil,omitempty"`
+
+	// Waiting How many alerts and ends of alerts are to be sent.
+	Waiting int `json:"waiting"`
+}
+
 // Freight What a stage of Kargo gets.
 type Freight struct {
 	Alias   *string          `json:"alias,omitempty"`
@@ -3924,6 +3944,8 @@ type IdentityProvider struct {
 
 // Incident defines model for Incident.
 type Incident struct {
+	// AlertID The `id` of the alert that Sartor forwarded to the service, if that opened the incident.
+	AlertID *string    `json:"alertId,omitempty"`
 	EndedAt *time.Time `json:"endedAt,omitempty"`
 
 	// ExternalID What the service calls it.
@@ -3983,6 +4005,7 @@ type IntegrationCluster struct {
 }
 
 // IntegrationKind What it is for: `messaging` posts messages, `alerts` sends alerts to Sartor,
+// `forwarding` gets the alerts from Alertmanager with what Sartor found out about them,
 // `metrics` and `logs` are read, and `promotions` are read by the agents.
 type IntegrationKind string
 
@@ -4022,10 +4045,13 @@ type IntegrationStatus struct {
 	Clusters *[]IntegrationCluster `json:"clusters,omitempty"`
 
 	// ConfiguredBy `environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others.
-	ConfiguredBy string            `json:"configuredBy"`
-	DocsURL      string            `json:"docsURL"`
-	ID           string            `json:"id"`
-	Kinds        []IntegrationKind `json:"kinds"`
+	ConfiguredBy string `json:"configuredBy"`
+	DocsURL      string `json:"docsURL"`
+
+	// Forwarding How sending alerts on to a service goes.
+	Forwarding *ForwardingStatus `json:"forwarding,omitempty"`
+	ID         string            `json:"id"`
+	Kinds      []IntegrationKind `json:"kinds"`
 
 	// LastPollAt When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
 	LastPollAt *time.Time `json:"lastPollAt,omitempty"`

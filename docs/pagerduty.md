@@ -1,6 +1,6 @@
 # PagerDuty
 
-Sartor reads which incidents there are from PagerDuty, and shows them in the [API v2](api-v2.md) under `/api/v2/incidents`. It only reads. It never changes anything in PagerDuty.
+Sartor reads which incidents there are from PagerDuty, and shows them in the [API v2](api-v2.md) under `/api/v2/incidents`. It only reads. It never changes anything in PagerDuty. Sartor can also [send alerts there](alert-enrichment.md), which has its own settings.
 
 You need Sartor's server with a [database](database.md). There are two ways, and they can be combined:
 
@@ -102,6 +102,7 @@ With an API key, Sartor also asks PagerDuty for the state of an incident a few s
 - **Severity** comes from the priority: `P1` is `critical`, `P2` and `P3` are `warning`, `P4` and `P5` are `info`, and [names such as `Critical` or `Low`](incident-io.md#alerts) work too. Without a priority that Sartor knows, a high urgency is `critical` and a low one is `warning`.
 - **Gone.** When PagerDuty doesn't show an incident to the API key any more, nobody knows its state. It is `unknown` then, `restricted` is `true`, and Sartor removes its title and link.
 - **Kept** are incidents for 90 days after their end, or after the last news if the state is `unknown`.
+- **From Sartor.** If [Sartor sent the alert](alert-enrichment.md#reading-incidents), the incident has its id in `alertId`.
 
 Incidents have no cluster, so `/incidents` needs a key of Sartor for all clusters and namespaces. Any role will do.
 
