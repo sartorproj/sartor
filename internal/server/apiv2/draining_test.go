@@ -19,12 +19,14 @@ package apiv2
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
@@ -58,6 +60,9 @@ func TestDraining_Answers(t *testing.T) {
 	var one NodeDrain
 	c.get("/clusters/east/drains/d1", &one, admin...)
 	assert.Equal(t, *d.Current, one)
+	rig.fleet.WriteToGit = true
+	c.problemOf(c.sendBody(http.MethodPut, "/clusters/east/draining", `{"mode": "on", "maxNodesPerDay": 3, "readyTimeoutSeconds": 300, "removalTimeoutSeconds": 1800, "allowSelfApproval": false}`, admin...),
+		"/clusters/east/draining", http.StatusConflict, auth.CodeNoApprovals)
 	c.problem("/clusters/east/drains/none", http.StatusNotFound, auth.CodeNotFound, admin...)
 	c.problem("/clusters/nowhere/draining", http.StatusNotFound, auth.CodeNotFound, admin...)
 
@@ -71,4 +76,49 @@ func TestDraining_Answers(t *testing.T) {
 		c.problem(path, http.StatusForbidden, auth.CodeForbidden, key...)
 	}
 	newTester(t, Options{}).problem("/clusters/east/draining", http.StatusNotImplemented, auth.CodeAgentsRequired)
+	recommends := newTesterFor(t, Options{Agents: rig.handler.Agents, Database: rig.db}, rig.k8s)
+	recommends.problem("/clusters/east/draining", http.StatusNotImplemented, auth.CodeAgentsRequired, admin...)
+	const fixes = "/clusters/east/blocker-fixes"
+	recommends.problemOf(recommends.sendBody(http.MethodPost, fixes, `{"code": "doNotDisrupt", "object": {"kind": "Deployment", "namespace": "shop", "name": "example"}}`, admin...),
+		fixes, http.StatusNotImplemented, auth.CodeAgentsRequired)
+}
+
+// TestDraining_DatabaseAway loses the database at every message. The answer is complete or says so, and
+// what was asked for happens once.
+func TestDraining_DatabaseAway(t *testing.T) {
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	db := databasetest.Connect(t, proxy.URL)
+	c := newHidingTesterOn(t, db)
+	admin := keyFor(t, db, apikey.Key{Role: access.Admin})
+	exec := func(sql string) {
+		_, err := db.Exec(t.Context(), sql)
+		require.NoError(t, err)
+	}
+	const settings, nodes = "/clusters/east/draining", "/clusters/east/drains"
+	assert.Equal(t, auth.CodeDrainingOff, c.problemOf(c.sendBody(http.MethodPost, nodes, `{"node": "node-a"}`, admin...), nodes, http.StatusConflict, auth.CodeDrainingOff).Code)
+	exec("UPDATE agents SET capabilities = array_append(capabilities, 'drain/v1') WHERE cluster_id = (SELECT id FROM clusters WHERE name = 'east')")
+	again := func(method, path, body string, ok int) {
+		t.Run(method+" "+path, func(t *testing.T) {
+			lost := 0
+			for n := 1; n <= 40; n++ {
+				proxy.CutAt(n)
+				code := c.sendBody(method, path, body, admin...).Code
+				proxy.Restore()
+				if code != ok {
+					assert.Equal(t, http.StatusServiceUnavailable, code)
+					lost++
+				}
+			}
+			assert.NotZero(t, lost)
+			require.Eventually(t, func() bool { return c.sendBody(method, path, body, admin...).Code == ok }, 10*time.Second, 10*time.Millisecond)
+		})
+	}
+	again(http.MethodPut, settings, `{"mode": "dryRun", "maxNodesPerDay": 3, "readyTimeoutSeconds": 300, "removalTimeoutSeconds": 1800, "allowSelfApproval": false}`, http.StatusOK)
+	again(http.MethodPost, nodes, `{"node": "node-a"}`, http.StatusAccepted)
+	exec(`INSERT INTO node_drains (id, cluster_id, node, state, plan, dry_run, sent_at)
+		SELECT 'd1', id, 'node-a', 'running', '{"node": "node-a", "nodeUid": "u", "collectedAt": "2026-01-01T00:00:00Z", "stay": [], "blockers": [], "evict": []}', false, now() FROM clusters WHERE name = 'east'`)
+	again(http.MethodGet, settings, "", http.StatusOK)
+	again(http.MethodGet, nodes+"/d1", "", http.StatusOK)
+	again(http.MethodPost, nodes+"/d1/stop", `{"message": "not now"}`, http.StatusOK)
+	assert.Equal(t, 1, countOf(t, db, "audit_events WHERE action = 'drain.stop'"))
 }

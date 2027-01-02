@@ -1211,6 +1211,13 @@ func TestHub_Drains(t *testing.T) {
 		SELECT 'd1', id, 'a', 'running', '{"node": "a", "evict": [], "stay": [], "blockers": []}', false, now() FROM clusters`)
 	require.NoError(t, err)
 	now := timestamppb.Now()
+	// PostgreSQL can't keep this one, which mustn't end the connection.
+	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: &agentv1.DrainReport{Drains: []*agentv1.Drain{
+		{Drain: "d1", Node: "a", NodeUid: "uid-a", Digest: "digest", Phase: agentv1.DrainPhase_DRAIN_PHASE_EVICTING, Message: "a\x00b", StartedAt: now, UpdatedAt: now},
+	}}}})
+	require.Eventually(t, func() bool {
+		return strings.Contains(f.logs.String(), "can't keep what the agent said about its drains")
+	}, 10*time.Second, 20*time.Millisecond)
 	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: &agentv1.DrainReport{Drains: []*agentv1.Drain{
 		{Drain: "d1", Node: "a", NodeUid: "uid-a", Digest: "digest", Phase: agentv1.DrainPhase_DRAIN_PHASE_ENDED, Result: agentv1.DrainResult_DRAIN_RESULT_REMOVED, StartedAt: now, UpdatedAt: now, EndedAt: now},
 	}}}})

@@ -43,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -355,10 +356,16 @@ func (w *world) agent(id string, change ...func(*timing)) *agent {
 	a := &agent{w: w}
 	c := interceptor.NewClient(direct, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
-			return errors.Join(a.on("get"), c.Get(ctx, key, o, opts...))
+			if err := a.on("get"); err != nil {
+				return err
+			}
+			return c.Get(ctx, key, o, opts...)
 		},
 		List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
-			return errors.Join(a.on("list"), c.List(ctx, l, opts...))
+			if err := a.on("list"); err != nil {
+				return err
+			}
+			return c.List(ctx, l, opts...)
 		},
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 			if err := a.on("create"); err != nil {
@@ -780,6 +787,9 @@ func TestNotStarted(t *testing.T) {
 		"another cluster": {func(m *agentv1.StartDrain) { m.ClusterUid = "x" }, "another cluster"},
 		"too old":         {func(m *agentv1.StartDrain) { m.SentAt = timestamppb.New(time.Now().Add(-time.Hour)) }, "too old"},
 		"over":            {func(m *agentv1.StartDrain) { m.StartBefore = timestamppb.New(time.Now().Add(-time.Second)) }, "is over"},
+		"no digest":       {func(m *agentv1.StartDrain) { m.Digest = "" }, "no digest"},
+		"never sent":      {func(m *agentv1.StartDrain) { m.SentAt = nil }, "valid times"},
+		"much later":      {func(m *agentv1.StartDrain) { m.StartBefore = timestamppb.New(time.Now().Add(48 * time.Hour)) }, "within 24 hours"},
 		"no budget":       {func(m *agentv1.StartDrain) { m.MaxPerDay = 0 }, "nodes per day"},
 		"no times":        {func(m *agentv1.StartDrain) { m.ReadyTimeout = nil }, "timeouts"},
 		"no label":        {func(m *agentv1.StartDrain) { m.Drain = "-x" }, "valid id"},
@@ -1031,4 +1041,218 @@ func TestCordonOf(t *testing.T) {
 		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{ManagedFields: r.fields}, Spec: corev1.NodeSpec{Unschedulable: r.cordoned}}
 		assert.Equal(t, r.want, cordonOf(n), name)
 	}
+}
+
+// The server asks for a plan with a query, whose answer can come in parts.
+func TestQuery(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a", "b")
+	a := w.agent("one")
+	timeout := 20 * time.Second
+	ask := func(q *agentv1.DrainPlanQuery) (*consolidation.DrainAnswer, agentv1.QueryError) {
+		t.Helper()
+		var data []byte
+		var last *agentv1.QueryResult
+		a.Run(t.Context(), &agentv1.Query{Id: 7, Timeout: durationpb.New(timeout), Query: &agentv1.Query_DrainPlan{DrainPlan: q}}, func(r *agentv1.QueryResult) error {
+			assert.EqualValues(t, 7, r.GetId())
+			data, last = append(data, r.GetData()...), r
+			return nil
+		})
+		require.NotNil(t, last)
+		if last.GetError() != agentv1.QueryError_QUERY_ERROR_UNSPECIFIED {
+			return nil, last.GetError()
+		}
+		require.True(t, last.GetLast())
+		var out consolidation.DrainAnswer
+		require.NoError(t, json.Unmarshal(data, &out))
+		return &out, 0
+	}
+	got, _ := ask(&agentv1.DrainPlanQuery{Nodes: []string{"a"}, Only: true})
+	require.NotNil(t, got.Plan)
+	assert.Equal(t, a.planOf("a").Digest(), got.Plan.Digest())
+	got, _ = ask(&agentv1.DrainPlanQuery{Skip: []string{"a"}})
+	assert.Nil(t, got.Plan, "the agent runs on b, and c is empty")
+	assert.Len(t, got.Blocked, 2)
+
+	timeout = time.Nanosecond
+	_, failed := ask(&agentv1.DrainPlanQuery{})
+	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, failed)
+	timeout = 20 * time.Second
+	a.dead.Store(true)
+	_, failed = ask(&agentv1.DrainPlanQuery{})
+	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_UNREACHABLE, failed)
+	assert.False(t, w.getNode("a").Spec.Unschedulable, "a question changes nothing")
+}
+
+// TestRequestsFail has every request of a drain fail in turn, with all others for a moment. However that
+// ends, no node stays cordoned, and no pod goes that wasn't the next one.
+func TestRequestsFail(t *testing.T) {
+	// Every third one is enough to get all parts of a drain, and all of them take minutes.
+	const workers, step = 4, 3
+	for worker := range workers {
+		t.Run(fmt.Sprint(worker), func(t *testing.T) {
+			w := newWorld(t)
+			w.lazy.Store(true)
+			w.deployment("web", "b")
+			a := w.agent("one", func(t *timing) {
+				t.look, t.ready, t.removal = 100*time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
+			})
+			reached := true
+			for n := 1 + worker*step; reached; n += workers * step {
+				require.NoError(t, client.IgnoreNotFound(w.admin.Delete(t.Context(), &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: LeaseName}})))
+				web := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"}}
+				require.True(t, w.get(web))
+				name := fmt.Sprintf("web-5d9-first%d", n)
+				w.pod("shop", name, "a", web)
+				w.scaleTo("web", *web.Spec.Replicas+1)
+				before := map[types.UID]bool{}
+				w.eventually(func() bool {
+					clear(before)
+					for _, p := range w.pods() {
+						if !isReady(&p) {
+							return false
+						}
+						before[p.UID] = true
+					}
+					return len(a.planOf("a").Blockers) == 0
+				}, "not ready")
+				id := fmt.Sprintf("d%d", n)
+				m := a.order(id, func(m *agentv1.StartDrain) { m.RemovalTimeout = durationpb.New(200 * time.Millisecond) })
+				var requests atomic.Int32
+				var since atomic.Pointer[time.Time]
+				a.setBefore(func(string) error {
+					if int(requests.Add(1)) == n {
+						now := time.Now()
+						since.Store(&now)
+					}
+					if at := since.Load(); at != nil && time.Since(*at) < 200*time.Millisecond {
+						return errDead
+					}
+					return nil
+				})
+				if a.Begin(t.Context(), m) != nil {
+					w.eventually(func() bool { return a.Begin(t.Context(), m) == nil }, "it never begins")
+				}
+				r := w.until(id, Ended)
+				assert.NotEqual(t, Removed, r.Result)
+				w.eventually(func() bool { return !w.getNode("a").Spec.Unschedulable }, "request %d: the node stays cordoned", n)
+				w.assertFree()
+				for _, p := range w.pods() {
+					delete(before, p.UID)
+				}
+				assert.LessOrEqual(t, len(before), 1, "request %d: other pods went", n)
+				reached = since.Load() != nil
+				a.setBefore(nil)
+				for _, p := range w.pods() {
+					if p.Name == name {
+						w.scaleTo("web", *web.Spec.Replicas)
+						require.NoError(t, client.IgnoreNotFound(w.admin.Delete(t.Context(), &p, client.GracePeriodSeconds(0))))
+					}
+				}
+			}
+		})
+	}
+}
+
+// The empty node waits for its autoscaler. No other one goes meanwhile, and whoever takes its cordon over keeps it.
+func TestTakenOverWhileWaiting(t *testing.T) {
+	w := newWorld(t)
+	w.lazy.Store(true)
+	w.deployment("web", "a", "b")
+	a := w.agent("one")
+	require.NoError(t, a.Begin(t.Context(), a.order("d1", func(m *agentv1.StartDrain) { m.RemovalTimeout = durationpb.New(time.Minute) })))
+	w.until("d1", Waiting)
+	err := a.Begin(t.Context(), a.orderFor("b", "d2"))
+	require.Error(t, err)
+	assert.True(t, apply.Refused(err), err)
+	assert.Nil(t, w.stored("d2"))
+	w.cordon("a", false)
+	w.cordon("a", true)
+	w.ended("d1", Left, TakenOver)
+	assert.True(t, w.getNode("a").Spec.Unschedulable)
+}
+
+// Nobody waits for the pods of a workload that was deleted meanwhile.
+func TestWorkloadDeletedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a", "b")
+	a := w.agent("one")
+	w.unready.Store(true)
+	require.NoError(t, a.Begin(t.Context(), a.order("d1", func(m *agentv1.StartDrain) { m.ReadyTimeout = durationpb.New(20 * time.Second) })))
+	w.eventually(func() bool { r := w.stored("d1"); return len(r.Pods) > 0 && r.Pods[0].State == PodGone }, "nothing was evicted")
+	require.NoError(t, w.admin.Delete(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"}}))
+	w.ended("d1", Removed, "")
+}
+
+func TestCut(t *testing.T) {
+	assert.Equal(t, "short", cut("short"))
+	assert.Len(t, []rune(cut(strings.Repeat("ä", 2*maxMessage))), maxMessage)
+}
+
+// TestRequestsRefused has Kubernetes refuse one kind of request, once or for good.
+func TestRequestsRefused(t *testing.T) {
+	nodes, pods := schema.GroupResource{Resource: "nodes"}, schema.GroupResource{Resource: "pods"}
+	for name, r := range map[string]struct {
+		request string
+		times   int32
+		err     error
+		result  Result
+		reason  Reason
+		message string
+	}{
+		"the cordon":                   {"patch", 1, apierrors.NewForbidden(nodes, "a", nil), NotStarted, Failed, "couldn't be cordoned"},
+		"the cordon of a changed node": {"patch", 2, apierrors.NewConflict(nodes, "a", nil), Removed, "", ""},
+		"an eviction":                  {"evict", 1, apierrors.NewForbidden(pods, "web", nil), RolledBack, Failed, "couldn't be evicted"},
+		"an eviction without the pod":  {"evict", 1, apierrors.NewNotFound(pods, "web"), RolledBack, NotReady, "didn't stop in time"},
+		"an eviction for now":          {"evict", 2, apierrors.NewTooManyRequests("a budget", 0), Removed, "", ""},
+		"to read pods":                 {"list", 1 << 20, errDead, RolledBack, Blocked, "the process is gone"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.deployment("web", "a", "b")
+			a := w.agent("one", func(t *timing) { t.ready = 300 * time.Millisecond })
+			m := a.order("d1", func(m *agentv1.StartDrain) { m.ReadyTimeout = durationpb.New(time.Second) })
+			var times atomic.Int32
+			var cordoned atomic.Bool
+			a.setBefore(func(what string) error {
+				if what == r.request && (what != "list" || cordoned.Load()) && times.Add(1) <= r.times {
+					return r.err
+				}
+				if what == "patch" {
+					cordoned.Store(true)
+				}
+				return nil
+			})
+			require.NoError(t, a.Begin(t.Context(), m))
+			if r.request == "list" {
+				w.until("d1", RollingBack)
+				time.Sleep(time.Second)
+				assert.True(t, w.getNode("a").Spec.Unschedulable, "nobody can know whose cordon it is, so the agent keeps trying")
+				a.setBefore(nil)
+			}
+			got := w.until("d1", Ended)
+			assert.Equal(t, []any{r.result, r.reason}, []any{got.Result, got.Reason}, got.Message)
+			assert.Contains(t, got.Message, r.message)
+			if r.result != Removed {
+				w.assertFree()
+			}
+		})
+	}
+}
+
+// An autoscaler that has begun to remove the node gets more time for it.
+func TestRemovalTakesLong(t *testing.T) {
+	w := newWorld(t)
+	w.lazy.Store(true)
+	w.deployment("web", "a", "b")
+	a := w.agent("one")
+	require.NoError(t, a.Begin(t.Context(), a.order("d1", func(m *agentv1.StartDrain) { m.RemovalTimeout = durationpb.New(3 * time.Second) })))
+	w.until("d1", Waiting)
+	n := w.getNode("a")
+	patch := client.MergeFrom(n.DeepCopy())
+	n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: "ToBeDeletedByClusterAutoscaler", Effect: corev1.TaintEffectNoSchedule})
+	require.NoError(t, w.admin.Patch(t.Context(), n, patch))
+	require.Never(t, func() bool { return w.stored("d1").Phase == Ended }, 4*time.Second, 100*time.Millisecond, "it is being removed")
+	w.lazy.Store(false)
+	w.ended("d1", Removed, "")
 }

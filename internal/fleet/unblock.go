@@ -160,6 +160,12 @@ func (f *Fleet) unblockInGit(
 		}
 		return refused
 	})
+	switch {
+	case errors.Is(err, errNotSeen):
+		err = &NotInGitError{fmt.Sprintf("The agent doesn't see %s any more", w)}
+	case errors.Is(err, errNotAnalyzed):
+		err = &NotInGitError{fmt.Sprintf("Sartor hasn't analyzed %s yet. Try again in a minute", w)}
+	}
 	return pr, created, err
 }
 

@@ -76,8 +76,16 @@ func TestSetUnblock(t *testing.T) {
 		},
 		"budget":                  {unblockFile, budget, replace("minAvailable: 2 #", "maxUnavailable: 1 #")},
 		"budget that allows none": {replace("minAvailable: 2", "maxUnavailable: 0"), budget, replace("minAvailable: 2", "maxUnavailable: 1")},
-		"budget in percent":       {replace("minAvailable: 2", "minAvailable: 100%"), budget, replace("minAvailable: 2", "maxUnavailable: 1")},
-		"budget that is fine":     {replace("minAvailable: 2", "maxUnavailable: 1"), budget, replace("minAvailable: 2", "maxUnavailable: 1")},
+		"budget with both":        {replace("  minAvailable: 2", "  maxUnavailable: 0\n  minAvailable: 2"), budget, replace("minAvailable: 2 # all of them", "maxUnavailable: 1")},
+		"changes an annotation": {
+			replace("        team: shop", "        "+volumes+": cache\n        team: shop"), add, replace("        team: shop", "        "+volumes+": \"cache,tmp\"\n        team: shop"),
+		},
+		"removes the metadata of the pods": {
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    metadata:\n      annotations:\n        " + safe + ": \"false\"\n    spec:\n      containers: []\n", remove,
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers: []\n",
+		},
+		"budget in percent":   {replace("minAvailable: 2", "minAvailable: 100%"), budget, replace("minAvailable: 2", "maxUnavailable: 1")},
+		"budget that is fine": {replace("minAvailable: 2", "maxUnavailable: 1"), budget, replace("minAvailable: 2", "maxUnavailable: 1")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := SetUnblock([]byte(tt.content), tt.u)
@@ -111,6 +119,9 @@ func TestSetUnblock(t *testing.T) {
 		"Helm values":            {"replicas: 2\n", remove, "no Deployment web"},
 		"a variable":             {replace("minAvailable: 2", "minAvailable: ${least}"), budget, "comes from a variable"},
 		"an annotation variable": {replace(`"false"`, "${safe}"), remove, "comes from a variable"},
+		"no YAML":                {"a: [", remove, ""},
+		"no spec":                {"apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: web}\n", budget, "no spec"},
+		"no pod template":        {"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec: {replicas: 1}\n", remove, "no pod template"},
 		"no limits":              {replace("  minAvailable: 2 # all of them\n", ""), budget, "neither"},
 		"a merge": {
 			"x: &x {" + safe + ": \"false\", a: b}\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    metadata:\n      annotations:\n        <<: *x\n        " + safe + ": \"false\"\n        c: d\n",

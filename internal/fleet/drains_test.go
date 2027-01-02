@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agent/drain"
@@ -40,7 +41,10 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/drains"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/incluster"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/server/agents"
 )
 
@@ -62,17 +66,22 @@ type drainRig struct {
 	*testing.T
 	db     *database.DB
 	fleet  *Fleet
+	agents *fleettest.Agents
 	agent  *fleettest.Drainer
 	people approvers
 }
 
 func newDrainRig(t *testing.T) *drainRig {
 	t.Helper()
-	db := databasetest.New(t)
+	return newDrainRigOn(t, databasetest.New(t))
+}
+
+func newDrainRigOn(t *testing.T, db *database.DB) *drainRig {
+	t.Helper()
 	require.NoError(t, clusters.NewStore(db).Create(t.Context(), "east", annDrains))
 	connected := fleettest.NewAgents()
 	connected.Connect("east", "")
-	r := &drainRig{T: t, db: db, agent: connected.Drain("east"), people: approvers{"usr_ann": true, "usr_bob": true}}
+	r := &drainRig{T: t, db: db, agents: connected, agent: connected.Drain("east"), people: approvers{"usr_ann": true, "usr_bob": true}}
 	r.fleet = New(Options{DB: db, Clusters: clusters.NewStore(db), Agents: connected, People: r.people, WriteToGit: true})
 	return r
 }
@@ -742,4 +751,375 @@ func TestNextTo(t *testing.T) {
 	assert.True(t, nextTo("shop/values.yaml", "shop/templates/budget.yaml"))
 	assert.False(t, nextTo("shop/web.yaml", "shop-two/budget.yaml"))
 	assert.False(t, nextTo("shop/web.yaml", "budget.yaml"))
+}
+
+// TestDrain_DatabaseAway loses the database at every message of everything that a server does with a
+// drain. What failed has changed nothing, so that it can be done again, and nothing happens twice.
+func TestDrain_DatabaseAway(t *testing.T) {
+	url := databasetest.URL(t)
+	r := newDrainRigOn(t, databasetest.Connect(t, url))
+	proxy := databasetest.NewProxy(t, url)
+	lossy := New(Options{DB: databasetest.Connect(t, proxy.URL), Clusters: r.fleet.Clusters, Agents: r.agents, People: r.people, WriteToGit: true})
+	always := func(what string, do func(ctx context.Context, f *Fleet) error) {
+		t.Helper()
+		for n := 1; n < 100; n++ {
+			r.later()
+			proxy.CutAt(n)
+			err := do(t.Context(), lossy)
+			cut := proxy.IsCut()
+			proxy.Restore()
+			if err == nil {
+				require.Greater(t, n, 1, what)
+				return
+			}
+			require.True(t, cut, "%s: %v", what, err)
+		}
+		require.Fail(t, what+" never works")
+	}
+	step := func(ctx context.Context, f *Fleet) error {
+		return f.drainIn(ctx, clusters.Place{Name: "east", UID: "uid-east"})
+	}
+	until := func(what string, is func() bool) {
+		t.Helper()
+		for range 20 {
+			if is() {
+				return
+			}
+			always(what, step)
+		}
+		require.Fail(t, what)
+	}
+	save := func(mode drains.Mode) {
+		t.Helper()
+		always("saving the settings", func(ctx context.Context, f *Fleet) error {
+			s := drains.Defaults()
+			s.Mode = mode
+			return f.Drains.Save(ctx, "east", s, annDrains)
+		})
+	}
+	planned := func() bool { d := r.current(); return d != nil && d.State == drains.Planned }
+	report := func(rec *drain.Record) {
+		t.Helper()
+		always("keeping a report", func(ctx context.Context, f *Fleet) error {
+			return f.DB.InTx(ctx, func(tx pgx.Tx) error {
+				var id int64
+				if err := tx.QueryRow(ctx, "SELECT id FROM clusters WHERE name = 'east'").Scan(&id); err != nil {
+					return err
+				}
+				return f.Drains.Report(ctx, tx, id, &agentv1.DrainReport{Drains: []*agentv1.Drain{rec.Proto()}})
+			})
+		})
+	}
+	decide := func(approve bool) {
+		t.Helper()
+		d := r.current()
+		always("deciding", func(ctx context.Context, f *Fleet) error {
+			return f.Drains.Decide(ctx, "east", approval.Decision{Change: d.ID, Digest: d.Approval.Digest, Approve: approve, Person: "usr_ann", Comment: "fine"})
+		})
+	}
+
+	blocked := planFor("x", "db")
+	blocked.Blockers = []consolidation.DrainBlocker{{Code: consolidation.CodeNoRoom, Message: "no room"}}
+	r.agent.Plan(blocked)
+	r.agent.Plan(planFor("a", "web"))
+	save(drains.On)
+	until("finding a node", planned)
+	first := r.current()
+	assert.Equal(t, "a", first.Node)
+
+	r.agent.Plan(planFor("a", "web", "api"))
+	until("making the plan again", func() bool { return len(r.current().Plan.Evict) == 2 })
+	assert.Equal(t, first.ID, r.current().ID)
+	decide(true)
+	until("starting", func() bool { return r.current().State == drains.Running })
+	started := r.agent.Started()
+	require.NotEmpty(t, started)
+	for _, m := range started {
+		assert.Equal(t, []string{first.ID, r.get(first.ID).Plan.Digest()}, []string{m.GetDrain(), m.GetDigest()}, "it is the same order again")
+	}
+	report(record(first, drain.Evicting))
+	always("stopping", func(ctx context.Context, f *Fleet) error {
+		return f.Drains.Stop(ctx, "east", first.ID, bobDrains, "not now")
+	})
+	always("telling the agent", step)
+	assert.NotEmpty(t, r.agent.Stopped())
+	end := record(first, drain.Ended)
+	end.Result, end.Reason = drain.RolledBack, drain.Stopped
+	report(end)
+	assert.Equal(t, drain.RolledBack, r.get(first.ID).Result)
+
+	// Somebody asks for a node, decides against it, and then wants one that can't go.
+	wanted := func(node string) {
+		t.Helper()
+		always("asking for a node", func(ctx context.Context, f *Fleet) error {
+			return f.Drains.Request(ctx, "east", drains.Wanted{Node: node, By: bobDrains})
+		})
+	}
+	wanted("a")
+	until("planning for it", func() bool { return planned() && r.current().By != nil })
+	decide(false)
+	assert.Nil(t, r.current())
+	wanted("x")
+	until("planning for what can't go", func() bool {
+		last, err := r.fleet.Drains.Last(t.Context(), "east", 1)
+		require.NoError(t, err)
+		return last[0].Result == drains.ResultBlocked
+	})
+	r.agent.Plan(planFor("b", "job"))
+	until("finding another node", planned)
+	second := r.current()
+	wanted("a")
+	until("making room", func() bool { return planned() && r.current().Node == "a" })
+	assert.Equal(t, drains.ResultWithdrawn, r.get(second.ID).Result)
+	r.exec("UPDATE approvals SET expires_at = now() - interval '1 minute' WHERE state = 'pending'")
+	always("sweeping", func(ctx context.Context, f *Fleet) error { return f.Drains.Sweep(ctx) })
+	assert.Nil(t, r.current())
+	save(drains.Off)
+
+	count := map[string]int{}
+	for _, a := range r.events() {
+		count[a]++
+	}
+	for _, a := range []string{"drain.starting", "drain.started", "drain.stop", "drain.ended", "approval.approve", "approval.reject"} {
+		assert.Equal(t, 1, count[a], a)
+	}
+	assert.Equal(t, 3, count["drain.request"])
+}
+
+// What a node costs is in its plan, and the agent begins with the most expensive one.
+func TestDrain_Prices(t *testing.T) {
+	f := newFixture(t)
+	east := f.cluster("east", nil)
+	agent, server := f.agents.Drain("east"), f.checker()
+	server.Drains.People = approvers{"usr_ann": true}
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3), collecttest.NodesAt)
+	f.check(server)
+	agent.Plan(planFor("node-1", "web"))
+	s := drains.Defaults()
+	s.Mode = drains.DryRun
+	require.NoError(t, server.Drains.Save(t.Context(), "east", s, annDrains))
+	require.NoError(t, server.drainIn(t.Context(), clusters.Place{Name: "east", UID: "uid-east"}))
+	assert.ElementsMatch(t, []string{"node-0", "node-1", "node-2"}, agent.Queries()[0].GetNodes())
+	d, err := server.Drains.Current(t.Context(), "east")
+	require.NoError(t, err)
+	require.NotNil(t, d.Price)
+	assert.InDelta(t, 4*0.04*730, d.Price.PerMonth, 1e-6)
+}
+
+// The blockers of the report, which are there without any plan, can be fixed in Git too.
+func TestUnblockable_Report(t *testing.T) {
+	f := newFixture(t)
+	east := f.cluster("east", nil)
+	server := f.checker()
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), collecttest.NodesAt)
+	f.check(server)
+	b := f.consolidation(server, "east").Report.Blockers[0]
+	got, err := server.Unblockable(t.Context(), "east", b.Code, b.Object)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "karpenter.sh/do-not-disrupt", got.Fix.Git.Annotation)
+	require.Len(t, got.Workloads, 1)
+	assert.Equal(t, "app-0", got.Workloads[0].Name)
+	got, err = server.Unblockable(t.Context(), "west", b.Code, b.Object)
+	require.NoError(t, err)
+	assert.Nil(t, got, "another cluster")
+}
+
+// brokenGit fails at one of its calls.
+type brokenGit struct {
+	*fakegit.Provider
+	at string
+}
+
+func (g brokenGit) fail(call string) error {
+	if g.at == call {
+		return errors.New("no " + call)
+	}
+	return nil
+}
+
+func (g brokenGit) FindOpenPullRequest(ctx context.Context, repository, head, base string) (*provider.PullRequest, error) {
+	if err := g.fail("list"); err != nil {
+		return nil, err
+	}
+	return g.Provider.FindOpenPullRequest(ctx, repository, head, base)
+}
+
+func (g brokenGit) GetBranchSHA(ctx context.Context, repository, branch string) (string, error) {
+	if err := g.fail("branch"); err != nil {
+		return "", err
+	}
+	return g.Provider.GetBranchSHA(ctx, repository, branch)
+}
+
+func (g brokenGit) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if err := g.fail("file"); err != nil {
+		return nil, err
+	}
+	return g.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+// CreatePullRequest can have another server be faster.
+func (g brokenGit) CreatePullRequest(ctx context.Context, req provider.CreatePRRequest) (*provider.PullRequest, error) {
+	pr, err := g.Provider.CreatePullRequest(ctx, req)
+	if err == nil && g.at == "create" {
+		return nil, provider.ErrAlreadyExists
+	}
+	return pr, err
+}
+
+func (g brokenGit) Commit(ctx context.Context, req provider.CommitRequest) (string, error) {
+	if err := g.fail("commit"); err != nil {
+		return "", err
+	}
+	return g.Provider.Commit(ctx, req)
+}
+
+func TestUnblockInGit_Refused(t *testing.T) {
+	a := newAsking(t)
+	a.git.SetFile("main", "east.yaml", unblockManifest)
+	api := consolidation.Object{Group: "apps", Kind: "Deployment", Namespace: appNamespace, Name: "api"}
+	b := &Unblocking{Code: consolidation.CodeNotSafeToEvict, Object: api, Workloads: []consolidation.Object{api}, Message: "why",
+		Fix: consolidation.Fix{Git: &consolidation.GitFix{Annotation: "example.com/safe", Value: "true"}}}
+	try := func(file string) (*provider.PullRequest, error) {
+		pr, _, err := a.server.UnblockInGit(t.Context(), "east", b, file)
+		return pr, err
+	}
+	var git *GitError
+	for _, at := range []string{"list", "branch", "file", "commit"} {
+		a.gitProvider = brokenGit{a.git, at}
+		a.server = a.fixture.server(a.db)
+		_, err := try("")
+		require.ErrorAs(t, err, &git, at)
+		assert.Empty(t, a.git.PullRequests())
+	}
+	a.gitProvider = brokenGit{a.git, "create"}
+	a.server = a.fixture.server(a.db)
+	pr, created, err := a.server.UnblockInGit(t.Context(), "east", b, "")
+	require.NoError(t, err)
+	require.NotNil(t, pr)
+	assert.False(t, created, "it is the one of the other server")
+	a.git.SetPRState(pr.Number, provider.StateClosed, false)
+	a.gitProvider = a.git
+	a.server = a.fixture.server(a.db)
+
+	var not *NotInGitError
+	refused := func(why string, file string, change func(*autoscalingv1alpha1.Tailoring)) {
+		t.Helper()
+		tl := written("api", "east.yaml")
+		change(tl)
+		a.east.Send(t, tl, deployment("api"), namespaceObject())
+		_, err := try(file)
+		require.ErrorAs(t, err, &not, why)
+		assert.ErrorContains(t, err, why)
+	}
+	refused("is paused", "", func(tl *autoscalingv1alpha1.Tailoring) { tl.Spec.Paused = true })
+	refused("doesn't know where", "", func(tl *autoscalingv1alpha1.Tailoring) { tl.Spec.WriteBack.Repository = "" })
+	refused("is made from values", "", func(tl *autoscalingv1alpha1.Tailoring) {
+		tl.Spec.WriteBack.Type, tl.Spec.WriteBack.HelmValuePath = autoscalingv1alpha1.WriteBackTypeHelm, "resources"
+	})
+	refused("there is no such file", "missing.yaml", func(*autoscalingv1alpha1.Tailoring) {})
+	assert.Len(t, a.git.PullRequests(), 1)
+	_, _, err = a.server.UnblockInGit(t.Context(), "east", &Unblocking{Fix: b.Fix}, "")
+	assert.ErrorAs(t, err, &not, "no workload")
+
+	a.east.Send(t, written("api", "east.yaml"))
+	_, err = try("")
+	require.ErrorAs(t, err, &not)
+	assert.ErrorContains(t, err, "doesn't see Deployment")
+	a.east.Send(t, written("api", "east.yaml"), deployment("api"), namespaceObject())
+	pr, err = try("")
+	require.NoError(t, err)
+	assert.Contains(t, pr.Body, "Sets the annotation `example.com/safe: \"true\"`")
+	a.git.MergePR(pr.Number, time.Now(), "abc")
+	a.git.SetFile("main", "east.yaml", strings.Replace(unblockManifest, "        team: example\n", "        team: example\n        example.com/safe: \"true\"\n", 1))
+	_, err = try("")
+	assert.ErrorContains(t, err, "in Git already")
+}
+
+func TestDrain_Settings(t *testing.T) {
+	for field, change := range map[string]func(*drains.Settings){
+		"mode":                  func(s *drains.Settings) { s.Mode = "maybe" },
+		"maxNodesPerDay":        func(s *drains.Settings) { s.MaxPerDay = 0 },
+		"readyTimeoutSeconds":   func(s *drains.Settings) { s.ReadyTimeout = time.Second },
+		"removalTimeoutSeconds": func(s *drains.Settings) { s.RemovalTimeout = 1000 * time.Hour },
+		"":                      func(*drains.Settings) {},
+	} {
+		s := drains.Defaults()
+		change(&s)
+		got, problem := s.Check()
+		assert.Equal(t, field, got)
+		assert.Equal(t, field == "", problem == "")
+	}
+}
+
+// Nobody can approve a plan that waited for too long, even when nothing has ended it yet.
+func TestDrain_DecidedTooLate(t *testing.T) {
+	r := newDrainRig(t)
+	r.save(drains.On)
+	r.agent.Plan(planFor("a", "web"))
+	r.step()
+	d := r.current()
+	require.NotNil(t, d)
+	r.exec("UPDATE approvals SET expires_at = now() - interval '1 second'")
+	require.ErrorIs(t, r.decide(d, annDrains, true), approval.ErrEnded)
+	nobody := &drains.Store{DB: r.db}
+	require.ErrorIs(t, nobody.Decide(t.Context(), "east", approval.Decision{Change: d.ID, Approve: true}), approval.ErrForbidden)
+	r.later()
+	r.step()
+	assert.Empty(t, r.agent.Started())
+	assert.NotEqual(t, drains.Running, r.get(d.ID).State)
+}
+
+// TestDrain_LateAnswers has answers of the agent that come when somebody has gone on already.
+func TestDrain_LateAnswers(t *testing.T) {
+	r := newDrainRig(t)
+	store := r.fleet.Drains
+	r.save(drains.On)
+	r.agent.Plan(planFor("a", "web"))
+	r.step()
+	gone := r.current()
+	require.NotNil(t, gone)
+	require.NoError(t, store.Checked(t.Context(), gone, nil))
+	assert.Equal(t, drains.ResultWithdrawn, r.get(gone.ID).Result)
+	assert.Equal(t, "The node is gone", r.get(gone.ID).Message)
+	require.NoError(t, store.Checked(t.Context(), gone, nil), "it has ended")
+
+	r.later()
+	r.step()
+	d := r.current()
+	require.NotNil(t, d)
+	require.NoError(t, r.decide(d, annDrains, true))
+	require.NoError(t, store.Checked(t.Context(), d, nil))
+	assert.Equal(t, drains.Planned, r.current().State, "the agent compares an approved plan itself")
+	r.exec("UPDATE drain_settings SET wanted_node = 'b', wanted_by = '{}'")
+	other := planFor("b", "api")
+	require.NoError(t, store.Answered(t.Context(), "east", drains.Wanted{Node: "b", By: bobDrains}, &other, nil))
+	assert.Equal(t, d.ID, r.current().ID, "an approved plan makes no room")
+	_, search, err := store.Settings(t.Context(), "east")
+	require.NoError(t, err)
+	assert.NotEmpty(t, search.Error)
+
+	r.step()
+	require.Equal(t, drains.Running, r.current().State)
+	require.NoError(t, store.Started(t.Context(), d, "no"))
+	assert.Equal(t, drains.Running, r.current().State, "it has begun")
+	require.NoError(t, store.Stop(t.Context(), "east", d.ID, annDrains, ""))
+	require.NoError(t, store.Stopped(t.Context(), d, "unknown"))
+	assert.Equal(t, drains.Running, r.current().State, "the start can still be on its way")
+	r.later()
+	require.NoError(t, store.Stopped(t.Context(), d, "unknown"))
+	assert.Equal(t, drains.ResultUnknown, r.get(d.ID).Result)
+
+	// What keeps a node that somebody asked for can be fixed, also when it was never searched for.
+	r.exec("UPDATE drain_settings SET wanted_node = 'b', wanted_by = '{}'")
+	db := consolidation.Object{Group: "apps", Kind: "StatefulSet", Namespace: "shop", Name: "db"}
+	other.Blockers = []consolidation.DrainBlocker{{Code: consolidation.CodeDoNotDisrupt, Object: db, Workload: &db, Message: "why",
+		Fix: &consolidation.Fix{Git: &consolidation.GitFix{Annotation: "karpenter.sh/do-not-disrupt"}}}}
+	require.NoError(t, store.Answered(t.Context(), "east", drains.Wanted{Node: "b", By: bobDrains}, &other, nil))
+	assert.Nil(t, r.current())
+	fix, err := r.fleet.Unblockable(t.Context(), "east", consolidation.CodeDoNotDisrupt, db)
+	require.NoError(t, err)
+	require.NotNil(t, fix)
+	assert.Equal(t, []consolidation.Object{db}, fix.Workloads)
 }

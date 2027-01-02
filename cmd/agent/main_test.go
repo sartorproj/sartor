@@ -146,6 +146,7 @@ func TestFlags(t *testing.T) {
 		"missing authorities": {[]string{server, "--server-ca-file=" + filepath.Join(dir, "none")}, "no such file"},
 		"no authorities":      {[]string{server, "--server-ca-file=" + broken}, "has no certificates"},
 		"only ConfigMaps":     {[]string{server, "--record-config"}, "--record-config needs --record-changes"},
+		"only draining":       {[]string{server, "--drain-nodes"}, "--drain-nodes needs --collect-nodes"},
 		"no identity":         {[]string{server, "--identity-secret="}, "--identity-secret is empty"},
 		"target kinds":        {[]string{server, "--" + targetkind.ConfigFlag + "=" + broken}, "--" + targetkind.ConfigFlag},
 		"prometheus":          {[]string{server, "--prometheus-url=prometheus:9090"}, "--prometheus-url: "},
@@ -547,10 +548,11 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte("sbt_a_b"), 0o600))
 	require.NoError(t, os.WriteFile(hash, []byte("sha256:"+strings.Repeat("ab", 32)), 0o600))
 	f := parse(t, "--server=grpcs://127.0.0.1:1", "--token-file="+token, "--server-ca-hash-file="+hash,
-		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes", "--record-changes", "--record-config",
+		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes", "--drain-nodes", "--record-changes", "--record-config",
 		"--forecast-bind-address=127.0.0.1:0")
 	o, err := f.options()
 	require.NoError(t, err)
+	assert.Nil(t, o.Drains)
 
 	t.Setenv(secretref.PodNamespaceEnv, "")
 	require.ErrorContains(t, run(t.Context(), restricted, *f, o), "namespace of the agent is unknown")

@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -195,6 +197,7 @@ func TestDraining_Recommends(t *testing.T) {
 	assert.False(t, d.CanStart)
 	assert.True(t, d.Current.DryRun)
 	assert.Nil(t, d.Current.Approval)
+	assert.Equal(t, auth.CodeChangesDisabled, codeOf(r.alice.Send(http.MethodPost, drainsPath+"/"+d.Current.ID+"/approve", `{"digest": "x"}`)))
 	assert.Equal(t, auth.CodeApprovalEnded, codeOf(r.alice.Send(http.MethodPost, drainsPath+"/"+d.Current.ID+"/reject", `{"digest": "x", "comment": "no"}`)))
 	assert.Empty(t, r.agent.Started())
 }
@@ -253,4 +256,89 @@ func TestDraining_NoEvent(t *testing.T) {
 		assert.Nil(t, after.Search.Wanted, step.path)
 	}
 	assert.Empty(t, r.agent.Started())
+}
+
+// TestBlockerFix has the pull request that an operator gets for a blocker, and a Git that is away.
+func TestBlockerFix(t *testing.T) {
+	a := newApplying(t)
+	_, err := a.db.Exec(t.Context(), `INSERT INTO drain_settings (cluster_id, mode, max_per_day, ready_timeout, removal_timeout, allow_self, set_by, answer)
+		SELECT id, 'dryRun', 1, '5m', '30m', false, '{}', '{"nodes": 1, "blocked": [{"node": "node-b", "blockers": [{"code": "notSafeToEvict",
+		"object": {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}, "message": "It has local storage.",
+		"workload": {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"},
+		"fix": {"text": "Allow it.", "git": {"annotation": "example.com/safe", "value": "true"}}}]}]}' FROM clusters WHERE name = 'east'`)
+	require.NoError(t, err)
+	send := func() *httptest.ResponseRecorder {
+		return a.alice.Send(http.MethodPost, "/api/v2/clusters/east/blocker-fixes", `{"code": "notSafeToEvict", "object": {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}}`)
+	}
+	rec := send()
+	assert.Equal(t, auth.CodeFixNotPossible, codeOf(rec), "it isn't analyzed yet: %s", rec.Body)
+	a.gitAway.Store(true)
+	a.start()
+	a.eventually("it isn't analyzed", func() bool { rec = send(); return codeOf(rec) != auth.CodeFixNotPossible })
+	assert.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	a.gitAway.Store(false)
+	for _, created := range []bool{true, false} {
+		rec = send()
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var pr apiv2.ProposeBlockerFix200JSONResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pr))
+		assert.Equal(t, created, pr.Created, "a second time it is the same one")
+	}
+	require.Len(t, a.git.PullRequests(), 1)
+	done := 0
+	for _, e := range a.events(audit.Query{Action: string(audit.FixPropose)}) {
+		if e.Result == audit.Succeeded {
+			done++
+		}
+	}
+	assert.Equal(t, 2, done)
+}
+
+// TestDraining_WhoDecides has a plan that somebody asked for, who can't approve it alone.
+func TestDraining_WhoDecides(t *testing.T) {
+	r := newDrainRig(t, true)
+	approver := r.everywhere("approvers", "approver")
+	key := bearer(r.key(apikey.Key{Role: access.Admin}))
+	decide := func(b *signintest.Browser, how, body string) string {
+		return codeOf(b.Send(http.MethodPost, drainsPath+"/"+r.read(approver).Current.ID+"/"+how, body))
+	}
+	asked := func(d apiv2.ClusterDraining, by string) bool {
+		return d.Current != nil && d.Current.RequestedBy != nil && d.Current.RequestedBy.Name == by
+	}
+	require.Equal(t, http.StatusOK, r.alice.Send(http.MethodPut, draining, drainSettings("on")).Code)
+	require.Equal(t, http.StatusAccepted, r.alice.Send(http.MethodPost, drainsPath, `{"node": "node-a"}`).Code)
+	r.start()
+	r.eventually("there is no plan", func() bool { return asked(r.read(r.alice), "Alice") })
+	own := r.read(r.alice).Current
+	assert.Equal(t, auth.CodeOwnRequest, *own.Approval.MayDecide.Code)
+	assert.Contains(t, *own.Approval.MayDecide.Message, "somebody else has to approve it")
+	approve := fmt.Sprintf(`{"digest": %q, "comment": "fine"}`, own.Approval.Digest)
+	assert.Equal(t, auth.CodeOwnRequest, decide(r.alice, "approve", approve))
+
+	rec := do(r, http.MethodGet, drainsPath+"/"+own.ID, key, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var seen apiv2.NodeDrain
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &seen))
+	assert.Equal(t, auth.CodeSessionRequired, *seen.Approval.MayDecide.Code)
+	assert.Equal(t, auth.CodeInvalidParameter, decide(approver, "reject", `{"digest": "", "comment": "no"}`))
+	assert.Equal(t, auth.CodeInvalidParameter, decide(approver, "reject", fmt.Sprintf(`{"digest": %q, "comment": %q}`, own.Approval.Digest, strings.Repeat("x", 1001))))
+	rec = approver.Send(http.MethodPost, drainsPath+"/"+own.ID+"/reject", fmt.Sprintf(`{"digest": %q, "comment": "not this week"}`, own.Approval.Digest))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	d := r.read(approver)
+	require.NotEmpty(t, d.Last)
+	assert.Equal(t, "not this week", *d.Last[0].Message)
+	assert.Equal(t, auth.CodeDrainEnded, codeOf(r.alice.Send(http.MethodPost, drainsPath+"/"+own.ID+"/stop", `{}`)))
+
+	// A key can be the one of whoever wants to approve it.
+	require.Equal(t, http.StatusAccepted, do(r, http.MethodPost, drainsPath, key, `{"node": "node-a"}`).Code)
+	r.eventually("there is no other plan", func() bool { c := r.read(approver).Current; return c != nil && c.ID != own.ID && c.RequestedBy != nil })
+	current := r.read(approver).Current
+	assert.Equal(t, auth.CodeRequesterUnknown, *current.Approval.MayDecide.Code)
+	assert.Equal(t, auth.CodeRequesterUnknown, decide(approver, "approve", fmt.Sprintf(`{"digest": %q}`, current.Approval.Digest)))
+	assert.Empty(t, r.agent.Started())
+
+	require.Equal(t, http.StatusOK, r.alice.Send(http.MethodPut, "/api/v2/clusters/east/brake", `{"level": "stop"}`).Code)
+	hold := r.read(approver).Hold
+	require.NotNil(t, hold)
+	assert.Equal(t, "brake", hold.Code)
 }

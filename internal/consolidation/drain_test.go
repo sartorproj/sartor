@@ -18,6 +18,7 @@ package consolidation
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,6 +158,9 @@ func TestDrainBlockers(t *testing.T) {
 		{name: "the node is going", pods: []corev1.Pod{web}, change: func(w *world) { taint("ToBeDeletedByClusterAutoscaler")(&w.nodes[0]) }, codes: []string{"nodeState"}},
 		{name: "another node is cordoned", pods: []corev1.Pod{web}, change: func(w *world) { w.nodes[1].Spec.Unschedulable = true }, codes: []string{"otherNode temporary"}},
 		{name: "another node isn't ready", pods: []corev1.Pod{web}, change: func(w *world) { w.nodes[1].Status.Conditions[0].Status = "False" }, codes: []string{"otherNode temporary"}},
+		{name: "safe once it is complete", pods: []corev1.Pod{aPod("web", "a", note(safeToEvict, "on-completion"))}, codes: []string{"notSafeToEvict temporary"}},
+		{name: "another node is being removed", pods: []corev1.Pod{web}, change: func(w *world) { taint("ToBeDeletedByClusterAutoscaler")(&w.nodes[1]) }, codes: []string{"otherNode temporary"}},
+		{name: "a local volume", pods: []corev1.Pod{aPod("web", "a", mounts("data"))}, change: claim("data", isLocal), codes: []string{"localVolume"}},
 		{name: "the last node of its pool", pods: []corev1.Pod{web}, change: func(w *world) {
 			delete(w.nodes[2].Labels, "karpenter.sh/nodepool")
 			nodeLabel("eks.amazonaws.com/nodegroup", "other")(&w.nodes[2])
@@ -214,6 +218,12 @@ func TestDrainAutoscalers(t *testing.T) {
 		{"DaemonSets keep it busy", "cluster autoscaler", func(w *world) {
 			w.pods = append(w.pods, aPod("log", "a", owned("apps/v1", "DaemonSet", "log"), requests("cpu", "3")))
 		}, []string{"tooBusy"}},
+		{"an old status", "cluster autoscaler", func(w *world) {
+			w.status.Data["status"] = strings.Replace(w.status.Data["status"], now.Format("2006-01-02"), now.AddDate(0, 0, -1).Format("2006-01-02"), 1)
+		}, []string{"notManaged"}},
+		{"its threshold is from a variable", "cluster autoscaler", func(w *world) {
+			w.deployments = []appsv1.Deployment{caDeployment("1.35.0", "--scale-down-utilization-threshold=$(LIMIT)")}
+		}, []string{"notReadable"}},
 		{"min-replica-count", "cluster autoscaler", func(w *world) {
 			w.deployments = []appsv1.Deployment{caDeployment("1.35.0", "--min-replica-count=2")}
 		}, []string{"notSure"}},
@@ -295,6 +305,12 @@ func TestDrainNeedsUIDs(t *testing.T) {
 	w := drainWorlds([]corev1.Pod{aPod("web", "a")}, nil)["karpenter"]
 	d := NewDrains(w.facts(t), DrainOptions{CollectedAt: now, AgentNamespace: "shop", AgentName: "web"})
 	assert.Contains(t, d.Plan("a").codes(), "notReadable")
+}
+
+// The node of the agent itself has to stay, so it has to be known.
+func TestDrainNeedsTheAgent(t *testing.T) {
+	d := drainWorlds([]corev1.Pod{aPod("web", "a")}, nil)["karpenter"].drains(t, func(o *DrainOptions) { o.AgentName = "another" })
+	assert.Equal(t, []string{"agent"}, d.Plan("a").codes())
 }
 
 // What a pull request can change is offered with the fix, and nothing else is.
