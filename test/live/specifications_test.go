@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,8 @@ type specification struct {
 	name, url string
 	// operations are GET requests by path.
 	operations []string
+	// parameters are what Sartor sends in a query, by path.
+	parameters map[string][]string
 	// webhooks are keys of the object "webhooks" of an OpenAPI 3.1 file.
 	webhooks []string
 	// events are texts anywhere in the file: PagerDuty names its events only in
@@ -53,6 +56,7 @@ var specifications = []specification{
 		name:       "incident.io API",
 		url:        "https://docs.incident.io/openapi/latest.json",
 		operations: []string{"/v1/identity", "/v2/alerts/{id}", "/v2/incidents", "/v2/incidents/{id}"},
+		parameters: map[string][]string{"/v2/incidents": {"page_size", "after", "updated_at"}},
 	},
 	{
 		name: "incident.io webhooks",
@@ -67,7 +71,11 @@ var specifications = []specification{
 		name:       "PagerDuty API and webhooks",
 		url:        "https://raw.githubusercontent.com/PagerDuty/api-schema/main/reference/REST/openapiv3.json",
 		operations: []string{"/incidents", "/incidents/{id}", "/log_entries"},
-		events:     []string{"incident.acknowledged", "incident.reopened", "incident.resolved", "incident.triggered"},
+		parameters: map[string][]string{
+			"/incidents":   {"date_range", "statuses[]", "sort_by", "limit", "offset"},
+			"/log_entries": {"since", "until", "is_overview", "include[]", "limit", "offset"},
+		},
+		events: []string{"incident.acknowledged", "incident.reopened", "incident.resolved", "incident.triggered"},
 	},
 }
 
@@ -126,14 +134,22 @@ func get(ctx context.Context, c *http.Client, url string) ([]byte, error) {
 // missing returns what the published specification no longer has, or marks as
 // deprecated.
 func (s specification) missing(content []byte) ([]string, error) {
+	type parameter struct {
+		Name string `json:"name"`
+		Ref  string `json:"$ref"`
+	}
 	type operation struct {
-		Deprecated bool `json:"deprecated"`
+		Deprecated bool        `json:"deprecated"`
+		Parameters []parameter `json:"parameters"`
 	}
 	var published struct {
 		Paths map[string]struct {
 			Get *operation `json:"get"`
 		} `json:"paths"`
-		Webhooks map[string]any `json:"webhooks"`
+		Webhooks   map[string]any `json:"webhooks"`
+		Components struct {
+			Parameters map[string]parameter `json:"parameters"`
+		} `json:"components"`
 	}
 	if err := json.Unmarshal(content, &published); err != nil {
 		return nil, err
@@ -145,6 +161,22 @@ func (s specification) missing(content []byte) ([]string, error) {
 			missing = append(missing, "GET "+path)
 		} else if op.Deprecated {
 			missing = append(missing, "GET "+path+" (deprecated)")
+		}
+	}
+	for path, names := range s.parameters {
+		known := map[string]bool{}
+		if op := published.Paths[path].Get; op != nil {
+			for _, p := range op.Parameters {
+				if name, ok := strings.CutPrefix(p.Ref, "#/components/parameters/"); ok {
+					p = published.Components.Parameters[name]
+				}
+				known[p.Name] = true
+			}
+		}
+		for _, name := range names {
+			if !known[name] {
+				missing = append(missing, "parameter "+name+" of "+path)
+			}
 		}
 	}
 	for _, name := range s.webhooks {
@@ -187,16 +219,17 @@ func texts(node any, found []string) []string {
 func TestMissing(t *testing.T) {
 	s := specification{
 		operations: []string{"/things/{id}", "/old", "/gone", "/written"},
+		parameters: map[string][]string{"/things/{id}": {"limit", "offset", "since"}},
 		webhooks:   []string{"thing.created", "thing.gone"},
 		events:     []string{"thing.opened", "thing.closed", "thing.named"},
 	}
 	missing, err := s.missing([]byte(`{
-		"paths": {"/things/{id}": {"get": {}}, "/old": {"get": {"deprecated": true}}, "/written": {"post": {}}},
+		"paths": {"/things/{id}": {"get": {"parameters": [{"name": "limit"}, {"$ref": "#/components/parameters/from"}]}}, "/old": {"get": {"deprecated": true}}, "/written": {"post": {}}},
 		"webhooks": {"thing.created": {}},
-		"components": {"examples": [{"thing.named": "not thing.closed", "events": ["thing.opened", 1]}]}
+		"components": {"parameters": {"from": {"name": "offset"}}, "examples": [{"thing.named": "not thing.closed", "events": ["thing.opened", 1]}]}
 	}`))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"GET /old (deprecated)", "GET /gone", "GET /written",
+	assert.Equal(t, []string{"GET /old (deprecated)", "GET /gone", "GET /written", "parameter since of /things/{id}",
 		"webhook thing.gone", "event thing.closed", "event thing.named"}, missing)
 
 	_, err = s.missing([]byte("<html>"))
