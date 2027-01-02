@@ -598,6 +598,7 @@ func TestReal_FirstPodTrial(t *testing.T) {
 		t.Run("drain/"+name, func(t *testing.T) {
 			r := realCluster(t)
 			r.needs(true)
+			r.apply("nodes_role.yaml")
 			o := r.start("Deployment", "cart", 1, tt.from, says)
 			before := r.running("cart", 1)
 			cordon := func(on bool) {
@@ -650,6 +651,7 @@ func TestReal_FirstPodTrial(t *testing.T) {
 	t.Run("not ready at the end", func(t *testing.T) {
 		r := realCluster(t)
 		r.needs(true)
+		r.apply("nodes_role.yaml")
 		const gate = "example.com/works"
 		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "cart"}, Spec: appsv1.DeploymentSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "cart"}},
