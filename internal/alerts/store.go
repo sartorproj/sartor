@@ -52,7 +52,7 @@ type placed struct {
 // store saves a delivery completely or not at all. After an error the service has to send
 // it again.
 func (a *Alerts) store(ctx context.Context, receiver string, d integration.Delivery) error {
-	list, err := a.placed(ctx, receiver, a.clean(receiver, d.Signals, time.Now()))
+	list, err := a.incoming(ctx, receiver, d.Signals, time.Now())
 	if err != nil {
 		return err
 	}
@@ -74,6 +74,13 @@ func (a *Alerts) store(ctx context.Context, receiver string, d integration.Deliv
 		}
 		return u.take(ctx, list)
 	})
+}
+
+// incoming is the only way in for what a service says, whether it sends that, lists it or is
+// asked for it. What may not come in has to be left out here. now is the latest time that
+// the signals can be from.
+func (a *Alerts) incoming(ctx context.Context, receiver string, signals []integration.Signal, now time.Time) ([]placed, error) {
+	return a.placed(ctx, receiver, a.clean(receiver, signals, now))
 }
 
 // placed finds out what the signals are about.
@@ -120,6 +127,8 @@ type update struct {
 
 	tx       pgx.Tx
 	receiver string
+	// listed means that the signals are from a list, in which most have nothing new.
+	listed bool
 	// now is by the clock of the database, which is the same for all servers.
 	now time.Time
 
@@ -562,6 +571,8 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 	}
 	// Changing one that is over doesn't move its end. At the same time, private wins.
 	keep := s.State == integration.Resolved && s.EndsAt == nil
+	// What is listed again and again is only saved when it has news, or so that it isn't
+	// stale.
 	_, err := u.tx.Exec(ctx, `INSERT INTO incidents AS i (id, receiver, external_id, state, severity, title, source_url, restricted,
 			started_at, ended_at, state_at, last_seen_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
@@ -569,8 +580,10 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
 			started_at = least(i.started_at, $9), state_at = $11, last_seen_at = $12,
 			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END
-		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted)`,
+		WHERE (i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted))
+			AND NOT ($14 AND (i.state, i.severity, i.title, i.source_url, i.restricted, i.state_at) IS NOT DISTINCT FROM ($4, $5, $6, $7, $8, $11)
+				AND i.last_seen_at > $12::timestamptz - $15::interval)`,
 		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
-		started, ended, at, u.now, keep)
+		started, ended, at, u.now, keep, u.listed, staleAfter/2)
 	return err
 }

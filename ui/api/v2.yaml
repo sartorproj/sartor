@@ -7219,6 +7219,7 @@ components:
         name: {type: string, description: "The environment variable of the server, or the field of the Atelier.", example: SARTOR_SLACK_BOT_TOKEN}
         secret: {type: boolean}
         required: {type: boolean}
+        alternative: {type: boolean, description: "Whether one of all settings with `true` here is required, and the others aren't.", x-go-type-skip-optional-pointer: true}
         set: {type: boolean, description: "Whether it has a value, also when that is wrong."}
         default: {type: string}
         help: {type: string}
@@ -7255,6 +7256,10 @@ components:
           type: string
           format: date-time
           description: When something was received from it last. Only for alerts.
+        lastPollAt:
+          type: string
+          format: date-time
+          description: When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
         settings:
           type: array
           items: {$ref: "#/components/schemas/IntegrationSetting"}

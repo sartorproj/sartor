@@ -19,6 +19,7 @@ package hosted
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,5 +60,26 @@ func TestCheckID(t *testing.T) {
 	require.NoError(t, CheckID("01EXAMPLE_a-b"))
 	for _, id := range []string{"", "..", "a/b", "a%2fb", "a b", "ä"} {
 		require.ErrorIs(t, CheckID(id), integration.ErrRejected, id)
+	}
+}
+
+type env map[string]string
+
+func (e env) Get(name string) string { return e[name] }
+
+func TestPolling(t *testing.T) {
+	p, err := Polling(env{"E": "30s", "L": "2160h"}, "E", "L")
+	require.NoError(t, err)
+	assert.Equal(t, integration.Polling{Every: 30 * time.Second, Lookback: 90 * 24 * time.Hour}, p)
+	p, err = Polling(env{"E": "0", "L": "1h"}, "E", "L")
+	require.NoError(t, err)
+	assert.Zero(t, p.Every)
+	for _, e := range []env{{"L": "1h"}, {"E": "29s", "L": "1h"}, {"E": "-1m", "L": "1h"}, {"E": "61m", "L": "1h"}, {"E": "60", "L": "1h"}} {
+		_, err = Polling(e, "E", "L")
+		require.ErrorContains(t, err, "E must be from 30s", e)
+	}
+	for _, lookback := range []string{"", "0", "59m", "2161h", "30d"} {
+		_, err = Polling(env{"E": "1m", "L": lookback}, "E", "L")
+		require.ErrorContains(t, err, "L must be from 1h", lookback)
 	}
 }

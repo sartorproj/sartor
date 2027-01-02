@@ -53,7 +53,9 @@ type hostedFixture struct {
 
 	mu      sync.Mutex
 	objects map[string]string // by path
-	asked   []string
+	// lister answers for lists of incidents.
+	lister http.Handler
+	asked  []string
 }
 
 func newHosted(t *testing.T, settings map[string]string) *hostedFixture {
@@ -77,6 +79,10 @@ func newHosted(t *testing.T, settings map[string]string) *hostedFixture {
 func (h *hostedFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.lister != nil && r.URL.Path == "/v2/incidents" {
+		h.lister.ServeHTTP(w, r)
+		return
+	}
 	h.asked = append(h.asked, r.URL.Path)
 	if object, ok := h.objects[r.URL.Path]; ok {
 		_, _ = io.WriteString(w, object)

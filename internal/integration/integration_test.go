@@ -80,6 +80,7 @@ func TestRegister_RefusesMistakes(t *testing.T) {
 		"the name of a variable":        example(other, setting(Setting{Variable: "SARTOR_OTHER_KEY_FILE", Help: "x"})),
 		"needs a help text":             example(other, setting(Setting{Variable: "SARTOR_OTHER_KEY"})),
 		"can't have a default":          example(other, setting(Setting{Variable: "SARTOR_OTHER_KEY", Help: "x", Secret: true, Default: "x"})),
+		"can't be both":                 example(other, setting(Setting{Variable: "SARTOR_OTHER_KEY", Help: "x", Required: true, Alternative: true})),
 		"is already a setting of other": example(other, setting(Setting{Variable: "SARTOR_OTHER_TOKEN", Help: "x"})),
 	} {
 		require.ErrorContains(t, check(p, others), problem)
@@ -126,6 +127,32 @@ func TestConfigure(t *testing.T) {
 	assert.Panics(t, func() {
 		p.Configure(func(name string) (string, bool) { return map[string]string{"SARTOR_EXAMPLE_TOKEN": "x"}[name], true }, Deps{})
 	}, "it can't read others")
+}
+
+func TestConfigure_Alternatives(t *testing.T) {
+	p := example(func(p *Provider) {
+		p.Descriptor.Settings[0] = Setting{Variable: "SARTOR_EXAMPLE_TOKEN", Secret: true, Alternative: true, Help: "A token"}
+		p.Descriptor.Settings = append(p.Descriptor.Settings, Setting{Variable: "SARTOR_EXAMPLE_KEY", Secret: true, Alternative: true, Help: "A key"})
+	})
+	require.NoError(t, check(p, nil))
+	for name, c := range map[string]struct {
+		env     map[string]string
+		on      bool
+		problem string
+	}{
+		"nothing": {},
+		"one":     {env: map[string]string{"SARTOR_EXAMPLE_KEY": "x"}, on: true},
+		"both":    {env: map[string]string{"SARTOR_EXAMPLE_KEY": "x", "SARTOR_EXAMPLE_TOKEN": "x"}, on: true},
+		"none":    {env: map[string]string{"SARTOR_EXAMPLE_CHANNEL": "x"}, problem: "SARTOR_EXAMPLE_TOKEN or SARTOR_EXAMPLE_KEY must be set too"},
+	} {
+		got := p.Configure(func(name string) (string, bool) { v, ok := c.env[name]; return v, ok }, Deps{})
+		assert.Equal(t, c.on, got.Instance != nil, name)
+		if c.problem == "" {
+			require.NoError(t, got.Err, name)
+		} else {
+			require.EqualError(t, got.Err, c.problem, name)
+		}
+	}
 }
 
 func TestAnswered(t *testing.T) {

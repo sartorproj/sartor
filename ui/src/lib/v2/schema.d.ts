@@ -5918,6 +5918,8 @@ export interface components {
             name: string;
             secret: boolean;
             required: boolean;
+            /** @description Whether one of all settings with `true` here is required, and the others aren't. */
+            alternative?: boolean;
             /** @description Whether it has a value, also when that is wrong. */
             set: boolean;
             default?: string;
@@ -5953,6 +5955,11 @@ export interface components {
              * @description When something was received from it last. Only for alerts.
              */
             lastSignalAt?: string;
+            /**
+             * Format: date-time
+             * @description When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
+             */
+            lastPollAt?: string;
             settings: components["schemas"]["IntegrationSetting"][];
             /** @description What its credential has to be allowed, in the words of the service. */
             rights?: string[];

@@ -43,11 +43,13 @@ var Provider = integration.Provider{
 
 2. **Send every request with `deps.HTTP`.** It refuses [networks that can't be reached](webhooks.md#where-webhooks-can-be-sent-to), doesn't follow redirects, and limits the size of an answer. Pass the answer through `integration.Answered`, so that errors mean the same everywhere.
 
-3. **Keep nothing and repeat nothing.** Those who use a provider decide what to store, what to send and when to try again.
+3. **List what is going on** if the service can: implement `integration.Poller`, with a page for each call. The server decides when to ask, remembers where to go on, and stores what comes like deliveries. Then a webhook isn't necessary: mark the settings of which one is enough with `Alternative`, and say in `Receives` whether deliveries are accepted.
 
-4. **Never quote** a credential, a setting or an answer in an error. People see errors in the API.
+4. **Keep nothing and repeat nothing.** Those who use a provider decide what to store, what to send and when to try again.
 
-5. **Return `false` from `CanCheck`** if there is nothing to ask, for example when alerts are received without a token for the API of the service, or when a check could only post a message. The integration counts as connected once something arrives or is sent. Who stores a delivery calls `checks.Signal` or `checks.Delivered` in the same transaction.
+5. **Never quote** a credential, a setting or an answer in an error. People see errors in the API.
+
+6. **Return `false` from `CanCheck`** if there is nothing to ask, for example when alerts are received without a token for the API of the service, or when a check could only post a message. The integration counts as connected once something arrives or is sent. Who stores a delivery calls `checks.Signal` or `checks.Delivered` in the same transaction.
 
 ### Tests
 

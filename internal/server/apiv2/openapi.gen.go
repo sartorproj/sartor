@@ -3993,8 +3993,10 @@ type IntegrationList struct {
 
 // IntegrationSetting One setting. Its value is never shown.
 type IntegrationSetting struct {
-	Default *string `json:"default,omitempty"`
-	Help    *string `json:"help,omitempty"`
+	// Alternative Whether one of all settings with `true` here is required, and the others aren't.
+	Alternative bool    `json:"alternative,omitempty"`
+	Default     *string `json:"default,omitempty"`
+	Help        *string `json:"help,omitempty"`
 
 	// Name The environment variable of the server, or the field of the Atelier.
 	//
@@ -4024,6 +4026,9 @@ type IntegrationStatus struct {
 	DocsURL      string            `json:"docsURL"`
 	ID           string            `json:"id"`
 	Kinds        []IntegrationKind `json:"kinds"`
+
+	// LastPollAt When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
+	LastPollAt *time.Time `json:"lastPollAt,omitempty"`
 
 	// LastSignalAt When something was received from it last. Only for alerts.
 	LastSignalAt *time.Time `json:"lastSignalAt,omitempty"`

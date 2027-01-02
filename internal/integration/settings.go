@@ -58,7 +58,8 @@ type Configured struct {
 func (p Provider) Configure(lookup func(string) (string, bool), deps Deps) Configured {
 	c := Configured{Descriptor: p.Descriptor, Set: map[string]bool{}}
 	env := settings{provider: p.Descriptor.ID, values: map[string]string{}}
-	var missing []string
+	var missing, alternatives []string
+	one := false
 	for _, s := range p.Descriptor.Settings {
 		value, err := s.read(lookup)
 		if err != nil {
@@ -71,7 +72,14 @@ func (p Provider) Configure(lookup func(string) (string, bool), deps Deps) Confi
 				missing = append(missing, s.Variable)
 			}
 		}
+		if s.Alternative {
+			alternatives = append(alternatives, s.Variable)
+			one = one || c.Set[s.Variable]
+		}
 		env.values[s.Variable] = value
+	}
+	if len(alternatives) > 0 && !one {
+		missing = append(missing, strings.Join(alternatives, " or "))
 	}
 	some := false
 	for _, set := range c.Set {
