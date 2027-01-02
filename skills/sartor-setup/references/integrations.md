@@ -99,13 +99,13 @@ Way back: the user deletes the API key and the webhook there, then the keys and 
 
 ## PagerDuty
 
-Sartor receives incidents, and changes nothing there. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md)
+Sartor reads which incidents there are, and changes nothing there. Alerts come from [Alertmanager](#alertmanager), so set that up too. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md)
 
-1. **It has to reach Sartor from the internet over HTTPS.** Ask how the user publishes services. Publish only the path `/api/v2/alert-receivers/`, never the UI or the rest of the API. Without that, stop here.
-2. The user adds the webhook with the events from the documentation, and stores the signing secret.
-3. Recommended: a **read-only** API key.
+1. **Polling**, recommended: the user creates a **Read-only API Key** and stores it as `SARTOR_PAGERDUTY_API_KEY` (and `SARTOR_PAGERDUTY_REGION=eu` for EU accounts). Nothing has to reach Sartor from the internet. Incidents are there within a minute. If Helm says that `SARTOR_PAGERDUTY_SIGNING_SECRET` is missing, upgrade to a chart that includes polling; if keeping the older chart, also set the server image tag to a build that includes polling, and pass `SARTOR_PAGERDUTY_API_KEY` via `server.extraEnv` from a Secret of its own instead of `sartor-integrations`.
+2. It is `connected` after the first check, and `lastPollAt` says when the incidents were read last.
+3. **Webhooks**, only if the user wants news within seconds: PagerDuty has to reach Sartor from the internet over HTTPS. Ask how the user publishes services. Publish only the path `/api/v2/alert-receivers/`, never the UI or the rest of the API. The user adds the webhook with the events from the documentation, and stores the signing secret.
 
-Way back: the user deletes the webhook and the API key there, then the keys and the public path here.
+Way back: the user deletes the API key and the webhook there, then the keys and the public path here.
 
 ## Send alerts on
 

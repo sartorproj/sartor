@@ -281,6 +281,17 @@ test('what the server did not confirm lately is called out of date', async ({ pa
   await expect(page.getByText('This state may be out of date')).toBeVisible();
 });
 
+test('an integration that works says what is missing', async ({ page }) => {
+  await open(page, '/integrations/incidentio');
+  await expect(page.getByRole('heading', { name: 'incident.io', exact: true })).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('not for everything');
+  const integration = await page.evaluate(async () => (await fetch('/api/v2/integrations/incidentio')).json());
+  await reply(page, '/integrations/incidentio', 'GET', 200, { ...integration, message: "Some incidents can be missing or out of date: one incident can't be read (2027-01-02 10:00 UTC)" });
+  await page.reload();
+  await expect(page.getByText('incident.io works, but not for everything')).toBeVisible();
+  await expect(page.locator('main')).toContainText("one incident can't be read");
+});
+
 test('without a service that sends alerts nothing is called quiet', async ({ page }) => {
   await open(page, '/alerts');
   const integrations = await page.evaluate(async () => (await fetch('/api/v2/integrations')).json());

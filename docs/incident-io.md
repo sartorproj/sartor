@@ -13,7 +13,7 @@ You need Sartor's server with a [database](database.md). There are two ways, and
 
 ## Polling
 
-1. In incident.io, create a key under **Settings → API keys** with the permission **View data**. It needs no others. Add **View on-call resources** if you also set up [webhooks](#webhooks) or [send alerts there](alert-enrichment.md). It shouldn't have **View all incident data**, because [Sartor doesn't use what is private](#private-incidents).
+1. In incident.io, create a key under **Settings → API keys** with the permission **View data**. It needs no others. Add **View on-call resources** if you also set up [webhooks](#webhooks) or [send alerts there](alert-enrichment.md). It shouldn't have **View all incident data**, because then incident.io also sends Sartor [what is private](#private-incidents), which it doesn't use.
 
 2. Give it to the server:
 
@@ -43,8 +43,10 @@ The server has to reach `api.incident.io` on port 443.
 - **With several replicas**, only one of them reads at a time.
 - **Nobody gets a message** because of an incident that is read.
 - **When incident.io doesn't answer**, Sartor waits 30 seconds, then longer each time up to 10 minutes, and as long as incident.io says after too many requests. `state` is `failed` after 3 failures in a row, or at once when the key is refused, with the reason in `message`. Everything else in Sartor goes on.
+- **When an incident can't be read**, or is larger than 8 MiB, Sartor leaves it out and goes on with the next one. For a day, `message` says how many that were and when. `state` stays `connected`, unless none of the incidents can be read. Then it is `failed`, and Sartor reads the same time again until it can. Going on needs the id of a too-large incident to be within the first 8 MiB of an answer. If it comes later, Sartor can't tell where to go on: the pass fails and begins again, so newer incidents still come, but nothing behind that incident in the list.
+- **With a key for another account**, Sartor begins again as for the first time. What it has from the other account stays as it was last, because the new key can't say what became of it. An incident that was open there stays open. With a new key for the same account, it goes on as before.
 
-**Requests.** incident.io allows 60 lists of incidents a minute for everybody who has a key. Sartor needs one each time, so one a minute by default for all replicas together. incident.io documents its filter for changes only with whole days. So each answer has all incidents that changed since the beginning of the day in UTC, and there is another request for every further 100 of them. Sartor only saves what is new. It never lists more often than every 2 seconds, after a first 10. In addition, it [asks for single incidents](#asking-again) once an hour, if they are open and weren't listed. If it also [sends alerts there](alert-enrichment.md), it asks for the alerts of new incidents, up to 20 of them after each list: in the first 5 minutes of an incident each time until it finds one that it sent, and then once more at most.
+**Requests.** incident.io allows 60 lists of incidents a minute for everybody who has a key. Sartor needs one each time, so one a minute by default for all replicas together. incident.io documents its filter for changes only with whole days. So each answer has all incidents that changed since the beginning of the day in UTC, and there is another request for every further 100 of them. When incidents are so large that fewer fit in an answer of 1 MiB, it takes more requests. After a start, one more request asks which account the key is for. Sartor only saves what is new. It never lists more often than every 2 seconds, after a first 10. In addition, it [asks for single incidents](#asking-again) once an hour, if they are open and weren't listed. If it also [sends alerts there](alert-enrichment.md), it asks for the alerts of new incidents, up to 20 of them after each list: in the first 5 minutes of an incident each time until it finds one that it sent, and then once more at most.
 
 **If Sartor already has an API key and a signing secret**, it starts polling with the update to the version that can. Webhooks go on as before. Nothing is there twice, and an older answer never replaces something newer. Set `SARTOR_INCIDENTIO_POLL_INTERVAL` to `0` if you don't want that.
 
@@ -118,7 +120,7 @@ Lists don't have private incidents when the key has only **View data**. If the k
 
 An incident that is public again is shown as such with its next event. The events for private incidents only have the time at which they were sent, in whole seconds. When that doesn't tell which was first, or such an event comes late, the incident stays private until something about it changes again. Sartor can't ask whether it is public.
 
-**Why Sartor doesn't ask.** An API key that can read one private incident can read all of them, with everything in them. Few people may see those in incident.io, and nobody there would know that a copy passes through Sartor. So Sartor doesn't ask for them, whatever the key can read. If an answer about an incident that was public says that it is private now, Sartor only uses that.
+**Why Sartor doesn't ask.** An API key that can read one private incident can read all of them, with everything in them. Few people may see those in incident.io, and nobody there would know that a copy passes through Sartor. So Sartor never asks for an incident that it knows to be private. It can still get one that it doesn't know to be private: in a list, if the key has **View all incident data**, or in the answer about an incident that was public. From both it only keeps what is said above. When a list ends with an empty page, Sartor also asks whether the incident before that page is still there, which can be a private one, and keeps nothing of that answer.
 
 **When an incident becomes private**, Sartor removes its title, severity and link as soon as it gets `private_incident.incident_updated_v2`. Add this event if that matters to you, because it is the only way for incidents that are resolved. With polling alone, an incident that becomes private is only missing from the list, and lists don't say why. So for open ones, Sartor asks for it when it wasn't listed for an hour, and incident.io doesn't show the incident any more. After a start, that only counts once incident.io has listed an incident or, with webhooks, has answered for another one, because the key could be of another account.
 
@@ -132,7 +134,7 @@ If neither an event nor an answer says that it became private, Sartor can't know
 
 Private alerts work the same, except that incident.io says when they are resolved. Until then they are `firing`. If that event never arrives, they stay so.
 
-An incident that was deleted looks to an API key like one it may not see. So do all of them to a key of another account, when Sartor only polls. It is shown as private too, and an alert as `lost` and without its text. The [audit log](webhooks.md#audit-events) keeps the title that the alert had when it began.
+An incident that was deleted looks to an API key like one it may not see. So can those that Sartor only knows from webhooks, or from before it noticed the account, to a key of another account. It is shown as private too, and an alert as `lost` and without its text. The [audit log](webhooks.md#audit-events) keeps the title that the alert had when it began.
 
 ## What the receiver accepts
 

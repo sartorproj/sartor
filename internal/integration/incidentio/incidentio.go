@@ -104,8 +104,9 @@ type instance struct {
 	polling integration.Polling
 	// listing is how often incidents are listed, for which incident.io has its own limit.
 	listing *rate.Limiter
-	// pageSize gets smaller when incidents are so large that an answer is too large.
-	pageSize atomic.Int32
+	pages   *hosted.Pages
+	// account is where the dashboard is, once incident.io has said that.
+	account atomic.Pointer[string]
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {
@@ -113,7 +114,6 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 		clusterLabel: labelOf(env.Get(varClusterLabel)), cluster: env.Get(varCluster),
 		listing: rate.NewLimiter(rate.Every(listEvery), listAtOnce),
 	}
-	i.pageSize.Store(maxPage)
 	if env.Get(varSecret) == "" && env.Get(varPrevious) != "" {
 		return nil, fmt.Errorf("%s is only for a secret before the one in %s, which isn't set", varPrevious, varSecret)
 	}
@@ -133,6 +133,7 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 			return nil, err
 		}
 		i.api = hosted.NewAPI(deps.HTTP, address, http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}})
+		i.pages = hosted.NewPages(i.api, maxPage)
 	}
 	polling, err := hosted.Polling(env, varEvery, varLookback)
 	switch {

@@ -51,7 +51,8 @@ type Result struct {
 	// LastSignalAt is when a receiver last got something, or nil.
 	LastSignalAt *time.Time
 	// LastPollAt is when its incidents were last read to the end, or nil. PollCode is empty
-	// unless that fails. Both are only there while the integration is asked for them.
+	// unless that fails, and PollMessage then says what is missing. All of them are only there
+	// while the integration is asked for its incidents.
 	LastPollAt  *time.Time
 	PollCode    integration.Code
 	PollMessage string
@@ -150,11 +151,12 @@ func Signal(ctx context.Context, tx pgx.Tx, id string) error {
 	return err
 }
 
-// Polled records in tx that all incidents were read, or why they can't be.
-func Polled(ctx context.Context, tx pgx.Tx, id string, problem error) error {
+// Polled records in tx that all incidents were read, or why they can't be. missing says what
+// was left out, or is empty.
+func Polled(ctx context.Context, tx pgx.Tx, id, missing string, problem error) error {
 	if problem == nil {
-		_, err := tx.Exec(ctx, `INSERT INTO integration_checks (integration, last_poll_at) VALUES ($1, now())
-			ON CONFLICT (integration) DO UPDATE SET last_poll_at = now(), poll_error_code = '', poll_message = ''`, id)
+		_, err := tx.Exec(ctx, `INSERT INTO integration_checks (integration, last_poll_at, poll_message) VALUES ($1, now(), $2)
+			ON CONFLICT (integration) DO UPDATE SET last_poll_at = now(), poll_error_code = '', poll_message = $2`, id, shorten(missing))
 		return err
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO integration_checks (integration, poll_error_code, poll_message) VALUES ($1, $2, $3)

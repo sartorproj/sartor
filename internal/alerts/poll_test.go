@@ -36,6 +36,8 @@ import (
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/integration/incidentio"
+	"github.com/sartorproj/sartor/internal/integration/integrationtest"
 )
 
 // incidentList is the list of incidents of incident.io, as its documentation describes it:
@@ -98,7 +100,9 @@ func (l *incidentList) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		all = all[:size]
 		meta["after"] = all[size-1]["id"]
 	}
-	assert.NoError(l.t, json.NewEncoder(w).Encode(object{"incidents": append([]object{}, all...), "pagination_meta": meta}))
+	body, err := json.Marshal(object{"incidents": append([]object{}, all...), "pagination_meta": meta})
+	assert.NoError(l.t, err)
+	_, _ = w.Write(body) // Nobody reads the rest of one that is too large.
 }
 
 // set adds an incident or replaces it. It was created and changed this long ago.
@@ -140,7 +144,7 @@ func polling(t *testing.T, both bool) (*hostedFixture, *incidentList) {
 }
 
 func (h *hostedFixture) service() integration.Poller {
-	p, ok := integration.Find[integration.Poller](h.Integrations, incidentIO)
+	p, ok := integration.Find[integration.Poller](h.Integrations, h.polls)
 	require.True(h.t, ok)
 	return p
 }
@@ -148,7 +152,7 @@ func (h *hostedFixture) service() integration.Poller {
 // polled polls once and returns when to do that again.
 func (h *hostedFixture) polled() time.Duration {
 	h.t.Helper()
-	next, err := h.poll(h.t.Context(), incidentIO, h.service(), h.db.InTx)
+	next, err := h.poll(h.t.Context(), h.polls, h.service(), h.db.InTx)
 	require.NoError(h.t, err)
 	return next
 }
@@ -157,7 +161,7 @@ func (h *hostedFixture) result() checks.Result {
 	h.t.Helper()
 	all, err := checks.New(h.Integrations, h.db, logr.Discard()).Results(h.t.Context())
 	require.NoError(h.t, err)
-	return all[incidentIO]
+	return all[h.polls]
 }
 
 func (h *hostedFixture) states() map[string]string {
@@ -592,4 +596,248 @@ func TestPoll_LaterPageRejected(t *testing.T) {
 		assert.Equal(t, n >= pollFailures-1, h.result().PollCode != "", n)
 	}
 	assert.Equal(t, integration.CodeRejected, h.result().PollCode)
+}
+
+// One incident that can't be read, or is too large, doesn't keep the others from coming.
+func TestPoll_LeavesOut(t *testing.T) {
+	h, l := polling(t, false)
+	for n := range 9 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.incidents[2]["incident_status"] = 7
+	l.incidents[5]["summary"] = strings.Repeat("x", 9<<20)
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Len(t, h.states(), 7)
+	r := h.result()
+	assert.Empty(t, r.PollCode)
+	assert.NotNil(t, r.LastPollAt)
+	assert.Contains(t, r.PollMessage, "Some incidents can be missing or out of date: 2 incidents can't be read (")
+
+	// That stays there for a day, because nobody reads an incident again that didn't change.
+	l.remove("I2")
+	l.remove("I5")
+	h.polled()
+	assert.Equal(t, r.PollMessage, h.result().PollMessage)
+	h.exec("UPDATE incident_polls SET missing_at = now() - interval '25 hours'")
+	h.polled()
+	assert.Empty(t, h.result().PollMessage)
+}
+
+// The last incident of the list is too large. The empty page after it is the end, even
+// though that incident doesn't fit in the answer about it alone either.
+func TestPoll_LargeLastIncident(t *testing.T) {
+	h, l := polling(t, false)
+	for n := range 3 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.incidents[2]["summary"] = strings.Repeat("x", 9<<20)
+	h.objects["/v2/incidents/I2"] = answerOf("incident", l.incidents[2])
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Len(t, h.states(), 2)
+	assert.NotNil(t, h.result().LastPollAt, "it gets to the end")
+	assert.Empty(t, h.result().PollCode)
+	assert.Contains(t, h.result().PollMessage, "can't be read")
+}
+
+// When nothing can be read, the service probably answers in another way now. Nothing may be
+// missing once Sartor understands that.
+func TestPoll_NothingReadable(t *testing.T) {
+	h, l := polling(t, false)
+	h.polled()
+	h.exec("UPDATE incident_polls SET since = now() - interval '3 days'")
+	l.perPage = 1
+	l.set("A", "live", 2*time.Hour, 50*time.Hour)
+	l.set("B", "live", 2*time.Hour, time.Hour)
+	status := l.incidents[0]["incident_status"]
+	l.incidents[0]["incident_status"], l.incidents[1]["incident_status"] = 7, 7
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Equal(t, integration.CodeUnavailable, h.result().PollCode)
+	h.polled()
+	l.incidents[0]["incident_status"], l.incidents[1]["incident_status"] = status, status
+	h.polled()
+	assert.Len(t, h.states(), 2)
+	assert.Empty(t, h.result().PollCode)
+	l.set("A", "live", 2*time.Hour, 0)
+	l.set("B", "live", 2*time.Hour, 0)
+	l.incidents[1]["incident_status"] = 7
+	h.polled()
+	assert.Contains(t, h.result().PollMessage, "one incident can't be read")
+}
+
+// A page that never can be read doesn't keep what is new from coming.
+func TestPoll_LaterPageUnreadable(t *testing.T) {
+	h, l := polling(t, false)
+	l.perPage = 2
+	for n := range 5 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.during = func(int) int {
+		if l.asked[len(l.asked)-1] != " " {
+			return http.StatusBadGateway
+		}
+		return 0
+	}
+	for range pollFailures {
+		h.polled()
+	}
+	assert.Equal(t, integration.CodeUnavailable, h.result().PollCode)
+	l.requests()
+	l.set("NEW", "live", time.Minute, 0)
+	h.polled()
+	assert.Equal(t, " ", l.requests()[0], "it begins again")
+	assert.Contains(t, h.states(), "NEW")
+}
+
+// circling is a service whose pages go round.
+type circling struct {
+	endless
+	before, round int
+	asked         int
+}
+
+func (c *circling) Poll(_ context.Context, from integration.PollFrom) (integration.PollPage, error) {
+	c.asked++
+	n, _ := strconv.Atoi(from.Cursor)
+	if n++; n > c.before+c.round {
+		n = c.before + 1
+	}
+	return integration.PollPage{Next: strconv.Itoa(n)}, nil
+}
+
+func TestPoll_Circle(t *testing.T) {
+	h, _ := polling(t, false)
+	for _, c := range []*circling{{round: 1}, {round: 2}, {before: 3, round: 5}, {before: 20, round: 9}} {
+		next, err := h.poll(t.Context(), incidentIO, c, h.db.InTx)
+		require.NoError(t, err)
+		assert.Equal(t, pollBackoff, min(next, pollBackoff))
+		assert.Positive(t, next)
+		assert.Less(t, c.asked, 4*(c.before+c.round)+2, "it is noticed soon")
+		var cursor string
+		require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&cursor) }, "SELECT cursor FROM incident_polls"))
+		assert.Empty(t, cursor, "the next time is from the beginning")
+	}
+}
+
+// With the key of another account, its incidents are read from the beginning. Those of the
+// first one stay as they are, and nothing that is private becomes public.
+func TestPoll_AnotherAccount(t *testing.T) {
+	h, l := polling(t, false)
+	use := func(account string, set func()) {
+		t.Helper()
+		fake := integrationtest.NewFake(t, h).Deps()
+		fake.Clock, fake.Log = time.Now, logr.Discard()
+		h.Integrations = integration.Load([]integration.Provider{incidentio.Provider}, func(name string) (string, bool) {
+			v, ok := map[string]string{keyVariable: inventedAPIKey}[name]
+			return v, ok
+		}, fake)
+		h.account, l.incidents = "https://app.example.com/"+account, nil
+		set()
+	}
+	one := func() {
+		l.set("PUBLIC", "live", 9*24*time.Hour, 8*24*time.Hour)
+		l.set("PRIVATE", "live", 9*24*time.Hour, 8*24*time.Hour)
+		l.incidents[1]["visibility"] = "private"
+	}
+	use("one", one)
+	h.polled()
+	use("one", one)
+	h.polled()
+	var since time.Time
+	read := func() time.Time {
+		require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&since) }, "SELECT since FROM incident_polls"))
+		return since
+	}
+	h.exec("UPDATE incident_polls SET since = now() - interval '1 hour'")
+	h.polled()
+	assert.Equal(t, []string{" ", " ", " "}, l.requests(), "another key of the same account changes nothing")
+	assert.WithinDuration(t, time.Now(), read(), time.Minute)
+
+	use("two", func() { l.set("OTHER", "closed", 9*24*time.Hour, 8*24*time.Hour) })
+	h.polled()
+	assert.Equal(t, map[string]string{"PUBLIC": "firing", "PRIVATE": "unknown", "OTHER": "resolved"}, h.states())
+	require.True(t, h.asking[incidentIO].proven.Load())
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours'")
+	h.asking[incidentIO].addStale(t.Context())
+	assert.Equal(t, []string{"/v2/incidents/PUBLIC"}, h.questions(incidentIO))
+	assert.False(t, h.incidents()["PUBLIC"].Restricted, "another account can't know it")
+
+	use("one", one)
+	h.polled()
+	assert.Equal(t, "INC-1 Checkout is down", h.incidents()["PUBLIC"].Title)
+	assert.True(t, h.incidents()["PRIVATE"].Restricted)
+	assert.Equal(t, "Restricted incident", h.incidents()["PRIVATE"].Title)
+	var news int
+	require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&news) },
+		"SELECT (SELECT count(*) FROM audit_events WHERE action LIKE 'alert%') + (SELECT count(*) FROM messages)"))
+	assert.Zero(t, news, "nobody hears of what is old")
+
+	// What it doesn't have any more in its own account is private.
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours'")
+	h.asking[incidentIO].addStale(t.Context())
+	h.questions(incidentIO)
+	assert.True(t, h.incidents()["PUBLIC"].Restricted)
+}
+
+// accountUnknown is a service whose pages don't say which account they are from, as
+// incident.io's are when asking for the account fails.
+type accountUnknown struct{ integration.Poller }
+
+func (a accountUnknown) Poll(ctx context.Context, from integration.PollFrom) (integration.PollPage, error) {
+	page, err := a.Poller.Poll(ctx, from)
+	page.Account = ""
+	return page, err
+}
+
+// While the account of the key isn't known, incidents of the account from before stay as
+// they are. A page that doesn't name its account doesn't prove that the service doesn't
+// have them any more.
+func TestPoll_AccountUnknown(t *testing.T) {
+	h, l := polling(t, false)
+	h.account = "https://app.example.com/one"
+	l.set("A", "live", 2*time.Hour, time.Hour)
+	h.polled()
+	n, l2 := polling(t, false)
+	l2.set("B", "live", 2*time.Hour, time.Hour)
+	after := New(Options{DB: h.db, Integrations: n.Integrations, Log: h.Log})
+	after.asking[incidentIO].settled, after.asking[incidentIO].backoff = 0, time.Millisecond
+	_, err := after.poll(t.Context(), incidentIO, accountUnknown{n.service()}, h.db.InTx)
+	require.NoError(t, err)
+	assert.False(t, after.asking[incidentIO].proven.Load(), "the account of the key isn't known")
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours' WHERE external_id = 'A'")
+	after.asking[incidentIO].addStale(t.Context())
+	after.asking[incidentIO].all(t.Context())
+	assert.False(t, h.incidents()["A"].Restricted)
+}
+
+// A service whose pages are from several accounts can't be read, but that has an end.
+func TestPoll_SeveralAccounts(t *testing.T) {
+	h, _ := polling(t, false)
+	s := &several{}
+	_, err := h.poll(t.Context(), incidentIO, s, h.db.InTx)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, s.asked, 3)
+}
+
+type several struct {
+	endless
+	asked int
+}
+
+func (s *several) Poll(context.Context, integration.PollFrom) (integration.PollPage, error) {
+	s.asked++
+	return integration.PollPage{Account: strconv.Itoa(s.asked), Next: strconv.Itoa(s.asked)}, nil
+}
+
+type cutOff struct{ endless }
+
+func (cutOff) Poll(context.Context, integration.PollFrom) (integration.PollPage, error) {
+	return integration.PollPage{CutOff: true}, nil
+}
+
+func TestPoll_CutOff(t *testing.T) {
+	h, _ := polling(t, false)
+	_, err := h.poll(t.Context(), incidentIO, cutOff{}, h.db.InTx)
+	require.NoError(t, err)
+	assert.Empty(t, h.result().PollCode)
+	assert.Contains(t, h.result().PollMessage, "the service has more incidents than it lists")
 }

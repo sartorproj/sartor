@@ -159,6 +159,10 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(http.StatusOK, object{"incident_alerts": list})
 	default:
+		if all := a.polled(path, r.Header.Get("Authorization")); all != nil {
+			answer(http.StatusOK, all)
+			return
+		}
 		for _, one := range a.alerts {
 			switch path {
 			case "api.incident.io/v2/alerts/" + one["id"].(string):
@@ -177,6 +181,32 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// polled answers what only polling asks for: the account of incident.io, and the lists of PagerDuty,
+// which are the open incidents and what happened with each.
+func (a *accounts) polled(path, credential string) object {
+	switch {
+	case path == "api.incident.io/v1/identity":
+		return object{"identity": object{"dashboard_url": "https://app.example.com/one"}}
+	case credential != "Token token="+readKey:
+		return nil
+	}
+	list := make([]object, 0, len(a.incidents))
+	for _, one := range a.incidents {
+		if path == "api.pagerduty.com/log_entries" {
+			list = append(list, object{"created_at": one["last_status_change_at"], "incident": one})
+		} else if one["status"] == "triggered" {
+			list = append(list, one)
+		}
+	}
+	switch path {
+	case "api.pagerduty.com/log_entries":
+		return object{"log_entries": list, "more": false}
+	case "api.pagerduty.com/incidents":
+		return object{"incidents": list, "more": false}
+	}
+	return nil
 }
 
 func (a *accounts) incidentOf(alert object, now string) object {
@@ -401,6 +431,71 @@ func TestNoLoop_Polling(t *testing.T) {
 	assert.Equal(t, "3", w.text1("SELECT count(*)::text FROM alert_forwards"))
 }
 
+// Both services are polled and get alerts at the same time, without webhooks and with them.
+func TestNoLoop_BothPolled(t *testing.T) {
+	for name, without := range map[string][]string{
+		"only polling": {"SARTOR_INCIDENTIO_SIGNING_SECRET", "SARTOR_PAGERDUTY_SIGNING_SECRET"}, "with webhooks": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, a := accountsWith(t, databasetest.New(t), without...)
+			linked := func(state, id string) func() bool {
+				return func() bool {
+					return w.text1("SELECT count(DISTINCT receiver)::text FROM incidents WHERE state = '"+state+"' AND alert_id = '"+id+"'") == "2"
+				}
+			}
+			// round has a server that starts and reads both, and then everything that waits is sent.
+			round := func(until func() bool) {
+				t.Helper()
+				if without == nil {
+					w.told(a)
+				}
+				w.exec("UPDATE jobs SET run_at = now() WHERE kind LIKE 'poll-%'")
+				ctx, stop := context.WithCancel(t.Context())
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					alerts.New(alerts.Options{DB: w.db, Integrations: w.set, Log: logr.Discard()}).Run(ctx)
+				}()
+				require.Eventually(t, func() bool {
+					return w.text1("SELECT count(*)::text FROM jobs WHERE kind LIKE 'poll-%' AND run_at > now() AND leased_until IS NULL") == "2" && until()
+				}, 20*time.Second, 20*time.Millisecond)
+				stop()
+				<-done
+				w.due()
+				w.run()
+			}
+			same := func(forwards string) {
+				t.Helper()
+				assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"), "nothing came back as an alert")
+				assert.Equal(t, "1", w.text1("SELECT count(DISTINCT receiver)::text FROM alerts WHERE receiver = 'alertmanager'"))
+				assert.Equal(t, forwards, w.text1("SELECT count(*)::text FROM alert_forwards"), "nothing is sent again")
+			}
+
+			w.fire("Checkout")
+			w.run()
+			id := w.text1("SELECT id FROM alerts")
+			for range 3 {
+				round(linked("firing", id))
+				same("2")
+			}
+			w.end("Checkout")
+			w.run()
+			round(linked("resolved", id))
+			same("2")
+			assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM incidents WHERE state = 'firing'"))
+
+			w.fire("Checkout")
+			w.run()
+			round(linked("firing", id))
+			same("4")
+			assert.Equal(t, "4", w.text1("SELECT count(*)::text FROM incidents WHERE alert_id = '"+id+"'"))
+			assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM incident_polls WHERE complete"))
+			assert.Len(t, a.alerts, 2)
+			assert.Len(t, a.incidents, 2)
+		})
+	}
+}
+
 // Alerts of others in the same account are still read, and never sent back. One that became private
 // can still end.
 func TestNoLoop_Others(t *testing.T) {
@@ -497,4 +592,73 @@ func TestNoLoop_DatabaseAway(t *testing.T) {
 	}
 	w.run()
 	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards"))
+}
+
+// An alert that was skipped at first and sent once it got worse still records its receiver, so its
+// private end is ignored after forwarding is turned off.
+func TestPrivate_WorseThenOff(t *testing.T) {
+	pdOff := []string{"SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY"}
+	db := databasetest.New(t)
+	w, a := accountsWith(t, db, pdOff...)
+	a.private = true
+	w.exec("DELETE FROM forward_destinations")
+	w.fire("Checkout")
+	w.run()
+	require.Equal(t, "skipped", w.text1("SELECT state FROM alert_forwards"))
+	w.fires("Checkout", "critical")
+	w.run()
+	require.Equal(t, "sent", w.text1("SELECT state FROM alert_forwards"))
+	w.told(a)
+	require.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
+	assert.Equal(t, "incidentio", w.text1("SELECT receiver FROM alert_forwards"))
+	off, _ := accountsWith(t, db, append([]string{"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID", "SARTOR_INCIDENTIO_FORWARD_TOKEN", "SARTOR_INCIDENTIO_FORWARD_API_KEY"}, pdOff...)...)
+	require.NoError(t, off.hear(off.alerts, hook{"incidentio", "private_alert.alert_resolved_v1", object{"id": "ALERT1"}}))
+	assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio'"))
+}
+
+// A private alert's end arriving before its begin after forwarding is turned off must never leave a
+// firing alert behind, including across restarts or another replica.
+func TestPrivate_LateBeginAfterOff(t *testing.T) {
+	pdOff := []string{"SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY"}
+	ioOff := append([]string{"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID", "SARTOR_INCIDENTIO_FORWARD_TOKEN", "SARTOR_INCIDENTIO_FORWARD_API_KEY"}, pdOff...)
+	for name, id := range map[string]string{"of Sartor": "ALERT1", "of others": "OTHER"} {
+		t.Run(name, func(t *testing.T) {
+			db := databasetest.New(t)
+			w, a := accountsWith(t, db, pdOff...)
+			a.private = true
+			w.fire("Checkout")
+			w.run()
+			off1, _ := accountsWith(t, db, ioOff...)
+			off2, _ := accountsWith(t, db, ioOff...)
+			require.NoError(t, off1.hear(off1.alerts, hook{"incidentio", "private_alert.alert_resolved_v1", object{"id": id}}))
+			require.NoError(t, off2.hear(off2.alerts, hook{"incidentio", "private_alert.alert_created_v1", object{"id": id}}))
+			assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio' AND state = 'firing'"))
+		})
+	}
+}
+
+// A dropped end only keeps out the begin of the same alert, however late. When it fires again,
+// incident.io has a new alert with another id for it, and that one counts.
+func TestPrivate_NewAfterDroppedEnd(t *testing.T) {
+	db := databasetest.New(t)
+	pdOff := []string{"SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY"}
+	w, a := accountsWith(t, db, pdOff...)
+	a.private = true
+	w.fire("Checkout")
+	w.run()
+	off, _ := accountsWith(t, db, append([]string{"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID", "SARTOR_INCIDENTIO_FORWARD_TOKEN", "SARTOR_INCIDENTIO_FORWARD_API_KEY"}, pdOff...)...)
+	firing := func() string {
+		return w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio' AND state = 'firing'")
+	}
+	tell := func(event, id string) {
+		require.NoError(t, off.hear(off.alerts, hook{"incidentio", "private_alert." + event, object{"id": id}}))
+	}
+	tell("alert_resolved_v1", "FIRST")
+	w.exec("UPDATE alert_deliveries SET received_at = received_at - interval '1 day'")
+	tell("alert_created_v1", "FIRST")
+	assert.Equal(t, "0", firing(), "the begin came a day late")
+	tell("alert_created_v1", "SECOND")
+	assert.Equal(t, "1", firing(), "it fired again")
+	tell("alert_resolved_v1", "SECOND")
+	assert.Equal(t, "0", firing())
 }

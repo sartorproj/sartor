@@ -93,10 +93,11 @@ function Forwarding({ status: s, now }: { status: Schemas['ForwardingStatus']; n
 }
 
 function Problem({ integration: i }: { integration: Integration }) {
-  if (i.state !== 'failed') return null;
+  const incomplete = i.state === 'connected' && i.message;
+  if (i.state !== 'failed' && !incomplete) return null;
   return (
     <Panel flush>
-      <State kind="partial" title={`${i.name} doesn't work`}>{i.message ? sentence(i.message) : 'The last check failed.'}</State>
+      <State kind="partial" title={incomplete ? `${i.name} works, but not for everything` : `${i.name} doesn't work`}>{i.message ? sentence(i.message) : 'The last check failed.'}</State>
     </Panel>
   );
 }

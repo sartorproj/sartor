@@ -280,6 +280,9 @@ func show(i *IntegrationStatus, r checks.Result, checkable bool) {
 		if r.PollCode != "" && i.State != IntegrationFailed {
 			i.State, i.Message = IntegrationFailed, optional(r.PollMessage)
 		}
+		if i.State == IntegrationConnected && i.Message == nil {
+			i.Message = optional(r.PollMessage)
+		}
 	}()
 	switch {
 	case r.CheckedAt != nil:

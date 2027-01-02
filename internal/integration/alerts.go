@@ -95,8 +95,15 @@ type PollPage struct {
 	Next string
 	// At is the time of the service when it answered, or the zero time if it doesn't say.
 	At time.Time
+	// Account is the one that the credential is for, or empty if nothing says that. Each one
+	// has another name, which can only be compared.
+	Account string
 	// Unreadable is how many incidents are left out, because they can't be read.
 	Unreadable int
+	// CutOff means that the service has more incidents, but doesn't list them.
+	CutOff bool
+	// Changed are the ids of incidents of which the service only says that they changed.
+	Changed []string
 }
 
 // PollingOf returns how the service of an instance is asked, which is never for most.

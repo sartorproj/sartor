@@ -338,7 +338,7 @@ func TestHosted_Polling(t *testing.T) {
 		Alerts: alerts.New(alerts.Options{DB: db, Integrations: set, Log: logr.Discard()}),
 	})}
 	assert.Equal(t, http.StatusNotFound, h.incidentIO("m1", "public_incident.incident_created_v2", map[string]any{"id": "1"}).Code)
-	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return checks.Polled(t.Context(), tx, "incidentio", nil) }))
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return checks.Polled(t.Context(), tx, "incidentio", "", nil) }))
 	i := h.integration("incidentio", keyFor(t, db, apikey.Key{Role: access.Viewer})...)
 	assert.Equal(t, IntegrationConnected, i.State)
 	assert.NotNil(t, i.LastPollAt)

@@ -65,25 +65,38 @@ func (a *API) Get(ctx context.Context, path string, into any) error {
 // GetAt is Get, and returns the time of the service when it answered, or the zero time if
 // it doesn't say that.
 func (a *API) GetAt(ctx context.Context, path string, into any) (time.Time, error) {
+	at, _, err := a.get(ctx, path, into, safehttp.MaxResponse)
+	return at, err
+}
+
+func (a *API) get(ctx context.Context, path string, into any, limit int) (at time.Time, start []byte, err error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: it has no such address", integration.ErrRejected)
+		return time.Time{}, nil, fmt.Errorf("%w: it has no such address", integration.ErrRejected)
 	}
 	r.Header = a.header.Clone()
-	answer, err := a.client.Do(r)
+	answer, err := a.client.DoUpTo(r, limit)
+	if answer != nil {
+		at, _ = http.ParseTime(answer.Header.Get("Date"))
+	}
+	if errors.Is(err, safehttp.ErrTooLarge) {
+		if failed := integration.Answered(answer, nil); failed == nil {
+			return at, answer.Body, integration.Answered(nil, err)
+		}
+		err = nil // The page of an error says nothing about the size of what was asked for.
+	}
 	err = integration.Answered(answer, err)
 	var limited *integration.RateLimited
 	switch {
 	case errors.As(err, &limited) && limited.After == 0:
-		return time.Time{}, &integration.RateLimited{After: resetAfter(answer.Header)}
+		return time.Time{}, nil, &integration.RateLimited{After: resetAfter(answer.Header)}
 	case err != nil:
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if json.Unmarshal(answer.Body, into) != nil {
-		return time.Time{}, ErrAnswer // The error of json can quote the answer.
+		return time.Time{}, nil, ErrAnswer // The error of json can quote the answer.
 	}
-	at, _ := http.ParseTime(answer.Header.Get("Date"))
-	return at, nil
+	return at, nil, nil
 }
 
 // ErrAnswer is for answers that aren't what the service documents.

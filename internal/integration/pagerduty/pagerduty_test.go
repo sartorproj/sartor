@@ -43,7 +43,7 @@ const (
 	apiKey   = "invented-api-key"
 )
 
-var settings = map[string]string{varSecret: secret, varPrevious: previous, varAPIKey: apiKey, varRegion: "us"}
+var settings = map[string]string{varSecret: secret, varPrevious: previous, varAPIKey: apiKey, varRegion: "us", varEvery: "1m", varLookback: "720h"}
 
 func fixture(t *testing.T, name string, pairs ...string) []byte {
 	t.Helper()

@@ -191,9 +191,14 @@ func TestAttack_SAML_UnreadAnswers(t *testing.T) {
 	other := samlClient(t)
 	_, _ = s.begin(t, other, "other", s.other)
 	atOther := s.pendingCookie(t, other)
+	// Not one of the last characters, because some of their bits don't count.
+	changed := []byte(value)
+	if changed[0]++; value[0] != 'A' {
+		changed[0] = 'A'
+	}
 	for what, cookie := range map[string]string{
 		"no cookie": "", "an empty one": name + "=", "not one of ours": name + "=" + strings.Repeat("A", len(value)),
-		"changed":              name + "=" + value[:len(value)-2] + "AA",
+		"changed":              name + "=" + string(changed),
 		"for another provider": atOther.Name + "=" + atOther.Value, "with another name": "sartor-login=" + value,
 	} {
 		body := &counted{Reader: strings.NewReader(f.body(f.xml))}

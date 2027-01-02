@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
 // sender is a service that gets alerts, and that the receiver signed has its incidents from.
@@ -247,7 +248,7 @@ func TestTrace_OneRefused(t *testing.T) {
 		most int
 	}{
 		"gone":         {integration.ErrGone, 1},
-		"rejected":     {integration.ErrRejected, 1},
+		"rejected":     {integration.ErrRejected, 200},
 		"unauthorized": {integration.ErrUnauthorized, 200},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -274,6 +275,31 @@ func TestTrace_OneRefused(t *testing.T) {
 				}
 			}
 			assert.LessOrEqual(t, refused, c.most)
+		})
+	}
+}
+
+// Temporary or account-wide refusals are logged and tried again later, not counted as a final answer.
+func TestTrace_TransientRefusals(t *testing.T) {
+	for _, status := range []int{302, 402, 409, 412, 403, 500} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			f, service, q := asking(t)
+			s := &perIncident{asked: service, keys: map[string]string{}, errs: map[string]error{"I": integration.Answered(&safehttp.Response{Status: status}, nil)}}
+			q.service = s
+			alert := f.forwards()
+			f.exec("UPDATE forward_destinations SET since = now() - interval '1 day'")
+			poll := func() {
+				q.untraced = time.Time{}
+				_, err := f.poll(t.Context(), signed, page{endedAgo("I", time.Hour)}, f.db.InTx)
+				require.NoError(t, err)
+				q.all(t.Context())
+			}
+			poll()
+			assert.Contains(t, f.log.String(), "unable to find the alerts of an incident")
+			assert.Empty(t, f.incidents()["I"].AlertID)
+			s.errs, s.keys["I"] = nil, integration.ForwardKey(alert, 1)
+			poll()
+			assert.Equal(t, alert, f.incidents()["I"].AlertID)
 		})
 	}
 }

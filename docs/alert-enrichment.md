@@ -125,12 +125,12 @@ Before you change the source, the routing key or turn it off, know that alerts t
 
 ## Reading incidents
 
-Sartor can also show which incidents are open. That is set up on its own. It reads those of [incident.io](incident-io.md#polling) every minute with an API key that can only read, and nothing has to reach Sartor for that. Webhooks are there for incident.io and [PagerDuty](pagerduty.md). The same account can be used for both directions:
+Sartor can also show which incidents are open. That is set up on its own. It reads those of [incident.io](incident-io.md#polling) and [PagerDuty](pagerduty.md#polling) every minute with an API key that can only read, and nothing has to reach Sartor for that. Both can also send webhooks. The same account can be used for both directions:
 
 - Every alert that Sartor sends has a key that begins with `sartor-alt_`. Alerts with such a key are ignored on the way in, whether they are read or come as a webhook, also those of another Sartor. So no alert goes in a circle.
 - An incident that the service opens for such an alert is shown in `/incidents`, with a link to the alert it is about. It never becomes an alert and is never sent.
 - PagerDuty sends the key with the incident. incident.io doesn't, so Sartor asks for the alerts of each new incident with `SARTOR_INCIDENTIO_API_KEY`, which needs **View on-call resources** for that. The link is there a few seconds after the incident. Without that right only the link is missing, and while incident.io doesn't answer, Sartor tries again. PagerDuty may also leave the key out when it groups alerts.
-- For a **private alert**, incident.io only sends an id, which doesn't say whose alert it is. While Sartor sends alerts to incident.io, it takes no new private alerts from there. After that is turned off, it still ignores the end of a private alert that it doesn't know.
+- For a **private alert**, incident.io only sends an id, which doesn't say whose alert it is. While Sartor sends alerts to incident.io, it takes no new private alerts from there. After that is turned off, it still ignores the end of a private alert that it doesn't know, and the begin of the same alert if that comes only after its end.
 
 ## See whether it works
 
