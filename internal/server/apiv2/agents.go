@@ -44,7 +44,7 @@ func agentOf(c clusters.Cluster, serverVersion string) *Agent {
 		a.UpdateAvailable = &older
 	}
 	if len(c.Capabilities) > 0 {
-		a.Capabilities = &c.Capabilities
+		a.Capabilities, a.InPlaceResize = &c.Capabilities, optional(AgentInPlaceResize(clusters.ResizeOf(c.Capabilities)))
 	}
 	for _, p := range c.Problems {
 		a.Problems = append(a.Problems, AgentProblem{

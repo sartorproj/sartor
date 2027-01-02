@@ -150,6 +150,8 @@ type Result struct {
 	// Agent is true when the agent of the cluster applies the next change, and false when it gets
 	// a pull request.
 	Agent bool
+	// Automatic is true when nobody has to approve what the agent applies.
+	Automatic bool
 }
 
 // layer is one source of settings.
@@ -177,6 +179,7 @@ func pointer[T any](name string, of func(*Settings) *T) field {
 // fields are all settings by name.
 var fields = []field{
 	pointer("analysisWindow", func(s *Settings) *string { return s.AnalysisWindow }),
+	pointer(settingApplyAutomatically, applyAutomatically),
 	pointer(settingApplyWith, func(s *Settings) *ApplyWith { return s.ApplyWith }),
 	pointer("autoscaling.cpuRequestFloor", func(s *Settings) *autoscalingv1alpha1.CPURequestFloor {
 		return s.Autoscaling.CPURequestFloor
@@ -233,6 +236,15 @@ var fields = []field{
 	}},
 }
 
+// applyAutomatically is that of a layer. One that only chooses the agent wants approvals, whatever
+// those below it say.
+func applyAutomatically(s *Settings) *bool {
+	if s.ApplyAutomatically == nil && s.ApplyWith != nil && *s.ApplyWith == ApplyWithAgent {
+		return new(false)
+	}
+	return s.ApplyAutomatically
+}
+
 // Resolve decides from everything that is known. For each setting the first one
 // that is set wins: the Tailoring, the override, the policies from the highest
 // priority to the lowest, and the Atelier. The guardrails of all policies apply.
@@ -249,6 +261,8 @@ func Resolve(in Input) Result {
 		r.Settings = addSetting(r.Settings, f.name, values)
 	}
 	r.Agent = r.appliesWithAgent() && !in.PullRequestOpen
+	terms := ApprovalFor(r.Policies, in.Override, r.Agent)
+	r.Automatic = terms != nil && terms.Automatic
 	conflicts := r.resolveGuardrails(in)
 	r.resolveWrites(in, conflicts)
 	return r
@@ -427,6 +441,7 @@ const (
 	railForecastAge           = "maxForecastAgeHours"
 	settingStrategyParameters = "strategyParameters"
 	settingApplyWith          = "applyWith"
+	settingApplyAutomatically = "applyAutomatically"
 )
 
 var rails = []rail{
@@ -464,7 +479,8 @@ var rails = []rail{
 	}, func(a, b any) int { return unless(b.(bool)) - unless(a.(bool)) }},
 }
 
-// agentGuardrails always apply to what the agent applies. ApprovalFor does the same.
+// agentGuardrails apply to what the agent applies, unless it does so automatically. ApprovalFor
+// does the same.
 var agentGuardrails = Guardrails{Approval: &ApprovalRule{Required: true, ExpiresAfter: DefaultApprovalTime}}
 
 // base returns the limits that applied before there were policies: those of the
@@ -502,7 +518,7 @@ func (r *Result) resolveGuardrails(in Input) (conflicts []string) {
 				values = append(values, Value{v, source})
 			}
 		}
-		if v := rail.of(agentGuardrails); r.Agent && v != nil && (rail.name != railAllowSelf || values == nil) {
+		if v := rail.of(agentGuardrails); r.Agent && !r.Automatic && v != nil && (rail.name != railAllowSelf || values == nil) {
 			values = append(values, Value{v, Source{Type: FromDefault}})
 		}
 		// The Fit Profile replaces the limit of the Atelier, also with a less

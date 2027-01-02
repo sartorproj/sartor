@@ -111,6 +111,9 @@ func newKindsEnv(t *testing.T, containers string, value ...string) *kindsEnv {
 	// Every query has a sample of every container, in every state.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		result, ofRuns := k.runMetrics(r, containers, append(value, "0.25")[0])
+		if !ofRuns && noHistory(w, r) {
+			return
+		}
 		for name := range strings.SplitSeq(containers, ",") {
 			if ofRuns {
 				break

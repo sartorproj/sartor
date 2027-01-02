@@ -50,6 +50,10 @@ type Settings struct {
 	CooldownPeriod          *string                             `json:"cooldownPeriod,omitempty"`
 	// ApplyWith is how a change gets to the workload. Only a policy can choose the agent.
 	ApplyWith *ApplyWith `json:"applyWith,omitempty"`
+	// ApplyAutomatically lets the agent apply what Sartor recommends before anybody has looked at
+	// it. It belongs to ApplyWith, and never counts for that of somebody else. An override can only
+	// turn it off.
+	ApplyAutomatically *bool `json:"applyAutomatically,omitempty"`
 }
 
 // ApplyWith is how a change gets to the workload.

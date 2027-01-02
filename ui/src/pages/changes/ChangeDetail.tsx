@@ -148,7 +148,7 @@ function ChangePage({ id }: { id: string }) {
     },
     ...(showClusters ? [{ label: 'Cluster', value: w.cluster }] : []),
     // For a way that this UI doesn't know, the approval says which.
-    ...(inCluster ? [{ label: 'Applied by', value: 'The agent, without Git' }] : !view.url && change.approval && !isPullRequest(change.approval) ? [] : [{
+    ...(inCluster ? [{ label: 'Applied by', value: change.applied?.automatic ? 'The agent, without an approval' : 'The agent, without Git' }] : !view.url && change.approval && !isPullRequest(change.approval) ? [] : [{
       label: 'Pull request',
       value: view.url ? (
         <a href={view.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">

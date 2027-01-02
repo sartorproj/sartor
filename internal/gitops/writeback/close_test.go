@@ -421,3 +421,41 @@ func TestPreview_Refuses(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestEdited(t *testing.T) {
+	ctx := context.Background()
+	branch := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "").Branch
+	edit := func(p *failing, old, now string) {
+		t.Helper()
+		file, ok := p.File(branch, "a.yaml")
+		require.True(t, ok)
+		require.Contains(t, file, old)
+		p.SetFile(branch, "a.yaml", strings.Replace(file, old, now, 1))
+	}
+	for name, tt := range map[string]struct {
+		edit func(*failing)
+		want bool
+		err  string
+	}{
+		"as written":             {edit: func(*failing) {}},
+		"the value written else": {edit: func(p *failing) { edit(p, "300m", "0.3") }},
+		"another value":          {edit: func(p *failing) { edit(p, "300m", "350m") }, want: true},
+		"the value gone":         {edit: func(p *failing) { edit(p, "cpu: 300m", "memory: 1Gi") }, want: true},
+		"not YAML":               {edit: func(p *failing) { p.SetFile(branch, "a.yaml", "a: [") }, err: "a.yaml"},
+		"unreadable":             {edit: func(p *failing) { p.never = []string{"read"} }, err: errRefused.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, req := opened(t)
+			tt.edit(p)
+			open, err := p.FindOpenPullRequest(ctx, req.Repository, branch, "main")
+			require.NoError(t, err)
+			got, err := Edited(ctx, p, req, open, req.Change.Written)
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

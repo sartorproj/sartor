@@ -65,6 +65,10 @@ func usageBackend(t *testing.T, down *atomic.Bool, queries chan<- string) *httpt
 		if query == "vector(1)" {
 			value = "1"
 		}
+		if strings.HasSuffix(r.URL.Path, "/query_range") {
+			_, _ = fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"container":"app"},"value":[0,%q]}]}}`, value)
 	}))
 	t.Cleanup(srv.Close)

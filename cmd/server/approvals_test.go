@@ -126,7 +126,7 @@ func (a *asking) change(namespace string, by actor.Actor) (id string) {
 		if err != nil {
 			return err
 		}
-		_, err = approval.Ask(ctx, tx, &c, content, asked, *policies.ApprovalFor(matching, false))
+		_, err = approval.Ask(ctx, tx, &c, content, asked, *policies.ApprovalFor(matching, nil, false))
 		return err
 	}))
 	return id

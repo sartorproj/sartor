@@ -173,7 +173,7 @@ func approvalOf(r *approval.Request, scope access.Scope, now time.Time) *ChangeA
 		State: ApprovalState(r.State), Digest: r.Digest, ApplyWith: ApplyWith(r.Content.ApplyWith),
 		Repository: optional(r.Content.Repository), Branch: optional(r.Content.BaseBranch), Path: optional(r.Content.Path),
 		Requesters: append([]AuditActor{}, r.Actors...), RequesterUnknown: r.Unknown, AllowSelf: r.AllowSelf, Policies: []ApprovalPolicy{},
-		RequestedAt: r.RequestedAt.UTC(), Message: optional(r.Message),
+		RequestedAt: r.RequestedAt.UTC(), Message: optional(r.Message), Automatic: optional(r.Automatic()),
 	}
 	c := r.Content
 	a.Provider, a.HeadBranch, a.WriteBackType, a.HelmValuePath = optional(c.Provider), optional(c.Branch), optional(string(c.Type)), optional(c.HelmValuePath)

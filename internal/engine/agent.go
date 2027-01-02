@@ -77,6 +77,11 @@ func (e *Engine) prepareForAgent(
 		live := target.Live[u.ContainerName]
 		return !newValue(u.Requests, live.Requests) && !newValue(u.Limits, live.Limits)
 	})
+	plan.Updates, plan.NotInPlace = onlyInPlace(plan.Updates, target, t.Status.Autoscalers, t.Status.LastAnalysis.Signals)
+	plan.Updates = slices.DeleteFunc(plan.Updates, func(u writer.ResourceUpdate) bool {
+		live := target.Live[u.ContainerName]
+		return !newValue(u.Requests, live.Requests) && !newValue(u.Limits, live.Limits)
+	})
 	plan.Updates = slices.DeleteFunc(plan.Updates, func(u writer.ResourceUpdate) bool {
 		live := target.Live[u.ContainerName]
 		err := limits.Check(AppliedValuesOf(live), AppliedValuesOf(ValuesOf(complete(u, live))))
@@ -164,10 +169,12 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 		record.ID = result.ChangeID
 		c = InsertApplied(&t.Status, record)
 	}
+	c.Applied.Automatic = result.Automatic
 	if result.Outcome == writeback.OutcomeRefused {
 		c.State = provider.StateClosed
 		c.Applied = &autoscalingv1alpha1.ChangeApplied{
 			Phase: autoscalingv1alpha1.AppliedFailed, Reason: AppliedRefused, Message: result.Message, Since: &metav1.Time{Time: now}, Over: true,
+			Automatic: result.Automatic,
 		}
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonAgentRefused,
 			"Recommendations calculated but nothing applied: the agent of the cluster refused the change: "+result.Message)
@@ -239,6 +246,7 @@ func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv
 			// Its values are taken back together with the change after it.
 			c.Applied = &autoscalingv1alpha1.ChangeApplied{
 				Phase: autoscalingv1alpha1.AppliedUndone, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(), Over: true,
+				Automatic: c.Applied.Automatic, InGit: c.Applied.InGit,
 			}
 			closeChange(c)
 			changed = true
@@ -369,6 +377,8 @@ func recordEntry(
 	before := c.DeepCopy()
 	c.Applied = &autoscalingv1alpha1.ChangeApplied{
 		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
+		Automatic: before.Applied.Automatic || applied.Automatic, // An older agent doesn't know it.
+		InGit:     before.Applied.InGit,
 	}
 	if applied.ActiveAt != nil {
 		c.MergedAt = applied.ActiveAt.DeepCopy()

@@ -230,6 +230,69 @@ func TestApplying(t *testing.T) {
 	assert.Len(t, a.events(audit.Query{Action: "approval.approve"}), 1)
 }
 
+// TestApplying_Automatic has a policy that needs nobody to approve, and what the API shows of it.
+func TestApplying_Automatic(t *testing.T) {
+	a := newApplying(t)
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, "/api/v2/policies/ask", "").Code) // It requires an approval.
+	const automatic = `{"priority": 9, "settings": {"applyWith": "agent", "applyAutomatically": true}}`
+	rec := a.alice.Send(http.MethodPut, "/api/v2/policies/agent", automatic)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	get := func(path string, to any) {
+		t.Helper()
+		rec := a.alice.Send(http.MethodGet, "/api/v2/clusters/east"+path, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), to))
+	}
+	a.exec("UPDATE agents SET capabilities = capabilities || '{cluster.resize/v1}'")
+	var got apiv2.EffectiveSettings
+	get("/namespaces/shop/workloads/Deployment/web/effective-settings", &got)
+	assert.Empty(t, got.Writes.BlockedBy)
+	assert.Equal(t, apiv2.ApplyWithAgent, got.Writes.ApplyWith)
+	assert.True(t, value(got.Writes.Automatic))
+	var c apiv2.Cluster
+	get("", &c)
+	assert.Equal(t, apiv2.ResizeRunningPods, value(c.Agent.InPlaceResize))
+
+	a.start()
+	a.eventually("the agent didn't get it", func() bool { return len(a.agent.Messages()) == 1 })
+	id := a.agent.Messages()[0].(*agentv1.ApplyChange).GetChange()
+	assert.Empty(t, a.asked())
+	a.agent.Go(t, "shop", "Deployment/web", autoscalingv1alpha1.AppliedFirst)
+	a.agent.Go(t, "shop", "Deployment/web", autoscalingv1alpha1.AppliedBatches)
+	a.eventually("there is no pull request", func() bool {
+		c := a.read(a.alice, id)
+		return c.Applied != nil && c.Applied.InGit != nil
+	})
+	change := a.read(a.alice, id)
+	assert.True(t, value(change.Applied.Automatic))
+	require.NotNil(t, change.Approval)
+	assert.True(t, value(change.Approval.Automatic))
+	assert.Equal(t, apiv2.ApprovalUsed, change.Approval.State)
+	assert.Equal(t, "Opened", change.Applied.InGit.State)
+	rec = a.alice.Send(http.MethodGet, "/api/v2/changes/"+value(change.Applied.InGit.Change), "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"applyWith":"pullRequest"`)
+	assert.Equal(t, 1, a.git.Commits())
+}
+
+// TestApplying_AutomaticInGit has a cluster that can't change running pods.
+func TestApplying_AutomaticInGit(t *testing.T) {
+	a := newApplying(t)
+	a.exec("UPDATE agents SET capabilities = capabilities || '{cluster.no-resize/v1}'")
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, "/api/v2/policies/ask", "").Code) // It requires an approval.
+	rec := a.alice.Send(http.MethodPut, "/api/v2/policies/agent", `{"priority": 9, "settings": {"applyWith": "agent", "applyAutomatically": true}}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	a.start()
+	a.eventually("there is no pull request", func() bool { return a.git.Commits() == 1 })
+	rec = a.alice.Send(http.MethodGet, "/api/v2/clusters/east/namespaces/shop/workloads/Deployment/web/effective-settings", "")
+	var got apiv2.EffectiveSettings
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, apiv2.ApplyWithPullRequest, got.Writes.ApplyWith)
+	assert.Nil(t, got.Writes.Automatic)
+	assert.Empty(t, got.Writes.BlockedBy)
+	assert.Empty(t, a.agent.Messages())
+}
+
 // TestApplying_PullRequest has people who want the values that the agent has applied in Git.
 func TestApplying_PullRequest(t *testing.T) {
 	a := newApplying(t)

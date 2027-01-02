@@ -156,8 +156,8 @@ type Result struct {
 
 // Analyze reads the usage of the workload from src and calculates its
 // recommendation. Errors are ErrNoMetrics, a *CalculationError, or the
-// failure of the usage query; other failed queries only degrade the result
-// and are logged to the logger of ctx.
+// failure of a query without which a value could be too low. Other failed queries
+// only degrade the result and are logged to the logger of ctx.
 func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, error) {
 	logger := logr.FromContextOrDiscard(ctx)
 	if in.Now == nil {
@@ -196,7 +196,9 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	if runs != nil {
 		safety = readRunSafety(ctx, src, &in, metrics, logger)
 	} else {
-		peakNotes = setPeakPodMemory(ctx, src, &in, metrics, logger)
+		if peakNotes, err = setPeakPodMemory(ctx, src, &in, metrics, logger); err != nil {
+			return nil, err
+		}
 		addPartNotes(metrics, peakNotes)
 		safety = readSafety(ctx, src, &in, metrics, logger)
 		scalingSignals = src
@@ -235,7 +237,10 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	}
 	conv := newConversion(ctx, src, &in, scalingIn, summary, recommendations, logger)
 	conv.begin(ctx)
-	outcome := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
+	outcome, err := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
+	if err != nil {
+		return nil, err
+	}
 	sized := conv.size(perPod, &sizing{recs: recommendations, scaling: scalingIn, summary: summary}, outcome.input)
 	recommendations, summary, outcome.results = sized.recs, sized.summary, sized.results
 	limitVPA(summary, in.WriteBackType)

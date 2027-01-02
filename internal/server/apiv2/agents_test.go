@@ -85,6 +85,16 @@ func TestAgents(t *testing.T) {
 		{Kind: "HorizontalPodAutoscaler", State: "partial", Omitted: &two}, {Kind: "Rollout", State: "forbidden", Message: &message},
 	}, a.MissingCollectors)
 
+	assert.Nil(t, a.InPlaceResize, "it hasn't said so")
+	for capability, want := range map[string]AgentInPlaceResize{
+		"cluster.no-resize/v1": ResizeNone, "cluster.resize/v1": ResizeRunningPods, "cluster.resize/v1,cluster.new-pods/v1": ResizeAllPods,
+	} {
+		set("UPDATE agents SET capabilities = $1", "{snapshot/v1,"+capability+"}")
+		var one Cluster
+		c.get("/clusters/east", &one)
+		assert.Equal(t, want, *one.Agent.InPlaceResize)
+	}
+
 	set("UPDATE agents SET closed_at = now()")
 	set("UPDATE agent_certificates SET expires_at = now() - interval '1 minute'")
 	var one Cluster

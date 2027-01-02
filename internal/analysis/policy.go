@@ -18,6 +18,7 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -46,21 +47,24 @@ type nodeMemoryReader interface {
 }
 
 // setPeakPodMemory sets the configured percentile of the busiest pod's
-// memory on every container, falling back to P95 when it cannot be read.
-// It returns per container the notes about a fallback.
+// memory on every container. It returns per container the notes about a fallback
+// to P95, for a source that doesn't have it and where P95 is the higher one.
 func setPeakPodMemory(
 	ctx context.Context,
 	reader peakMemoryReader,
 	in *Input,
 	metrics []metricsapi.ContainerMetrics,
 	logger logr.Logger,
-) map[string][]string {
+) (map[string][]string, error) {
 	pct := in.Policy.MemoryRequestPercentile
 	notes := map[string][]string{}
 	var queried map[string]*resource.Quantity
 	var queryErr error
 	if pct != 95 && pct != 99 {
 		queried, queryErr = reader.GetPeakPodMemory(ctx, in.Namespace, in.Workload, in.Window, pct)
+		if queryErr != nil && pct > 95 && !errors.Is(queryErr, metricsapi.ErrNotSupported) {
+			return nil, fmt.Errorf("the P%d memory of the busiest pod can't be read: %w", pct, queryErr)
+		}
 		if queryErr != nil {
 			logger.Error(queryErr, "Failed to get peak-pod memory, using P95", "percentile", pct)
 		}
@@ -91,7 +95,7 @@ func setPeakPodMemory(
 		notes[m.ContainerName] = append(notes[m.ContainerName],
 			fmt.Sprintf("The P%d memory of the busiest pod could not be read (%s); the memory request uses P95 instead.", pct, why))
 	}
-	return notes
+	return notes, nil
 }
 
 // addPartNotes says when the usage is not that of the window as a whole.
@@ -125,7 +129,7 @@ func newPolicyOutcome(
 	notes map[string][]string,
 	floors map[string]map[string]policy.LimitFloor,
 	logger logr.Logger,
-) policyOutcome {
+) (policyOutcome, error) {
 	cfg, view, rails := in.Policy, in.View, in.SafetyRails
 	lrc, lrWarnings := policy.Combine(view.LimitRanges)
 	policyIn := policy.Input{
@@ -172,8 +176,11 @@ func newPolicyOutcome(
 	// the node size is only read then.
 	if anyCap && nodes != nil {
 		node, err := nodes.GetLargestNodeMemory(ctx, in.Workload.Cluster)
+		if err != nil && !errors.Is(err, metricsapi.ErrNotSupported) {
+			return policyOutcome{}, fmt.Errorf("the memory of the largest node can't be read: %w", err)
+		}
 		if err != nil {
-			logger.Error(err, "Failed to get node allocatable memory, skipping the node size guard")
+			logger.Info("The metrics backend doesn't have the memory of the nodes, skipping the node size guard")
 		}
 		policyIn.NodeMemory = node
 	}
@@ -181,7 +188,7 @@ func newPolicyOutcome(
 		applied:    cfg.Applied(view.Containers != nil),
 		limitRange: lrc,
 		input:      policyIn,
-	}
+	}, nil
 }
 
 // addPolicyExplanation adds the policy, the LimitRange constraints and the

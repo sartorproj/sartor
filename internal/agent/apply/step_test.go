@@ -50,11 +50,13 @@ type sim struct {
 	// problem is what the agent has found out about its policy and permissions.
 	problem *autoscalingv1alpha1.AppliedNotice
 	// full makes the kubelet put off every raise.
-	full   bool
-	next   int
-	writes int
-	undone int
-	phases []autoscalingv1alpha1.AppliedPhase
+	full bool
+	// onlyRunning is a cluster without the admission policy.
+	onlyRunning bool
+	next        int
+	writes      int
+	undone      int
+	phases      []autoscalingv1alpha1.AppliedPhase
 	// every is the time between two steps.
 	every time.Duration
 }
@@ -85,7 +87,7 @@ func (s *sim) start(revision string) *corev1.Pod {
 		Name: fmt.Sprint("cart-", s.next), UID: types.UID(strconv.Itoa(s.next)), CreationTimestamp: metav1.NewTime(s.now), Generation: 1,
 		Labels: map[string]string{"pod-template-hash": revision}, Annotations: map[string]string{},
 	}}
-	if c := s.e.Containers["app"]; s.e.Active && c.NewPods != nil && equal(valuesOf(r), c.Template) {
+	if c := s.e.Containers["app"]; !s.onlyRunning && s.e.Active && c.NewPods != nil && equal(valuesOf(r), c.Template) {
 		r = requirements(*c.NewPods)
 		p.Annotations[AnnotationChange] = s.e.Change
 	}
@@ -153,7 +155,7 @@ func (s *sim) resizeBy(p *corev1.Pod, manager string, v values) {
 
 func (s *sim) step() {
 	s.t.Helper()
-	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, problem: s.problem, slot: !s.busy, limits: s.limits})
+	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, problem: s.problem, slot: !s.busy, limits: s.limits, onlyRunning: s.onlyRunning})
 	s.check(&d)
 	if d.entry.Phase != s.e.Phase {
 		s.phases = append(s.phases, d.entry.Phase)
@@ -180,10 +182,14 @@ func (s *sim) check(d *decision) {
 		}
 	}
 	if len(d.pods) > 0 {
-		assert.Contains(s.t, []autoscalingv1alpha1.AppliedPhase{
-			autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWaiting,
-			autoscalingv1alpha1.AppliedWatching, autoscalingv1alpha1.AppliedUndoing,
-		}, e.Phase)
+		phases := []autoscalingv1alpha1.AppliedPhase{first, batches, waiting, watching, undoing}
+		if s.onlyRunning && e.Active {
+			phases = append(phases, done, failed)
+		}
+		assert.Contains(s.t, phases, e.Phase)
+	}
+	if s.onlyRunning {
+		assert.False(s.t, e.Active && (e.Phase == undoing || e.Phase == undoneP), "nothing gives new pods these values")
 	}
 	assert.LessOrEqual(s.t, len(d.pods), max(maxBatch, len(s.w.pods)))
 	for _, w := range d.pods {
@@ -383,7 +389,7 @@ func TestStep_Checking(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newSim(t, 3, "200m//256Mi/256Mi", "120m//256Mi/256Mi")
 			tt.change(s)
-			d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, slot: !s.busy, limits: s.limits})
+			d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, paused: s.paused, slot: !s.busy, limits: s.limits, onlyRunning: s.onlyRunning})
 			assert.Equal(t, tt.phase, d.entry.Phase, d.entry.Message)
 			assert.Equal(t, tt.reason, d.entry.Reason)
 			assert.False(t, d.entry.Active)
@@ -601,8 +607,10 @@ func TestStep_UndoWithoutRoom(t *testing.T) {
 	s.full = true
 	s.restart(&s.w.pods[0], "Error")
 	s.run(time.Minute)
+	assert.Equal(t, undoing, s.e.Phase, "there can be room soon")
+	s.run(10 * time.Minute)
 	assert.Equal(t, undoneP, s.e.Phase)
-	assert.Equal(t, map[string]int32{reasonUndoRestart: 2}, s.notices())
+	assert.Equal(t, map[string]int32{reasonUndoNoRoom: 2}, s.notices())
 	assert.Equal(t, 2, s.count("400m//256Mi/256Mi"), "the request stays, so it is given when there is room")
 }
 
@@ -1140,11 +1148,11 @@ func TestStep_Held(t *testing.T) {
 // Everything can happen at any time. What must never happen is in check.
 func TestStep_Random(t *testing.T) {
 	sizes := []string{"200m//256Mi/256Mi", "120m//160Mi/160Mi", "300m//512Mi/512Mi", "120m//512Mi/512Mi", "300m//160Mi/160Mi", "200m/1/256Mi/300Mi", "200m/500m/256Mi/400Mi"}
-	for seed := range uint64(200) {
+	for seed := range uint64(400) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		pick := func() string { return sizes[r.IntN(len(sizes))] }
 		s := newSim(t, 1+r.IntN(30), pick(), pick())
-		s.every = 15 * time.Second
+		s.every, s.onlyRunning, s.e.Automatic = 15*time.Second, seed%2 == 1, seed%4 > 1
 		events := []func(p *corev1.Pod){
 			func(p *corev1.Pod) { s.restart(p, "OOMKilled") },
 			func(p *corev1.Pod) { s.restart(p, "Error") },

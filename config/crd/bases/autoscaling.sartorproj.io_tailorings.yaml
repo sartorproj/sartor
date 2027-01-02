@@ -559,6 +559,42 @@ spec:
                         Git, and nil for a PR or MR. State is open then until new pods get the
                         values, merged from then on, and closed when they don't get them any more.
                       properties:
+                        automatic:
+                          description: Automatic is true when a policy allowed the
+                            change, and no person approved it.
+                          type: boolean
+                        inGit:
+                          description: |-
+                            InGit says what became of the PR or MR that Sartor opens on its own for an automatic
+                            change, so that Git gets the same values.
+                          properties:
+                            change:
+                              description: Change is the id of the change that has
+                                the PR or MR, or that waits for the approval.
+                              type: string
+                            message:
+                              description: Message says why.
+                              type: string
+                            state:
+                              description: |-
+                                State is Waiting until Git can be asked again, WaitingForApproval until somebody has approved
+                                it, Opened, NotNeeded when there is nothing to write, nowhere to write it, or Sartor leaves an open
+                                one as it is, or Closed when Sartor closed it after the change was undone.
+                              enum:
+                              - Waiting
+                              - WaitingForApproval
+                              - Opened
+                              - NotNeeded
+                              - Closed
+                              type: string
+                            tryAt:
+                              description: TryAt is when Git is asked again, to open
+                                the PR or MR or to close it.
+                              format: date-time
+                              type: string
+                          required:
+                          - state
+                          type: object
                         message:
                           description: Message is for people.
                           type: string

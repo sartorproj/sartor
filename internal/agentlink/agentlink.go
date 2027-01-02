@@ -90,6 +90,14 @@ const (
 	// CapabilityApply is that of an agent that can change the cpu and memory of pods, and
 	// has everything it needs for it.
 	CapabilityApply = "apply/v1"
+	// CapabilityResize is that of a cluster whose API can change the cpu and memory of running
+	// pods, and CapabilityNoResize of one whose API can't. An agent that has neither hasn't
+	// found out, or is older than both.
+	CapabilityResize   = "cluster.resize/v1"
+	CapabilityNoResize = "cluster.no-resize/v1"
+	// CapabilityNewPods is that of a cluster whose API lets an admission policy give new pods
+	// other values than their workload has.
+	CapabilityNewPods = "cluster.new-pods/v1"
 	// CapabilityForecast is that of an agent that answers KEDA with forecasts.
 	CapabilityForecast = "forecast.serve/v1"
 )

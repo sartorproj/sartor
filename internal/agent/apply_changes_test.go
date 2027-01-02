@@ -113,11 +113,11 @@ func TestSession_NoChanges(t *testing.T) {
 	refused := "refused: " + errNoChanges.Error()
 	assert.Equal(t, map[uint64]string{1: refused, 2: refused, 3: refused}, <-got)
 	assert.Nil(t, server.hello.Load().GetApplyLimits())
-	assert.NotContains(t, a.describe().GetCapabilities(), agentlink.CapabilityApply)
-	assert.NotContains(t, a.describe().GetCapabilities(), collect.CapabilityApplied)
+	assert.NotContains(t, a.describe(t.Context()).GetCapabilities(), agentlink.CapabilityApply)
+	assert.NotContains(t, a.describe(t.Context()).GetCapabilities(), collect.CapabilityApplied)
 	a.options.Changes, a.options.ApplyLimits = newChanges(), &agentv1.ApplyLimits{CpuFloor: "10m"}
-	assert.Contains(t, a.describe().GetCapabilities(), agentlink.CapabilityApply)
-	assert.Contains(t, a.describe().GetCapabilities(), collect.CapabilityApplied)
+	assert.Contains(t, a.describe(t.Context()).GetCapabilities(), agentlink.CapabilityApply)
+	assert.Contains(t, a.describe(t.Context()).GetCapabilities(), collect.CapabilityApplied)
 	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")
 	<-got
 	assert.Equal(t, "10m", server.hello.Load().GetApplyLimits().GetCpuFloor())

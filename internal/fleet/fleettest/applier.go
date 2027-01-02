@@ -273,6 +273,7 @@ func (a *Agents) ApplyChange(ctx context.Context, cluster string, m *agentv1.App
 		sent := agentv1.ApplyChange{
 			Id: m.GetId(), ClusterUid: m.GetClusterUid(), Workload: m.GetWorkload(), Change: m.GetChange(), Revision: m.GetRevision(),
 			SentAt: timestamppb.New(m.GetSentAt().AsTime().Add(-x.Ahead())), StartBefore: m.GetStartBefore(), Containers: m.GetContainers(),
+			Automatic: m.GetAutomatic(),
 		}
 		return x.real.Apply(ctx, &sent)
 	})
