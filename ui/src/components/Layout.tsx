@@ -6,7 +6,7 @@ import { useNavCounts, type NavCounts } from '@/areas/navCounts';
 import { areaAt, GROUPS, phoneAreas, visibleAreas, type NavArea } from '@/areas/navigation';
 import { withClusters } from '@/lib/paths';
 import { initSidebarCollapsed, readSidebarCollapsed, sidebarToggleKey, writeSidebarCollapsed } from '@/lib/sidebar';
-import { SidebarProvider } from '@/lib/sidebarContext';
+import { SidebarProvider } from './SidebarProvider';
 import { isSearchKey, SearchContext } from '@/lib/searchContext';
 import { useSelectedClusters, useServer } from '@/lib/server';
 import { cn } from '@/lib/utils';

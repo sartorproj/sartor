@@ -8,7 +8,7 @@ import { useSelectedClusters, useServer } from '@/lib/server';
 import { useTitle } from '@/lib/useTitle';
 import { cn } from '@/lib/utils';
 import type { Crumb } from './ops';
-import { PageSidebarToggle } from '@/lib/sidebarContext';
+import { PageSidebarToggle } from './PageSidebarToggle';
 import { PageTools, SwitchedNotes, type PageClusters } from './PageTools';
 
 export interface PageTab {
@@ -89,13 +89,15 @@ export function Page({
   children: ReactNode;
 }) {
   const heading = useTitle();
+  const detailPage = crumbs.length > 0;
+  const belowBar = sentence || actions || detailPage;
   return (
     <>
-      <header className="border-b border-border sm:px-6">
-        <div className="flex min-h-10 items-center gap-2 px-4 sm:px-0">
+      <header className="sm:px-6">
+        <div className="flex min-h-10 items-center gap-2 border-b border-border px-4 sm:px-0">
           <PageSidebarToggle className="max-lg:hidden" />
           <div className="min-w-0 flex-1">
-            {crumbs.length > 0 ? (
+            {detailPage ? (
               <nav aria-label="Breadcrumb" className="min-w-0 text-13 text-muted-foreground">
                 <ol className="flex flex-wrap items-center gap-x-1.5">
                   {crumbs.map(({ label, to }, i) => (
@@ -113,22 +115,28 @@ export function Page({
                 </ol>
               </nav>
             ) : (
-              <p className="truncate text-13 font-medium text-foreground">{title}</p>
+              <h1 ref={heading} className="truncate text-title font-semibold tracking-tight text-balance [overflow-wrap:anywhere]">
+                {title}
+              </h1>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <PageTools clusters={clusters} />
           </div>
         </div>
-        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-4 pb-4 pt-3 sm:px-0">
-          <div className="min-w-0 max-w-full">
-            <h1 ref={heading} className="text-title font-semibold tracking-tight text-balance [overflow-wrap:anywhere]">
-              {title}
-            </h1>
-            {sentence && <div className="mt-1 max-w-[75ch] text-muted-foreground">{sentence}</div>}
+        {belowBar && (
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-4 pb-4 pt-3 sm:px-0">
+            <div className="min-w-0 max-w-full">
+              {detailPage && (
+                <h1 ref={heading} className="text-title font-semibold tracking-tight text-balance [overflow-wrap:anywhere]">
+                  {title}
+                </h1>
+              )}
+              {sentence && <div className={cn('max-w-[75ch] text-muted-foreground', detailPage && 'mt-1')}>{sentence}</div>}
+            </div>
+            {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
           </div>
-          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
-        </div>
+        )}
       </header>
       {clusters === 'switch' && <SwitchedNotes />}
       {tabs ?? <AreaTabs />}

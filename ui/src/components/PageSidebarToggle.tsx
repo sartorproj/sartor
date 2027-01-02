@@ -1,24 +1,9 @@
-import { createContext, useContext, type ReactNode } from 'react';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { useSidebar } from '@/lib/sidebarContext';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
+import { Button } from './ui/button';
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
-
-export interface SidebarState {
-  collapsed: boolean;
-  toggle: () => void;
-}
-
-const SidebarContext = createContext<SidebarState | null>(null);
-
-export function SidebarProvider({ value, children }: { value: SidebarState; children: ReactNode }) {
-  return <SidebarContext value={value}>{children}</SidebarContext>;
-}
-
-export function useSidebar() {
-  return useContext(SidebarContext);
-}
 
 /** Collapse control in the page header (desktop). */
 export function PageSidebarToggle({ className }: { className?: string }) {
