@@ -198,6 +198,32 @@ func TestFirstID(t *testing.T) {
 	}
 }
 
+// Nobody says whether incident.io also answers with nothing when the incident before the page
+// is gone.
+func TestPoll_EmptyPage(t *testing.T) {
+	status := http.StatusOK
+	i, fake := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/incidents/01BEFORE" {
+			w.WriteHeader(status)
+		}
+		_, _ = io.WriteString(w, `{"incidents": []}`)
+	})
+	from := integration.PollFrom{Cursor: "01BEFORE"}
+	page, err := i.Poll(t.Context(), from)
+	require.NoError(t, err)
+	assert.Empty(t, page.Next)
+	status = http.StatusNotFound
+	_, err = i.Poll(t.Context(), from)
+	require.ErrorIs(t, err, integration.ErrRejected)
+	status = http.StatusBadGateway
+	_, err = i.Poll(t.Context(), from)
+	require.ErrorIs(t, err, integration.ErrUnavailable)
+	fake.Requests()
+	_, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Len(t, fake.Requests(), 1, "a first page can be empty")
+}
+
 func TestPoll_AccountUnknown(t *testing.T) {
 	status := http.StatusBadGateway
 	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {

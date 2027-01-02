@@ -672,6 +672,36 @@ func TestPoll_LaterPageUnreadable(t *testing.T) {
 	assert.Contains(t, h.states(), "NEW")
 }
 
+// circling is a service whose pages go round.
+type circling struct {
+	endless
+	before, round int
+	asked         int
+}
+
+func (c *circling) Poll(_ context.Context, from integration.PollFrom) (integration.PollPage, error) {
+	c.asked++
+	n, _ := strconv.Atoi(from.Cursor)
+	if n++; n > c.before+c.round {
+		n = c.before + 1
+	}
+	return integration.PollPage{Next: strconv.Itoa(n)}, nil
+}
+
+func TestPoll_Circle(t *testing.T) {
+	h, _ := polling(t, false)
+	for _, c := range []*circling{{round: 1}, {round: 2}, {before: 3, round: 5}, {before: 20, round: 9}} {
+		next, err := h.poll(t.Context(), incidentIO, c, h.db.InTx)
+		require.NoError(t, err)
+		assert.Equal(t, pollBackoff, min(next, pollBackoff))
+		assert.Positive(t, next)
+		assert.Less(t, c.asked, 4*(c.before+c.round)+2, "it is noticed soon")
+		var cursor string
+		require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&cursor) }, "SELECT cursor FROM incident_polls"))
+		assert.Empty(t, cursor, "the next time is from the beginning")
+	}
+}
+
 // With the key of another account, its incidents are read from the beginning. Those of the
 // first one stay as they are, and nothing that is private becomes public.
 func TestPoll_AnotherAccount(t *testing.T) {

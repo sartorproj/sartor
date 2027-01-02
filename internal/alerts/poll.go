@@ -78,6 +78,10 @@ type pollState struct {
 	failures int
 	// account is the one that the incidents are from, or empty if nobody knows.
 	account string
+	// pages is how many there were since the first one. mark is the cursor after the last one
+	// whose number is a power of two, so every circle comes back to it at some time.
+	pages int
+	mark  string
 	// What was on these pages.
 	readable, unreadable int
 	cutOff               bool
@@ -124,14 +128,15 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 		}
 		a.unreadable(receiver, page.Unreadable)
 		if state.cursor == "" {
-			state.readable, state.unreadable, state.cutOff = 0, 0, false
+			state.pages, state.mark, state.readable, state.unreadable, state.cutOff = 0, "", 0, 0, false
 			state.next = &state.since
 			// Of two clocks, the one that is behind leaves no gap.
 			if at := earlier(page.At, state.now); !page.At.IsZero() && at.After(state.since) {
 				state.next = &at
 			}
 		}
-		if page.Next != "" && page.Next == state.cursor {
+		if state.circle(page.Next) {
+			state.cursor, state.next = "", nil
 			return a.pollFailed(ctx, receiver, state, fmt.Errorf("%w: its pages don't end", integration.ErrUnavailable), do)
 		}
 		state.account = cmp.Or(page.Account, state.account)
@@ -150,6 +155,20 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 		}
 	}
 	return 0, nil
+}
+
+// circle tells whether the next page was there before, and counts it.
+func (s *pollState) circle(next string) bool {
+	if next == "" {
+		return false
+	}
+	if next == s.cursor || next == s.mark {
+		return true
+	}
+	if s.pages++; s.pages&(s.pages-1) == 0 {
+		s.mark = next
+	}
+	return false
 }
 
 // finish is for after the last page. The error is that nothing could be read, although there
@@ -210,9 +229,9 @@ func askPage(ctx context.Context, service integration.Poller, state pollState) (
 func (a *Alerts) pollState(ctx context.Context, receiver string, lookback time.Duration) (s pollState, err error) {
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		return rows.Scan(&s.now, &s.since, &s.next, &s.cursor, &s.failures,
-			&s.account, &s.readable, &s.unreadable, &s.cutOff, &s.missing, &s.missingAt)
+			&s.account, &s.pages, &s.mark, &s.readable, &s.unreadable, &s.cutOff, &s.missing, &s.missingAt)
 	}, `SELECT n.now, CASE WHEN p.complete OR p.cursor <> '' THEN p.since ELSE n.now - $2::interval END, p.next_since, coalesce(p.cursor, ''), coalesce(p.failures, 0),
-			coalesce(p.account, ''), coalesce(p.readable, 0), coalesce(p.unreadable, 0), coalesce(p.cut_off, false),
+			coalesce(p.account, ''), coalesce(p.pages, 0), coalesce(p.mark, ''), coalesce(p.readable, 0), coalesce(p.unreadable, 0), coalesce(p.cut_off, false),
 			coalesce(p.missing, ''), p.missing_at
 		FROM (SELECT clock_timestamp() AS now) n LEFT JOIN incident_polls p ON p.receiver = $1`, receiver, lookback)
 	// After a very long time, what ended first isn't kept any more. Keep a day of slack for
@@ -261,12 +280,12 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 
 func (s pollState) save(ctx context.Context, tx pgx.Tx, receiver string, complete bool) error {
 	_, err := tx.Exec(ctx, `INSERT INTO incident_polls AS p (receiver, since, next_since, cursor, failures, complete,
-			account, readable, unreadable, cut_off, missing, missing_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			account, pages, mark, readable, unreadable, cut_off, missing, missing_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (receiver) DO UPDATE SET since = $2, next_since = $3, cursor = $4, failures = $5, complete = p.complete OR $6,
-			account = $7, readable = $8, unreadable = $9, cut_off = $10, missing = $11, missing_at = $12`,
+			account = $7, pages = $8, mark = $9, readable = $10, unreadable = $11, cut_off = $12, missing = $13, missing_at = $14`,
 		receiver, s.since, s.next, s.cursor, s.failures, complete,
-		s.account, s.readable, s.unreadable, s.cutOff, s.missing, s.missingAt)
+		s.account, s.pages, s.mark, s.readable, s.unreadable, s.cutOff, s.missing, s.missingAt)
 	return err
 }
 

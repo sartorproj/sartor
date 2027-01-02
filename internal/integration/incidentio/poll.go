@@ -59,14 +59,19 @@ func (i *instance) Poll(ctx context.Context, from integration.PollFrom) (integra
 		}
 		query.Set("after", from.Cursor)
 	}
-	page, err := i.list(ctx, query)
+	page, empty, err := i.list(ctx, query)
 	if err != nil {
 		return page, err
 	}
 	if page.Account, err = i.accountOf(ctx); err != nil {
 		return page, err
 	}
-	return page, nil
+	if empty && from.Cursor != "" {
+		// Nobody says what incident.io answers when the one before this page is gone, and this
+		// can be it.
+		err = i.stillThere(ctx, from.Cursor)
+	}
+	return page, err
 }
 
 // accountOf asks only once which account the key is for, because that never changes. It can
@@ -91,7 +96,16 @@ func (i *instance) accountOf(ctx context.Context) (string, error) {
 	return answer.Identity.URL, nil
 }
 
-func (i *instance) list(ctx context.Context, query url.Values) (page integration.PollPage, err error) {
+func (i *instance) stillThere(ctx context.Context, id string) error {
+	var answer struct{}
+	err := i.api.Get(ctx, "/v2/incidents/"+id, &answer)
+	if errors.Is(err, integration.ErrGone) {
+		return fmt.Errorf("%w: the incident before the next page is gone", integration.ErrRejected)
+	}
+	return err
+}
+
+func (i *instance) list(ctx context.Context, query url.Values) (page integration.PollPage, empty bool, err error) {
 	var answer struct {
 		Incidents *[]json.RawMessage `json:"incidents"`
 		Meta      struct {
@@ -106,13 +120,13 @@ func (i *instance) list(ctx context.Context, query url.Values) (page integration
 		return "/v2/incidents?" + query.Encode(), nil
 	}, &answer)
 	if id := firstID(start); errors.Is(err, safehttp.ErrTooLarge) && hosted.CheckID(id) == nil {
-		return integration.PollPage{At: at, Next: id, Unreadable: 1}, nil
+		return integration.PollPage{At: at, Next: id, Unreadable: 1}, false, nil
 	}
 	if err != nil {
-		return page, err
+		return page, false, err
 	}
 	if answer.Incidents == nil {
-		return page, hosted.ErrAnswer
+		return page, false, hosted.ErrAnswer
 	}
 	page.At, page.Next = at, answer.Meta.After
 	for _, raw := range *answer.Incidents {
@@ -129,7 +143,7 @@ func (i *instance) list(ctx context.Context, query url.Values) (page integration
 			page.Signals = append(page.Signals, s)
 		}
 	}
-	return page, nil
+	return page, len(*answer.Incidents) == 0 && page.Next == "", nil
 }
 
 // firstID returns the id of the first incident in the beginning of a list, or "".
