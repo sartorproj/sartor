@@ -206,6 +206,7 @@ func (x *Applier) Go(t testing.TB, namespace, workload string, phase autoscaling
 		}
 		if everywhere && e.RolledOutAt == nil {
 			e.RolledOutAt = &now
+			e.Wanted = max(e.Wanted, 1)
 		}
 		e.Phase, e.Since, e.Reason, e.Message = phase, now, "", "It is "+string(phase)+"."
 		r.Workloads[workload] = e

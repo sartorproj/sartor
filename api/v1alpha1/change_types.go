@@ -153,6 +153,10 @@ type ChangeApplied struct {
 	// TriedAt is when a pod had run with all values for long enough, and was ready.
 	// +optional
 	TriedAt *metav1.Time `json:"triedAt,omitempty"`
+	// Wanted is how many pods should have the values, from the agent. Zero when the agent
+	// hasn't said it, or an agent of an earlier version hasn't said it any more.
+	// +optional
+	Wanted int32 `json:"wanted,omitempty"`
 	// Over is true when the agent doesn't have the change any more, so nothing can become
 	// of it.
 	// +optional

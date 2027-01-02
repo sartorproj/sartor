@@ -136,8 +136,9 @@ func (f *Fleet) dueInGit(row inGitRow, all []autoscalingv1alpha1.ChangeRecord) (
 
 // tried tells whether pods have shown that the values of c are good. An agent of an earlier version
 // doesn't say when the first one did, so all of them have to have been watched until the end.
+// With no pods at all nothing has shown it either.
 func tried(c *autoscalingv1alpha1.ChangeRecord) bool {
-	return c.Applied.TriedAt != nil || c.Applied.Phase == autoscalingv1alpha1.AppliedDone
+	return c.Applied.TriedAt != nil || c.Applied.Phase == autoscalingv1alpha1.AppliedDone && c.Applied.Wanted > 0
 }
 
 // takenBack tells whether the agent takes back the values of c, or has done that.

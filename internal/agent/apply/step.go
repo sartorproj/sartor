@@ -110,6 +110,12 @@ type memory struct {
 	blocked map[types.UID]block
 	// batch is when pods of a change that is over got its values last.
 	batch time.Time
+	// shown is since when a pod is first seen running with all values that a running pod can get.
+	shown map[types.UID]time.Time
+	// heldFor is how long a begun change was held back (paused, waiting for a slot or a rollout),
+	// since heldSince when it still is. That time doesn't count towards the hour of the trial.
+	heldFor   time.Duration
+	heldSince time.Time
 }
 
 // block is why a pod isn't tried again until some time.
@@ -163,8 +169,41 @@ type stepper struct {
 
 func step(t timing, s state) decision {
 	x := &stepper{timing: t, state: s, decision: decision{entry: *s.entry.DeepCopy()}}
+	x.accountHeld()
 	x.run()
 	return x.decision
+}
+
+// accountHeld notes how long a begun change can't go on, so that it doesn't count towards its hour.
+func (s *stepper) accountHeld() {
+	if s.memory == nil {
+		return
+	}
+	e := &s.decision.entry
+	held := e.StartedAt != nil && (s.held() != nil ||
+		e.Phase == autoscalingv1alpha1.AppliedChecking && (e.Reason == reasonBusy || e.Reason == reasonRollout))
+	switch {
+	case held && s.memory.heldSince.IsZero():
+		s.memory.heldSince = s.now
+	case !held && !s.memory.heldSince.IsZero():
+		s.memory.heldFor += s.now.Sub(s.memory.heldSince)
+		s.memory.heldSince = time.Time{}
+	}
+}
+
+// trialElapsed is how long a begun change has had to find a pod that does well, without held time.
+func (s *stepper) trialElapsed(e *autoscalingv1alpha1.AppliedWorkload) time.Duration {
+	if e.StartedAt == nil {
+		return 0
+	}
+	var held time.Duration
+	if s.memory != nil {
+		held = s.memory.heldFor
+		if !s.memory.heldSince.IsZero() {
+			held += s.now.Sub(s.memory.heldSince)
+		}
+	}
+	return max(s.now.Sub(e.StartedAt.Time)-held, 0)
 }
 
 func final(p autoscalingv1alpha1.AppliedPhase) bool {
@@ -239,6 +278,9 @@ func (s *stepper) run() {
 	case autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWaiting, autoscalingv1alpha1.AppliedWatching:
 		s.forward()
 	case autoscalingv1alpha1.AppliedDone, autoscalingv1alpha1.AppliedFailed:
+		if e.ActiveAt != nil && e.TriedAt == nil {
+			s.prove(&progress{full: s.fullPods(s.goals())})
+		}
 		if s.onlyRunning && e.Active {
 			s.upkeep()
 		}
@@ -314,6 +356,55 @@ func (s *stepper) replaced() {
 // fail leaves everything as it is. New pods still get what they got before.
 func (s *stepper) fail(reason, message string) {
 	s.set(autoscalingv1alpha1.AppliedFailed, reason, message)
+	s.decision.entry.Notices = slices.DeleteFunc(s.decision.entry.Notices, func(n autoscalingv1alpha1.AppliedNotice) bool {
+		return n.Reason == reasonNextPod || n.Reason == reasonNeedsRestart // New pods don't get them now.
+	})
+}
+
+// fullPods are the running pods that have all values of goals and are done resizing.
+func (s *stepper) fullPods(goals map[string]values) (out []*corev1.Pod) {
+	for i := range s.workload.pods {
+		p := &s.workload.pods[i]
+		if is, _ := resizing(p); p.Status.Phase == corev1.PodRunning && is == resizeDone && reached(p, goals) {
+			s.recordShown(p)
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// recordShown notes since when a pod is seen running with the values.
+func (s *stepper) recordShown(p *corev1.Pod) {
+	if s.memory == nil {
+		return
+	}
+	if s.memory.shown == nil {
+		s.memory.shown = map[types.UID]time.Time{}
+	}
+	if _, ok := s.memory.shown[p.UID]; !ok {
+		s.memory.shown[p.UID] = s.now
+	}
+}
+
+// noteShown records since when a pod that runs with the values is seen, and forgets pods that don't.
+func (s *stepper) noteShown(p *corev1.Pod, mine bool, is resize, next map[string]values, goals map[string]values) {
+	if s.memory == nil {
+		return
+	}
+	if p.Status.Phase == corev1.PodRunning && is == resizeDone && len(next) == 0 && (mine || reached(p, goals)) {
+		s.recordShown(p)
+	} else {
+		delete(s.memory.shown, p.UID)
+	}
+}
+
+// shownSince is since when a pod is seen running with the values, if it counts.
+func (s *stepper) shownSince(p *corev1.Pod) (time.Time, bool) {
+	if s.memory == nil {
+		return time.Time{}, false
+	}
+	at, ok := s.memory.shown[p.UID]
+	return at, ok
 }
 
 func deactivate(e *autoscalingv1alpha1.AppliedWorkload) {
@@ -348,7 +439,7 @@ func (s *stepper) checking() {
 	switch {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
-	case o != nil && s.held() == nil && e.StartedAt != nil && s.now.Sub(e.StartedAt.Time) >= s.firstMost:
+	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
 		s.untried(o.message)
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
@@ -652,14 +743,13 @@ func (s *stepper) group(can []podWrite) []podWrite {
 // first changes one pod, and lets new ones have the values when that went well.
 func (s *stepper) first(p *progress) {
 	e := &s.decision.entry
-	over := s.now.Sub(e.StartedAt.Time) >= s.firstMost
+	over := e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost
 	switch {
 	case p.busy:
 	case len(p.tried) > 0:
-		// Since is later when the workload was rolled out in between.
-		waited := slices.DeleteFunc(p.tried, func(pod *corev1.Pod) bool {
-			at, _ := resizedAt(pod)
-			return s.now.Sub(latest(at, e.Since.Time)) < s.timing.first
+		waited := slices.DeleteFunc(slices.Clone(p.tried), func(pod *corev1.Pod) bool {
+			at, ok := s.shownSince(pod)
+			return !ok || s.now.Sub(at) < s.timing.first
 		})
 		switch {
 		case slices.ContainsFunc(waited, ready):
@@ -667,10 +757,19 @@ func (s *stepper) first(p *progress) {
 		case over && len(waited) > 0:
 			s.fail(reasonNotReady, fmt.Sprintf("The pod %s has the values, but isn't ready. New pods don't get them.", waited[0].Name))
 		}
+	case over && len(p.can) > 0 && p.notes.stuck() && p.notes.cause() != "":
+		s.untried(p.notes.cause())
 	case over && len(p.can) > 0:
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
-		s.pods = p.can[:1]
+		w := p.can[0]
+		for _, c := range p.can {
+			if ready(c.pod) {
+				w = c
+				break
+			}
+		}
+		s.pods = []podWrite{w}
 	case !s.onlyRunning && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
 		s.activate() // A running pod can never get these values, so there is nothing to try.
 	case over:
@@ -683,17 +782,20 @@ func (s *stepper) untried(cause string) {
 	s.fail(reasonIncomplete, "No pod could try the values, so new pods don't get them. "+cause)
 }
 
-// prove notes when a pod has run with all values for long enough.
+// prove notes when a pod of this change has run with all values for long enough. A pod that
+// another change let new pods have the values is not one of this change.
 func (s *stepper) prove(p *progress) {
 	e := &s.decision.entry
-	if e.TriedAt != nil || !e.Active {
+	if e.TriedAt != nil || e.ActiveAt == nil {
 		return
 	}
 	for _, pod := range p.full {
-		if ready(pod) && s.now.Sub(latest(s.changedAt(pod), pod.CreationTimestamp.Time)) >= s.timing.first {
-			now := metav1.NewTime(s.now)
-			e.TriedAt = &now
-			return
+		if ready(pod) && pod.Status.Phase == corev1.PodRunning {
+			if at, ok := s.shownSince(pod); ok && s.now.Sub(at) >= s.timing.first {
+				now := metav1.NewTime(s.now)
+				e.TriedAt = &now
+				return
+			}
 		}
 	}
 }
@@ -721,9 +823,10 @@ func (s *stepper) progress(goals map[string]values) progress {
 		mine := !own.IsZero() && s.got(p)
 		next, reasons := plan(p, goals)
 		is, since := resizing(p)
-		if mine && is == resizeDone {
+		if mine && is == resizeDone && len(next) == 0 {
 			out.tried = append(out.tried, p)
 		}
+		s.noteShown(p, mine, is, next, goals)
 		b, blocked := s.memory.blocked[p.UID]
 		blocked = blocked && s.now.Before(b.until)
 		switch {

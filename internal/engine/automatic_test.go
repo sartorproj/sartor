@@ -157,17 +157,19 @@ func TestAutomaticFailed(t *testing.T) {
 		want    bool
 	}{
 		"none":                    {nil, false},
-		"it failed":               {[]autoscalingv1alpha1.ChangeRecord{failed}, true},
+		"it failed untried":       {[]autoscalingv1alpha1.ChangeRecord{failed}, false},
+		"it failed tried":         {because("", &now), true},
 		"no pod could try it":     {because("Incomplete", nil), false},
 		"no pod stayed":           {because("NoPodStayed", nil), false},
 		"the first isn't ready":   {because("NotReady", nil), false},
 		"only some pods have it":  {because("Incomplete", &now), true},
-		"it couldn't begin":       {because("Expired", nil), true},
+		"it couldn't begin":       {because("Expired", nil), false},
+		"a final obstacle":        {because("HorizontalPodAutoscaler", nil), false},
 		"approved":                {[]autoscalingv1alpha1.ChangeRecord{change(false, autoscalingv1alpha1.AppliedFailed)}, false},
 		"done":                    {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedDone)}, false},
 		"undone":                  {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedUndone)}, false},
 		"a pull request since":    {[]autoscalingv1alpha1.ChangeRecord{{PRNumber: 1}, failed}, false},
-		"a trigger for KEDA next": {[]autoscalingv1alpha1.ChangeRecord{{Trigger: &autoscalingv1alpha1.ChangeTrigger{}}, failed}, true},
+		"a trigger for KEDA next": {[]autoscalingv1alpha1.ChangeRecord{{Trigger: &autoscalingv1alpha1.ChangeTrigger{}}, because("", &now)[0]}, true},
 	} {
 		assert.Equal(t, tt.want, AutomaticFailed(&autoscalingv1alpha1.TailoringStatus{Changes: tt.changes}), name)
 	}

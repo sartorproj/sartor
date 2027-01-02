@@ -378,7 +378,7 @@ func recordEntry(
 	c.Applied = &autoscalingv1alpha1.ChangeApplied{
 		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
 		Automatic: before.Applied.Automatic || applied.Automatic, // An older agent doesn't know it.
-		InGit:     before.Applied.InGit, TriedAt: applied.TriedAt.DeepCopy(),
+		InGit:     before.Applied.InGit, TriedAt: applied.TriedAt.DeepCopy(), Wanted: applied.Wanted,
 	}
 	if applied.ActiveAt != nil {
 		c.MergedAt = applied.ActiveAt.DeepCopy()

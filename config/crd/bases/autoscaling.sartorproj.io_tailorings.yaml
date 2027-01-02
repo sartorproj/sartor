@@ -619,6 +619,12 @@ spec:
                             for long enough, and was ready.
                           format: date-time
                           type: string
+                        wanted:
+                          description: |-
+                            Wanted is how many pods should have the values, from the agent. Zero when the agent
+                            hasn't said it, or an agent of an earlier version hasn't said it any more.
+                          format: int32
+                          type: integer
                       type: object
                     autoscaling:
                       description: |-

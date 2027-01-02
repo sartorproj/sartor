@@ -1472,3 +1472,145 @@ func TestStep_Random(t *testing.T) {
 		}
 	}
 }
+
+const trialFrom = "200m//256Mi/256Mi"
+
+// A new pod waits for a node, and has run for some seconds only.
+func TestStep_PendingNoTrial(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "200m//160Mi/160Mi")
+	s.e.Automatic = true
+	s.until(waiting)
+	p := s.newPod()
+	p.Status.Phase, p.Spec.NodeName = corev1.PodPending, ""
+	s.setReady(p, false)
+	s.run(11 * time.Minute)
+	p.Status.Phase, p.Spec.NodeName = corev1.PodRunning, "n"
+	s.setReady(p, true)
+	s.run(5 * time.Second)
+	assert.Nil(t, s.e.TriedAt, "it has run for 5 seconds")
+}
+
+// The kubelet is done with the change 9:50 after the request.
+func TestStep_SlowResize(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	p := &s.w.pods[0]
+	for began := s.now; s.now.Sub(began) < 9*time.Minute+50*time.Second; s.now = s.now.Add(s.every) {
+		setCondition(p, corev1.PodCondition{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(s.now)})
+		s.step()
+	}
+	dropCondition(p, corev1.PodResizeInProgress)
+	s.settle()
+	s.run(15 * time.Second)
+	assert.False(t, s.e.Active, "the pod has had the values for 15 seconds")
+	assert.Nil(t, s.e.TriedAt)
+}
+
+// A request that can't be taken back is granted after 20 minutes.
+func TestStep_LateGrant(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.full = true
+	s.step()
+	s.settle()
+	p := &s.w.pods[0]
+	s.m.block(p, reasonRefused, "", s.now.Add(time.Hour))
+	s.run(20 * time.Minute)
+	require.Contains(t, s.notices(), reasonStays)
+	s.full = false
+	s.settle()
+	s.run(5 * time.Second)
+	assert.False(t, s.e.Active, "the pod has had the values for 5 seconds")
+	assert.Nil(t, s.e.TriedAt)
+}
+
+// A failed change left a pod with the cpu of the next one, but not with its memory.
+func TestStep_PartTried(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(9 * time.Minute)
+	i := 0
+	if own, _ := resizedAt(&s.w.pods[0]); own.IsZero() {
+		i = 1
+	}
+	s.setReady(&s.w.pods[i], false)
+	s.until(failed)
+	s.setReady(&s.w.pods[i], true)
+	s.run(2 * time.Hour)
+	s.second(trialFrom, "400m//512Mi/512Mi")
+	s.until(batches)
+	assert.NotZero(t, s.count("400m//512Mi/512Mi"), "no pod has had all values: %v", s.have())
+}
+
+// The change before is active, and a pod still has what this one wants.
+func TestStep_TriedOnlyWhenActive(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "200m//128Mi/128Mi")
+	s.until(waiting)
+	s.newPod()
+	s.run(time.Hour)
+	s.second("200m//128Mi/128Mi", trialFrom)
+	s.e.Automatic = true
+	s.full = true
+	s.until(failed)
+	assert.Nil(t, s.e.ActiveAt)
+	assert.Nil(t, s.e.TriedAt, "AutomaticFailed is true with it, so a pull request opens after a failed trial")
+}
+
+// One pod isn't ready from the start. The other could be tried.
+func TestStep_ReadyFirst(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.setReady(&s.w.pods[0], false)
+	s.run(75 * time.Minute)
+	assert.NotEqual(t, failed, s.e.Phase, s.e.Message)
+}
+
+// The time in a pause, or while others are changed, isn't time of the trial.
+func TestStep_HeldTime(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.paused = true
+	s.newPod()
+	s.run(time.Hour)
+	s.paused = false
+	s.run(10 * time.Second)
+	assert.Equal(t, first, s.e.Phase, s.e.Message)
+
+	s = newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.w.pods = nil
+	s.start("v2")
+	s.busy = true
+	s.run(65 * time.Minute)
+	require.Equal(t, reasonBusy, s.e.Reason)
+	s.busy = false
+	s.run(20 * time.Second)
+	assert.Equal(t, first, s.e.Phase, s.e.Message)
+}
+
+// With many pods, some can always be tried again.
+func TestStep_ManyPodsCause(t *testing.T) {
+	s := newSim(t, 130, trialFrom, "400m//256Mi/256Mi")
+	s.full = true
+	s.until(failed)
+	assert.Contains(t, s.e.Message, "no room")
+}
+
+// The change ended while it was active, and all new pods do well.
+func TestStep_TriedAfterFailed(t *testing.T) {
+	s := newSim(t, 3, trialFrom, "200m//160Mi/160Mi")
+	s.e.Automatic = true
+	s.until(waiting)
+	s.resizeBy(&s.w.pods[0], "kubectl", parsed("250m//256Mi/256Mi"))
+	s.settle()
+	s.until(failed)
+	require.True(t, s.e.Active)
+	for range 3 {
+		s.newPod()
+	}
+	s.run(time.Hour)
+	require.Equal(t, 3, s.count("200m//160Mi/160Mi"))
+	assert.NotNil(t, s.e.TriedAt, "Git never gets the values that all pods have")
+}
