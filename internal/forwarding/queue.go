@@ -171,7 +171,7 @@ func (d *destination) add(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO alert_forwards (alert_id, integration, generation, key, title, severity, state, looked_at, wait_until, receiver)
 			SELECT $1, $2, $3, $4, $5, $6, $7, last_seen_at, now() + $8::interval, $9 FROM alerts WHERE id = $1
 			ON CONFLICT (alert_id, integration, generation) DO UPDATE SET key = $4, title = $5, severity = $6, state = $7,
-				looked_at = excluded.looked_at, wait_until = excluded.wait_until, wanted_at = now(), next_attempt_at = now()`,
+				looked_at = excluded.looked_at, wait_until = excluded.wait_until, receiver = excluded.receiver, wanted_at = now(), next_attempt_at = now()`,
 			c.id, d.id, c.generation, integration.ForwardKey(c.id, c.generation), c.title, c.severity, state, d.timing.patience, d.how.Receiver); err != nil {
 			return err
 		}

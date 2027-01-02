@@ -180,8 +180,9 @@ const (
 
 // seenBefore records a delivery and tells whether it was there already.
 func (u *update) seenBefore(ctx context.Context, id string) (seen, error) {
-	// Those of heartbeats are in the same table.
+	// Those of heartbeats and dropped private ends are in the same table.
 	id = strings.Replace(id, heartbeatPrefix, "service-"+heartbeatPrefix, 1)
+	id = strings.Replace(id, endedPrivatePrefix, "service-"+endedPrivatePrefix, 1)
 	var before *time.Time
 	err := u.tx.QueryRow(ctx, `WITH before AS (SELECT received_at FROM alert_deliveries WHERE receiver = $1 AND delivery_id = $2),
 		saved AS (INSERT INTO alert_deliveries AS d (receiver, delivery_id, received_at) VALUES ($1, $2, $3)
