@@ -7,7 +7,7 @@ import { alertsTimeline, changesTimeline, firingAlerts, kubernetesTimeline, prom
 export const alerts: Area = {
   id: 'alerts',
   nav: {
-    group: 'troubleshoot',
+    group: 'respond',
     label: 'Alerts',
     icon: Bell,
     to: '/alerts',

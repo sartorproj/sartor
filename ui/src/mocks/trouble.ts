@@ -3,8 +3,10 @@ import type { Schemas } from './types.ts';
 
 /* Many clusters that each have something else, for everything that goes wrong only in a large installation. */
 
-export const LONG_CLUSTER = 'example-cluster-with-a-very-long-name-in-a-region-far-away';
-export const LONG_WORKLOAD = 'example-workload-with-a-name-that-is-as-long-as-a-name-can-be-63';
+export const LONG_CLUSTER = 'example-cluster-with-an-extremely-long-name-in-a-region-far-far-away';
+export const LONG_NAMESPACE = 'example-namespace-with-a-name-that-is-longer-than-any-dashboard-can-fit-easily';
+/** Sixty-three characters, the longest name Kubernetes allows. */
+export const LONG_WORKLOAD = 'example-workload-with-a-name-that-is-as-long-as-a-name-can-be-6';
 
 /** The first is the own one. Two have no agent: one never reported, and one stopped long ago. */
 export const TROUBLED = ['example-cluster-1', 'example-cluster-2', 'example-cluster-3', 'example-cluster-4', 'example-cluster-5', 'example-cluster-6', 'example-cluster-7', 'example-cluster-8', LONG_CLUSTER];
@@ -30,7 +32,13 @@ const SCALED_TO_ZERO = 'notifications';
 
 function troubledWorkload(w: Schemas['Workload'], ago: (hours: number) => string): Schemas['Workload'] {
   if (w.cluster === WITHOUT_PROFILES) return { ...w, ...(w.tailoring && { fitProfileFound: false }) };
-  if (w.cluster === LONG_CLUSTER && w.name === 'catalog') return { ...w, name: LONG_WORKLOAD, ...(w.tailoring && { tailoring: { ...w.tailoring, name: LONG_WORKLOAD } }) };
+  if (w.cluster === LONG_CLUSTER && w.name === 'catalog')
+    return {
+      ...w,
+      namespace: LONG_NAMESPACE,
+      name: LONG_WORKLOAD,
+      ...(w.tailoring && { tailoring: { ...w.tailoring, name: LONG_WORKLOAD } }),
+    };
   if (w.cluster === WITH_DELETED && DELETED.includes(w.name)) {
     const notFound = { status: 'False', reason: 'TargetNotFound', message: `${w.kind} ${w.namespace}/${w.name} not found` };
     return { ...w, targetFound: false, ready: notFound, lastAnalysis: ago(21 * 24), consecutiveFailures: 12, savings: { included: false, excludedReason: 'targetNotFound' } };

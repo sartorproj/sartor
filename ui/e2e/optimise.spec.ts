@@ -1,12 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
-import { open, problems, SIZES } from './open';
+import { appNavigation, open, problems, SIZES } from './open';
 
 /** Home, Workloads and Savings as they are used. */
 
 const params = (page: Page) => new URL(page.url()).searchParams;
 const visible = async (page: Page, text: string) => {
   const box = (await page.getByText(text).boundingBox())!;
-  const bar = (await page.getByRole('navigation', { name: 'Main' }).boundingBox())!;
+  const bar = (await appNavigation(page).boundingBox())!;
   return box.y >= 0 && box.y + box.height <= (bar.y > 0 ? bar.y : page.viewportSize()!.height);
 };
 

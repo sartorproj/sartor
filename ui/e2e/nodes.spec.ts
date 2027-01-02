@@ -47,5 +47,5 @@ test('a workload that holds nodes says so, and links to why', async ({ page }) =
 test('a server that can’t check the nodes has no menu entry, and the address explains it', async ({ page }) => {
   await open(page, '/node-blockers', { scenario: 'nodb' });
   await expect(page.getByText("This server can't check the nodes")).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Nodes' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Sidebar' }).getByRole('link', { name: 'Nodes' })).toHaveCount(0);
 });

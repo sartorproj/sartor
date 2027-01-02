@@ -8,9 +8,19 @@ import type { NavArea } from '@/areas/navigation';
 import type { AreaCount } from '@/areas/types';
 import { NavList, PhoneBar } from './Layout';
 
-const area = (id: string, icon: NavArea['nav']['icon'], count?: AreaCount): NavArea => ({ id, nav: { label: id, icon, to: `/${id}`, count }, routes: {} });
+const area = (id: string, icon: NavArea['nav']['icon'], count?: AreaCount, group?: NavArea['nav']['group']): NavArea => ({
+  id,
+  nav: { label: id, icon, to: `/${id}`, count, group },
+  routes: {},
+});
 const count = (over: Partial<AreaCount> = {}): AreaCount => ({ what: 'waiting for your approval', load: async () => 0, ...over });
-const areas = (of?: AreaCount) => [area('home', House), area('alerts', Bell), area('changes', GitPullRequest, of), area('workloads', Boxes), area('clusters', Network)];
+const areas = (of?: AreaCount) => [
+  area('home', House),
+  area('alerts', Bell, undefined, 'respond'),
+  area('changes', GitPullRequest, of, 'respond'),
+  area('workloads', Boxes, undefined, 'optimise'),
+  area('clusters', Network, undefined, 'manage'),
+];
 
 function counts(of: AreaCount, answer?: number, failed = false): NavCounts {
   const client = new QueryClient();

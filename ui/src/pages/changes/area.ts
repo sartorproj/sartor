@@ -11,7 +11,7 @@ const decides = ({ info, signIn }: ServerState) => keepsApprovals(info, signIn) 
 export const changes: Area = {
   id: 'changes',
   nav: {
-    group: 'troubleshoot',
+    group: 'respond',
     label: 'Changes',
     icon: GitPullRequest,
     to: '/changes',

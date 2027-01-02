@@ -8,9 +8,9 @@ export function Banner({ tone = 'info', children, onDismiss }: { tone?: 'info' |
       role={tone === 'info' ? 'status' : 'alert'}
       className={cn(
         'flex items-start gap-2 border-b px-5 py-2 text-xs',
-        tone === 'bad' && 'border-bad/30 bg-bad/10 text-13 text-bad',
-        tone === 'warn' && 'border-warn/30 bg-warn/10 text-warn',
-        tone === 'info' && 'border-info/30 bg-info/10 text-info',
+        tone === 'bad' && 'border-danger-soft bg-danger-soft text-13 text-danger',
+        tone === 'warn' && 'border-warning-soft bg-warning-soft text-warning',
+        tone === 'info' && 'border-border bg-sunk text-foreground',
       )}
     >
       {tone === 'info' ? <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />}

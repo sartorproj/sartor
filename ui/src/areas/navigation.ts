@@ -4,7 +4,13 @@ import type { Area, AreaNav, AreaTab, NavGroup } from './types';
 
 export type NavArea = Area & { nav: AreaNav };
 
-export const GROUPS: Array<{ id?: NavGroup; label?: string }> = [{}, { id: 'troubleshoot', label: 'Troubleshoot' }, { id: 'optimise', label: 'Optimise' }, { id: 'setup', label: 'Set up' }];
+export const GROUPS: Array<{ id?: NavGroup; label?: string }> = [
+  {},
+  { id: 'optimise', label: 'Optimise' },
+  { id: 'respond', label: 'Respond' },
+  { id: 'manage', label: 'Manage' },
+  { id: 'setup', label: 'Set up' },
+];
 
 /** The areas in the navigation. Each leads to the first of its tabs that the caller may open. */
 export function visibleAreas(areas: Area[], server: ServerState): NavArea[] {

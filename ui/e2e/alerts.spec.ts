@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
-import { open, problems } from './open';
+import { appNavigation, open, problems } from './open';
 
 /** Answers one endpoint in another way than the mock server. */
 const reply = (page: Page, path: string, method: string, status: number, body?: object) =>
@@ -448,7 +448,7 @@ test('a key for one namespace works with its alerts and finds no others', async 
 test('servers of before show no alerts and no integrations, and everything else works', async ({ page }) => {
   for (const path of ['/', '/clusters/prod-east/namespaces/shop/workloads/Deployment/checkout-api']) {
     await open(page, path, { scenario: 'previous' });
-    const navigation = page.getByRole('navigation', { name: 'Main' });
+    const navigation = appNavigation(page);
     await expect(navigation.getByRole('link', { name: 'Alerts' })).toHaveCount(0);
     await expect(navigation.getByRole('link', { name: 'Integrations' })).toHaveCount(0);
     await expect(page.locator('main')).not.toContainText('Could not load');
