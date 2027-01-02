@@ -224,6 +224,21 @@ func TestPoll_EmptyPage(t *testing.T) {
 	assert.Len(t, fake.Requests(), 1, "a first page can be empty")
 }
 
+// The incident before an empty page can itself be too large for one answer. That it
+// doesn't fit says that it is there, so the page is the end of the list.
+func TestPoll_EmptyPageAfterLargeIncident(t *testing.T) {
+	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/incidents/01BEFORE" {
+			_, _ = fmt.Fprintf(w, `{"incident": {"id": "01BEFORE", "summary": "%s"}}`, strings.Repeat("x", 2<<20))
+			return
+		}
+		_, _ = io.WriteString(w, `{"incidents": []}`)
+	})
+	page, err := i.Poll(t.Context(), integration.PollFrom{Cursor: "01BEFORE"})
+	require.NoError(t, err)
+	assert.Empty(t, page.Next)
+}
+
 func TestPoll_AccountUnknown(t *testing.T) {
 	status := http.StatusBadGateway
 	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {

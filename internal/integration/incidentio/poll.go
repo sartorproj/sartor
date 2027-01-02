@@ -102,6 +102,9 @@ func (i *instance) stillThere(ctx context.Context, id string) error {
 	if errors.Is(err, integration.ErrGone) {
 		return fmt.Errorf("%w: the incident before the next page is gone", integration.ErrRejected)
 	}
+	if errors.Is(err, safehttp.ErrTooLarge) {
+		return nil // It is there. Sartor only can't read all of it.
+	}
 	return err
 }
 

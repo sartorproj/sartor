@@ -623,6 +623,25 @@ func TestPoll_LeavesOut(t *testing.T) {
 	assert.Empty(t, h.result().PollMessage)
 }
 
+// The last incident of the list is too large. The empty page after it is the end, even
+// though that incident doesn't fit in the answer about it alone either.
+func TestPoll_LargeLastIncident(t *testing.T) {
+	h, l := polling(t, false)
+	for n := range 3 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.incidents[2]["summary"] = strings.Repeat("x", 9<<20)
+	h.objects["/v2/incidents/I2"] = answerOf("incident", l.incidents[2])
+	h.polled()
+	h.exec("UPDATE incident_polls SET since = now() - interval '3 days'")
+	for range 6 {
+		h.polled()
+	}
+	assert.NotNil(t, h.result().LastPollAt, "it gets to the end")
+	assert.Empty(t, h.result().PollCode)
+	assert.Contains(t, h.result().PollMessage, "can't be read")
+}
+
 // When nothing can be read, the service probably answers in another way now. Nothing may be
 // missing once Sartor understands that.
 func TestPoll_NothingReadable(t *testing.T) {
