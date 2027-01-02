@@ -53,6 +53,8 @@ func endedPrivateID(fingerprint string) string {
 // Once that is turned off, only the ends of unknown ones are left out, because some of those that
 // were sent can still be open there. A dropped end is remembered in alert_deliveries by a hash of
 // its fingerprint so that a begin arriving out of order cannot open an alert that fires forever.
+// Times can't tell such a begin from a new one, because incident.io only says when it sent this
+// attempt. It sends a begin only for a new alert, which has another id, so that none is lost.
 // It is part of the update, so that one that another server just saved is known.
 func (u *update) withoutHidden(ctx context.Context, list []placed) ([]placed, error) {
 	var out []placed

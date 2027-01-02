@@ -636,3 +636,29 @@ func TestPrivate_LateBeginAfterOff(t *testing.T) {
 		})
 	}
 }
+
+// A dropped end only keeps out the begin of the same alert, however late. When it fires again,
+// incident.io has a new alert with another id for it, and that one counts.
+func TestPrivate_NewAfterDroppedEnd(t *testing.T) {
+	db := databasetest.New(t)
+	pdOff := []string{"SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY"}
+	w, a := accountsWith(t, db, pdOff...)
+	a.private = true
+	w.fire("Checkout")
+	w.run()
+	off, _ := accountsWith(t, db, append([]string{"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID", "SARTOR_INCIDENTIO_FORWARD_TOKEN", "SARTOR_INCIDENTIO_FORWARD_API_KEY"}, pdOff...)...)
+	firing := func() string {
+		return w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio' AND state = 'firing'")
+	}
+	tell := func(event, id string) {
+		require.NoError(t, off.hear(off.alerts, hook{"incidentio", "private_alert." + event, object{"id": id}}))
+	}
+	tell("alert_resolved_v1", "FIRST")
+	w.exec("UPDATE alert_deliveries SET received_at = received_at - interval '1 day'")
+	tell("alert_created_v1", "FIRST")
+	assert.Equal(t, "0", firing(), "the begin came a day late")
+	tell("alert_created_v1", "SECOND")
+	assert.Equal(t, "1", firing(), "it fired again")
+	tell("alert_resolved_v1", "SECOND")
+	assert.Equal(t, "0", firing())
+}
