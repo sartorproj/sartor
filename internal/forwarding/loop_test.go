@@ -498,3 +498,25 @@ func TestNoLoop_DatabaseAway(t *testing.T) {
 	w.run()
 	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards"))
 }
+
+// An alert that was skipped at first and sent once it got worse still records its receiver, so its
+// private end is ignored after forwarding is turned off.
+func TestPrivate_WorseThenOff(t *testing.T) {
+	pdOff := []string{"SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY"}
+	db := databasetest.New(t)
+	w, a := accountsWith(t, db, pdOff...)
+	a.private = true
+	w.exec("DELETE FROM forward_destinations")
+	w.fire("Checkout")
+	w.run()
+	require.Equal(t, "skipped", w.text1("SELECT state FROM alert_forwards"))
+	w.fires("Checkout", "critical")
+	w.run()
+	require.Equal(t, "sent", w.text1("SELECT state FROM alert_forwards"))
+	w.told(a)
+	require.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
+	assert.Equal(t, "incidentio", w.text1("SELECT receiver FROM alert_forwards"))
+	off, _ := accountsWith(t, db, append([]string{"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID", "SARTOR_INCIDENTIO_FORWARD_TOKEN", "SARTOR_INCIDENTIO_FORWARD_API_KEY"}, pdOff...)...)
+	require.NoError(t, off.hear(off.alerts, hook{"incidentio", "private_alert.alert_resolved_v1", object{"id": "ALERT1"}}))
+	assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio'"))
+}
