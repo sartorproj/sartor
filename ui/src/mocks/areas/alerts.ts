@@ -171,6 +171,7 @@ function alertDetail(made: Made, context: MockContext): Schemas['AlertDetail'] {
     messages:
       alert.severity === 'critical'
         ? [
+            { integration: 'incidentio-alerts', state: 'sent', at: alert.openedAt },
             { integration: 'slack', destination: 'C0EXAMPLE1', state: 'sent', at: alert.openedAt },
             { integration: 'teams', state: 'failed', at: ago(spec.opened / 2), ...(context.scenario.caller.role === 'admin' && { error: 'The webhook answered with status 404' }) },
           ]
@@ -335,7 +336,7 @@ function incidents(context: MockContext): Schemas['IncidentList'] {
   const all = scenario.empty || scenario.caller.clusters
     ? []
     : [
-        make(1, 'incident-io', 'Payments fail for some customers', 'critical', 'firing', 0.4),
+        { ...make(1, 'incident-io', 'Payments fail for some customers', 'critical', 'firing', 0.4), alertId: 'alr_0' },
         make(2, 'pagerduty', 'Search is slow', 'warning', 'firing', 3),
         make(3, 'incident-io', 'Private incident', 'unknown', 'unknown', 20),
         make(4, 'pagerduty', `Checkout was down ${HOSTILE}`, 'critical', 'resolved', 30, 28.5),

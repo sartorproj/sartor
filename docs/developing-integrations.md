@@ -6,6 +6,7 @@ Sartor works with other services through a few small interfaces. This page is fo
 |------|-----------|-----------|---------------|
 | Messages | `integration.Messenger` | The environment of the server | `internal/integration/all` |
 | Alerts and incidents | `integration.Receiver`, and `integration.Refresher` if the service can be asked | The environment of the server | `internal/integration/all` |
+| Sending alerts on | `integration.Forwarder`, and `integration.StateReader` if the service can say whether an alert still fires | The environment of the server | `internal/integration/all` |
 | Logs | `integration.LogReader` | The environment of the server | `internal/integration/all` |
 | Metrics | `metrics.Source` | The Atelier | `internal/metrics/factory` |
 

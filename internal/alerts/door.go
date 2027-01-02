@@ -148,7 +148,7 @@ func (v *Visit) Deliver(ctx context.Context, h http.Header, body []byte) error {
 	if err := v.alerts.store(ctx, v.id, delivery); err != nil {
 		return err
 	}
-	v.alerts.asking[v.id].later(delivery.Signals)
+	v.alerts.asking[v.id].later(withoutOwn(delivery.Signals))
 	return nil
 }
 

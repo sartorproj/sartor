@@ -42,6 +42,12 @@ type Refresher interface {
 	Refresh(ctx context.Context, t SignalType, fingerprint string) (Signal, error)
 }
 
+// Tracer is for receivers whose incidents don't say themselves which alerts they were opened for.
+type Tracer interface {
+	// SentTo returns the key of an alert in an incident that Sartor sent to the service, or "".
+	SentTo(ctx context.Context, incident string) (string, error)
+}
+
 // Silent is for receivers that can be set up without what a delivery is checked with. Nobody
 // can send them anything then.
 type Silent interface {

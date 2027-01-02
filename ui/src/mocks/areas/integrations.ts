@@ -38,7 +38,29 @@ function integrations({ scenario, ago }: MockContext): Integration[] {
         setting('SARTOR_INCIDENTIO_SIGNING_SECRET', false, { secret: true, alternative: true, help: 'The signing secret of the webhook endpoint, for webhooks' }),
         setting('SARTOR_INCIDENTIO_POLL_INTERVAL', false, { default: '1m', help: 'How often the incidents are read' }),
       ],
-      rights: ['View data', 'View on-call resources, if webhooks are set up'],
+      rights: ['View data', 'View on-call resources, if webhooks are set up or alerts are sent there'],
+    }),
+    make('incidentio-alerts', 'incident.io alert source', ['forwarding'], {
+      testable: false,
+      ...(used && { state: 'connected', checkedAt: ago(0.1), forwarding: { waiting: 0, failed: 0, lastSentAt: ago(0.1) } }),
+      settings: [
+        setting('SARTOR_INCIDENTIO_FORWARD_SOURCE_ID', used, { required: true, help: 'The id of an HTTP alert source, which is the last part of its address' }),
+        setting('SARTOR_INCIDENTIO_FORWARD_TOKEN', used, { ...secret, help: 'The token of the alert source' }),
+        setting('SARTOR_INCIDENTIO_FORWARD_SEVERITIES', false, { help: 'The severities that are sent, such as critical,warning. Without any, all are' }),
+      ],
+    }),
+    make('pagerduty-events', 'PagerDuty events', ['forwarding'], {
+      testable: false,
+      ...(used && {
+        state: 'failed',
+        message: 'the service answered with the status 503',
+        checkedAt: ago(0.05),
+        forwarding: { waiting: 4, failed: 1, lastSentAt: ago(2), lastError: 'the service answered with the status 503', lastErrorAt: ago(0.05), pausedUntil: ago(-0.02) },
+      }),
+      settings: [
+        setting('SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY', used, { ...secret, help: 'The integration key of a service, for the Events API v2' }),
+        setting('SARTOR_PAGERDUTY_FORWARD_REGION', false, { default: 'us', help: 'The region of the account: us or eu' }),
+      ],
     }),
     make('kargo', 'Kargo', ['promotions'], {
       configuredBy: 'agent',

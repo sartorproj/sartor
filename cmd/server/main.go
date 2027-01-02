@@ -49,6 +49,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/forwarding"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
@@ -261,6 +262,7 @@ func main() {
 				DB: db, Integrations: integrations.Set, Alerts: received, PublicURL: publicURL, TargetKinds: targetKinds,
 				Log: setupLog.WithName("alerts"),
 			}))
+			kinds = append(kinds, newForwarding(db, integrations.Set, watcher, alertLogs, setupLog).Jobs()...)
 			fixer := newFixer(db, analyses, watcher, auditLog, apiHandler, setupLog)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, watcher, fixer,
 				setupLog, atStart, kinds...)
@@ -557,6 +559,18 @@ func newAlertLogs(
 		o.Agents = agents.hub
 	}
 	return alertlogs.New(o)
+}
+
+// newForwarding returns what sends alerts on to other services. logs can be nil.
+func newForwarding(
+	db *database.DB, integrations *integration.Set, watcher *troubleshoot.Troubleshooter,
+	logs *alertlogs.Store, log logr.Logger,
+) *forwarding.Queue {
+	o := forwarding.Options{DB: db, Integrations: integrations, Summary: watcher.Summary, Log: log.WithName("forwarding")}
+	if logs != nil {
+		o.Logs = logs.Excerpt
+	}
+	return forwarding.New(o)
 }
 
 // newFixer returns nil when this server analyzes nothing.

@@ -85,6 +85,8 @@ const SERVICES: Record<string, string> = {
   pagerduty: 'PagerDuty',
   'incident-io': 'incident.io',
   incidentio: 'incident.io',
+  'incidentio-alerts': 'incident.io alert source',
+  'pagerduty-events': 'PagerDuty events',
   opsgenie: 'Opsgenie',
   slack: 'Slack',
   teams: 'Microsoft Teams',

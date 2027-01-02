@@ -18,6 +18,7 @@ package troubleshoot
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -26,6 +27,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/integration"
@@ -79,6 +82,49 @@ func (t *Troubleshooter) message(a *subject, e *Evidence) integration.Message {
 		m.Links = append(m.Links, integration.Link{Text: "Open the source", URL: a.sourceURL})
 	}
 	return m
+}
+
+// Summary is what people read about an alert, and what it is about.
+type Summary struct {
+	integration.Message
+	// URL is where Sartor shows it, or empty.
+	URL                            string
+	Cluster, Namespace, Kind, Name string
+	StartsAt                       *time.Time
+	Generation                     int32
+	// Complete is true when nothing is being collected any more for the first time.
+	Complete bool
+}
+
+// Summary returns what is known about an alert, or nil if there is none.
+func (t *Troubleshooter) Summary(ctx context.Context, alert string) (*Summary, error) {
+	var s *Summary
+	err := t.DB.InTx(ctx, func(tx pgx.Tx) error {
+		a, err := subjectOf(ctx, tx, alert)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		e, err := evidenceOf(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE state = 'firing') FROM alert_signals WHERE alert_id = $1", alert).Scan(&a.signals, &a.firing)
+		if err != nil {
+			return err
+		}
+		s = &Summary{
+			Message: t.message(a, e), Cluster: a.cluster, Namespace: a.namespace, Kind: a.kind, Name: a.name,
+			StartsAt: e.StartsAt, Generation: a.generation, Complete: e.Complete,
+		}
+		for _, l := range t.link("", "alerts", a.id) {
+			s.URL = l.URL
+		}
+		return nil
+	})
+	return s, err
 }
 
 func causeText(c *Cause) string {

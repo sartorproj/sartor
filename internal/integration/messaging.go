@@ -83,7 +83,7 @@ const (
 // Message is plain text in parts. The provider formats and escapes it: no part of it can
 // become a link, a mention or markup.
 //
-// There is no part for logs, and there must never be one.
+// There is no part for logs, and there must never be one. Only a ForwardedAlert can have some.
 type Message struct {
 	// Key is the same when a message is sent again, for services that can recognize it.
 	Key      string

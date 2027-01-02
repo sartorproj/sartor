@@ -74,6 +74,24 @@ func TestRunner_OneServerAtATime(t *testing.T) {
 	}
 }
 
+func TestRunner_PollsAsOftenAsAKindWants(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runs := make(chan struct{}, 100)
+	kind := Kind{Name: "test", Every: time.Millisecond, Timeout: time.Minute, Poll: 2 * time.Millisecond, Run: func(context.Context, *Lease) error {
+		runs <- struct{}{}
+		return nil
+	}}
+	go NewRunner(databasetest.New(t), logr.Discard()).Run(ctx, Kind{Name: "slow", Every: time.Hour, Timeout: time.Minute, Run: func(context.Context, *Lease) error { return nil }}, kind)
+	for range 3 {
+		select {
+		case <-runs:
+		case <-time.After(4 * time.Second):
+			t.Fatal("it only looks every 10 seconds")
+		}
+	}
+}
+
 func TestRunner_FailuresWaitLongerAndLonger(t *testing.T) {
 	db := databasetest.New(t)
 	runner := NewRunner(db, logr.Discard())

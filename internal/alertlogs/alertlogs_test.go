@@ -142,6 +142,7 @@ type fixture struct {
 	*testing.T
 	*Store
 
+	url     string
 	db      *database.DB
 	id      int64
 	cluster *cluster
@@ -181,7 +182,8 @@ func sealer(t *testing.T, key byte) *seal.Sealer {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{T: t, db: databasetest.New(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &output{}}
+	f := &fixture{T: t, url: databasetest.URL(t), cluster: &cluster{logs: map[string]any{}, began: time.Now()}, output: &output{}}
+	f.db = databasetest.Connect(t, f.url)
 	log := funcr.New(func(prefix, args string) { f.output.add(prefix + args) }, funcr.Options{Verbosity: 9})
 	f.Store = New(Options{DB: f.db, Sealer: sealer(t, 1), Agents: f.cluster, Log: log})
 	f.exec("INSERT INTO clusters (name) VALUES ('shop')")

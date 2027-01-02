@@ -1,6 +1,6 @@
 # incident.io
 
-Sartor reads which incidents there are from incident.io, and shows them in the [API v2](api-v2.md) under `/api/v2/incidents`. It only reads. It never changes anything in incident.io.
+Sartor reads which incidents there are from incident.io, and shows them in the [API v2](api-v2.md) under `/api/v2/incidents`. It only reads. It never changes anything in incident.io. Sartor can also [send alerts there](alert-enrichment.md), which has its own settings.
 
 You need Sartor's server with a [database](database.md). There are two ways, and they can be combined:
 
@@ -13,7 +13,7 @@ You need Sartor's server with a [database](database.md). There are two ways, and
 
 ## Polling
 
-1. In incident.io, create a key under **Settings → API keys** with the permission **View data**. It needs no others. Add **View on-call resources** if you also set up [webhooks](#webhooks). It shouldn't have **View all incident data**, because [Sartor doesn't use what is private](#private-incidents).
+1. In incident.io, create a key under **Settings → API keys** with the permission **View data**. It needs no others. Add **View on-call resources** if you also set up [webhooks](#webhooks) or [send alerts there](alert-enrichment.md). It shouldn't have **View all incident data**, because [Sartor doesn't use what is private](#private-incidents).
 
 2. Give it to the server:
 
@@ -44,7 +44,7 @@ The server has to reach `api.incident.io` on port 443.
 - **Nobody gets a message** because of an incident that is read.
 - **When incident.io doesn't answer**, Sartor waits 30 seconds, then longer each time up to 10 minutes, and as long as incident.io says after too many requests. `state` is `failed` after 3 failures in a row, or at once when the key is refused, with the reason in `message`. Everything else in Sartor goes on.
 
-**Requests.** incident.io allows 60 lists of incidents a minute for everybody who has a key. Sartor needs one each time, so one a minute by default for all replicas together. incident.io documents its filter for changes only with whole days. So each answer has all incidents that changed since the beginning of the day in UTC, and there is another request for every further 100 of them. Sartor only saves what is new. It never lists more often than every 2 seconds, after a first 10. In addition, it [asks for single incidents](#asking-again) once an hour, if they are open and weren't listed.
+**Requests.** incident.io allows 60 lists of incidents a minute for everybody who has a key. Sartor needs one each time, so one a minute by default for all replicas together. incident.io documents its filter for changes only with whole days. So each answer has all incidents that changed since the beginning of the day in UTC, and there is another request for every further 100 of them. Sartor only saves what is new. It never lists more often than every 2 seconds, after a first 10. In addition, it [asks for single incidents](#asking-again) once an hour, if they are open and weren't listed. If it also [sends alerts there](alert-enrichment.md), it asks for the alerts of new incidents, up to 20 of them after each list: in the first 5 minutes of an incident each time until it finds one that it sent, and then once more at most.
 
 **If Sartor already has an API key and a signing secret**, it starts polling with the update to the version that can. Webhooks go on as before. Nothing is there twice, and an older answer never replaces something newer. Set `SARTOR_INCIDENTIO_POLL_INTERVAL` to `0` if you don't want that.
 
@@ -70,7 +70,7 @@ They are in the environment of the server. All replicas need the same ones. One 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SARTOR_INCIDENTIO_API_KEY` | | An API key with **View data**, and with **View on-call resources** if webhooks are set up |
+| `SARTOR_INCIDENTIO_API_KEY` | | An API key with **View data**, and with **View on-call resources** if webhooks are set up or alerts are sent there |
 | `SARTOR_INCIDENTIO_POLL_INTERVAL` | `1m` | How often incidents are read with the API key, from `30s` to `1h`. `0` turns it off. Then the signing secret is required |
 | `SARTOR_INCIDENTIO_POLL_LOOKBACK` | `720h` | How long ago an incident can have changed last to be read the first time, from `1h` to `2160h` |
 | `SARTOR_INCIDENTIO_SIGNING_SECRET` | | The signing secret, which begins with `whsec_`. Without it, the receiver for webhooks is off |
@@ -110,7 +110,7 @@ This is about alerts that incident.io sends with webhooks.
 
 An incident is `firing` until its status is in one of the categories post-incident, closed, declined, merged or canceled. Then it is `resolved`, and `firing` again when somebody reopens it. Test incidents and tutorials are left out. The severity comes from the name of the severity in incident.io, as for alerts.
 
-Incidents have no cluster, so `/incidents` needs a key of Sartor for all clusters and namespaces. Any role will do. An alert and the incident it belongs to are stored on their own, without a link between them. Both are kept for 90 days after their end.
+Incidents have no cluster, so `/incidents` needs a key of Sartor for all clusters and namespaces. Any role will do. An alert from incident.io and the incident it belongs to are stored on their own, without a link between them. If Sartor [sent the alert](alert-enrichment.md#reading-incidents) itself, the incident has its id in `alertId`, which needs an API key. Both are kept for 90 days after their end.
 
 ## Private incidents
 

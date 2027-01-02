@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package integration has the interfaces between Sartor and the services around it:
-// where messages go, where alerts come from, and where logs are.
+// where messages go, where alerts come from and are sent on to, and where logs are.
 //
 // A provider is a package below this one that registers a Provider, so nothing else has
 // to know its name. Providers get their settings and
@@ -24,7 +24,7 @@ limitations under the License.
 // who use them.
 //
 // Nothing in here can change a workload, and no interface has a method for changing
-// something in a service, besides posting a message.
+// something in a service, besides posting a message and sending an alert.
 package integration
 
 import (
@@ -53,6 +53,8 @@ const (
 	Alerts    Kind = "alerts"    // Receiver, and Refresher if it can
 	Logs      Kind = "logs"      // LogReader
 	Metrics   Kind = "metrics"
+	// Forwarding sends alerts on to a service that routes them.
+	Forwarding Kind = "forwarding" // Forwarder, and StateReader if it can
 	// Promotions are collected by the agents.
 	Promotions Kind = "promotions"
 )

@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { Filter } from '@/components/alerts/Filter';
 import { ShowMore } from '@/components/alerts/ShowMore';
 import { ApiProblem } from '@/components/ApiProblem';
@@ -10,10 +10,11 @@ import { Pill } from '@/components/ops';
 import { Page, Panel } from '@/components/Page';
 import { Loading, State } from '@/components/State';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { ago, incidentView, PERIODS, serviceName, severityView, sinceDays } from '@/lib/alerts';
+import { ago, alertPath, incidentView, PERIODS, serviceName, severityView, sinceDays } from '@/lib/alerts';
 import { pluralCount } from '@/lib/format';
+import { withClusters } from '@/lib/paths';
 import { seesEverything } from '@/lib/rights';
-import { useServer } from '@/lib/server';
+import { useSelectedClusters, useServer } from '@/lib/server';
 import { useNow } from '@/lib/useNow';
 import type { Schemas } from '@/lib/v2/client';
 import { incidentsQuery } from '@/lib/v2/queries';
@@ -29,6 +30,7 @@ const shownId = (id?: string) => (id && id.length <= 20 ? id : undefined);
 
 function IncidentRow({ incident, now }: { incident: Schemas['Incident']; now: number }) {
   const state = incidentView(incident);
+  const [selected] = useSelectedClusters();
   return (
     <TableRow>
       <TableCell className="align-top">
@@ -39,6 +41,11 @@ function IncidentRow({ incident, now }: { incident: Schemas['Incident']; now: nu
           {[serviceName(incident.receiver), shownId(incident.externalId), !incident.restricted && severityView(incident.severity).label].filter(Boolean).join(' · ')}
         </div>
         {incident.restricted && <p className="mt-0.5 text-13 text-muted-foreground">Private in {serviceName(incident.receiver)}, so Sartor knows no more than this.</p>}
+        {incident.alertId && (
+          <Link to={withClusters(alertPath(incident.alertId), selected)} className="mt-0.5 inline-block text-13 font-medium text-primary hover:underline">
+            Alert in Sartor
+          </Link>
+        )}
       </TableCell>
       <TableCell className="align-top">
         <Pill tone={state.tone} className="whitespace-normal">{state.label}</Pill>

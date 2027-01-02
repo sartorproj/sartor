@@ -164,14 +164,15 @@ func (i *instance) Verify(h http.Header, body []byte, _ time.Time) error {
 }
 
 type incident struct {
-	ID        string      `json:"id"`
-	Type      string      `json:"type"`
-	Title     string      `json:"title"`
-	Status    string      `json:"status"`
-	Urgency   string      `json:"urgency"`
-	URL       string      `json:"html_url"`
-	CreatedAt hosted.Time `json:"created_at"`
-	Priority  *struct {
+	ID          string      `json:"id"`
+	Type        string      `json:"type"`
+	Title       string      `json:"title"`
+	Status      string      `json:"status"`
+	Urgency     string      `json:"urgency"`
+	URL         string      `json:"html_url"`
+	IncidentKey string      `json:"incident_key"`
+	CreatedAt   hosted.Time `json:"created_at"`
+	Priority    *struct {
 		Summary string `json:"summary"`
 	} `json:"priority"`
 
@@ -224,6 +225,7 @@ func signal(c incident, at time.Time) integration.Signal {
 	s := integration.Signal{
 		Type: integration.IncidentSignal, Fingerprint: c.ID, State: integration.Firing, Severity: integration.UnknownSeverity,
 		Title: hosted.First(c.Title, "Incident without a title"), SourceURL: hosted.Secure(c.URL), StartsAt: c.CreatedAt.Time, At: at,
+		Key: c.IncidentKey,
 	}
 	if c.Priority != nil {
 		s.Severity = hosted.SeverityOf(c.Priority.Summary)
