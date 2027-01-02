@@ -40,7 +40,7 @@
   --color-primary-hover: #3c3c39;
   --color-primary-active: #070706;
   --color-primary-foreground: #ffffff;
-  --color-selected: #eef7fd;
+  --color-selected: #f1f0ee;
   --color-link: #046c93;
   --color-ring: #0892c4;
   --color-success: #03643d;
@@ -123,7 +123,7 @@ html[data-sidebar='collapsed'] {
   --color-primary-hover: #ffffff;
   --color-primary-active: #d3d2cd;
   --color-primary-foreground: #12110f;
-  --color-selected: #11232c;
+  --color-selected: #262624;
   --color-link: #84c8eb;
   --color-ring: #4caddb;
   --color-success: #8fdfb1;

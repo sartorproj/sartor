@@ -23,6 +23,7 @@ for (const theme of ['light', 'dark'] as Theme[]) {
     await page.evaluate(() => localStorage.setItem('sartor-ui-sidebar-collapsed', '1'));
     await page.reload();
     await page.evaluate(() => document.fonts.ready);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await expect(navigation(page)).toHaveScreenshot(`navigation-collapsed-${theme}.png`);
     expect(await problems(page)).toEqual([]);
   });

@@ -18,16 +18,6 @@ import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
 import { Tooltip } from './ui/tooltip';
 
-function SartorMark({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-      <circle cx="6" cy="6" r="3" />
-      <circle cx="6" cy="18" r="3" />
-      <path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12" />
-    </svg>
-  );
-}
-
 const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
 
 const countsOf = (counts: NavCounts, ids: string[]) => ids.flatMap((id) => counts[id] ?? []);
@@ -152,24 +142,71 @@ function SettingsLink({ area, current, collapsed, onPick }: { area: NavArea; cur
   );
 }
 
+function CollapseMenu({
+  collapsed,
+  onToggle,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const button = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      className={cn('size-8 shrink-0 text-muted-foreground', collapsed && 'mx-auto')}
+      aria-label={collapsed ? 'Expand the menu' : 'Collapse the menu'}
+      aria-pressed={collapsed}
+      onClick={onToggle}
+    >
+      {collapsed ? <PanelLeftOpen aria-hidden /> : <PanelLeftClose aria-hidden />}
+    </Button>
+  );
+  if (collapsed) {
+    return (
+      <Tooltip text={collapsed ? 'Expand the menu' : 'Collapse the menu'} side="right">
+        {button}
+      </Tooltip>
+    );
+  }
+  return button;
+}
+
 /** What the key allows, the version of the server and the theme. */
-function NavFoot({ collapsed, settings, current, onPick }: { collapsed: boolean; settings?: NavArea; current?: string; onPick?: () => void }) {
+function NavFoot({
+  collapsed,
+  settings,
+  current,
+  onPick,
+  onToggleCollapse,
+}: {
+  collapsed: boolean;
+  settings?: NavArea;
+  current?: string;
+  onPick?: () => void;
+  onToggleCollapse: () => void;
+}) {
   const { info } = useServer();
   return (
-    <div className="space-y-2">
-      {settings && <SettingsLink area={settings} current={current} collapsed={collapsed} onPick={onPick} />}
-      <UserMenu onPick={onPick} collapsed={collapsed} />
-      <div className={cn('flex flex-wrap items-center justify-between gap-2', collapsed && 'flex-col')}>
-        {info && !collapsed && (
-          <div className="min-w-0 text-xs text-muted-foreground">
-            <div className="capitalize">{info.caller.role}</div>
-            <div className="truncate font-mono" title={`Sartor server ${info.version}`}>
-              {info.version}
-            </div>
+    <div className={cn('space-y-2', collapsed && 'flex flex-col items-stretch')}>
+      <div className={cn('flex items-center gap-1', collapsed && 'flex-col')}>
+        <CollapseMenu collapsed={collapsed} onToggle={onToggleCollapse} />
+        {settings && (
+          <div className={cn(!collapsed && 'min-w-0 flex-1')}>
+            <SettingsLink area={settings} current={current} collapsed={collapsed} onPick={onPick} />
           </div>
         )}
-        <ThemeToggle />
       </div>
+      <UserMenu onPick={onPick} collapsed={collapsed} />
+      {!collapsed && info && (
+        <div className="min-w-0 text-xs text-muted-foreground">
+          <div className="capitalize">{info.caller.role}</div>
+          <div className="truncate font-mono" title={`Sartor server ${info.version}`}>
+            {info.version}
+          </div>
+        </div>
+      )}
+      <ThemeToggle compact={collapsed} />
     </div>
   );
 }
@@ -205,7 +242,7 @@ export function PhoneBar({ areas, counts, current }: { areas: NavArea[]; counts:
             <NavTop areas={areas} counts={counts} current={current} collapsed={false} onPick={() => setOpen(false)} />
             <NavList areas={areas} counts={counts} current={current} onPick={() => setOpen(false)} />
           </nav>
-          <NavFoot collapsed={false} settings={areas.find((a) => a.id === 'settings')} current={current} onPick={() => setOpen(false)} />
+          <NavFoot collapsed={false} settings={areas.find((a) => a.id === 'settings')} current={current} onPick={() => setOpen(false)} onToggleCollapse={() => setOpen(false)} />
         </DialogContent>
       </Dialog>
     </nav>
@@ -229,7 +266,6 @@ function useArrival(main: RefObject<HTMLElement | null>) {
 export default function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const server = useServer();
-  const [selected] = useSelectedClusters();
   const [searching, setSearching] = useState(false);
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
   const main = useRef<HTMLElement>(null);
@@ -285,36 +321,20 @@ export default function Layout({ children }: { children: ReactNode }) {
               collapsed && 'items-stretch',
             )}
           >
-            <div className="flex flex-col gap-2 p-2">
+            <div className="p-2 pb-1">
               <ClusterSwitch collapsed={collapsed} />
-              <div className="flex items-center gap-1">
-                {!collapsed && (
-                  <Link to={withClusters('/', selected)} className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-md p-1.5 font-semibold', FOCUS)}>
-                    <span className="grid size-7 place-items-center rounded-md bg-foreground text-background">
-                      <SartorMark className="size-4" />
-                    </span>
-                    <span className="truncate">Sartor</span>
-                  </Link>
-                )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className={cn('shrink-0', collapsed && 'mx-auto')}
-                  aria-label={collapsed ? 'Expand the menu' : 'Collapse the menu'}
-                  aria-pressed={collapsed}
-                  onClick={() => setCollapsed((c) => !c)}
-                >
-                  {collapsed ? <PanelLeftOpen aria-hidden /> : <PanelLeftClose aria-hidden />}
-                </Button>
-              </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1">
               <NavTop areas={mainAreas} counts={counts} current={current} collapsed={collapsed} />
               <NavList areas={mainAreas} counts={counts} current={current} collapsed={collapsed} />
             </div>
-            <div className="border-t border-border p-3">
-              <NavFoot collapsed={collapsed} settings={settingsArea} current={current} />
+            <div className="border-t border-border p-2">
+              <NavFoot
+                collapsed={collapsed}
+                settings={settingsArea}
+                current={current}
+                onToggleCollapse={() => setCollapsed((c) => !c)}
+              />
             </div>
           </nav>
           <main ref={main} id="main" tabIndex={-1} className="min-w-0 pb-(--bottom-bar) outline-none lg:ml-(--sidebar-width)">
