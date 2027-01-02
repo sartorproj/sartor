@@ -218,7 +218,10 @@ func TestUntriedWhy(t *testing.T) {
 		updates []writer.ResourceUpdate
 		want    string
 	}{
-		"same values":                           {[]autoscalingv1alpha1.ChangeRecord{failed}, updates("120m"), "The node has no room for more."},
+		"same values": {[]autoscalingv1alpha1.ChangeRecord{failed}, updates("120m"), "The node has no room for more."},
+		"open PR with drifted values": {[]autoscalingv1alpha1.ChangeRecord{
+			{ID: "p1", State: "open"}, failed,
+		}, updates("200m"), "The node has no room for more."},
 		"drifted values directly after failure": {[]autoscalingv1alpha1.ChangeRecord{failed}, updates("401m"), "The node has no room for more."},
 		"other values after closed PR": {[]autoscalingv1alpha1.ChangeRecord{
 			{ID: "p1", State: "closed"}, failed,

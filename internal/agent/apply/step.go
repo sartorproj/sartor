@@ -260,6 +260,7 @@ func (s *stepper) run() {
 			return
 		}
 	}
+	s.noteRan()
 	g := s.worse()
 	if g != nil {
 		s.undo(g)
@@ -443,7 +444,26 @@ func (s *stepper) checking() {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
 	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
-		s.fail(reasonIncomplete, noneTried(e, o.message))
+		took := false
+		for i := range s.workload.pods {
+			p := &s.workload.pods[i]
+			if own, _ := resizedAt(p); own.IsZero() {
+				continue
+			}
+			if b, known := s.memory.blocked[p.UID]; known && s.now.Before(b.until) {
+				continue
+			}
+			if is, _ := resizing(p); is != resizeDone {
+				reason, message := notDone(p, is)
+				s.takeBack(p, reason, message)
+				took = true
+			}
+		}
+		if took {
+			s.set(e.Phase, o.reason, o.message)
+		} else {
+			s.fail(reasonIncomplete, noneTried(e, o.message))
+		}
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
 	case s.held() != nil:
@@ -913,6 +933,31 @@ func (s *stepper) progress(goals map[string]values) progress {
 	return out
 }
 
+// noteRan clears Untried when a pod is known to have the values, in every phase. Checking never
+// asks progress(), so without this a rollout right after the ask would hide that a pod ran.
+func (s *stepper) noteRan() {
+	s.checkAskedGone()
+	e := &s.decision.entry
+	if !e.Untried {
+		return
+	}
+	goals := s.goals()
+	for i := range s.workload.pods {
+		p := &s.workload.pods[i]
+		own, _ := resizedAt(p)
+		if own.IsZero() || !s.got(p) {
+			continue
+		}
+		if is, _ := resizing(p); is == resizeDone && reached(p, goals) {
+			e.Untried = false
+			if e.AskedPod == string(p.UID) {
+				e.AskedPod = ""
+			}
+			return
+		}
+	}
+}
+
 func (s *stepper) checkAskedGone() {
 	if asked := s.decision.entry.AskedPod; asked != "" &&
 		!slices.ContainsFunc(s.workload.pods, func(p corev1.Pod) bool { return string(p.UID) == asked }) {
@@ -1371,7 +1416,8 @@ var noteTexts = map[string]string{
 	reasonNoRoom:          "The node has no room for more.",
 	reasonInfeasible:      "The node can never give the pod the values.",
 	reasonNodeGone:        "The node of the pod doesn't exist any more.",
-	reasonResizeAskFailed: "The agent couldn't change the pod.", reasonResizeError: "The node couldn't change the pod.",
+	reasonResizeAskFailed: "The agent couldn't change the pod.",
+	reasonRefused:         "Kubernetes refused the values.", reasonResizeError: "The node couldn't change the pod.",
 	reasonNoAnswer:    "The node hasn't made the change in time.",
 	reasonOldNode:     "The node can't change a running pod.",
 	reasonStays:       "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",

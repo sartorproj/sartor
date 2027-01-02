@@ -174,7 +174,7 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 		c.State = provider.StateClosed
 		c.Applied = &autoscalingv1alpha1.ChangeApplied{
 			Phase: autoscalingv1alpha1.AppliedFailed, Reason: AppliedRefused, Message: result.Message, Since: &metav1.Time{Time: now}, Over: true,
-			Automatic: result.Automatic,
+			Automatic: result.Automatic, Untried: true,
 		}
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonAgentRefused,
 			"Recommendations calculated but nothing applied: the agent of the cluster refused the change: "+result.Message)

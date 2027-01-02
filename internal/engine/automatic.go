@@ -69,13 +69,24 @@ func triedSameBefore(changes []autoscalingv1alpha1.ChangeRecord, i int) bool {
 		case autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedUndoing:
 			return true
 		case autoscalingv1alpha1.AppliedFailed:
-			if a.Reason != autoscalingv1alpha1.AppliedResizeNotPossible {
+			if a.Reason != autoscalingv1alpha1.AppliedResizeNotPossible && !neverBegan[a.Reason] {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+// neverBegan are reasons of a change that ended before a pod could be asked. They also read as
+// tried (untried=false) in records of agents from before that field existed.
+var neverBegan = map[string]bool{
+	reasonExpired: true, "Refused": true, "AgentLimits": true, "NeedsNewPods": true, "Quota": true,
+	"LimitRange": true, "HorizontalPodAutoscaler": true, "OtherAutoscaler": true, "OptedOut": true,
+	"PodResources": true, "Windows": true, "OtherValues": true, "TemplateChanged": true,
+	"WorkloadGone": true, "NoPods": true, "NotHealthy": true, "Rollout": true, "Paused": true, "OtherChanges": true,
+}
+
+const reasonExpired = "Expired"
 
 const nearPercent = 10
 
@@ -90,16 +101,21 @@ func nearQuantity(a, b *resource.Quantity) bool {
 }
 
 func nearWritten(a, b []autoscalingv1alpha1.ContainerResourcesRecord) bool {
-	if len(a) == 0 || len(a) != len(b) {
+	if len(a) == 0 || len(b) == 0 {
 		return false
 	}
+	matched := 0
 	for _, w := range a {
 		j := slices.IndexFunc(b, func(x autoscalingv1alpha1.ContainerResourcesRecord) bool { return x.Name == w.Name })
-		if j < 0 || !nearValues(w.Requests, b[j].Requests) || !nearValues(w.Limits, b[j].Limits) {
+		if j < 0 {
+			continue
+		}
+		if !nearValues(w.Requests, b[j].Requests) || !nearValues(w.Limits, b[j].Limits) {
 			return false
 		}
+		matched++
 	}
-	return true
+	return matched > 0
 }
 
 func nearValues(a, b *autoscalingv1alpha1.ResourceValues) bool {
@@ -129,7 +145,9 @@ func untriedWhy(s *autoscalingv1alpha1.TailoringStatus, updates []writer.Resourc
 			if c.State == provider.StateMerged {
 				return ""
 			}
-			skippedPR = true
+			if c.State != provider.StateOpen {
+				skippedPR = true
+			}
 			continue
 		}
 		a := c.Applied

@@ -207,6 +207,9 @@ func (s *sim) check(d *decision) {
 		if s.onlyRunning && e.Active {
 			phases = append(phases, done, failed)
 		}
+		if !slices.ContainsFunc(d.pods, func(w podWrite) bool { return !w.back }) {
+			phases = append(phases, checking) // Taking a request back is always allowed.
+		}
 		assert.Contains(s.t, phases, e.Phase)
 	}
 	if s.onlyRunning {
@@ -1733,6 +1736,21 @@ func TestStep_KubeletErrorThenRollout(t *testing.T) {
 	assert.Equal(t, reasonIncomplete, s.e.Reason)
 	assert.Zero(t, s.undone)
 	assert.True(t, s.e.Untried)
+	assert.Equal(t, 2, s.count(trialFrom), "the pending request is taken back: %v", s.have())
+}
+
+// A rollout begins after a pod was asked and got the values, before this agent saw it done.
+func TestStep_RanBeforeRollout(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "120m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	s.settle()
+	s.restart(&s.w.pods[0], "Error")
+	s.w.rolling = true
+	s.run(time.Minute)
+	assert.False(t, s.e.Untried)
+	assert.Equal(t, undoneP, s.e.Phase, s.e.Message)
+	assert.Equal(t, reasonRestarts, s.e.Reason)
 }
 
 // A pod that was never changed (no room before) doesn't clear Untried when it is replaced.
