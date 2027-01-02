@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
-import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import { AREAS } from '@/areas';
 import { useNavCounts, type NavCounts } from '@/areas/navCounts';
 import { areaAt, GROUPS, phoneAreas, visibleAreas, type NavArea } from '@/areas/navigation';
 import { withClusters } from '@/lib/paths';
 import { initSidebarCollapsed, readSidebarCollapsed, sidebarToggleKey, writeSidebarCollapsed } from '@/lib/sidebar';
+import { SidebarProvider } from '@/lib/sidebarContext';
 import { isSearchKey, SearchContext } from '@/lib/searchContext';
 import { useSelectedClusters, useServer } from '@/lib/server';
 import { cn } from '@/lib/utils';
@@ -14,7 +15,6 @@ import { NavBadge } from './NavBadge';
 import { SearchDialog } from './SearchDialog';
 import { UserMenu } from './sign-in/UserMenu';
 import { ThemeToggle } from './ThemeToggle';
-import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
 import { Tooltip } from './ui/tooltip';
 
@@ -124,14 +124,14 @@ function SettingsLink({ area, current, collapsed, onPick }: { area: NavArea; cur
       aria-current={active ? 'page' : undefined}
       onClick={onPick}
       className={cn(
-        'flex h-9 items-center gap-2.5 rounded-md px-2.5',
+        'flex h-9 w-full items-center gap-2.5 rounded-md px-2.5',
         FOCUS,
         active ? 'bg-selected font-medium text-foreground' : 'text-muted-foreground hover:bg-hover hover:text-foreground',
         collapsed && 'justify-center px-0',
       )}
     >
       <area.nav.icon aria-hidden className="size-4 shrink-0" />
-      <span className={cn(collapsed && 'sr-only')}>Settings</span>
+      <span className={cn('min-w-0 truncate', collapsed && 'sr-only')}>Settings</span>
     </Link>
   );
   if (!collapsed) return link;
@@ -142,61 +142,28 @@ function SettingsLink({ area, current, collapsed, onPick }: { area: NavArea; cur
   );
 }
 
-function CollapseMenu({
-  collapsed,
-  onToggle,
-}: {
-  collapsed: boolean;
-  onToggle: () => void;
-}) {
-  const button = (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      className={cn('size-8 shrink-0 text-muted-foreground', collapsed && 'mx-auto')}
-      aria-label={collapsed ? 'Expand the menu' : 'Collapse the menu'}
-      aria-pressed={collapsed}
-      onClick={onToggle}
-    >
-      {collapsed ? <PanelLeftOpen aria-hidden /> : <PanelLeftClose aria-hidden />}
-    </Button>
-  );
-  if (collapsed) {
-    return (
-      <Tooltip text={collapsed ? 'Expand the menu' : 'Collapse the menu'} side="right">
-        {button}
-      </Tooltip>
-    );
-  }
-  return button;
-}
-
 /** What the key allows, the version of the server and the theme. */
 function NavFoot({
   collapsed,
   settings,
   current,
   onPick,
-  onToggleCollapse,
 }: {
   collapsed: boolean;
   settings?: NavArea;
   current?: string;
   onPick?: () => void;
-  onToggleCollapse: () => void;
 }) {
   const { info } = useServer();
   return (
-    <div className={cn('space-y-2', collapsed && 'flex flex-col items-stretch')}>
-      <div className={cn('flex items-center gap-1', collapsed && 'flex-col')}>
-        <CollapseMenu collapsed={collapsed} onToggle={onToggleCollapse} />
-        {settings && (
-          <div className={cn(!collapsed && 'min-w-0 flex-1')}>
+    <div className="space-y-2">
+      {settings && (
+        <ul aria-label="Settings">
+          <li className="relative">
             <SettingsLink area={settings} current={current} collapsed={collapsed} onPick={onPick} />
-          </div>
-        )}
-      </div>
+          </li>
+        </ul>
+      )}
       <UserMenu onPick={onPick} collapsed={collapsed} />
       {!collapsed && info && (
         <div className="min-w-0 text-xs text-muted-foreground">
@@ -242,7 +209,7 @@ export function PhoneBar({ areas, counts, current }: { areas: NavArea[]; counts:
             <NavTop areas={areas} counts={counts} current={current} collapsed={false} onPick={() => setOpen(false)} />
             <NavList areas={areas} counts={counts} current={current} onPick={() => setOpen(false)} />
           </nav>
-          <NavFoot collapsed={false} settings={areas.find((a) => a.id === 'settings')} current={current} onPick={() => setOpen(false)} onToggleCollapse={() => setOpen(false)} />
+          <NavFoot collapsed={false} settings={areas.find((a) => a.id === 'settings')} current={current} onPick={() => setOpen(false)} />
         </DialogContent>
       </Dialog>
     </nav>
@@ -301,8 +268,16 @@ export default function Layout({ children }: { children: ReactNode }) {
     writeSidebarCollapsed(collapsed);
   }, [collapsed]);
 
+  const toggleSidebar = () =>
+    setCollapsed((c) => {
+      const next = !c;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+
   return (
       <SearchContext value={() => setSearching(true)}>
+        <SidebarProvider value={{ collapsed, toggle: toggleSidebar }}>
         <div className="min-h-dvh bg-background text-foreground">
           <a
             href="#main"
@@ -329,12 +304,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               <NavList areas={mainAreas} counts={counts} current={current} collapsed={collapsed} />
             </div>
             <div className="border-t border-border p-2">
-              <NavFoot
-                collapsed={collapsed}
-                settings={settingsArea}
-                current={current}
-                onToggleCollapse={() => setCollapsed((c) => !c)}
-              />
+              <NavFoot collapsed={collapsed} settings={settingsArea} current={current} />
             </div>
           </nav>
           <main ref={main} id="main" tabIndex={-1} className="min-w-0 pb-(--bottom-bar) outline-none lg:ml-(--sidebar-width)">
@@ -343,6 +313,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           <PhoneBar areas={areas} counts={counts} current={current} />
           <SearchDialog areas={areas} open={searching} onOpenChange={setSearching} />
         </div>
+        </SidebarProvider>
       </SearchContext>
   );
 }

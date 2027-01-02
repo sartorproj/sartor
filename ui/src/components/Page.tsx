@@ -8,6 +8,7 @@ import { useSelectedClusters, useServer } from '@/lib/server';
 import { useTitle } from '@/lib/useTitle';
 import { cn } from '@/lib/utils';
 import type { Crumb } from './ops';
+import { PageSidebarToggle } from '@/lib/sidebarContext';
 import { PageTools, SwitchedNotes, type PageClusters } from './PageTools';
 
 export interface PageTab {
@@ -90,31 +91,36 @@ export function Page({
   const heading = useTitle();
   return (
     <>
-      <header className="px-4 pb-4 pt-3 sm:px-6">
-        <div className="flex min-h-7 items-center justify-between gap-3">
-          {crumbs.length > 0 && (
-            <nav aria-label="Breadcrumb" className="min-w-0 text-13 text-muted-foreground">
-              <ol className="flex flex-wrap items-center gap-x-1.5">
-                {crumbs.map(({ label, to }, i) => (
-                  <li key={i} className="flex min-w-0 items-center gap-1.5">
-                    {to ? (
-                      <Link to={to} className="truncate text-link hover:underline">
-                        {label}
-                      </Link>
-                    ) : (
-                      <span className="truncate">{label}</span>
-                    )}
-                    {i < crumbs.length - 1 && <span aria-hidden>/</span>}
-                  </li>
-                ))}
-              </ol>
-            </nav>
-          )}
-          <div className="ml-auto flex shrink-0 items-center gap-2">
+      <header className="border-b border-border sm:px-6">
+        <div className="flex min-h-10 items-center gap-2 px-4 sm:px-0">
+          <PageSidebarToggle className="max-lg:hidden" />
+          <div className="min-w-0 flex-1">
+            {crumbs.length > 0 ? (
+              <nav aria-label="Breadcrumb" className="min-w-0 text-13 text-muted-foreground">
+                <ol className="flex flex-wrap items-center gap-x-1.5">
+                  {crumbs.map(({ label, to }, i) => (
+                    <li key={i} className="flex min-w-0 items-center gap-1.5">
+                      {to ? (
+                        <Link to={to} className="truncate text-link hover:underline">
+                          {label}
+                        </Link>
+                      ) : (
+                        <span className="truncate">{label}</span>
+                      )}
+                      {i < crumbs.length - 1 && <span aria-hidden>/</span>}
+                    </li>
+                  ))}
+                </ol>
+              </nav>
+            ) : (
+              <p className="truncate text-13 font-medium text-foreground">{title}</p>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             <PageTools clusters={clusters} />
           </div>
         </div>
-        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-4 pb-4 pt-3 sm:px-0">
           <div className="min-w-0 max-w-full">
             <h1 ref={heading} className="text-title font-semibold tracking-tight text-balance [overflow-wrap:anywhere]">
               {title}

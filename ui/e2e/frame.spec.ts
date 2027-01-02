@@ -31,7 +31,7 @@ for (const theme of ['light', 'dark'] as Theme[]) {
 
 test('the collapsed menu stays after a reload', async ({ page }) => {
   await open(page, '/workloads');
-  await page.getByRole('button', { name: 'Collapse the menu' }).click();
+  await page.locator('header').getByRole('button', { name: 'Collapse the menu' }).click();
   await page.reload();
   await expect(page.getByRole('button', { name: 'Expand the menu' })).toBeVisible();
 });
