@@ -336,6 +336,9 @@ func TestWriteBackGuards(t *testing.T) {
 // fakeContainerPrometheus answers every instant query with one sample per container.
 func fakeContainerPrometheus(others ...string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if noHistory(w, r) {
+			return
+		}
 		_ = r.ParseForm()
 		value := "0.15"
 		if strings.Contains(r.Form.Get("query"), "memory") {

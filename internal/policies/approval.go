@@ -32,7 +32,9 @@ type Used struct {
 	Name     string `json:"name,omitempty"`
 	Revision int64  `json:"revision"`
 	// Approval is true for a policy that requires an approval.
-	Approval  bool        `json:"approval,omitempty"`
+	Approval bool `json:"approval,omitempty"`
+	// Automatic is true for the policy that lets the agent apply changes without one.
+	Automatic bool        `json:"automatic,omitempty"`
 	UpdatedAt time.Time   `json:"updatedAt"`
 	UpdatedBy actor.Actor `json:"updatedBy"`
 }
@@ -55,10 +57,10 @@ func RulesOf(matching []Policy, o *Override) Rules {
 	used := func(name string, r Revision) Used {
 		return Used{Name: name, Revision: r.Number, UpdatedAt: r.UpdatedAt.UTC(), UpdatedBy: r.UpdatedBy}
 	}
-	rules := Rules{Policies: make([]Used, 0, len(matching))}
+	rules, by := Rules{Policies: make([]Used, 0, len(matching))}, automaticBy(matching, o)
 	for i := range matching {
 		u := used(matching[i].Name, matching[i].Revision)
-		u.Approval = matching[i].approval() != nil
+		u.Approval, u.Automatic = matching[i].approval() != nil, by != "" && u.Name == by
 		rules.Policies = append(rules.Policies, u)
 	}
 	if o != nil {
@@ -79,12 +81,15 @@ func (p *Policy) approval() *ApprovalRule {
 type Approval struct {
 	AllowSelf bool
 	ValidFor  time.Duration
+	// Automatic is true when Sartor itself approves what it recommends for the agent. Somebody has
+	// to approve what a person asks for, which can be without the safeguards of an analysis.
+	Automatic bool
 }
 
 // ApprovalFor returns the strictest of what matching requires, or nil when none requires an
 // approval. Nothing but a policy can require one or do without it. agent is true for what the
-// agent applies, which always requires one.
-func ApprovalFor(matching []Policy, agent bool) *Approval {
+// agent applies, which always requires one. o can be nil.
+func ApprovalFor(matching []Policy, o *Override, agent bool) *Approval {
 	var out *Approval
 	for i := range matching {
 		a := matching[i].approval()
@@ -108,10 +113,25 @@ func ApprovalFor(matching []Policy, agent bool) *Approval {
 		return out
 	}
 	if out == nil {
-		out = &Approval{ValidFor: maxAgentApproval}
+		out = &Approval{ValidFor: maxAgentApproval, Automatic: automaticBy(matching, o) != ""}
 	}
 	out.ValidFor = min(out.ValidFor, maxAgentApproval)
 	return out
+}
+
+// automaticBy returns the policy whose settings let the agent apply the changes of a workload
+// automatically, or "".
+func automaticBy(matching []Policy, o *Override) string {
+	in := Input{Override: o}
+	for _, l := range in.layers(matching) {
+		if v := applyAutomatically(&l.settings); v != nil {
+			if *v {
+				return l.source.Name
+			}
+			break
+		}
+	}
+	return ""
 }
 
 // Locked returns what applies to w. Nobody can change policies or overrides until tx ends.

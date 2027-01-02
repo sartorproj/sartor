@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { contactText, envFile, groupIntegrations, integrationAttention, integrationState, kindText, secretCommand, settingsRows, type Integration } from './integrations';
+import { contactText, envFile, groupIntegrations, integrationAttention, integrationState, isMissing, kindText, needText, secretCommand, settingsRows, type Integration } from './integrations';
 import type { Schemas } from './v2/client';
 
 const NOW = Date.parse('2026-12-30T14:00:00Z');
@@ -15,6 +15,7 @@ test('a state of a newer server never looks connected', () => {
 test('the line says what is wrong, or what was heard last', () => {
   expect(contactText(integration({ checkedAt: ago(60) }), NOW)).toBe('Checked 1 hour ago');
   expect(contactText(integration({ checkedAt: ago(60), lastSignalAt: ago(3) }), NOW)).toBe('Last alert 3 minutes ago');
+  expect(contactText(integration({ checkedAt: ago(60), lastSignalAt: ago(3), lastPollAt: ago(1) }), NOW)).toBe('Read incidents 1 minute ago');
   expect(contactText(integration({ clusters: [{ cluster: 'east', state: 'connected', lastContactAt: ago(1) }] }), NOW)).toBe('Last contact 1 minute ago');
   expect(contactText(integration({ state: 'failed', checkedAt: ago(1) }), NOW)).toBe('Sartor could not reach it');
   expect(contactText(integration({ state: 'notChecked' }), NOW)).toBe('Nobody has tested it yet');
@@ -60,4 +61,18 @@ test('the guide has places for values and never a value', () => {
 test('Home gets only what failed', () => {
   const attention = integrationAttention([integration(), integration({ id: 'teams', name: 'Teams', state: 'failed', message: 'Status 404' }), integration({ id: 'a', state: 'failed' })]);
   expect(attention.map((a) => a.text)).toEqual(['Status 404.', 'The last check failed.']);
+});
+
+test('one alternative is enough', () => {
+  const setting = (name: string, more: object) => ({ name, secret: true, required: false, set: false, ...more });
+  const key = setting('KEY', { alternative: true });
+  const secret = setting('SECRET', { alternative: true });
+  const other = setting('OTHER', {});
+  const none = [key, secret, other];
+  expect(none.map((s) => isMissing(s, none))).toEqual([true, true, false]);
+  expect(none.map((s) => needText(s, none))).toEqual(['Required without SECRET.', 'Required without KEY.', 'Optional.']);
+  const one = [{ ...key, set: true }, secret, other];
+  expect(one.map((s) => isMissing(s, one))).toEqual([false, false, false]);
+  const required = setting('URL', { required: true });
+  expect([isMissing(required, [required]), needText(required, [required])]).toEqual([true, 'Required.']);
 });

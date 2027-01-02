@@ -18,6 +18,7 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -132,10 +133,12 @@ func newConversion(ctx context.Context, src metricsapi.Source, in *Input, s scal
 	c.pods = templateRequests(&in.View)
 	if reader, ok := src.(metricsapi.PodRequestReader); ok && known && in.Conversion != nil {
 		running, err := reader.GetPodRequests(ctx, in.Namespace, in.Workload)
-		if err != nil {
-			logger.Error(err, "Failed to get the requests of the running pods, using the pod template")
-		} else {
+		switch {
+		case err == nil:
 			c.pods.use(running, in.View.RollingOut)
+		case !errors.Is(err, metricsapi.ErrNotSupported):
+			logger.Error(err, "Failed to get the requests of the running pods, not converting a target now")
+			c.pods.unread = true
 		}
 	}
 	return c
@@ -148,6 +151,8 @@ type podRequests struct {
 	containers []string
 	// waiting says by resource why the request of the pods isn't clear now.
 	waiting map[string]string
+	// unread is true when a query for the running pods failed.
+	unread bool
 }
 
 func templateRequests(view *WorkloadView) podRequests {
@@ -509,6 +514,9 @@ func (c *conversion) measure(h *scaling.HPA, m *scaling.Metric, t *autoscalingv1
 		return
 	case ptr.Deref(c.in.View.Replicas, 1) == 0:
 		wait(ReasonNoRunningPods, "No pods are running.")
+		return
+	case c.pods.unread:
+		wait(ReasonRequestNotConfirmed, "The %s request of the running pods can't be read now.", m.Resource)
 		return
 	case c.pods.waiting[m.Resource] != "":
 		wait(ReasonRolloutInProgress, "%s", c.pods.waiting[m.Resource])

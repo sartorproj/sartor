@@ -51,10 +51,10 @@ To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.y
 
 ### Changes of running pods
 
-With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It only does that for workloads that [a policy](policies.md#changes-without-git) selects for it, after a person has approved the change. It is off by default, needs Kubernetes 1.36 or newer, and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
+With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It only does that for workloads that [a policy](policies.md#changes-without-git) selects for it, after a person has approved the change or [by itself](policies.md#without-an-approval) where a policy allows that. It is off by default, needs a cluster that [can change running pods](#what-the-cluster-has-to-support), and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
 
 - **Running pods** are changed in place, without a restart: first one, and if that does well for 10 minutes, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
-- **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload.
+- **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload. Where the cluster has no such policies, the agent changes each new pod soon after it has started.
 - **If pods get worse,** the agent undoes the change by itself, without asking again. It looks for this as long as new pods get the values, also long after the change is done and when other changes came later:
   - A container runs out of memory, and the values gave it less than the workload does.
   - Pods restart or aren't ready within 72 hours after a change took something away.
@@ -62,12 +62,30 @@ With `--apply-namespaces`, the server can ask the agent to change the CPU and me
 - **An undo** first brings back the values from before the change. If those are too small as well, the pods get the values of their workload. Running pods only get CPU and memory back, and never lose any. After 3 changes that had to be undone in 24 hours, the agent pauses all of them.
 - **If the workload gets other values**, for example from Git, those win, and the change ends.
 
-To turn it on, set your namespaces in both files and apply them. Then add the same namespaces to the arguments of the agent, such as `--apply-namespaces=shop,checkout`:
+#### What the cluster has to support
+
+The agent asks the API of the cluster, and looks again every time it connects. The version alone doesn't count, because both can be turned off:
+
+| The API has | From Kubernetes | What the agent does |
+|-------------|-----------------|---------------------|
+| Neither | | Nothing. Changes that would be [automatic](policies.md#without-an-approval) go through Git as before, and for the others the workload says what is missing |
+| `pods/resize` | 1.33 | Changes running pods, also new ones once they have started. Until then, for some seconds or while the agent is away for longer, they have the values of their workload |
+| `pods/resize` and `MutatingAdmissionPolicy` in `admissionregistration.k8s.io/v1` | 1.36 | The same, and new pods start with the values |
+
+Without an admission policy, what can't be changed in a running pod can't be applied at all: less memory, and values that need a restart. Those go to Git as before when the change is [automatic](policies.md#without-an-approval). Otherwise the workload says what is missing and why.
+
+The agent counts a pod only when its status shows the new values, not when Kubernetes has accepted them. If the kubelet says that the values never fit on the node (`Infeasible`), or puts them off (`Deferred`) for more than 10 seconds, the agent takes them back, and tries again every 30 minutes. That ends too: without an admission policy, a change that not even one pod could get has failed after an hour. One that only misses some pods has failed after 24 hours. It says how many pods have the values and why the others don't. Changes that somebody approved go on trying where new pods get the values from an admission policy.
+
+#### Turn it on
+
+Set your namespaces in both files and apply them. Then add the same namespaces to the arguments of the agent, such as `--apply-namespaces=shop,checkout`:
 
 ```bash
 kubectl apply -f config/agent/apply_policy.yaml
 kubectl apply -f config/agent/apply_role.yaml
 ```
+
+Without `MutatingAdmissionPolicy`, leave out the first file. The cluster would refuse it.
 
 The agent may not change the policy, so it can't give itself more namespaces. It refuses changes while the policy or a permission is missing or different, but still undoes what it can. It never changes pods in its own namespace or in `kube-*`.
 
@@ -78,7 +96,7 @@ The agent may not change the policy, so it can't give itself more namespaces. It
 | `--apply-floor` | `cpu=10m,memory=32Mi` | The least a change can give a container |
 | `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
 
-The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+The agent checks these limits itself, whatever the server says. It tells the server about them when it connects, so that nobody has to approve a change that the agent refuses. It also never changes the QoS class of a running pod, and Sartor applies nothing automatically that gives new pods another one. It also never adds a limit to a container that has none, and never removes one. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
 
 If you start the agent again with stricter limits, they also count for changes that haven't begun: those end with the reason `AgentLimits`. A change that has begun goes on until somebody undoes it.
 
@@ -594,7 +612,7 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
 | `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
 | `sartor_agent_node_collection_duration_seconds` | How long it took |
-| `sartor_agent_apply_policy_installed` | 1 while the admission policy for new pods is there and unchanged |
+| `sartor_agent_apply_policy_installed` | 1 while the admission policy for new pods is there and unchanged. Always 0 in a cluster that has no such policies |
 | `sartor_agent_apply_pod_changes_total` | [Changes of running pods](#changes-of-running-pods), by `result`: `changed`, `given_back`, `taken_back` or `refused` |
 | `sartor_agent_apply_undone_total` | Changes that the agent has undone by itself, by `reason` |
 | `sartor_agent_recorded_changes_total` | Recorded changes, by `kind` |

@@ -259,6 +259,7 @@ func configured(c integration.Configured, r checks.Result) IntegrationStatus {
 	for _, s := range d.Settings {
 		i.Settings = append(i.Settings, IntegrationSetting{
 			Name: s.Variable, Secret: s.Secret, Required: s.Required, Set: c.Set[s.Variable], Default: optional(s.Default), Help: optional(s.Help),
+			Alternative: s.Alternative,
 		})
 	}
 	switch {
@@ -273,13 +274,21 @@ func configured(c integration.Configured, r checks.Result) IntegrationStatus {
 
 // show adds what is known about an integration that is configured.
 func show(i *IntegrationStatus, r checks.Result, checkable bool) {
-	i.State, i.Message, i.CheckedAt, i.LastSignalAt = IntegrationNotChecked, nil, nil, utcOf(r.LastSignalAt)
+	i.State, i.Message, i.CheckedAt, i.LastSignalAt, i.LastPollAt = IntegrationNotChecked, nil, nil, utcOf(r.LastSignalAt), utcOf(r.LastPollAt)
+	defer func() {
+		// The check says more about why, because it looks at the rights.
+		if r.PollCode != "" && i.State != IntegrationFailed {
+			i.State, i.Message = IntegrationFailed, optional(r.PollMessage)
+		}
+	}()
 	switch {
 	case r.CheckedAt != nil:
 		i.State, i.CheckedAt, i.Message = IntegrationConnected, utcOf(r.CheckedAt), optional(r.Message)
 		if r.Code != "" {
 			i.State = IntegrationFailed
 		}
+	case r.LastPollAt != nil:
+		i.State = IntegrationConnected
 	case checkable:
 	case r.LastSignalAt != nil:
 		i.State = IntegrationConnected

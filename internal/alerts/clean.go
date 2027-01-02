@@ -41,6 +41,8 @@ const (
 	maxLabelName   = 128
 	maxLabelValue  = 1000
 	maxURL         = 2000
+	// maxRefs is how many alerts of an incident are kept.
+	maxRefs = 100
 
 	redacted = "REDACTED"
 	noTitle  = "Alert without a title"
@@ -103,7 +105,21 @@ func cleanSignal(s integration.Signal, l Locator, now time.Time) integration.Sig
 	s.Cluster = shorten(printable(s.Cluster), maxLabelValue)
 	s.SourceURL = link(s.SourceURL)
 	s.Labels = cleanLabels(s.Labels, l)
+	s.Source, s.Key = optionalID(s.Source), optionalID(s.Key)
+	refs := s.Alerts
+	s.Alerts = nil
+	for _, r := range refs[:min(len(refs), maxRefs)] {
+		s.Alerts = append(s.Alerts, integration.AlertRef{ID: optionalID(r.ID), Key: optionalID(r.Key)})
+	}
 	return s
+}
+
+// optionalID returns an id that can be missing.
+func optionalID(id string) string {
+	if id == "" {
+		return ""
+	}
+	return identifier(id, maxID)
 }
 
 // cleanLabels leaves out labels if there are too many, but never those that say what the

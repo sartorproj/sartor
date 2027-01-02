@@ -27,6 +27,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 type values = autoscalingv1alpha1.AppliedValues
@@ -96,18 +97,7 @@ func more(a, b values) values {
 	return join(cpuOf(a).more(cpuOf(b)), memoryOf(a).more(memoryOf(b)))
 }
 
-func valuesOf(r corev1.ResourceRequirements) values {
-	get := func(l corev1.ResourceList, name corev1.ResourceName) *resource.Quantity {
-		if q, ok := l[name]; ok {
-			return &q
-		}
-		return nil
-	}
-	return values{
-		CPURequest: get(r.Requests, corev1.ResourceCPU), CPULimit: get(r.Limits, corev1.ResourceCPU),
-		MemoryRequest: get(r.Requests, corev1.ResourceMemory), MemoryLimit: get(r.Limits, corev1.ResourceMemory),
-	}
-}
+func valuesOf(r corev1.ResourceRequirements) values { return podvalues.Of(r) }
 
 func requirements(v values) corev1.ResourceRequirements {
 	out := corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}

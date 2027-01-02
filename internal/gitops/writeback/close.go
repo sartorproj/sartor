@@ -196,6 +196,52 @@ func CloseLow(ctx context.Context, p provider.Provider, req Request, percent int
 	return closed, nil
 }
 
+// Edited tells whether the file in the open pull request has another value by now for what Sartor
+// wrote there, so that somebody has changed it.
+func Edited(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest, written []autoscalingv1alpha1.ContainerResourcesRecord) (bool, error) {
+	files, err := readOpen(ctx, p, req, open)
+	if errors.Is(err, provider.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	inFile, err := req.inFile(files[req.Path])
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", req.Path, err)
+	}
+	for _, w := range written {
+		file, err := inFile(w.Name)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", req.Path, err)
+		}
+		for _, limit := range []bool{false, true} {
+			has, wrote := file.Requests, w.Requests
+			if limit {
+				has, wrote = file.Limits, w.Limits
+			}
+			for _, res := range []string{policy.ResourceCPU, policy.ResourceMemory} {
+				if resourceOf(values(wrote), res) == nil {
+					continue
+				}
+				// Containers can share one place, which has the value of one of them.
+				now := resourceOf(has, res)
+				if now == nil || !slices.ContainsFunc(written, func(o autoscalingv1alpha1.ContainerResourcesRecord) bool {
+					wrote := o.Requests
+					if limit {
+						wrote = o.Limits
+					}
+					q := resourceOf(values(wrote), res)
+					return (o.Name == w.Name || req.SharedValues()) && q != nil && q.Cmp(*now) == 0
+				}) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
 // WithdrawWarning removes the warning of CloseLow from the description of the open pull request
 // of req, if there is one.
 func WithdrawWarning(ctx context.Context, p provider.Provider, req Request) error {

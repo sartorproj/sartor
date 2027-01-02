@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package incidentio receives alerts and incidents from incident.io.
+// Package incidentio reads incidents from incident.io, and receives alerts and incidents
+// from its webhooks.
 package incidentio
 
 import (
@@ -31,7 +32,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/hosted"
@@ -43,6 +47,8 @@ const (
 	varAPIKey       = "SARTOR_INCIDENTIO_API_KEY"
 	varClusterLabel = "SARTOR_INCIDENTIO_CLUSTER_LABEL"
 	varCluster      = "SARTOR_INCIDENTIO_CLUSTER"
+	varEvery        = "SARTOR_INCIDENTIO_POLL_INTERVAL"
+	varLookback     = "SARTOR_INCIDENTIO_POLL_LOOKBACK"
 
 	address = "https://api.incident.io"
 
@@ -76,13 +82,15 @@ var Provider = integration.Provider{
 		Kinds:   []integration.Kind{integration.Alerts},
 		DocsURL: "https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md",
 		Settings: []integration.Setting{
-			{Variable: varSecret, Secret: true, Required: true, Help: "The signing secret of the webhook endpoint, which begins with whsec_"},
+			{Variable: varAPIKey, Secret: true, Alternative: true, Help: "An API key that can only read. With it, Sartor reads the incidents, and nothing has to reach Sartor"},
+			{Variable: varEvery, Default: "1m", Help: "How often the incidents are read with the API key, or 0 for never"},
+			{Variable: varLookback, Default: "720h", Help: "How old the last change of an incident can be to be read the first time"},
+			{Variable: varSecret, Secret: true, Alternative: true, Help: "The signing secret of the webhook endpoint, which begins with whsec_. Only for webhooks"},
 			{Variable: varPrevious, Secret: true, Help: "The signing secret before, of the same account. It stays valid as long as it is here"},
-			{Variable: varAPIKey, Secret: true, Help: "An API key that can only read. With it, Sartor notices what a webhook didn't say"},
 			{Variable: varClusterLabel, Default: "cluster", Help: "The attribute of alerts that has the name of their cluster"},
 			{Variable: varCluster, Help: "The cluster of the alerts without that attribute, if all of them are from the same one"},
 		},
-		Rights: []string{rightView, rightOnCall},
+		Rights: []string{rightView, rightOnCall + ", if webhooks are set up or alerts are sent there"},
 	},
 	New: newInstance,
 }
@@ -92,13 +100,26 @@ type instance struct {
 	// api is nil without a key for it.
 	api                   *hosted.API
 	clusterLabel, cluster string
+
+	polling integration.Polling
+	// listing is how often incidents are listed, for which incident.io has its own limit.
+	listing *rate.Limiter
+	// pageSize gets smaller when incidents are so large that an answer is too large.
+	pageSize atomic.Int32
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {
-	i := &instance{clusterLabel: labelOf(env.Get(varClusterLabel)), cluster: env.Get(varCluster)}
+	i := &instance{
+		clusterLabel: labelOf(env.Get(varClusterLabel)), cluster: env.Get(varCluster),
+		listing: rate.NewLimiter(rate.Every(listEvery), listAtOnce),
+	}
+	i.pageSize.Store(maxPage)
+	if env.Get(varSecret) == "" && env.Get(varPrevious) != "" {
+		return nil, fmt.Errorf("%s is only for a secret before the one in %s, which isn't set", varPrevious, varSecret)
+	}
 	for _, name := range []string{varSecret, varPrevious} {
 		secret := env.Get(name)
-		if secret == "" && name == varPrevious {
+		if secret == "" {
 			continue
 		}
 		key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, secretPrefix))
@@ -113,6 +134,16 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 		}
 		i.api = hosted.NewAPI(deps.HTTP, address, http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}})
 	}
+	polling, err := hosted.Polling(env, varEvery, varLookback)
+	switch {
+	case err != nil:
+		return nil, err
+	case i.api != nil:
+		i.polling = polling
+	}
+	if len(i.keys) == 0 && i.polling.Every == 0 {
+		return nil, fmt.Errorf("%s must be set when %s is 0, because nothing would come otherwise", varSecret, varEvery)
+	}
 	if i.clusterLabel == "" || len(i.clusterLabel) > maxName || strings.ContainsFunc(env.Get(varClusterLabel), control) {
 		return nil, fmt.Errorf("%s can't be the name of an attribute", varClusterLabel)
 	}
@@ -126,6 +157,9 @@ func control(r rune) bool { return r < ' ' || r == 0x7f }
 
 // CanCheck implements integration.Passive.
 func (i *instance) CanCheck() bool { return i.api != nil }
+
+// Receives implements integration.Silent.
+func (i *instance) Receives() bool { return len(i.keys) > 0 }
 
 // Check implements integration.Instance.
 func (i *instance) Check(ctx context.Context) error {
@@ -145,6 +179,9 @@ func (i *instance) Check(ctx context.Context) error {
 	}
 	if !slices.Contains(answer.Identity.Roles, roleView) {
 		return fmt.Errorf("%w: the API key needs the permission %q", integration.ErrUnauthorized, rightView)
+	}
+	if !i.Receives() {
+		return nil // Alerts only come with webhooks.
 	}
 	// Several permissions include alerts, so their names don't tell whether one is missing.
 	var alerts struct {
@@ -232,11 +269,12 @@ type alert struct {
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
 	Status      string      `json:"status"`
-	Key         string      `json:"deduplication_key"`
 	SourceURL   string      `json:"source_url"`
 	CreatedAt   hosted.Time `json:"created_at"`
 	UpdatedAt   hosted.Time `json:"updated_at"`
 	ResolvedAt  hosted.Time `json:"resolved_at"`
+	SourceID    string      `json:"alert_source_id"`
+	Key         string      `json:"deduplication_key"`
 	Attributes  []struct {
 		Attribute struct {
 			Name string `json:"name"`
@@ -261,6 +299,11 @@ type incident struct {
 	Status struct {
 		Category string `json:"category"`
 	} `json:"incident_status"`
+	Creator struct {
+		Alert *struct {
+			ID string `json:"id"`
+		} `json:"alert"`
+	} `json:"creator"`
 }
 
 // Parse implements integration.Receiver.
@@ -374,7 +417,7 @@ func (i *instance) alertSignal(a alert, sent time.Time) integration.Signal {
 		Severity: hosted.SeverityOf(hosted.First(labels["severity"], labels["priority"])),
 		Title:    hosted.First(a.Title, "Alert without a name"), Description: a.Description,
 		Cluster: i.ClusterOf(labels), SourceURL: hosted.Secure(a.SourceURL),
-		StartsAt: a.CreatedAt.Time, At: firstTime(sent, a.UpdatedAt, a.CreatedAt), Key: a.Key,
+		StartsAt: a.CreatedAt.Time, At: firstTime(sent, a.UpdatedAt, a.CreatedAt), Source: a.SourceID, Key: a.Key,
 	}
 	if a.Status == resolved {
 		s.State, s.EndsAt = integration.Resolved, a.ResolvedAt.Time
@@ -393,6 +436,9 @@ func incidentSignal(c incident, sent time.Time) integration.Signal {
 	}
 	if s.Title == "" {
 		s.Title = "Incident without a name"
+	}
+	if c.Creator.Alert != nil && c.Creator.Alert.ID != "" {
+		s.Alerts = []integration.AlertRef{{ID: c.Creator.Alert.ID}}
 	}
 	if c.Severity != nil {
 		s.Severity = hosted.SeverityOf(c.Severity.Name)

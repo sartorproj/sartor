@@ -19,6 +19,7 @@ package analysis
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -230,7 +231,14 @@ func TestAnalyze_Confidence(t *testing.T) {
 	assert.Len(t, c.Windows[0].Containers, 2)
 
 	c = analyze(errors.New("pod history unavailable"), func(*Input) {})
-	assert.Equal(t, int32(75), c.Score, "what was read still counts")
+	assert.Equal(t, autoscalingv1alpha1.ConfidenceLow, c.Level, "it could have any reason for a low score: %v", c.Reasons)
+	assert.Equal(t, "A query failed, so it isn't known now how the usage compares with earlier weeks, or how long the pods have run.", c.Reasons[0].Message)
+	c = analyze(errors.Join(&metricsapi.TooLargeError{}, errors.New("503")), func(*Input) {})
+	assert.Equal(t, autoscalingv1alpha1.ConfidenceLow, c.Level, "one of two queries failed")
+	for _, known := range []error{metricsapi.ErrNotSupported, errors.Join(&metricsapi.TooLargeError{}), fmt.Errorf("usage: %w", &metricsapi.TooLargeError{})} {
+		c = analyze(known, func(*Input) {})
+		assert.Equal(t, int32(75), c.Score, "it would be the same next time, and what was read still counts")
+	}
 
 	analyze(nil, func(in *Input) { in.Window = 21 * day })
 	assert.Zero(t, gotLonger, "30 days add too little to 21")

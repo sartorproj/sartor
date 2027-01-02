@@ -44,7 +44,7 @@ const apiKey = "invented-api-key"
 var (
 	secret   = secretPrefix + base64.StdEncoding.EncodeToString([]byte("an invented secret, number 1"))
 	previous = secretPrefix + base64.StdEncoding.EncodeToString([]byte("an invented secret, number 0"))
-	settings = map[string]string{varSecret: secret, varPrevious: previous, varAPIKey: apiKey, varClusterLabel: "cluster", varCluster: "home"}
+	settings = map[string]string{varSecret: secret, varPrevious: previous, varAPIKey: apiKey, varClusterLabel: "cluster", varCluster: "home", varEvery: "1m", varLookback: "720h"}
 )
 
 func fixture(t *testing.T, name string) []byte {
@@ -124,13 +124,13 @@ var (
 		Type: integration.AlertSignal, Fingerprint: "01EXAMPLEALERT000000000001", State: integration.Firing, Severity: integration.Warning,
 		Title: "Checkout is slow", Description: "Half of the requests take longer than 2 seconds.",
 		Labels:  map[string]string{"priority": "P2", "cluster": "east", "namespace": "shop", "affected_teams": "Shop, payments"},
-		Cluster: "east", SourceURL: "https://monitoring.example.com/alerts/1", Key: "shop/web/latency",
-		At: *at("2026-03-04T05:01:03.456Z"), StartsAt: at("2026-03-04T05:01:02.345Z"),
+		Cluster: "east", SourceURL: "https://monitoring.example.com/alerts/1",
+		At: *at("2026-03-04T05:01:03.456Z"), StartsAt: at("2026-03-04T05:01:02.345Z"), Source: "01EXAMPLESOURCE00000000001", Key: "shop/web/latency",
 	}
 	down = integration.Signal{
 		Type: integration.IncidentSignal, Fingerprint: "01EXAMPLEINCIDENT000000001", State: integration.Firing, Severity: integration.Critical,
 		Title: "INC-12 Checkout is down", SourceURL: "https://app.example.com/incidents/12",
-		At: *at("2026-03-04T04:30:01Z"), StartsAt: at("2026-03-04T04:30:00Z"),
+		At: *at("2026-03-04T04:30:01Z"), StartsAt: at("2026-03-04T04:30:00Z"), Alerts: []integration.AlertRef{{ID: "01EXAMPLEALERT000000000001"}},
 	}
 	private2 = integration.Signal{
 		Type: integration.IncidentSignal, Fingerprint: "01EXAMPLEINCIDENT000000002", State: integration.UnknownState, Restricted: true,
@@ -164,7 +164,8 @@ func TestProvider(t *testing.T) {
 				{Name: "alert resolved", Body: fixture(t, "alert-resolved.json"), Want: []integration.Signal{{
 					Type: integration.AlertSignal, Fingerprint: "01EXAMPLEALERT000000000002", State: integration.Resolved,
 					Severity: integration.UnknownSeverity, Title: "Disk is full", Labels: map[string]string{}, Cluster: "home",
-					At: *at("2026-03-04T05:00:01Z"), StartsAt: at("2026-03-04T04:00:00Z"), EndsAt: at("2026-03-04T05:00:00Z"), Key: "shop/web/disk",
+					At: *at("2026-03-04T05:00:01Z"), StartsAt: at("2026-03-04T04:00:00Z"), EndsAt: at("2026-03-04T05:00:00Z"),
+					Source: "01EXAMPLESOURCE00000000001", Key: "shop/web/disk",
 				}}},
 				{Name: "incident", Body: fixture(t, "incident-created.json"), Want: []integration.Signal{down}},
 				{Name: "incident closed", Body: fixture(t, "incident-status.json"), Want: []integration.Signal{over(down, *at("2026-03-04T05:05:00Z"))}},
@@ -190,7 +191,8 @@ func with(t *testing.T, deps integration.Deps, changes ...string) integration.Co
 func TestSettings(t *testing.T) {
 	for _, wrong := range [][2]string{
 		{varSecret, "whsec_short"}, {varSecret, "whsec_" + strings.Repeat("ü", 30)}, {varPrevious, "short"}, {varAPIKey, "with a space"},
-		{varClusterLabel, "!"}, {varCluster, "my cluster"},
+		{varClusterLabel, "!"}, {varCluster, "my cluster"}, {varEvery, "29s"}, {varEvery, "61m"}, {varEvery, "-1m"}, {varEvery, "60"},
+		{varLookback, "59m"}, {varLookback, "2161h"}, {varLookback, "0"}, {varLookback, "30d"},
 	} {
 		c := with(t, integration.Deps{}, wrong[0], wrong[1])
 		require.ErrorContains(t, c.Err, wrong[0], wrong)
@@ -201,6 +203,8 @@ func TestSettings(t *testing.T) {
 	i := c.Instance.(*instance)
 	assert.Equal(t, "kubernetes_cluster", i.clusterLabel)
 	assert.False(t, i.CanCheck())
+	assert.Zero(t, i.Polling(), "there is no key for it")
+	assert.True(t, i.Receives())
 	require.ErrorIs(t, i.Check(t.Context()), integration.ErrNotSupported)
 	_, err := i.Refresh(t.Context(), integration.AlertSignal, "1")
 	require.ErrorIs(t, err, integration.ErrNotSupported)
@@ -397,7 +401,7 @@ func (e env) Get(name string) string { return e[name] }
 // The intake cuts longer names, and the cluster wouldn't be found again.
 func TestNew_LongClusterLabel(t *testing.T) {
 	for n, ok := range map[int]bool{maxName: true, maxName + 1: false} {
-		_, err := newInstance(env{varSecret: secret, varClusterLabel: strings.Repeat("a", n)}, integration.Deps{})
+		_, err := newInstance(env{varSecret: secret, varClusterLabel: strings.Repeat("a", n), varEvery: "1m", varLookback: "1h"}, integration.Deps{})
 		assert.Equal(t, ok, err == nil, n)
 	}
 }

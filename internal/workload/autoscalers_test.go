@@ -21,7 +21,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -110,7 +109,8 @@ func TestDetectAutoscalers_Kubernetes(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, true)).WithObjects(objs...).Build()
 	r := Reader{Reader: c}
 
-	got := r.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil, nil)
+	got, err := r.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, nil, nil)
+	require.NoError(t, err)
 	five, zero, hundred := int32(5), int32(0), int32(100)
 	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
 		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "keda-hpa-web", UtilizationResources: []string{"memory"}, ManagedBy: "web", MaxReplicas: &five},
@@ -125,7 +125,8 @@ func TestDetectAutoscalers_CRDsNotInstalled(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, false)).
 		WithObjects(hpa("blue", "web", "web", nil, resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType))).Build()
 	r := Reader{Reader: c}
-	got := r.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil, nil)
+	got, err := r.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, nil, nil)
+	require.NoError(t, err)
 	five := int32(5)
 	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
 		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", UtilizationResources: []string{"cpu"}, MaxReplicas: &five},
@@ -275,7 +276,8 @@ func TestDetectAutoscalers_Details(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, true)).WithObjects(byKEDA, otherGroup, owned, so).Build()
 
 	details := map[string]scaling.Details{}
-	got := Reader{Reader: c}.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil, details)
+	got, err := Reader{Reader: c}.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, nil, details)
+	require.NoError(t, err)
 	require.Len(t, got, 2, "a workload of another API group isn't the same")
 	require.Len(t, details, 2)
 
@@ -297,7 +299,8 @@ func TestDetectAutoscalers_Details(t *testing.T) {
 	assert.Equal(t, "500m", d.Metrics[0].Value.String())
 
 	details = map[string]scaling.Details{}
-	Reader{Reader: c}.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "api"}, logr.Discard(), nil, details)
+	_, err = Reader{Reader: c}.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "api"}, nil, details)
+	require.NoError(t, err)
 	assert.Equal(t, "Example/api", details["HorizontalPodAutoscaler/owned"].Owner)
 }
 

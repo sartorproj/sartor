@@ -19,20 +19,22 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -45,7 +47,7 @@ func unitScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		corev1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme, autoscalingv1alpha1.AddToScheme,
+		clientgoscheme.AddToScheme, autoscalingv1alpha1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
@@ -102,6 +104,16 @@ func TestTailoringPredicates(t *testing.T) {
 	}
 }
 
+// noHistory answers a query for a range of time with no series.
+func noHistory(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasSuffix(r.URL.Path, "/query_range") {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
+	return true
+}
+
 // fakePrometheus answers every query with one container sample and counts
 // requests. delay, if set, slows down responses per query.
 func fakePrometheus(t *testing.T, delay ...func(query string) time.Duration) (*httptest.Server, *atomic.Int32) {
@@ -111,6 +123,9 @@ func fakePrometheus(t *testing.T, delay ...func(query string) time.Duration) (*h
 		calls.Add(1)
 		for _, d := range delay {
 			time.Sleep(d(r.FormValue("query")))
+		}
+		if noHistory(w, r) {
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{

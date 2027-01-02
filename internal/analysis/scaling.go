@@ -18,8 +18,7 @@ package analysis
 
 import (
 	"context"
-	"errors"
-	"slices"
+	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -37,10 +36,9 @@ type scalingSignalsReader interface {
 
 // applyScaling adjusts recs to the workload's autoscalers and returns the
 // scaling summary for the status and the input it was computed from, for
-// finishScaling. Signals are only read when an autoscaler is detected;
-// without them the recommendation stays per pod. An error means that the metrics
-// backend has too little memory for them even in parts, as it had for the usage. The next
-// analysis won't read them either, so there is no recommendation.
+// finishScaling. Signals are only read when an autoscaler is detected. When one
+// depends on them and they can't be read, there is no recommendation: a request
+// that is right for one pod can be too low for the autoscaler.
 func applyScaling(
 	ctx context.Context,
 	signals scalingSignalsReader,
@@ -65,11 +63,11 @@ func applyScaling(
 	}
 	if len(view.Autoscalers) > 0 && signals != nil {
 		s, err := signals.GetScalingSignals(ctx, in.Namespace, in.Workload, in.Window)
-		if tooLarge := (*metricsapi.TooLargeError)(nil); errors.As(err, &tooLarge) && inParts(metrics) {
-			return nil, scalingIn, err
+		if a := dependsOnSignals(&view, in.Workload.Kind); err != nil && a != nil {
+			return nil, scalingIn, fmt.Errorf("the usage and replicas for the %s %s can't be read: %w", a.Kind, a.Name, err)
 		}
 		if err != nil {
-			logger.Error(err, "Failed to get scaling signals, sizing per pod")
+			logger.Error(err, "Failed to get scaling signals, which no autoscaler depends on")
 		} else {
 			scalingIn.Signals = s
 		}
@@ -77,8 +75,21 @@ func applyScaling(
 	return scaling.Apply(recs, scalingIn), scalingIn, nil
 }
 
-func inParts(metrics []metricsapi.ContainerMetrics) bool {
-	return slices.ContainsFunc(metrics, func(m metricsapi.ContainerMetrics) bool { return m.InParts })
+// dependsOnSignals returns an autoscaler that the requests are sized for, or nil. One that only
+// scales on something else than cpu and memory doesn't care about them, and a DaemonSet can't be
+// scaled.
+func dependsOnSignals(view *WorkloadView, kind string) *autoscalingv1alpha1.DetectedAutoscaler {
+	for i := range view.Autoscalers {
+		a := &view.Autoscalers[i]
+		if a.Kind != autoscalingv1alpha1.AutoscalerKindVPA && kind == metricsapi.KindDaemonSet {
+			continue
+		}
+		if a.Kind == autoscalingv1alpha1.AutoscalerKindVPA || len(a.UtilizationResources) > 0 || len(a.UtilizationTargets) > 0 ||
+			len(view.AutoscalerDetails[scaling.DetailsKey(a.Kind, a.Name)].Metrics) > 0 {
+			return a
+		}
+	}
+	return nil
 }
 
 // limitVPA says that VPA bounds aren't written, except by raw write-back.

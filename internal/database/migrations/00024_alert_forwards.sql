@@ -64,4 +64,6 @@ CREATE INDEX alert_forwards_finished ON alert_forwards (finished_at) WHERE finis
 
 -- The alert that the service made an incident of, if Sartor sent it there.
 ALTER TABLE incidents ADD COLUMN alert_id text COLLATE "C" REFERENCES alerts (id) ON DELETE SET NULL;
+-- When the service was last asked which alerts an incident has, for one that doesn't say that itself.
+ALTER TABLE incidents ADD COLUMN alerts_asked_at timestamptz;
 CREATE INDEX incidents_alert ON incidents (alert_id) WHERE alert_id IS NOT NULL;

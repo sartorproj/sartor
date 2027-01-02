@@ -102,6 +102,7 @@ type Options struct {
 type Alerts struct {
 	Options
 
+	// doors has all receivers that are set up, also those that can't get deliveries.
 	doors map[string]*door
 	// asking has the receivers whose service can be asked.
 	asking map[string]*asker
@@ -132,8 +133,8 @@ func (a *Alerts) Enabled() bool { return len(a.doors) > 0 }
 // knows, or "". It doesn't quote them.
 func (a *Alerts) Problem(ctx context.Context, receiver string) (string, error) {
 	d := a.doors[receiver]
-	if d == nil {
-		return "", nil
+	if d == nil || !integration.Receives(d.receiver) {
+		return "", nil // Without deliveries, there are only incidents.
 	}
 	p, ok := d.receiver.(Placer)
 	if !ok {

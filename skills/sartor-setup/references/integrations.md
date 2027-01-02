@@ -87,13 +87,23 @@ Say before you apply it:
 
 Way back: remove the receiver and its route from Alertmanager first, then the key, and restart the server.
 
-## incident.io and PagerDuty
+## incident.io
 
-Sartor receives alerts and incidents, and changes nothing there. Sending alerts there is [set up on its own](#send-alerts-on). [incident.io](https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md), [PagerDuty](https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md)
+Sartor reads which incidents there are, and changes nothing there. Alerts come from [Alertmanager](#alertmanager), so set that up too. Sending alerts there is [set up on its own](#send-alerts-on). [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md)
 
-1. **They have to reach Sartor from the internet over HTTPS.** Ask how the user publishes services. Publish only the path `/api/v2/alert-receivers/`, never the UI or the rest of the API. Without that, stop here.
+1. **Polling**, recommended: the user creates an API key with only **View data**, and stores it as `SARTOR_INCIDENTIO_API_KEY`. Nothing has to reach Sartor from the internet. Incidents are there within a minute. If Helm says that `SARTOR_INCIDENTIO_SIGNING_SECRET` is missing, upgrade to a chart that includes polling; if keeping the older chart, also set the server image tag to a build that includes polling, and pass `SARTOR_INCIDENTIO_API_KEY` via `server.extraEnv` from a Secret of its own instead of `sartor-integrations`.
+2. It is `connected` after the first check, and `lastPollAt` says when the incidents were read last.
+3. **Webhooks**, only if the user wants news within seconds, or alerts that only incident.io has: incident.io has to reach Sartor from the internet over HTTPS. Ask how the user publishes services. Publish only the path `/api/v2/alert-receivers/`, never the UI or the rest of the API. The user adds the webhook with the events from the documentation, and stores the signing secret. With webhooks configured, or when alerts are [sent there](#send-alerts-on), the API key also needs **View on-call resources**.
+
+Way back: the user deletes the API key and the webhook there, then the keys and the public path here.
+
+## PagerDuty
+
+Sartor receives incidents, and changes nothing there. [Documentation](https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md)
+
+1. **It has to reach Sartor from the internet over HTTPS.** Ask how the user publishes services. Publish only the path `/api/v2/alert-receivers/`, never the UI or the rest of the API. Without that, stop here.
 2. The user adds the webhook with the events from the documentation, and stores the signing secret.
-3. Recommended: an API key. incident.io: only **View data** and **View on-call resources**. PagerDuty: a **read-only** key.
+3. Recommended: a **read-only** API key.
 
 Way back: the user deletes the webhook and the API key there, then the keys and the public path here.
 

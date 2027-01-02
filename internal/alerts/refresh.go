@@ -25,11 +25,13 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/jobs"
 )
 
 const (
@@ -62,6 +64,8 @@ type question struct {
 	fingerprint string
 	// stale means that it is asked because nothing was heard of it.
 	stale bool
+	// alerts means that it is an incident, and that only its alerts are asked for.
+	alerts bool
 }
 
 // asker asks one service for the state of alerts and incidents, one after the other. It
@@ -75,7 +79,7 @@ type asker struct {
 
 	// proven means that the service has answered for something since the start. Before
 	// that, something that it doesn't have can also be that of another account.
-	proven bool
+	proven atomic.Bool
 	// site is the host in the links of its incidents, which can be that of one account.
 	site string
 
@@ -84,6 +88,11 @@ type asker struct {
 	list   []question
 	known  map[question]bool
 	added  chan struct{}
+	// quiet is until when the service wants nothing to be sent, for whatever reason.
+	quiet time.Time
+
+	// untraced is until when nobody asks for the alerts of incidents.
+	untraced time.Time
 }
 
 func newAsker(a *Alerts, receiver string, r integration.Refresher) *asker {
@@ -120,6 +129,29 @@ func (q *asker) add(n question) {
 	}
 }
 
+// hold sends nothing to the service for this long. That is also for those who list its
+// incidents, because the service counts all requests together.
+func (q *asker) hold(d time.Duration) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if until := time.Now().Add(d); until.After(q.quiet) {
+		q.quiet = until
+	}
+}
+
+// held is for how long nothing may be sent.
+func (q *asker) held() time.Duration {
+	if q == nil {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return max(0, time.Until(q.quiet))
+}
+
 func (q *asker) next() (question, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -133,7 +165,8 @@ func (q *asker) next() (question, bool) {
 }
 
 // Run asks the services for the state of what they delivered, until ctx ends. Every
-// server does that for what it received. a is nil without a database.
+// server does that for what it received. It also lists the incidents of those that can do
+// that, which one server at a time does. a is nil without a database.
 func (a *Alerts) Run(ctx context.Context) {
 	if a == nil {
 		return
@@ -144,12 +177,17 @@ func (a *Alerts) Run(ctx context.Context) {
 		}
 	}
 	var all sync.WaitGroup
+	for _, kind := range a.pollJobs() {
+		// Others don't wait for a service that is slow or away.
+		all.Go(func() { jobs.NewRunner(a.DB, a.Log).Run(ctx, kind) })
+	}
 	for _, q := range a.asking {
 		all.Go(func() { q.run(ctx) })
 		all.Go(func() {
 			// Several servers don't look at the same moment.
 			for wait(ctx, staleEvery/2+rand.N(staleEvery)) {
 				q.addStale(ctx)
+				q.addUnlinked(ctx)
 			}
 		})
 	}
@@ -181,7 +219,14 @@ func (q *asker) run(ctx context.Context) {
 // ask asks until there is an answer or no hope for one. All others wait for that, because
 // a service that is away is away for them too.
 func (q *asker) ask(ctx context.Context, n question) {
+	if n.alerts {
+		q.trace(ctx, n.fingerprint)
+		return
+	}
 	for attempt := range askAttempts {
+		if d := q.held(); d > 0 && !wait(ctx, d) {
+			return
+		}
 		err := q.once(ctx, n)
 		if err == nil || ctx.Err() != nil {
 			return
@@ -191,6 +236,7 @@ func (q *asker) ask(ctx context.Context, n question) {
 		switch {
 		case errors.As(err, &limited):
 			pause = min(max(limited.After, pause), maxAskWait)
+			q.hold(pause)
 		case integration.CodeOf(err) != integration.CodeUnavailable:
 			q.log(err)
 			return
@@ -216,7 +262,7 @@ func (q *asker) once(ctx context.Context, n question) error {
 	switch {
 	case errors.Is(err, integration.ErrGone) && q.site != "" && siteOf(link) != "" && siteOf(link) != q.site:
 		return errOtherAccount
-	case errors.Is(err, integration.ErrGone) && q.proven:
+	case errors.Is(err, integration.ErrGone) && q.proven.Load():
 		s = integration.Signal{Type: n.kind, Fingerprint: n.fingerprint, State: lost, Restricted: true}
 		if n.kind == integration.IncidentSignal {
 			s.State, s.At = integration.UnknownState, time.Now()
@@ -224,27 +270,18 @@ func (q *asker) once(ctx context.Context, n question) error {
 	case err != nil:
 		return err
 	default:
-		q.proven = true
+		q.proven.Store(true)
 		if n.kind == integration.IncidentSignal && !s.Restricted {
 			q.site = cmp.Or(siteOf(s.SourceURL), q.site)
-			s.Key = cmp.Or(s.Key, q.sentTo(asking, n.fingerprint))
 		}
 	}
-	return q.alerts.refreshed(asking, q.receiver, s)
-}
-
-// sentTo returns the key of the alert that Sartor sent and that an incident was opened for, or "".
-// It is only for a link, so nothing else waits for an answer.
-func (q *asker) sentTo(ctx context.Context, incident string) string {
-	t, ok := q.service.(integration.Tracer)
-	if !ok || !q.alerts.forwardsTo(q.receiver) {
-		return ""
+	if err := q.alerts.refreshed(asking, q.receiver, s); err != nil {
+		return err
 	}
-	key, err := t.SentTo(ctx, incident)
-	if err != nil {
-		q.log(fmt.Errorf("unable to find the alerts of an incident: %w", err))
+	if n.kind == integration.IncidentSignal && q.tracer() != nil {
+		q.add(question{kind: n.kind, fingerprint: n.fingerprint, alerts: true})
 	}
-	return key
+	return nil
 }
 
 // errOtherAccount is for incidents that the service can't know with this credential. They
@@ -325,9 +362,12 @@ func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wante
 // refreshed saves an answer. It isn't a delivery, so it says nothing about whether those
 // arrive.
 func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.Signal) error {
-	list, err := a.placed(ctx, receiver, a.clean(receiver, []integration.Signal{s}, time.Now()))
+	list, err := a.incoming(ctx, receiver, []integration.Signal{s}, time.Now())
 	if err != nil {
 		return err
+	}
+	if len(list) == 0 {
+		return nil
 	}
 	s = list[0].Signal
 	return a.DB.InTx(ctx, func(tx pgx.Tx) error {

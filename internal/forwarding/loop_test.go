@@ -17,6 +17,7 @@ limitations under the License.
 package forwarding
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -69,6 +70,8 @@ type accounts struct {
 	// broken is when nobody can be told which alerts an incident has.
 	broken  bool
 	refused int
+	// limited is how many such questions are too many.
+	limited, lookups int
 }
 
 // hook is an event of a service.
@@ -129,7 +132,20 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			list = append(list, one)
 		}
 		answer(http.StatusOK, object{"alerts": list})
+	case r.Header.Get("Authorization") == "Bearer "+readKey && path == "api.incident.io/v2/incidents":
+		list := []object{}
+		for _, one := range a.alerts {
+			list = append(list, a.incidentOf(one, now))
+		}
+		answer(http.StatusOK, object{"incidents": list, "pagination_meta": object{"page_size": 100}})
 	case r.Header.Get("Authorization") == "Bearer "+readKey && path == "api.incident.io/v2/incident_alerts":
+		a.lookups++
+		if a.limited > 0 {
+			a.limited--
+			w.Header().Set("Retry-After", "1")
+			answer(http.StatusTooManyRequests, object{})
+			return
+		}
 		if a.broken {
 			a.refused++
 			answer(http.StatusInternalServerError, object{})
@@ -164,9 +180,13 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *accounts) incidentOf(alert object, now string) object {
+	category := "live"
+	if alert["status"] == "resolved" {
+		category = "closed"
+	}
 	return object{
 		"id": "INC" + alert["id"].(string), "name": "Incident", "reference": "INC-1", "visibility": "public", "mode": "standard", "created_at": now, "updated_at": now,
-		"permalink": "https://app.example.com/1", "severity": object{"name": "Major"}, "incident_status": object{"category": "live"},
+		"permalink": "https://app.example.com/1", "severity": object{"name": "Major"}, "incident_status": object{"category": category}, "creator": object{"alert": object{"id": alert["id"], "title": alert["title"]}},
 	}
 }
 
@@ -220,7 +240,8 @@ func (w *world) incidents() []alerts.Incident {
 // newAccounts has everything turned on for the same accounts: reading, webhooks and forwarding.
 func newAccounts(t *testing.T) (*world, *accounts) { return accountsWith(t, databasetest.New(t)) }
 
-func accountsWith(t *testing.T, db *database.DB) (*world, *accounts) {
+// accountsWith leaves out the settings that are in without.
+func accountsWith(t *testing.T, db *database.DB, without ...string) (*world, *accounts) {
 	a := &accounts{alerts: map[string]object{}, incidents: map[string]object{}}
 	w := &world{T: t, db: db, complete: true, logsReady: true}
 	deps := integrationtest.NewFake(t, a).Deps()
@@ -230,6 +251,9 @@ func accountsWith(t *testing.T, db *database.DB) (*world, *accounts) {
 		"SARTOR_PAGERDUTY_SIGNING_SECRET": pdSecret, "SARTOR_PAGERDUTY_API_KEY": readKey,
 		"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID": ioSource, "SARTOR_INCIDENTIO_FORWARD_TOKEN": ioToken, "SARTOR_INCIDENTIO_FORWARD_API_KEY": readKey,
 		"SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY": pdKey,
+	}
+	for _, name := range without {
+		delete(settings, name)
 	}
 	w.set = integration.Load([]integration.Provider{
 		alertmanager.Provider, incidentio.Provider, pagerduty.Provider, incidentioalerts.Provider, pagerdutyevents.Provider,
@@ -302,6 +326,79 @@ func TestNoLoop(t *testing.T) {
 			assert.Empty(t, w.text1("SELECT coalesce(string_agg(last_error, ''), '') FROM forward_destinations"))
 		})
 	}
+}
+
+// The same account is polled and gets alerts, and nothing has to reach Sartor.
+func TestNoLoop_Polling(t *testing.T) {
+	w, a := accountsWith(t, databasetest.New(t), "SARTOR_INCIDENTIO_SIGNING_SECRET", "SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY")
+	linked := func() (got []string) {
+		for _, i := range w.incidents() {
+			got = append(got, i.AlertID)
+		}
+		return got
+	}
+	// polled has a server that starts, lists everything, and stops when this is so.
+	polled := func(until func() bool) {
+		t.Helper()
+		w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'poll-incidentio'")
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			alerts.New(alerts.Options{DB: w.db, Integrations: w.set, Log: logr.Discard()}).Run(ctx)
+		}()
+		require.Eventually(t, func() bool {
+			return w.text1("SELECT count(*)::text FROM jobs WHERE kind = 'poll-incidentio' AND run_at > now() AND leased_until IS NULL") == "1" && until()
+		}, 20*time.Second, 20*time.Millisecond)
+		stop()
+		<-done
+	}
+	complete := func(n int) func() bool {
+		return func() bool { return len(linked()) == n && !slices.Contains(linked(), "") }
+	}
+	ids := []string{}
+	for _, name := range []string{"Checkout", "Search"} {
+		w.fire(name)
+		w.run()
+		ids = append(ids, w.text1("SELECT id FROM alerts WHERE title = '"+name+"'"))
+	}
+	a.limited = 2
+	polled(func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.limited < 2 })
+	assert.Equal(t, []string{"", ""}, linked(), "after too many requests, it waits")
+	a.mu.Lock()
+	assert.Equal(t, 1, a.lookups)
+	a.limited = 0
+	a.mu.Unlock()
+	polled(complete(2))
+	assert.ElementsMatch(t, ids, linked())
+
+	a.mu.Lock()
+	lookups, sent := a.lookups, len(a.alerts)
+	a.mu.Unlock()
+	for range 3 {
+		polled(complete(2))
+		w.due()
+		w.run()
+	}
+	a.mu.Lock()
+	assert.Equal(t, lookups, a.lookups, "what is known isn't asked again")
+	assert.Equal(t, sent, len(a.alerts))
+	a.mu.Unlock()
+	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alerts"), "nothing came back")
+	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards"))
+
+	w.end("Checkout")
+	w.run()
+	polled(complete(2))
+	assert.Equal(t, "resolved", w.text1("SELECT state FROM incidents WHERE alert_id = '"+ids[0]+"'"))
+	assert.Equal(t, "firing", w.text1("SELECT state FROM incidents WHERE alert_id = '"+ids[1]+"'"))
+	// It fires again: another alert there, and another incident of the same alert here.
+	w.fire("Checkout")
+	w.run()
+	polled(complete(3))
+	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM incidents WHERE alert_id = '"+ids[0]+"'"))
+	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alerts"))
+	assert.Equal(t, "3", w.text1("SELECT count(*)::text FROM alert_forwards"))
 }
 
 // Alerts of others in the same account are still read, and never sent back. One that became private

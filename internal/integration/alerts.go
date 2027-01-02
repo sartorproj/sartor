@@ -48,6 +48,66 @@ type Tracer interface {
 	SentTo(ctx context.Context, incident string) (string, error)
 }
 
+// Silent is for receivers that can be set up without what a delivery is checked with. Nobody
+// can send them anything then.
+type Silent interface {
+	// Receives says whether deliveries can come.
+	Receives() bool
+}
+
+// Receives tells whether deliveries for a receiver can come.
+func Receives(r Receiver) bool {
+	s, ok := r.(Silent)
+	return !ok || s.Receives()
+}
+
+// Poller is for receivers that can list the incidents of their service, so that the service
+// doesn't have to reach Sartor.
+type Poller interface {
+	// Polling says how to do that.
+	Polling() Polling
+	// Poll returns one page of the incidents that changed since a time. It can return more
+	// than that, and the same ones again. An error is about the page and not about single
+	// incidents.
+	Poll(ctx context.Context, from PollFrom) (PollPage, error)
+}
+
+// Polling is how a service is asked for what changed.
+type Polling struct {
+	// Every is how often, or 0 if it isn't.
+	Every time.Duration
+	// Lookback is how far back the first time goes.
+	Lookback time.Duration
+}
+
+// PollFrom says what to return.
+type PollFrom struct {
+	Since time.Time
+	// Cursor is the Next of the page before, or empty for the first one. Only the provider
+	// knows what it means.
+	Cursor string
+}
+
+// PollPage is a part of the incidents.
+type PollPage struct {
+	Signals []Signal
+	// Next is for the next page, or empty after the last one.
+	Next string
+	// At is the time of the service when it answered, or the zero time if it doesn't say.
+	At time.Time
+	// Unreadable is how many incidents are left out, because they can't be read.
+	Unreadable int
+}
+
+// PollingOf returns how the service of an instance is asked, which is never for most.
+func PollingOf(i Instance) Polling {
+	p, ok := i.(Poller)
+	if !ok {
+		return Polling{}
+	}
+	return p.Polling()
+}
+
 // Delivery is one request.
 type Delivery struct {
 	// ID is that of the service, which is the same when it tries again, or a hash of
@@ -91,10 +151,19 @@ type Signal struct {
 	StartsAt, EndsAt *time.Time
 	// SourceURL is where the service shows it, with https://, or empty.
 	SourceURL string
-	// Key is what whoever sent this to the service calls it, or empty. It says whether that
-	// was Sartor, see WasForwarded.
-	Key string
+	// Source is the id of what sent an alert to the service, and Key is what the service
+	// tells repetitions of it apart by: the deduplication key of an alert, or the key of an
+	// incident. They are empty when the service doesn't say them.
+	Source, Key string
+	// Alerts are those that an incident was opened for, as far as the service says so.
+	Alerts []AlertRef
 	// Restricted means that the service only sends the id, because not everybody may
 	// see it. Only the type, the fingerprint and the state are used then.
 	Restricted bool
+}
+
+// AlertRef is an alert that belongs to an incident. One of the two can be empty.
+type AlertRef struct {
+	// ID is the Fingerprint of the alert, and Key is its Signal.Key.
+	ID, Key string
 }

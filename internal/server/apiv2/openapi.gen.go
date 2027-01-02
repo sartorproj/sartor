@@ -30,6 +30,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// Defines values for AgentInPlaceResize.
+const (
+	ResizeAllPods     AgentInPlaceResize = "allPods"
+	ResizeNone        AgentInPlaceResize = "none"
+	ResizeRunningPods AgentInPlaceResize = "runningPods"
+)
+
+// Valid indicates whether the value is a known member of the AgentInPlaceResize enum.
+func (e AgentInPlaceResize) Valid() bool {
+	switch e {
+	case ResizeAllPods:
+		return true
+	case ResizeNone:
+		return true
+	case ResizeRunningPods:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentMetricsSource.
 const (
 	MetricsFromAgent   AgentMetricsSource = "agent"
@@ -1322,8 +1343,19 @@ type Agent struct {
 	CertificateExpiresAt *time.Time `json:"certificateExpiresAt,omitempty"`
 
 	// ConnectedAt When the last connection began.
-	ConnectedAt       *time.Time `json:"connectedAt,omitempty"`
-	KubernetesVersion *string    `json:"kubernetesVersion,omitempty"`
+	ConnectedAt *time.Time `json:"connectedAt,omitempty"`
+
+	// InPlaceResize What the API of the cluster can do with the requests and limits of pods, as the agent found
+	// out there. It says nothing about whether the agent is allowed to, which is `apply/v1` in `capabilities`.
+	//
+	// - `none`: It can't change running pods. Changes go through Git.
+	// - `runningPods`: It can change running pods. New ones start with the values of the workload,
+	//   and the agent changes them soon after.
+	// - `allPods`: New pods can start with the values, too.
+	//
+	// Absent when the agent hasn't said it, for example because it is too old.
+	InPlaceResize     *AgentInPlaceResize `json:"inPlaceResize,omitempty"`
+	KubernetesVersion *string             `json:"kubernetesVersion,omitempty"`
 
 	// LastSeenAt When the server last heard from the agent. A connected agent sends changes within seconds or minutes, so after a new connection the data can be older than this for a short time.
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
@@ -1359,6 +1391,17 @@ type Agent struct {
 	UpdateAvailable *bool   `json:"updateAvailable,omitempty"`
 	Version         *string `json:"version,omitempty"`
 }
+
+// AgentInPlaceResize What the API of the cluster can do with the requests and limits of pods, as the agent found
+// out there. It says nothing about whether the agent is allowed to, which is `apply/v1` in `capabilities`.
+//
+//   - `none`: It can't change running pods. Changes go through Git.
+//   - `runningPods`: It can change running pods. New ones start with the values of the workload,
+//     and the agent changes them soon after.
+//   - `allPods`: New pods can start with the values, too.
+//
+// Absent when the agent hasn't said it, for example because it is too old.
+type AgentInPlaceResize string
 
 // AgentMetricsSource `agent` for the backend that the agent asks, `central` for that of the Atelier.
 type AgentMetricsSource string
@@ -1834,6 +1877,25 @@ type APIKeyList struct {
 
 	// NextPageToken Absent on the last page.
 	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
+// AppliedInGit What became of the pull request that Sartor opens for an automatic change, so that the next
+// change in Git doesn't bring the former values back. Absent until the first pod did well, and
+// for changes that somebody approved.
+type AppliedInGit struct {
+	// Change The `id` of the change that has the pull request or waits for the approval.
+	Change *string `json:"change,omitempty"`
+
+	// Message Why.
+	Message *string `json:"message,omitempty"`
+
+	// State `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
+	// the values, Sartor doesn't know the file, somebody rejected it, or somebody has changed it before the change was undone, or `Closed` when
+	// Sartor closed it because the change was undone before the merge. There can be others.
+	State string `json:"state"`
+
+	// TryAt When Sartor looks at it again, to open the pull request or to close it.
+	TryAt *time.Time `json:"tryAt,omitempty"`
 }
 
 // AppliedNotice defines model for AppliedNotice.
@@ -2348,6 +2410,14 @@ type ChangeAutoscaling struct {
 // as `reason`. Running pods that have the values keep them, new pods still get them, and no other pod is
 // changed. `POST /changes/{change}/undo` gives them the values of the workload again.
 type ChangeApplied struct {
+	// Automatic Whether a policy let Sartor make the change without anybody who approved it. Absent when somebody did.
+	Automatic *bool `json:"automatic,omitempty"`
+
+	// InGit What became of the pull request that Sartor opens for an automatic change, so that the next
+	// change in Git doesn't bring the former values back. Absent until the first pod did well, and
+	// for changes that somebody approved.
+	InGit *AppliedInGit `json:"inGit,omitempty"`
+
 	// Live How many of them do, or have the former values again in `Undoing` and `Undone`. From the same time as `wanted`.
 	Live    *int32  `json:"live,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -2398,6 +2468,9 @@ type ChangeApproval struct {
 	//
 	// There can be others. Show the name of one you don't know, and don't call it a pull request.
 	ApplyWith ApplyWith `json:"applyWith"`
+
+	// Automatic Whether Sartor approved it itself, because of `applyAutomatically`. Absent when it didn't.
+	Automatic *bool `json:"automatic,omitempty"`
 
 	// AutoscalerFile Where the HPA or ScaledObject is, as `autoscaler` of a `WriteBack`.
 	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack `json:"autoscalerFile,omitempty"`
@@ -3434,8 +3507,11 @@ type AppliedPolicy struct {
 // EffectiveWrites Whether Sartor opens pull requests for the workload, or lets the agent apply changes.
 type EffectiveWrites struct {
 	// ApplyWith How a change would be applied now. While a pull request is open, it is `pullRequest`,
-	// whatever the settings say.
+	// whatever the settings say. So it is for automatic changes that the agent can't make here.
 	ApplyWith ApplyWith `json:"applyWith"`
+
+	// Automatic Whether the agent applies what Sartor recommends without anybody who approves it. Absent when it doesn't.
+	Automatic *bool `json:"automatic,omitempty"`
 
 	// BlockedBy Everything that stops them. Empty when they are enabled.
 	BlockedBy []policies.Block `json:"blockedBy"`
@@ -3940,8 +4016,10 @@ type IntegrationList struct {
 
 // IntegrationSetting One setting. Its value is never shown.
 type IntegrationSetting struct {
-	Default *string `json:"default,omitempty"`
-	Help    *string `json:"help,omitempty"`
+	// Alternative Whether one of all settings with `true` here is required, and the others aren't.
+	Alternative bool    `json:"alternative,omitempty"`
+	Default     *string `json:"default,omitempty"`
+	Help        *string `json:"help,omitempty"`
 
 	// Name The environment variable of the server, or the field of the Atelier.
 	//
@@ -3974,6 +4052,9 @@ type IntegrationStatus struct {
 	Forwarding *ForwardingStatus `json:"forwarding,omitempty"`
 	ID         string            `json:"id"`
 	Kinds      []IntegrationKind `json:"kinds"`
+
+	// LastPollAt When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
+	LastPollAt *time.Time `json:"lastPollAt,omitempty"`
 
 	// LastSignalAt When something was received from it last. Only for alerts.
 	LastSignalAt *time.Time `json:"lastSignalAt,omitempty"`

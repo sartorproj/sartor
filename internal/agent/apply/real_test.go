@@ -56,7 +56,7 @@ const kubeconfigEnv = "SARTOR_TEST_KUBECONFIG"
 // slower gives a real kubelet its time.
 var slower = timing{
 	first: 5 * time.Second, firstMost: 3 * time.Minute, batch: time.Second, watch: 15 * time.Second, deferred: 10 * time.Second,
-	blocked: 10 * time.Second, unready: 30 * time.Second, starting: time.Minute, missing: 30 * time.Second, healthy: 0, keep: time.Hour,
+	blocked: 10 * time.Second, unready: 30 * time.Second, starting: time.Minute, stuck: 20 * time.Second, missing: 30 * time.Second, healthy: 0, keep: time.Hour,
 	busy: 200 * time.Millisecond, idle: 500 * time.Millisecond, check: time.Second,
 }
 
@@ -65,7 +65,10 @@ var slower = timing{
 type real struct {
 	*world
 	version string
-	kube    *kubernetes.Clientset
+	// api is what the cluster has, as the agent finds out itself.
+	api  Support
+	disc Discovery
+	kube *kubernetes.Clientset
 	// agent is the one that runs.
 	agent *Applier
 }
@@ -84,10 +87,13 @@ func realCluster(t *testing.T) *real {
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	r := &real{world: &world{t: t, admin: admin, cfg: cfg}, kube: kubernetes.NewForConfigOrDie(cfg)}
-	version, err := discovery.NewDiscoveryClientForConfigOrDie(cfg).ServerVersion()
+	disc := discovery.NewDiscoveryClientForConfigOrDie(cfg)
+	version, err := disc.ServerVersion()
 	require.NoError(t, err)
-	r.version = version.GitVersion
-	t.Log("Kubernetes", r.version)
+	r.version, r.disc = version.GitVersion, disc
+	r.api, err = Discover(t.Context(), disc)
+	require.NoError(t, err)
+	t.Logf("Kubernetes %s: %+v", r.version, r.api)
 
 	r.clean()
 	t.Cleanup(func() {
@@ -101,10 +107,25 @@ func realCluster(t *testing.T) *real {
 		}
 	})
 	require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}))
-	for _, file := range []string{"namespace.yaml", "rbac.yaml", "apply_policy.yaml", "apply_role.yaml"} {
+	files := []string{"namespace.yaml", "rbac.yaml", "apply_role.yaml"}
+	if r.api.NewPods {
+		files = append(files, "apply_policy.yaml")
+	}
+	for _, file := range files {
 		r.apply(file)
 	}
 	return r
+}
+
+// needs skips a test that the cluster can't do.
+func (r *real) needs(newPods bool) {
+	r.t.Helper()
+	switch {
+	case !r.api.Resize:
+		r.t.Skip("the cluster can't resize running pods")
+	case newPods && !r.api.NewPods:
+		r.t.Skip("the cluster can't give new pods other values")
+	}
 }
 
 // clean removes what an earlier test has left.
@@ -124,12 +145,15 @@ func (r *real) clean() {
 		return u
 	}
 	objects := []client.Object{
-		space("shop"), space(agentNamespace), policy, Binding([]string{"shop"}),
+		space("shop"), space(agentNamespace),
 		role("ClusterRole", "", "sartor-agent"), role("ClusterRoleBinding", "", "sartor-agent"),
 		role("ClusterRole", "", "sartor-agent-apply"),
 		role("ClusterRole", "", "sartor-agent-apply-read"), role("ClusterRoleBinding", "", "sartor-agent-apply-read"),
 		role("ClusterRole", "", "sartor-agent-nodes"), role("ClusterRoleBinding", "", "sartor-agent-nodes"),
 		role("Role", "kube-system", "sartor-agent-nodes"), role("RoleBinding", "kube-system", "sartor-agent-nodes"),
+	}
+	if r.api.NewPods {
+		objects = append(objects, policy, Binding([]string{"shop"}))
 	}
 	for _, o := range objects {
 		require.NoError(r.t, client.IgnoreNotFound(r.admin.Delete(r.t.Context(), o)))
@@ -145,12 +169,19 @@ func (r *real) clean() {
 // runAgent starts an agent. The function that it returns stops it.
 func (r *real) runAgent() (stop func()) {
 	r.t.Helper()
+	return r.runAgentWith(func(*timing) {})
+}
+
+func (r *real) runAgentWith(change func(*timing)) (stop func()) {
+	r.t.Helper()
 	floor, _ := podvalues.ParseResources("cpu=10m,memory=32Mi")
 	a := New(Options{
 		Client: r.client(), ClusterUID: uidOfCluster, KubernetesVersion: r.version, Namespaces: []string{"shop"},
 		Limits: podvalues.Limits{MaxDecreasePercent: 50, Floor: floor}, Log: funcr.New(r.logs.add, funcr.Options{}),
+		Discovery: r.disc,
 	})
 	a.timing, r.agent = slower, a
+	change(&a.timing)
 	return r.run(a)
 }
 
@@ -231,7 +262,7 @@ func (r *real) have(name string, count int, want string) []corev1.Pod {
 		pods = r.running(name, count)
 		for i := range pods {
 			if brief(valuesOf(pods[i].Spec.Containers[0].Resources)) != want || busyWith(&pods[i]) ||
-				brief(valuesOf(*pods[i].Status.ContainerStatuses[0].Resources)) != want {
+				r.api.Resize && given(&pods[i], pods[i].Spec.Containers[0].Name) != want {
 				return false
 			}
 		}
@@ -265,6 +296,7 @@ func restarted(pods []corev1.Pod) (n int32) {
 
 func TestReal(t *testing.T) {
 	r := realCluster(t)
+	r.needs(true)
 	if New(Options{KubernetesVersion: r.version}).evicts {
 		r.apply("nodes_role.yaml") // Without it, running pods don't get more here.
 	}
@@ -361,6 +393,7 @@ func TestReal(t *testing.T) {
 // Things that happen while the values of a change that is long over are still in use.
 func TestReal_Later(t *testing.T) {
 	r := realCluster(t)
+	r.needs(true)
 	if New(Options{KubernetesVersion: r.version}).evicts {
 		r.apply("nodes_role.yaml")
 	}
@@ -455,6 +488,7 @@ func TestReal_QuotaOfOthers(t *testing.T) {
 	for kind, replicas := range map[string]int32{"Deployment": 2, "StatefulSet": 2, "DaemonSet": 1} {
 		t.Run(kind, func(t *testing.T) {
 			r := realCluster(t)
+			r.needs(true)
 			r.runAgent()
 			const git, to = "100m//64Mi/64Mi", "50m//64Mi/64Mi"
 			entry := func() autoscalingv1alpha1.AppliedWorkload { return r.record("shop").Workloads[kind+"/cart"] }
@@ -487,6 +521,7 @@ func TestReal_QuotaOfOthers(t *testing.T) {
 // version 1.38.
 func TestReal_FullNode(t *testing.T) {
 	r := realCluster(t)
+	r.needs(false)
 	var nodes corev1.NodeList
 	require.NoError(t, r.admin.List(t.Context(), &nodes))
 	require.Len(t, nodes.Items, 1, "the test needs a cluster with one node")

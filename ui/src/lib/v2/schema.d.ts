@@ -2620,6 +2620,19 @@ export interface components {
             /** @description What the agent can do, such as `query.promql/v1`. */
             capabilities?: string[];
             /**
+             * @description What the API of the cluster can do with the requests and limits of pods, as the agent found
+             *     out there. It says nothing about whether the agent is allowed to, which is `apply/v1` in `capabilities`.
+             *
+             *     - `none`: It can't change running pods. Changes go through Git.
+             *     - `runningPods`: It can change running pods. New ones start with the values of the workload,
+             *       and the agent changes them soon after.
+             *     - `allPods`: New pods can start with the values, too.
+             *
+             *     Absent when the agent hasn't said it, for example because it is too old.
+             * @enum {string}
+             */
+            inPlaceResize?: "none" | "runningPods" | "allPods";
+            /**
              * Format: date-time
              * @description When the last connection began.
              */
@@ -3835,6 +3848,8 @@ export interface components {
             requesterUnknown: boolean;
             /** @description Whether those in `requesters` can approve. */
             allowSelf: boolean;
+            /** @description Whether Sartor approved it itself, because of `applyAutomatically`. Absent when it didn't. */
+            automatic?: boolean;
             /** @description The policies that require it, the highest priority first. */
             policies: components["schemas"]["ApprovalPolicy"][];
             /**
@@ -4008,6 +4023,9 @@ export interface components {
          *     changed. `POST /changes/{change}/undo` gives them the values of the workload again.
          */
         ChangeApplied: {
+            /** @description Whether a policy let Sartor make the change without anybody who approved it. Absent when somebody did. */
+            automatic?: boolean;
+            inGit?: components["schemas"]["AppliedInGit"];
             /** @description Whether nothing can become of the change any more, because the agent doesn't have it. It can't be undone then. */
             over: boolean;
             /**
@@ -4039,6 +4057,28 @@ export interface components {
             /** @description Why some pods don't have the values, and what else is unusual. From the same time as `wanted`. */
             notices?: components["schemas"]["AppliedNotice"][];
             undo?: components["schemas"]["ChangeUndo"];
+        };
+        /**
+         * @description What became of the pull request that Sartor opens for an automatic change, so that the next
+         *     change in Git doesn't bring the former values back. Absent until the first pod did well, and
+         *     for changes that somebody approved.
+         */
+        AppliedInGit: {
+            /**
+             * @description `Waiting` until Sartor tries it again, `WaitingForApproval`, `Opened`, `NotNeeded` when Git has
+             *     the values, Sartor doesn't know the file, somebody rejected it, or somebody has changed it before the change was undone, or `Closed` when
+             *     Sartor closed it because the change was undone before the merge. There can be others.
+             */
+            state: string;
+            /** @description Why. */
+            message?: string;
+            /** @description The `id` of the change that has the pull request or waits for the approval. */
+            change?: string;
+            /**
+             * Format: date-time
+             * @description When Sartor looks at it again, to open the pull request or to close it.
+             */
+            tryAt?: string;
         };
         AppliedNotice: {
             /** @description A word for programs, such as `NodesNotReadable`. */
@@ -4305,11 +4345,20 @@ export interface components {
             cooldownPeriod?: string;
             /**
              * @description How changes get to the workload; `pullRequest` without any. Only a policy can say `agent`, and an override only `pullRequest`.
-             *     Somebody has to approve each change of an agent, and a policy with `agent` can't have
-             *     `approval.required: false`. A server where nobody can sign in, or nobody in the scope of the policy can
-             *     approve, refuses `agent` with `409` and `approvals_unavailable`.
+             *     Somebody has to approve each change of an agent, unless `applyAutomatically` is true, and a policy with
+             *     `agent` can't have `approval.required: false` without that. Without `applyAutomatically`, a server where nobody can
+             *     sign in, or nobody in the scope of the policy can approve, refuses `agent` with `409` and `approvals_unavailable`.
              */
             applyWith?: components["schemas"]["ApplyWith"];
+            /**
+             * @description Only with `applyWith: agent`: whether the agent applies what Sartor recommends without anybody
+             *     who approves it. Off by default. All guardrails, the cooldown, and the checks of the agent
+             *     stay, and it undoes what isn't good. Sartor also opens a pull request with the values when it
+             *     knows the file, so that Git gets them too. Where running pods can't be changed, there is only the
+             *     pull request. What somebody asks for still needs an approval, and so does everything when another
+             *     policy requires one. An override can only turn it off.
+             */
+            applyAutomatically?: boolean;
         };
         /** @description As `spec.autoscaling` of a Tailoring. Each value is decided on its own. */
         AutoscalingSettings: {
@@ -4667,9 +4716,11 @@ export interface components {
                 }[];
                 /**
                  * @description How a change would be applied now. While a pull request is open, it is `pullRequest`,
-                 *     whatever the settings say.
+                 *     whatever the settings say. So it is for automatic changes that the agent can't make here.
                  */
                 applyWith: components["schemas"]["ApplyWith"];
+                /** @description Whether the agent applies what Sartor recommends without anybody who approves it. Absent when it doesn't. */
+                automatic?: boolean;
                 writeBack?: components["schemas"]["WriteBack"];
                 writeBackSource?: components["schemas"]["SettingSource"];
             };
@@ -5868,6 +5919,8 @@ export interface components {
             name: string;
             secret: boolean;
             required: boolean;
+            /** @description Whether one of all settings with `true` here is required, and the others aren't. */
+            alternative?: boolean;
             /** @description Whether it has a value, also when that is wrong. */
             set: boolean;
             default?: string;
@@ -5922,6 +5975,11 @@ export interface components {
              */
             lastSignalAt?: string;
             forwarding?: components["schemas"]["ForwardingStatus"];
+            /**
+             * Format: date-time
+             * @description When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
+             */
+            lastPollAt?: string;
             settings: components["schemas"]["IntegrationSetting"][];
             /** @description What its credential has to be allowed, in the words of the service. */
             rights?: string[];

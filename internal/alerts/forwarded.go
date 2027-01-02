@@ -17,15 +17,20 @@ limitations under the License.
 package alerts
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/integration"
 )
 
 // own tells whether a signal is an alert that a Sartor sent to the service, so that it isn't news.
-// It would be there twice, and could go around in circles. Everything from a service has to come
-// past this, however it got here.
+// It would be there twice, and could go around in circles.
 func own(s integration.Signal) bool {
 	return s.Type == integration.AlertSignal && integration.WasForwarded(s.Key)
 }
@@ -34,15 +39,12 @@ func withoutOwn(signals []integration.Signal) []integration.Signal {
 	return slices.DeleteFunc(slices.Clone(signals), own)
 }
 
-// withoutForwarded leaves out the alerts that Sartor sent to the service itself. An alert that the
-// service doesn't show to everybody can be one of them, and nobody can tell. So while alerts are
-// sent there, no new ones of that kind are taken.
-func (u *update) withoutForwarded(ctx context.Context, list []placed) ([]placed, error) {
+// withoutHidden leaves out alerts that the service doesn't show to everybody. They can be from
+// Sartor, and nobody can tell. So while alerts are sent there, no new ones of that kind are taken.
+// It is part of the update, so that one that another server just saved is known.
+func (u *update) withoutHidden(ctx context.Context, list []placed) ([]placed, error) {
 	var out []placed
 	for _, s := range list {
-		if own(s.Signal) {
-			continue
-		}
 		if s.Type == integration.AlertSignal && s.Restricted && u.forwardsTo(u.receiver) {
 			known := false
 			if err := u.tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
@@ -70,11 +72,108 @@ func (a *Alerts) forwardsTo(receiver string) bool {
 
 // link notes which alert an incident was opened for, if Sartor sent that alert to the service.
 func (u *update) link(ctx context.Context, s integration.Signal) error {
+	if s.Type != integration.IncidentSignal || s.Restricted {
+		return nil
+	}
 	id := integration.ForwardedID(s.Key)
-	if s.Type != integration.IncidentSignal || id == "" || s.Restricted {
+	for _, r := range s.Alerts {
+		id = cmp.Or(id, integration.ForwardedID(r.Key))
+	}
+	if id == "" {
 		return nil
 	}
 	_, err := u.tx.Exec(ctx, `UPDATE incidents i SET alert_id = a.id FROM alerts a
 		WHERE i.receiver = $1 AND i.external_id = $2 AND NOT i.restricted AND a.id = $3 AND i.alert_id IS DISTINCT FROM a.id`, u.receiver, s.Fingerprint, id)
 	return err
+}
+
+const (
+	// youngFor is how long after its begin an incident is asked for its alerts again and again,
+	// because the service can add them a while after it opened it.
+	youngFor = 5 * time.Minute
+	// tracePause is how long nobody asks after the service had no answer. A link is worth less than
+	// everything else that the service is asked for.
+	tracePause = 2 * time.Minute
+	traceBatch = 20
+
+	// unlinked are the incidents that can be about an alert that Sartor sent. Those from before it
+	// sent any can't. The clock of the service can be a little behind.
+	unlinked = `incidents WHERE receiver = $1 AND NOT restricted AND alert_id IS NULL
+		AND started_at > (SELECT min(since) FROM forward_destinations) - interval '5 minutes'
+		AND (alerts_asked_at IS NULL OR alerts_asked_at < started_at + $2::interval)`
+)
+
+// tracer returns what can say which alerts an incident has, or nil if there is no need for that.
+func (q *asker) tracer() integration.Tracer {
+	t, ok := q.service.(integration.Tracer)
+	if !ok || !q.alerts.forwardsTo(q.receiver) {
+		return nil
+	}
+	return t
+}
+
+// addUnlinked remembers to ask which alerts the newest incidents have. q can be nil.
+func (q *asker) addUnlinked(ctx context.Context) {
+	if q == nil || q.tracer() == nil {
+		return
+	}
+	err := q.alerts.DB.Query(ctx, func(rows pgx.Rows) error {
+		n := question{kind: integration.IncidentSignal, alerts: true}
+		err := rows.Scan(&n.fingerprint)
+		if err == nil {
+			q.add(n)
+		}
+		return err
+	}, "SELECT external_id FROM "+unlinked+" ORDER BY started_at DESC LIMIT $3", q.receiver, youngFor, traceBatch)
+	if err != nil && ctx.Err() == nil {
+		q.log(err)
+	}
+}
+
+// trace finds out which alert an incident was opened for. It is only for a link, so it tries once:
+// addUnlinked finds the incident again.
+func (q *asker) trace(ctx context.Context, incident string) {
+	t := q.tracer()
+	if t == nil || time.Now().Before(q.untraced) {
+		return
+	}
+	if d := q.held(); d > 0 && !wait(ctx, d) {
+		return
+	}
+	asking, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	err := q.traceOnce(asking, t, incident)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	var limited *integration.RateLimited
+	if errors.As(err, &limited) {
+		q.hold(min(max(limited.After, q.backoff), maxAskWait))
+		return
+	}
+	q.untraced = time.Now().Add(tracePause)
+	q.log(fmt.Errorf("unable to find the alerts of an incident: %w", err))
+}
+
+func (q *asker) traceOnce(ctx context.Context, t integration.Tracer, incident string) error {
+	wanted := false
+	err := q.alerts.DB.Query(ctx, func(pgx.Rows) error { wanted = true; return nil }, "SELECT FROM "+unlinked+" AND external_id = $3", q.receiver, youngFor, incident)
+	if err != nil || !wanted {
+		return err
+	}
+	key, err := t.SentTo(ctx, incident)
+	if err != nil {
+		return err
+	}
+	return q.alerts.DB.InTx(ctx, func(tx pgx.Tx) error {
+		u, err := q.alerts.begin(ctx, tx, q.receiver)
+		if err != nil {
+			return err
+		}
+		if err := u.link(ctx, integration.Signal{Type: integration.IncidentSignal, Fingerprint: incident, Key: key}); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE incidents SET alerts_asked_at = now() WHERE receiver = $1 AND external_id = $2", q.receiver, incident)
+		return err
+	})
 }

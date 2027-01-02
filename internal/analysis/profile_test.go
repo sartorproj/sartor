@@ -67,6 +67,7 @@ func profileSource(ranges *[]historyRange) *metricstest.Source {
 		*ranges = append(*ranges, historyRange{window, step})
 		return map[string]metricsapi.ContainerHistory{"app": dailyHistory(window, step)}, nil
 	}
+	src.GetScalingSignalsFunc = noScalingHistory
 	return src
 }
 

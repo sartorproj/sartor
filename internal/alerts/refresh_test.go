@@ -324,7 +324,7 @@ func TestGone_AfterRestart(t *testing.T) {
 // The audit log isn't changed afterwards, and docs/incident-io.md says so.
 func TestGone_AuditLog(t *testing.T) {
 	f, s, q := asking(t)
-	q.proven = true
+	q.proven.Store(true)
 	s.answer("a", integration.ErrGone)
 	s.answer("i", integration.ErrGone)
 	f.signed("1", alertSignal("a", integration.Firing, time.Hour), outage("i", integration.Firing, time.Hour))

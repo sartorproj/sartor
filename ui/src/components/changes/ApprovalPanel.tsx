@@ -156,7 +156,9 @@ function Who({ change, approval: a }: { change: Change; approval: Approval }) {
   rows.push(
     [
       'Required by',
-      !a.policies.length && a.applyWith === 'agent' ? (
+      a.automatic ? (
+        'Nobody. A policy lets Sartor apply what it recommends.'
+      ) : !a.policies.length && a.applyWith === 'agent' ? (
         'No policy. Each change without Git needs an approval.'
       ) : (
         <ul>
@@ -195,7 +197,7 @@ function Where({ change, approval: a }: { change: Change; approval: Approval }) 
         <p className="mb-2 text-xs text-muted-foreground">How the values are applied</p>
         <Rows rows={rows} />
         <p className="mt-2 max-w-[70ch] text-13 text-muted-foreground">
-          {!less.only && 'The agent gives them to one running pod first. The others follow when that one does well for 10 minutes, and new pods start with them. '}Nothing is written to Git, so the workload and its file keep the old values.
+          {!less.only && 'The agent gives them to one running pod first. The others follow when that one does well for 10 minutes, and new pods get them too. '}{a.automatic ? 'Once the first pod does well, Sartor opens a pull request with them. Until it is merged, the workload and its file keep the old values.' : 'Nothing is written to Git, so the workload and its file keep the old values.'}
         </p>
         {less.some && (
           <p className="mt-2 flex max-w-[70ch] items-start gap-2 text-13 text-warn">

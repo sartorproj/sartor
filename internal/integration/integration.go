@@ -83,7 +83,9 @@ type Setting struct {
 	Secret bool
 	// Required settings make the provider configured: without any of them it is off.
 	Required bool
-	Default  string
+	// Alternative settings do that too, but one of them is enough.
+	Alternative bool
+	Default     string
 	// Help is for people.
 	Help string
 }
@@ -167,7 +169,7 @@ func check(p Provider, others map[string]Provider) error {
 		return fmt.Errorf("it needs a name, a kind and New")
 	case !strings.HasPrefix(d.DocsURL, "https://"):
 		return fmt.Errorf("it needs the URL of its documentation")
-	case !slices.ContainsFunc(d.Settings, func(s Setting) bool { return s.Required }):
+	case !slices.ContainsFunc(d.Settings, func(s Setting) bool { return s.Required || s.Alternative }):
 		return fmt.Errorf("it needs a required setting, because it would always be on otherwise")
 	}
 	if _, taken := others[d.ID]; taken {
@@ -187,7 +189,9 @@ func check(p Provider, others map[string]Provider) error {
 			return fmt.Errorf("%q can't be the name of a variable", s.Variable)
 		case s.Help == "":
 			return fmt.Errorf("%s needs a help text", s.Variable)
-		case s.Default != "" && (s.Secret || s.Required):
+		case s.Required && s.Alternative:
+			return fmt.Errorf("%s can't be both required and an alternative", s.Variable)
+		case s.Default != "" && (s.Secret || s.Required || s.Alternative):
 			return fmt.Errorf("%s can't have a default", s.Variable)
 		}
 		seen[s.Variable] = d.ID

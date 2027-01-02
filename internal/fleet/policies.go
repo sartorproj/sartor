@@ -66,9 +66,19 @@ func (f *Fleet) decide(
 			resolved = policies.Resolve(in)
 		}
 	}
-	terms := policies.ApprovalFor(matching, resolved.Agent)
+	if resolved.Automatic {
+		place, err := f.placeOf(ctx, in.Workload.Cluster)
+		if err != nil {
+			return nil, rules, err
+		}
+		if InGitInstead(&resolved, place, in.Workload, engine.AutomaticFailed(&t.Status)) {
+			in.PullRequestOpen = true
+			resolved = policies.Resolve(in)
+		}
+	}
+	terms := policies.ApprovalFor(matching, in.Override, resolved.Agent)
 	d := &engine.Decided{
-		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(), NeedsApproval: terms != nil,
+		Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy(), Forecast: resolved.Forecast(), NeedsApproval: terms != nil && !terms.Automatic,
 	}
 	decided := resolved.Decided()
 	settle(d, decided)
@@ -93,7 +103,7 @@ func (f *Fleet) decide(
 	}
 	blocks := resolved.Blocks
 	if resolved.Agent {
-		more, err := f.forAgent(ctx, d, objects, in.Workload, object, matching, in.Override, terms.AllowSelf)
+		more, err := f.forAgent(ctx, d, objects, in.Workload, object, matching, in.Override, terms)
 		if err != nil {
 			return nil, rules, err
 		}

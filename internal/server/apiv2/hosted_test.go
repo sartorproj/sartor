@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -325,4 +326,28 @@ func TestHosted_TurnedOff(t *testing.T) {
 		off.get("/incidents", &incidents, all...)
 		assert.Equal(t, 1, incidents.Total, receiver)
 	}
+}
+
+// With only an API key there is no address for webhooks, and the API says what is set.
+func TestHosted_Polling(t *testing.T) {
+	db := databasetest.New(t)
+	settings := map[string]string{"SARTOR_INCIDENTIO_API_KEY": "invented-api-key"}
+	set := integration.Load([]integration.Provider{incidentio.Provider}, func(name string) (string, bool) { v, ok := settings[name]; return v, ok }, integration.Deps{})
+	h := hosted{newTester(t, Options{
+		Database: db, Integrations: checks.New(set, db, logr.Discard()),
+		Alerts: alerts.New(alerts.Options{DB: db, Integrations: set, Log: logr.Discard()}),
+	})}
+	assert.Equal(t, http.StatusNotFound, h.incidentIO("m1", "public_incident.incident_created_v2", map[string]any{"id": "1"}).Code)
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return checks.Polled(t.Context(), tx, "incidentio", nil) }))
+	i := h.integration("incidentio", keyFor(t, db, apikey.Key{Role: access.Viewer})...)
+	assert.Equal(t, IntegrationConnected, i.State)
+	assert.NotNil(t, i.LastPollAt)
+	assert.Nil(t, i.LastSignalAt)
+	alternatives := map[string]bool{}
+	for _, s := range i.Settings {
+		if s.Alternative {
+			alternatives[s.Name] = s.Set
+		}
+	}
+	assert.Equal(t, map[string]bool{"SARTOR_INCIDENTIO_API_KEY": true, "SARTOR_INCIDENTIO_SIGNING_SECRET": false}, alternatives)
 }

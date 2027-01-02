@@ -24,9 +24,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/go-logr/logr"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,27 +54,22 @@ var (
 
 // detectAutoscalers lists the HPAs, VPAs and KEDA ScaledObjects that target
 // the workload of the API group, and records the container policies of each VPA
-// in policies and the details of the others in details, when not nil. Missing
-// CRDs or permissions only mean nothing is detected.
+// in policies and the details of the others in details, when not nil. Without
+// a CRD there are none of its kind. Any other failed list is an error, because
+// an autoscaler that isn't known would be ignored.
 func (r Reader) detectAutoscalers(
 	ctx context.Context,
 	ns, group string,
 	target metricsapi.Workload,
-	logger logr.Logger,
 	policies map[string][]scaling.VPAPolicy,
 	details map[string]scaling.Details,
-) []autoscalingv1alpha1.DetectedAutoscaler {
+) ([]autoscalingv1alpha1.DetectedAutoscaler, error) {
 	reader := r.autoscalerReader()
 	var out []autoscalingv1alpha1.DetectedAutoscaler
-	ignore := func(what string, err error) {
-		if !meta.IsNoMatchError(err) {
-			logger.V(1).Info("Autoscaler detection skipped", "kind", what, "error", err.Error())
-		}
-	}
 
 	hpas := &autoscalingv2.HorizontalPodAutoscalerList{}
-	if err := reader.List(ctx, hpas, client.InNamespace(ns)); err != nil {
-		ignore("HorizontalPodAutoscaler", err)
+	if err := listKnown(ctx, reader, hpas, ns); err != nil {
+		return nil, unreadable("HorizontalPodAutoscalers", err)
 	}
 	for _, h := range hpas.Items {
 		ref := h.Spec.ScaleTargetRef
@@ -100,8 +95,8 @@ func (r Reader) detectAutoscalers(
 
 	vpas := &unstructured.UnstructuredList{}
 	vpas.SetGroupVersionKind(VPAListKind)
-	if err := reader.List(ctx, vpas, client.InNamespace(ns)); err != nil {
-		ignore("VerticalPodAutoscaler", err)
+	if err := listKnown(ctx, reader, vpas, ns); err != nil {
+		return nil, unreadable("VerticalPodAutoscalers", err)
 	}
 	for _, v := range vpas.Items {
 		kind, _, _ := unstructured.NestedString(v.Object, "spec", "targetRef", "kind")
@@ -124,8 +119,8 @@ func (r Reader) detectAutoscalers(
 
 	scaledObjects := &unstructured.UnstructuredList{}
 	scaledObjects.SetGroupVersionKind(ScaledObjectListKind)
-	if err := reader.List(ctx, scaledObjects, client.InNamespace(ns)); err != nil {
-		ignore("ScaledObject", err)
+	if err := listKnown(ctx, reader, scaledObjects, ns); err != nil {
+		return nil, unreadable("ScaledObjects", err)
 	}
 	for _, so := range scaledObjects.Items {
 		kind, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "kind")
@@ -146,7 +141,24 @@ func (r Reader) detectAutoscalers(
 		}
 	}
 	sortAutoscalers(out)
-	return out
+	return out, nil
+}
+
+// listKnown lists the objects of a namespace, and none when the cluster doesn't have the kind.
+func listKnown(ctx context.Context, reader client.Reader, list client.ObjectList, ns string) error {
+	err := reader.List(ctx, list, client.InNamespace(ns))
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// unreadable says which objects around a workload can't be read.
+func unreadable(what string, err error) error {
+	if apierrors.IsForbidden(err) {
+		return fmt.Errorf("%w to list the %s of the namespace: %v", ErrForbidden, what, err)
+	}
+	return fmt.Errorf("the %s of the namespace can't be listed: %w", what, err)
 }
 
 // sameGroup reports whether a reference is to an object of the API group. One
