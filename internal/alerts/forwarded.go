@@ -19,6 +19,8 @@ package alerts
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -39,23 +41,40 @@ func withoutOwn(signals []integration.Signal) []integration.Signal {
 	return slices.DeleteFunc(slices.Clone(signals), own)
 }
 
+const endedPrivatePrefix = "private-end/"
+
+func endedPrivateID(fingerprint string) string {
+	hash := sha256.Sum256([]byte(fingerprint))
+	return endedPrivatePrefix + hex.EncodeToString(hash[:])
+}
+
 // withoutHidden leaves out alerts that the service doesn't show to everybody. They can be from
 // Sartor, and nobody can tell. So while alerts are sent there, no new ones of that kind are taken.
 // Once that is turned off, only the ends of unknown ones are left out, because some of those that
-// were sent can still be open there.
+// were sent can still be open there. A dropped end is remembered in alert_deliveries by a hash of
+// its fingerprint so that a begin arriving out of order cannot open an alert that fires forever.
 // It is part of the update, so that one that another server just saved is known.
 func (u *update) withoutHidden(ctx context.Context, list []placed) ([]placed, error) {
 	var out []placed
 	for _, s := range list {
 		if s.Type == integration.AlertSignal && s.Restricted {
+			endID := endedPrivateID(s.Fingerprint)
 			foreign := false
 			if err := u.tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
 					WHERE a.receiver = $1 AND s.fingerprint = $2)
-				OR NOT $3 AND NOT ($4 AND EXISTS (SELECT FROM alert_forwards WHERE receiver = $1))`,
-				u.receiver, s.Fingerprint, len(u.sendersTo(u.receiver)) > 0, s.State != integration.Firing).Scan(&foreign); err != nil {
+				OR NOT $3
+					AND NOT ($4 AND EXISTS (SELECT FROM alert_forwards WHERE receiver = $1))
+					AND NOT EXISTS (SELECT FROM alert_deliveries WHERE receiver = $1 AND delivery_id = $5)`,
+				u.receiver, s.Fingerprint, len(u.sendersTo(u.receiver)) > 0, s.State != integration.Firing, endID).Scan(&foreign); err != nil {
 				return nil, err
 			}
 			if !foreign {
+				if s.State != integration.Firing {
+					if _, err := u.tx.Exec(ctx, `INSERT INTO alert_deliveries (receiver, delivery_id, received_at) VALUES ($1, $2, $3)
+						ON CONFLICT (receiver, delivery_id) DO UPDATE SET received_at = $3`, u.receiver, endID, u.now); err != nil {
+						return nil, err
+					}
+				}
 				continue
 			}
 		}

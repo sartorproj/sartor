@@ -520,3 +520,24 @@ func TestPrivate_WorseThenOff(t *testing.T) {
 	require.NoError(t, off.hear(off.alerts, hook{"incidentio", "private_alert.alert_resolved_v1", object{"id": "ALERT1"}}))
 	assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio'"))
 }
+
+// A private alert's end arriving before its begin after forwarding is turned off must never leave a
+// firing alert behind, including across restarts or another replica.
+func TestPrivate_LateBeginAfterOff(t *testing.T) {
+	pdOff := []string{"SARTOR_PAGERDUTY_SIGNING_SECRET", "SARTOR_PAGERDUTY_API_KEY", "SARTOR_PAGERDUTY_FORWARD_ROUTING_KEY"}
+	ioOff := append([]string{"SARTOR_INCIDENTIO_FORWARD_SOURCE_ID", "SARTOR_INCIDENTIO_FORWARD_TOKEN", "SARTOR_INCIDENTIO_FORWARD_API_KEY"}, pdOff...)
+	for name, id := range map[string]string{"of Sartor": "ALERT1", "of others": "OTHER"} {
+		t.Run(name, func(t *testing.T) {
+			db := databasetest.New(t)
+			w, a := accountsWith(t, db, pdOff...)
+			a.private = true
+			w.fire("Checkout")
+			w.run()
+			off1, _ := accountsWith(t, db, ioOff...)
+			off2, _ := accountsWith(t, db, ioOff...)
+			require.NoError(t, off1.hear(off1.alerts, hook{"incidentio", "private_alert.alert_resolved_v1", object{"id": id}}))
+			require.NoError(t, off2.hear(off2.alerts, hook{"incidentio", "private_alert.alert_created_v1", object{"id": id}}))
+			assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM alerts WHERE receiver = 'incidentio' AND state = 'firing'"))
+		})
+	}
+}
