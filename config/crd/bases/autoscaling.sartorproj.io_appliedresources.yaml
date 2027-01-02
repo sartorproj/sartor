@@ -383,6 +383,12 @@ spec:
                     pods got the values.
                   format: date-time
                   type: string
+                triedAt:
+                  description: |-
+                    TriedAt is when a pod had run with all values of this change for long enough, and was
+                    ready. Values that only new pods can get are active before that.
+                  format: date-time
+                  type: string
                 uid:
                   description: UID is that of the workload.
                   type: string

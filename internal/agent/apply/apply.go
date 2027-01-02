@@ -319,7 +319,7 @@ func (a *Applier) nodesHidden() string {
 	text := "The agent may not list the nodes and the pods of all namespaces, so it can't see if a node has room for more. "
 	if a.evicts {
 		text += "Running pods don't get more requests, because this version of Kubernetes can evict others for that. " +
-			"Such values come with the next new pod. "
+			"Such values don't come with new pods either before a pod has tried them. "
 	} else {
 		text += "It tries, and takes the values back when there is no room. "
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
@@ -145,12 +146,23 @@ func TestAutomaticFailed(t *testing.T) {
 		return autoscalingv1alpha1.ChangeRecord{Applied: &autoscalingv1alpha1.ChangeApplied{Automatic: automatic, Phase: phase}}
 	}
 	failed := change(true, autoscalingv1alpha1.AppliedFailed)
+	because := func(reason string, tried *metav1.Time) []autoscalingv1alpha1.ChangeRecord {
+		c := change(true, autoscalingv1alpha1.AppliedFailed)
+		c.Applied.Reason, c.Applied.TriedAt = reason, tried
+		return []autoscalingv1alpha1.ChangeRecord{c}
+	}
+	now := metav1.Now()
 	for name, tt := range map[string]struct {
 		changes []autoscalingv1alpha1.ChangeRecord
 		want    bool
 	}{
 		"none":                    {nil, false},
 		"it failed":               {[]autoscalingv1alpha1.ChangeRecord{failed}, true},
+		"no pod could try it":     {because("Incomplete", nil), false},
+		"no pod stayed":           {because("NoPodStayed", nil), false},
+		"the first isn't ready":   {because("NotReady", nil), false},
+		"only some pods have it":  {because("Incomplete", &now), true},
+		"it couldn't begin":       {because("Expired", nil), true},
 		"approved":                {[]autoscalingv1alpha1.ChangeRecord{change(false, autoscalingv1alpha1.AppliedFailed)}, false},
 		"done":                    {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedDone)}, false},
 		"undone":                  {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedUndone)}, false},

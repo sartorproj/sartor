@@ -88,3 +88,20 @@ func TestRead_UnreadReplicas(t *testing.T) {
 	require.EqualError(t, read(down, scaled), "the replicas for the HorizontalPodAutoscaler scales can't be read: 503")
 	require.NoError(t, read(metricsapi.ErrNotSupported, scaled))
 }
+
+// TestReadTarget_Unread is TestRead_Unread for a workload of another kind.
+func TestReadTarget_Unread(t *testing.T) {
+	down := errors.New("etcd is down")
+	for _, kind := range []string{"HorizontalPodAutoscalerList", "LimitRangeList"} {
+		t.Run(kind, func(t *testing.T) {
+			r := operatorReader(t, "", interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if gvk, _ := c.GroupVersionKindFor(list); gvk.Kind == kind {
+					return down
+				}
+				return c.List(ctx, list, opts...)
+			}})
+			_, err := r.ReadTarget(t.Context(), nil, resolve(t, r, identity("argoproj.io", "Rollout", "shop", "")), logr.Discard())
+			require.ErrorIs(t, err, down)
+		})
+	}
+}

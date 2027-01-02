@@ -378,7 +378,7 @@ func recordEntry(
 	c.Applied = &autoscalingv1alpha1.ChangeApplied{
 		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
 		Automatic: before.Applied.Automatic || applied.Automatic, // An older agent doesn't know it.
-		InGit:     before.Applied.InGit,
+		InGit:     before.Applied.InGit, TriedAt: applied.TriedAt.DeepCopy(),
 	}
 	if applied.ActiveAt != nil {
 		c.MergedAt = applied.ActiveAt.DeepCopy()
@@ -401,7 +401,7 @@ func recordEntry(
 	if c.State == provider.StateClosed {
 		closeChange(c)
 	}
-	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason {
+	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason && before.Applied.TriedAt.Equal(c.Applied.TriedAt) {
 		before.Applied = c.Applied // How many pods have the values isn't worth a new version.
 	}
 	return !equality.Semantic.DeepEqual(before, c)

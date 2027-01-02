@@ -33,9 +33,11 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -566,6 +568,7 @@ func TestReal_FullNode(t *testing.T) {
 	r.runAgent()
 	require.Eventually(t, func() bool { return strings.HasPrefix(notice(), reasonNoRoom) }, time.Minute, 200*time.Millisecond)
 	t.Log("with it:", notice())
+	assert.False(t, r.record("shop").Workloads["Deployment/cart"].Active)
 	same("fills", filling)
 	r.have("cart", 1, from)
 
@@ -573,4 +576,124 @@ func TestReal_FullNode(t *testing.T) {
 	r.have("cart", 1, to)
 	same("cart", cart)
 	r.reaches("Deployment/cart", autoscalingv1alpha1.AppliedDone)
+}
+
+// No new pod gets values before one has run with them for long enough and is ready.
+func TestReal_FirstPodTrial(t *testing.T) {
+	const key = "Deployment/cart"
+	const from, to = "100m//64Mi/64Mi", "200m//64Mi/64Mi"
+	entry := func(r *real) autoscalingv1alpha1.AppliedWorkload { return r.record("shop").Workloads[key] }
+	// untried makes sure that the change doesn't reach new pods for longer than a trial takes.
+	untried := func(r *real) {
+		r.t.Helper()
+		assert.Never(r.t, func() bool { e := entry(r); return e.Active || e.ActiveAt != nil || e.TriedAt != nil }, 15*time.Second, 200*time.Millisecond)
+		assert.Equal(r.t, autoscalingv1alpha1.AppliedFirst, entry(r).Phase)
+	}
+
+	// drain evicts the first pod from a node that takes no new ones.
+	for name, tt := range map[string]struct{ from, to string }{
+		"more":           {from, to},
+		"less processor": {to, from},
+	} {
+		t.Run("drain/"+name, func(t *testing.T) {
+			r := realCluster(t)
+			r.needs(true)
+			o := r.start("Deployment", "cart", 1, tt.from, says)
+			before := r.running("cart", 1)
+			cordon := func(on bool) {
+				t.Helper()
+				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: before[0].Spec.NodeName}}
+				require.NoError(t, r.admin.Patch(context.Background(), node, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"unschedulable":%t}}`, on))))
+			}
+			r.runAgentWith(func(t *timing) { t.first = 10 * time.Second })
+			require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", tt.from, tt.to)))
+			r.have("cart", 1, tt.to)
+			t.Cleanup(func() { cordon(false) })
+			cordon(true)
+			require.NoError(t, r.kube.CoreV1().Pods("shop").EvictV1(t.Context(), &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: before[0].Name}}))
+			require.Eventually(t, func() bool {
+				pods := r.pods("shop", "cart")
+				return len(pods) == 1 && pods[0].UID != before[0].UID && pods[0].Status.Phase == corev1.PodPending && entry(r).Phase == autoscalingv1alpha1.AppliedFirst
+			}, time.Minute, 200*time.Millisecond)
+			untried(r)
+			assert.Equal(t, tt.from, brief(valuesOf(r.pods("shop", "cart")[0].Spec.Containers[0].Resources)))
+
+			cordon(false)
+			after := r.have("cart", 1, tt.to)
+			assert.NotEqual(t, before[0].UID, after[0].UID)
+			r.reaches(key, autoscalingv1alpha1.AppliedDone)
+			assert.Zero(t, restarted(r.running("cart", 1)))
+			assert.NotNil(t, entry(r).TriedAt)
+		})
+	}
+
+	t.Run("full node", func(t *testing.T) {
+		r := realCluster(t)
+		r.needs(true)
+		r.apply("nodes_role.yaml")
+		var nodes corev1.NodeList
+		require.NoError(t, r.admin.List(t.Context(), &nodes))
+		most := fmt.Sprintf("%dm//64Mi/64Mi", nodes.Items[0].Status.Allocatable.Cpu().MilliValue()-10)
+		o := r.start("Deployment", "cart", 1, from, says)
+		r.runAgentWith(func(t *timing) { t.firstMost = 30 * time.Second })
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", from, most)))
+		r.reaches(key, autoscalingv1alpha1.AppliedFirst)
+		untried(r)
+		r.reaches(key, autoscalingv1alpha1.AppliedFailed)
+		assert.Contains(t, entry(r).Message, "no room")
+		assert.Nil(t, entry(r).ActiveAt)
+		require.NoError(t, r.admin.Delete(t.Context(), &r.running("cart", 1)[0]))
+		r.have("cart", 1, from)
+	})
+
+	t.Run("not ready at the end", func(t *testing.T) {
+		r := realCluster(t)
+		r.needs(true)
+		const gate = "example.com/works"
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "cart"}, Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "cart"}},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "cart"}}, Spec: corev1.PodSpec{
+				TerminationGracePeriodSeconds: ptr.To(int64(1)), ReadinessGates: []corev1.PodReadinessGate{{ConditionType: gate}},
+				Containers: []corev1.Container{{Name: "app", Image: "docker.io/library/busybox:1.36", Command: says, Resources: resourcesOf(from)}},
+			}},
+		}}
+		require.NoError(t, r.admin.Create(t.Context(), d))
+		works := func(status corev1.ConditionStatus) {
+			t.Helper()
+			require.Eventually(t, func() bool {
+				pods := r.pods("shop", "cart")
+				if len(pods) != 1 || pods[0].Status.Phase != corev1.PodRunning {
+					return false
+				}
+				_, err := r.kube.CoreV1().Pods("shop").Patch(t.Context(), pods[0].Name, types.StrategicMergePatchType,
+					fmt.Appendf(nil, `{"status":{"conditions":[{"type":%q,"status":%q}]}}`, gate, status), metav1.PatchOptions{}, "status")
+				return err == nil
+			}, time.Minute, 200*time.Millisecond)
+		}
+		works(corev1.ConditionTrue)
+		r.running("cart", 1)
+		r.runAgentWith(func(t *timing) { t.first = 10 * time.Second })
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", d, "c1", from, to)))
+		r.have("cart", 1, to)
+		works(corev1.ConditionFalse)
+		untried(r)
+		works(corev1.ConditionTrue)
+		r.reaches(key, autoscalingv1alpha1.AppliedDone)
+		assert.NotNil(t, entry(r).TriedAt)
+	})
+
+	t.Run("less memory", func(t *testing.T) {
+		r := realCluster(t)
+		r.needs(true)
+		const less = "100m//48Mi/48Mi"
+		o := r.start("Deployment", "cart", 1, from, says)
+		r.runAgent()
+		require.NoError(t, r.agent.Apply(t.Context(), r.change("Deployment", o, "c1", from, less)))
+		r.reaches(key, autoscalingv1alpha1.AppliedWaiting)
+		assert.True(t, entry(r).Active)
+		assert.Never(t, func() bool { return entry(r).TriedAt != nil }, 10*time.Second, 200*time.Millisecond)
+		require.NoError(t, r.admin.Delete(t.Context(), &r.running("cart", 1)[0]))
+		r.have("cart", 1, less)
+		require.Eventually(t, func() bool { return entry(r).TriedAt != nil }, time.Minute, 200*time.Millisecond)
+	})
 }

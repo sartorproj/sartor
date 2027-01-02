@@ -614,6 +614,11 @@ spec:
                           description: Since is when the last step was made.
                           format: date-time
                           type: string
+                        triedAt:
+                          description: TriedAt is when a pod had run with all values
+                            for long enough, and was ready.
+                          format: date-time
+                          type: string
                       type: object
                     autoscaling:
                       description: |-

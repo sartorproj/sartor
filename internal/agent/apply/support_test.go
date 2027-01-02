@@ -424,6 +424,17 @@ func TestWorkload_NeedsNewPods(t *testing.T) {
 	}
 }
 
+// TestWorkload_NeedsNewPods_Others has a container that the change doesn't name, and keeps its values.
+func TestWorkload_NeedsNewPods_Others(t *testing.T) {
+	w := &workload{template: corev1.PodSpec{Containers: []corev1.Container{
+		{Name: "app", Resources: resourcesOf("200m/200m/256Mi/256Mi")}, {Name: "proxy", Resources: resourcesOf("10m//10Mi/")},
+	}}}
+	change := containers{"app": {Template: parsed("200m/200m/256Mi/256Mi"), From: parsed("200m/200m/256Mi/256Mi"), To: parsed("100m/200m/256Mi/256Mi")}}
+	assert.Empty(t, w.needsNewPods(change), "the pod is Burstable because of the other one")
+	w.template.Containers[1].Resources = resourcesOf("10m/10m/10Mi/10Mi")
+	assert.Contains(t, w.needsNewPods(change), podvalues.OtherClass)
+}
+
 func hpaOf(target string, m autoscalingv2.MetricSpec) *autoscalingv2.HorizontalPodAutoscaler {
 	return &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "scaler"},

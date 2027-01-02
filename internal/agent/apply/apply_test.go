@@ -885,8 +885,7 @@ func TestApplier_Room(t *testing.T) {
 	}
 	noted := func(w *world, reason string) string {
 		for _, n := range w.entry("cart").Notices {
-			if n.Reason == reason {
-				assert.EqualValues(w.t, 2, n.Count)
+			if n.Reason == reason && n.Count == 2 {
 				assert.Len(w.t, n.Pods, 2)
 				return n.Message
 			}
@@ -898,11 +897,12 @@ func TestApplier_Room(t *testing.T) {
 		require.Eventually(t, func() bool { return len(w.record("shop").Notices) == 1 }, 10*time.Second, 50*time.Millisecond, "it says so before there is any change")
 		assert.Equal(t, reasonNodesHidden, w.record("shop").Notices[0].Reason)
 		require.NoError(t, a.Apply(t.Context(), change(d, 1, before, "300m//256Mi/256Mi")))
-		w.until("cart", waiting)
-		assert.Equal(t, []string{before, before}, w.values("cart"))
+		w.until("cart", first)
 		require.Eventually(t, func() bool { return noted(w, reasonNodesHidden) != "" }, 10*time.Second, 50*time.Millisecond)
+		assert.Equal(t, []string{before, before}, w.values("cart"))
+		assert.False(t, w.entry("cart").Active)
 		assert.Contains(t, noted(w, reasonNodesHidden), "config/agent/nodes_role.yaml")
-		assert.Equal(t, "300m//256Mi/256Mi", brief(valuesOf(w.pod(d).Spec.Containers[0].Resources)), "new pods get it")
+		assert.Equal(t, before, brief(valuesOf(w.pod(d).Spec.Containers[0].Resources)), "new pods don't get untried values")
 
 		w.apply("nodes_role.yaml")
 		require.Eventually(t, func() bool { return len(w.record("shop").Notices) == 0 }, 10*time.Second, 50*time.Millisecond)
@@ -917,9 +917,10 @@ func TestApplier_Room(t *testing.T) {
 	t.Run("full", func(t *testing.T) {
 		w, a, d := setUp(t, true, "1450m", "nodes_role.yaml")
 		require.NoError(t, a.Apply(t.Context(), change(d, 1, before, "300m//256Mi/256Mi")))
-		w.until("cart", waiting)
-		assert.Equal(t, []string{before, before}, w.values("cart"))
+		w.until("cart", first)
 		require.Eventually(t, func() bool { return noted(w, reasonNoRoom) != "" }, 10*time.Second, 50*time.Millisecond)
+		assert.Equal(t, []string{before, before}, w.values("cart"))
+		assert.False(t, w.entry("cart").Active)
 		for _, p := range w.pods("other", "big") {
 			w.kill(&p)
 		}

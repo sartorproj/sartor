@@ -150,6 +150,9 @@ type ChangeApplied struct {
 	// Since is when the last step was made.
 	// +optional
 	Since *metav1.Time `json:"since,omitempty"`
+	// TriedAt is when a pod had run with all values for long enough, and was ready.
+	// +optional
+	TriedAt *metav1.Time `json:"triedAt,omitempty"`
 	// Over is true when the agent doesn't have the change any more, so nothing can become
 	// of it.
 	// +optional

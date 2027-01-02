@@ -117,6 +117,10 @@ type AppliedWorkload struct {
 	// ActiveAt is since when they get those of this change.
 	// +optional
 	ActiveAt *metav1.Time `json:"activeAt,omitempty"`
+	// TriedAt is when a pod had run with all values of this change for long enough, and was
+	// ready. Values that only new pods can get are active before that.
+	// +optional
+	TriedAt *metav1.Time `json:"triedAt,omitempty"`
 	// EarlierChange is the id of the change before, as long as new pods still get the
 	// values of that one.
 	// +optional

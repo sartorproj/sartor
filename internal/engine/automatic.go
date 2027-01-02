@@ -34,14 +34,19 @@ import (
 
 // AutomaticFailed tells whether the last change was one that the agent applied automatically, and
 // pods couldn't get its values. The next one goes to Git then, and doesn't wait for its cooldown.
+// It doesn't when the agent began to try the values and no pod showed that they are good.
 func AutomaticFailed(s *autoscalingv1alpha1.TailoringStatus) bool {
 	i := slices.IndexFunc(s.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool { return !c.OnlyTrigger() })
 	if i < 0 {
 		return false
 	}
 	a := s.Changes[i].Applied
-	return a != nil && a.Automatic && a.Phase == autoscalingv1alpha1.AppliedFailed
+	return a != nil && a.Automatic && a.Phase == autoscalingv1alpha1.AppliedFailed &&
+		(a.TriedAt != nil || !slices.Contains(trialReasons, a.Reason))
 }
+
+// trialReasons are those of the agent for a change that failed after it had begun.
+var trialReasons = []string{"Incomplete", "NoPodStayed", "NotReady", "ChangedByOthers"}
 
 // decideForGit decides once more for a change that the agent can't apply automatically to running
 // pods. It returns false when that is the only way.

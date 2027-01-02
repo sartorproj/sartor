@@ -348,6 +348,8 @@ func (s *stepper) checking() {
 	switch {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
+	case o != nil && s.held() == nil && e.StartedAt != nil && s.now.Sub(e.StartedAt.Time) >= s.firstMost:
+		s.untried(o.message)
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
 	case s.held() != nil:
@@ -540,9 +542,13 @@ type progress struct {
 	can []podWrite
 	// tried are pods that the agent has changed.
 	tried []*corev1.Pod
-	live  int
-	busy  bool
-	notes notes
+	// full are pods that have all values.
+	full []*corev1.Pod
+	live int
+	busy bool
+	// coming says which pod is missing or isn't ready yet, so that it can perhaps be changed soon.
+	coming string
+	notes  notes
 }
 
 // forward gives running pods the values, and watches them.
@@ -558,6 +564,7 @@ func (s *stepper) forward() {
 	p := s.progress(s.goals())
 	s.soon = p.busy || len(p.can) > 0
 	e.Wanted, e.Live, e.Notices = max(s.workload.wanted, 0), int32(p.live), p.notes.list()
+	defer func() { s.prove(&p) }()
 	if h := s.held(); h != nil {
 		s.set(e.Phase, h.reason, h.message)
 		return
@@ -583,10 +590,10 @@ func (s *stepper) forward() {
 	if p.busy {
 		return
 	}
-	all := p.live == len(s.workload.pods) && p.live >= int(s.workload.wanted)
+	all := p.live > 0 && p.live == len(s.workload.pods) && p.live >= int(s.workload.wanted)
 	switch {
 	case e.Phase == autoscalingv1alpha1.AppliedWatching:
-		if s.now.Sub(e.RolledOutAt.Time) >= s.watch {
+		if s.prove(&p); e.TriedAt != nil && s.now.Sub(e.RolledOutAt.Time) >= s.watch {
 			s.set(autoscalingv1alpha1.AppliedDone, "", "")
 		}
 	case all:
@@ -645,24 +652,49 @@ func (s *stepper) group(can []podWrite) []podWrite {
 // first changes one pod, and lets new ones have the values when that went well.
 func (s *stepper) first(p *progress) {
 	e := &s.decision.entry
+	over := s.now.Sub(e.StartedAt.Time) >= s.firstMost
 	switch {
 	case p.busy:
 	case len(p.tried) > 0:
-		at, _ := resizedAt(p.tried[0])
-		if s.now.Sub(latest(at, e.Since.Time)) >= s.timing.first {
+		// Since is later when the workload was rolled out in between.
+		waited := slices.DeleteFunc(p.tried, func(pod *corev1.Pod) bool {
+			at, _ := resizedAt(pod)
+			return s.now.Sub(latest(at, e.Since.Time)) < s.timing.first
+		})
+		switch {
+		case slices.ContainsFunc(waited, ready):
 			s.activate()
+		case over && len(waited) > 0:
+			s.fail(reasonNotReady, fmt.Sprintf("The pod %s has the values, but isn't ready. New pods don't get them.", waited[0].Name))
 		}
-	case s.now.Sub(e.StartedAt.Time) >= s.firstMost && len(p.can) > 0:
+	case over && len(p.can) > 0:
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
 		s.pods = p.can[:1]
-	case s.onlyRunning, e.Automatic && p.notes.stuck():
-		// Nobody has looked at an automatic change, so a pod has to show first that the values are good.
-		if s.now.Sub(e.StartedAt.Time) >= s.firstMost {
-			s.fail(reasonIncomplete, "No pod could get the values. "+p.notes.first())
+	case !s.onlyRunning && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
+		s.activate() // A running pod can never get these values, so there is nothing to try.
+	case over:
+		s.untried(cmp.Or(p.notes.cause(), p.coming, p.notes.first()))
+	}
+}
+
+// untried ends a change that no pod could try.
+func (s *stepper) untried(cause string) {
+	s.fail(reasonIncomplete, "No pod could try the values, so new pods don't get them. "+cause)
+}
+
+// prove notes when a pod has run with all values for long enough.
+func (s *stepper) prove(p *progress) {
+	e := &s.decision.entry
+	if e.TriedAt != nil || !e.Active {
+		return
+	}
+	for _, pod := range p.full {
+		if ready(pod) && s.now.Sub(latest(s.changedAt(pod), pod.CreationTimestamp.Time)) >= s.timing.first {
+			now := metav1.NewTime(s.now)
+			e.TriedAt = &now
+			return
 		}
-	default:
-		s.activate() // No running pod can be changed, so there is nothing to try.
 	}
 }
 
@@ -679,6 +711,9 @@ func (s *stepper) activate() {
 
 func (s *stepper) progress(goals map[string]values) progress {
 	var out progress
+	if have := len(s.workload.pods); have < int(s.workload.wanted) {
+		out.coming = fmt.Sprintf("The workload has %d of %d pods.", have, s.workload.wanted)
+	}
 	less := lowers(s.decision.entry.Containers)
 	for i := range s.workload.pods {
 		p := &s.workload.pods[i]
@@ -695,6 +730,7 @@ func (s *stepper) progress(goals map[string]values) progress {
 		case !mine || is == resizeDone:
 			if is == resizeDone && len(next) == 0 && len(reasons) == 0 {
 				out.live++
+				out.full = append(out.full, p)
 				continue
 			}
 		case is == resizeImpossible, is == resizeDeferred && s.now.Sub(since) >= s.deferred, is == resizeFailed && s.now.Sub(since) >= s.unready:
@@ -720,8 +756,11 @@ func (s *stepper) progress(goals map[string]values) progress {
 		for _, r := range reasons {
 			out.notes.add(r, "", p.Name)
 		}
-		if len(next) > 0 && (ready(p) || !less) {
+		switch {
+		case len(next) > 0 && (ready(p) || !less):
 			out.can = append(out.can, podWrite{pod: p, next: next})
+		case !ready(p):
+			out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
 		}
 	}
 	return out
@@ -1126,7 +1165,7 @@ const (
 var noteTexts = map[string]string{
 	reasonNextPod:      "Less memory comes with the next new pod, because taking it from a running one can end it.",
 	reasonNeedsRestart: "These values can't be changed without a restart. They come with the next new pod.",
-	reasonNoRoom:       "The node has no room for more. The values come with the next new pod, or when there is room.",
+	reasonNoRoom:       "The node has no room for more.",
 	reasonNoAnswer:     "The node hasn't made the change in time.",
 	reasonOldNode:      "The node can't change a running pod.",
 	reasonStays:        "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
@@ -1159,6 +1198,14 @@ func (n *notes) stuck() bool {
 	return slices.ContainsFunc(n.all, func(x autoscalingv1alpha1.AppliedNotice) bool {
 		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart
 	})
+}
+
+// cause returns why pods can't try the values, if it isn't that they wait for a restart.
+func (n *notes) cause() string {
+	stuck := notes{all: slices.DeleteFunc(slices.Clone(n.all), func(x autoscalingv1alpha1.AppliedNotice) bool {
+		return !(&notes{all: []autoscalingv1alpha1.AppliedNotice{x}}).stuck()
+	})}
+	return stuck.first()
 }
 
 // first returns the message about the most pods.

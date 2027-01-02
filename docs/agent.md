@@ -53,7 +53,7 @@ To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.y
 
 With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It only does that for workloads that [a policy](policies.md#changes-without-git) selects for it, after a person has approved the change or [by itself](policies.md#without-an-approval) where a policy allows that. It is off by default, needs a cluster that [can change running pods](#what-the-cluster-has-to-support), and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
 
-- **Running pods** are changed in place, without a restart: first one, and if that does well for 10 minutes, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
+- **Running pods** are changed in place, without a restart: first one, and if it has run with the values for 10 minutes and is ready, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
 - **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload. Where the cluster has no such policies, the agent changes each new pod soon after it has started.
 - **If pods get worse,** the agent undoes the change by itself, without asking again. It looks for this as long as new pods get the values, also long after the change is done and when other changes came later:
   - A container runs out of memory, and the values gave it less than the workload does.
@@ -74,7 +74,7 @@ The agent asks the API of the cluster, and looks again every time it connects. T
 
 Without an admission policy, what can't be changed in a running pod can't be applied at all: less memory, and values that need a restart. Those go to Git as before when the change is [automatic](policies.md#without-an-approval). Otherwise the workload says what is missing and why.
 
-The agent counts a pod only when its status shows the new values, not when Kubernetes has accepted them. If the kubelet says that the values never fit on the node (`Infeasible`), or puts them off (`Deferred`) for more than 10 seconds, the agent takes them back, and tries again every 30 minutes. That ends too: without an admission policy, a change that not even one pod could get has failed after an hour. One that only misses some pods has failed after 24 hours. It says how many pods have the values and why the others don't. Changes that somebody approved go on trying where new pods get the values from an admission policy.
+The agent counts a pod only when its status shows the new values, not when Kubernetes has accepted them. If the kubelet says that the values never fit on the node (`Infeasible`), or puts them off (`Deferred`) for more than 10 seconds, the agent takes them back, and tries again every 30 minutes. That ends too: a change that not even one pod could try has failed after an hour, and new pods don't get it. The message says why, for example that the node has no room for more. One that only misses some pods has failed after 24 hours. It says how many pods have the values and why the others don't. Changes that somebody approved go on trying where new pods get the values from an admission policy.
 
 #### Turn it on
 
@@ -117,7 +117,7 @@ Only `kubectl` can end a stop that was made this way: the same command with `"st
 **Room on the nodes.** To see if a node has room for more, the agent has to list the nodes and the pods of all namespaces. That permission is in `config/agent/nodes_role.yaml`. Without it, the notice `NodesNotReadable` says what doesn't happen:
 
 - Up to Kubernetes 1.37, the agent tries. If there is no room, it takes the new values back from the pod.
-- From 1.38 on, Kubernetes can evict other pods to make room, so running pods don't get higher requests. New pods still do.
+- From 1.38 on, Kubernetes can evict other pods to make room, so running pods don't get higher requests. No pod can try such a change then, so new pods don't get it either, and it fails after an hour. Give the agent the permission.
 
 When a node has no room, the notice is `NoRoom`. The agent tries again every 30 minutes.
 
