@@ -91,8 +91,9 @@ func TestPoll_Forwarded(t *testing.T) {
 		next, err := f.poll(t.Context(), signed, all, f.db.InTx)
 		require.NoError(t, err)
 		assert.Equal(t, time.Minute, next)
-		titles := []string{}
-		for _, a := range f.list() {
+		list := f.list()
+		titles := make([]string, 0, len(list))
+		for _, a := range list {
 			titles = append(titles, a.Title)
 		}
 		assert.ElementsMatch(t, []string{"Something is wrong with 1", "another"}, titles)

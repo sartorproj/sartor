@@ -356,7 +356,7 @@ func TestNoLoop_Polling(t *testing.T) {
 	complete := func(n int) func() bool {
 		return func() bool { return len(linked()) == n && !slices.Contains(linked(), "") }
 	}
-	ids := []string{}
+	ids := make([]string, 0, 2)
 	for _, name := range []string{"Checkout", "Search"} {
 		w.fire(name)
 		w.run()
