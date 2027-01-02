@@ -159,7 +159,7 @@ Components use only these. A theme is a list of references into the palette, so 
 |-|-|-|-|
 | `chart-usage` | Usage | `tape.500` `#0892c4` | `tape.400` `#4caddb` |
 | `chart-area` | Below its line | `tape.50` `#eef7fd` | `tape.950` `#11232c` |
-| `chart-requested` | Requested now in charts and bars, event markers | `neutral.875` `#191917` | `neutral.100` `#f1f0ee` |
+| `chart-strong` | Labels of lines, the total of a bar chart, and events in charts | `neutral.875` `#191917` | `neutral.100` `#f1f0ee` |
 | `chart-limit` | Limit, dotted | `neutral.500` `#8c8b87` | `neutral.500` `#8c8b87` |
 | `chart-bar` | What is requested | `neutral.500` `#8c8b87` | `neutral.550` `#757471` |
 | `chart-frees` | What can be freed | `green.500` `#007d4d` | `green.300` `#8fdfb1` |

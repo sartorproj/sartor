@@ -35,15 +35,15 @@ Seen in the running UI with its mock data.
 
 | Journey | Clicks now | new | Words now | new |
 |---------|-----------:|----:|----------:|----:|
-| 1. On-call: why does it fire, and is there a fix? | 1 | 0 | 798 | 331 |
-| 2. Service owner: is it the right size? | 4 | 2 | 1,786 | 691 |
-| 3. Service owner: how was it calculated? | 4 | 4 | 1,786 | 1,126 |
-| 4. Approver: what changes? | 2 | 1 | 1,694 | 868 |
-| 5. Platform: what saves most in a namespace? | 2 | 2 | 3,205 | 609 |
-| 6. Platform: which fix frees a node? | 1 | 2 | 978 | 548 |
-| 7. Platform: follow more workloads | 3 | 2 | 1,664 | 781 |
+| 1. On-call: why does it fire, and is there a fix? | 1 | 0 | 798 | 312 |
+| 2. Service owner: is it the right size? | 4 | 2 | 1,786 | 676 |
+| 3. Service owner: how was it calculated? | 4 | 4 | 1,786 | 1,113 |
+| 4. Approver: what changes? | 2 | 1 | 1,694 | 836 |
+| 5. Platform: what saves most in a namespace? | 2 | 2 | 3,205 | 606 |
+| 6. Platform: which fix frees a node? | 1 | 2 | 978 | 532 |
+| 7. Platform: follow more workloads | 3 | 2 | 1,664 | 776 |
 | 8. Admin: connect GitHub | 1, a read-only status | 2 and the form | 575 | 187 |
-| 9. Admin: turn on sign-in | Not in the UI | 5 and the form | | 417 |
+| 9. Admin: turn on sign-in | Not in the UI | 5 and the form | | 425 |
 
 Journey 6 needs one click more. In exchange the list shows only what to do, and the panel has the change and the button for the pull request.
 

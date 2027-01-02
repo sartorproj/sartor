@@ -59,11 +59,11 @@ const ON_COLOR = [
   ...SOFT.flatMap((b) => [['foreground', b], ['muted-foreground', b], ['link', b]]),
 ];
 const UI_SURFACES = ['background', 'panel', 'popover', 'sunk'];
-const UI = ['input', 'ring', 'chart-usage', 'chart-requested', 'chart-limit', 'chart-bar', 'chart-frees', 'chart-adds', 'success-mark', 'warning-mark', 'danger-mark'];
+const UI = ['input', 'ring', 'chart-usage', 'chart-strong', 'chart-limit', 'chart-bar', 'chart-frees', 'chart-adds', 'success-mark', 'warning-mark', 'danger-mark'];
 const DECORATION = ['border', 'line', 'chart-grid', 'chart-area', 'chart-track', 'disabled-foreground'];
 // Areas and lines that only their colour and a label tell apart, and pairs that always have an icon and a word too.
-const APART = [['chart-frees', 'chart-adds'], ['frees', 'adds'], ['chart-usage', 'chart-requested'], ['chart-usage', 'frees'], ['chart-usage', 'adds'], ['chart-requested', 'frees'], ['chart-requested', 'adds'], ['chart-bar', 'chart-requested'], ['chart-bar', 'chart-frees'], ['chart-bar', 'chart-adds'], ['chart-usage', 'chart-frees'], ['chart-usage', 'chart-bar']];
-const WITH_ICON = [['success', 'danger'], ['success', 'warning'], ['warning', 'danger'], ['warning', 'adds'], ['warning-mark', 'chart-adds'], ['success-mark', 'danger-mark'], ['success-mark', 'warning-mark'], ['warning-mark', 'danger-mark'], ['link', 'success'], ['chart-requested', 'chart-limit'], ['success-soft', 'danger-soft'], ['success-soft', 'warning-soft'], ['warning-soft', 'danger-soft'], ['selected', 'success-soft']];
+const APART = [['chart-frees', 'chart-adds'], ['frees', 'adds'], ['chart-usage', 'chart-strong'], ['chart-usage', 'frees'], ['chart-usage', 'adds'], ['chart-strong', 'frees'], ['chart-strong', 'adds'], ['chart-bar', 'chart-strong'], ['chart-bar', 'chart-frees'], ['chart-bar', 'chart-adds'], ['chart-usage', 'chart-frees'], ['chart-usage', 'chart-bar']];
+const WITH_ICON = [['success', 'danger'], ['success', 'warning'], ['warning', 'danger'], ['warning', 'adds'], ['warning-mark', 'chart-adds'], ['success-mark', 'danger-mark'], ['success-mark', 'warning-mark'], ['warning-mark', 'danger-mark'], ['link', 'success'], ['chart-strong', 'chart-limit'], ['success-soft', 'danger-soft'], ['success-soft', 'warning-soft'], ['warning-soft', 'danger-soft'], ['selected', 'success-soft']];
 const MINIMUM = { text: 4.5, ui: 3, apart: 11 };
 
 let failed = 0;

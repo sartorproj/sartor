@@ -54,7 +54,7 @@ WCAG 2.2 AA for what isn't text: at least 3.
 | `input` | 3.41 | 3.41 | 3.41 | 3.15 |
 | `ring` | 3.55 | 3.55 | 3.55 | 3.28 |
 | `chart-usage` | 3.55 | 3.55 | 3.55 | 3.28 |
-| `chart-requested` | 17.61 | 17.61 | 17.61 | 16.26 |
+| `chart-strong` | 17.61 | 17.61 | 17.61 | 16.26 |
 | `chart-limit` | 3.41 | 3.41 | 3.41 | 3.15 |
 | `chart-bar` | 3.41 | 3.41 | 3.41 | 3.15 |
 | `chart-frees` | 5.20 | 5.20 | 5.20 | 4.80 |
@@ -84,12 +84,12 @@ The distance (CIEDE2000) as people with each kind of colour blindness see it, si
 |---|---:|---:|---:|---:|
 | `chart-frees` and `chart-adds` | 52.96 | 11.05 | 23.55 | 59.74 |
 | `frees` and `adds` | 48.51 | 11.09 | 20.69 | 54.54 |
-| `chart-usage` and `chart-requested` | 44.43 | 46.60 | 42.49 | 47.40 |
+| `chart-usage` and `chart-strong` | 44.43 | 46.60 | 42.49 | 47.40 |
 | `chart-usage` and `frees` | 38.89 | 41.00 | 37.61 | 23.02 |
 | `chart-usage` and `adds` | 50.61 | 49.51 | 50.60 | 57.31 |
-| `chart-requested` and `frees` | 30.13 | 25.01 | 20.88 | 29.57 |
-| `chart-requested` and `adds` | 38.51 | 31.95 | 38.86 | 38.09 |
-| `chart-bar` and `chart-requested` | 39.56 | 39.49 | 39.61 | 39.55 |
+| `chart-strong` and `frees` | 30.13 | 25.01 | 20.88 | 29.57 |
+| `chart-strong` and `adds` | 38.51 | 31.95 | 38.86 | 38.09 |
+| `chart-bar` and `chart-strong` | 39.56 | 39.49 | 39.61 | 39.55 |
 | `chart-bar` and `chart-frees` | 26.29 | 16.60 | 16.31 | 26.69 |
 | `chart-bar` and `chart-adds` | 26.65 | 22.83 | 23.90 | 26.26 |
 | `chart-usage` and `chart-frees` | 37.20 | 38.67 | 36.17 | 14.23 |
@@ -110,7 +110,7 @@ Some of these look alike to some people, or to everybody. That is why none of th
 | `success-mark` and `warning-mark` | 41.07 | 15.43 | 24.98 | 51.65 |
 | `warning-mark` and `danger-mark` | 31.76 | 15.73 | 5.87 | 12.33 |
 | `link` and `success` | 32.27 | 33.21 | 31.13 | 8.69 |
-| `chart-requested` and `chart-limit` | 39.56 | 39.49 | 39.61 | 39.55 |
+| `chart-strong` and `chart-limit` | 39.56 | 39.49 | 39.61 | 39.55 |
 | `success-soft` and `danger-soft` | 23.54 | 2.87 | 1.32 | 25.16 |
 | `success-soft` and `warning-soft` | 16.74 | 4.58 | 7.10 | 24.13 |
 | `warning-soft` and `danger-soft` | 10.03 | 6.91 | 5.82 | 1.57 |
@@ -168,7 +168,7 @@ WCAG 2.2 AA for what isn't text: at least 3.
 | `input` | 4.18 | 4.04 | 3.77 | 3.90 |
 | `ring` | 7.73 | 7.47 | 6.97 | 7.22 |
 | `chart-usage` | 7.73 | 7.47 | 6.97 | 7.22 |
-| `chart-requested` | 17.17 | 16.57 | 15.46 | 16.02 |
+| `chart-strong` | 17.17 | 16.57 | 15.46 | 16.02 |
 | `chart-limit` | 5.73 | 5.53 | 5.16 | 5.35 |
 | `chart-bar` | 4.18 | 4.04 | 3.77 | 3.90 |
 | `chart-frees` | 12.44 | 12.00 | 11.20 | 11.61 |
@@ -198,12 +198,12 @@ The distance (CIEDE2000) as people with each kind of colour blindness see it, si
 |---|---:|---:|---:|---:|
 | `chart-frees` and `chart-adds` | 48.45 | 20.17 | 18.01 | 57.82 |
 | `frees` and `adds` | 42.89 | 11.59 | 11.97 | 52.26 |
-| `chart-usage` and `chart-requested` | 28.69 | 25.03 | 29.71 | 30.66 |
+| `chart-usage` and `chart-strong` | 28.69 | 25.03 | 29.71 | 30.66 |
 | `chart-usage` and `frees` | 34.30 | 35.24 | 34.08 | 11.96 |
 | `chart-usage` and `adds` | 44.48 | 38.03 | 44.56 | 53.61 |
-| `chart-requested` and `frees` | 24.14 | 14.29 | 12.18 | 24.81 |
-| `chart-requested` and `adds` | 26.27 | 23.83 | 22.74 | 27.68 |
-| `chart-bar` and `chart-requested` | 34.82 | 34.86 | 34.79 | 34.83 |
+| `chart-strong` and `frees` | 24.14 | 14.29 | 12.18 | 24.81 |
+| `chart-strong` and `adds` | 26.27 | 23.83 | 22.74 | 27.68 |
+| `chart-bar` and `chart-strong` | 34.82 | 34.86 | 34.79 | 34.83 |
 | `chart-bar` and `chart-frees` | 35.67 | 31.39 | 27.91 | 36.48 |
 | `chart-bar` and `chart-adds` | 29.55 | 23.22 | 28.64 | 29.49 |
 | `chart-usage` and `chart-frees` | 34.30 | 35.24 | 34.08 | 11.96 |
@@ -224,7 +224,7 @@ Some of these look alike to some people, or to everybody. That is why none of th
 | `success-mark` and `warning-mark` | 39.83 | 12.87 | 17.00 | 54.89 |
 | `warning-mark` and `danger-mark` | 32.38 | 20.25 | 11.11 | 14.77 |
 | `link` and `success` | 29.57 | 30.66 | 28.77 | 6.16 |
-| `chart-requested` and `chart-limit` | 26.65 | 26.69 | 26.62 | 26.64 |
+| `chart-strong` and `chart-limit` | 26.65 | 26.69 | 26.62 | 26.64 |
 | `success-soft` and `danger-soft` | 31.67 | 2.73 | 3.94 | 34.53 |
 | `success-soft` and `warning-soft` | 19.99 | 5.05 | 7.67 | 27.86 |
 | `warning-soft` and `danger-soft` | 12.83 | 6.33 | 3.79 | 6.17 |
