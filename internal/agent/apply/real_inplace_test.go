@@ -272,7 +272,7 @@ func TestReal_InPlace(t *testing.T) {
 		r.reaches("Deployment/huge", failed)
 		e := r.entryOf("huge")
 		t.Log(e.Reason, e.Message)
-		assert.Equal(t, reasonIncomplete, e.Reason)
+		assert.Equal(t, autoscalingv1alpha1.AppliedResizeNotPossible, e.Reason)
 		assert.False(t, e.Active, "no pod has shown that the values are good, so new ones don't get them")
 		p := r.have("huge", 1, git)[0]
 		assert.Zero(t, restarts(&p))

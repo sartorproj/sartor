@@ -325,6 +325,8 @@ type PRDescriptionOptions struct {
 	// Undetected holds the containers of the pull request that have a cpu limit
 	// and whose throttling is unknown.
 	Undetected []string
+	// Untried says why no pod could try the values, when the agent should have let one.
+	Untried string
 	// GitOps has the reasons why a merge may not reach the workload.
 	GitOps []string
 }
@@ -424,6 +426,9 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	}
 	fmt.Fprintf(&buf, "- **Containers modified:** %d\n\n", len(updates))
 
+	if opts.Untried != "" {
+		fmt.Fprintf(&buf, "> [!WARNING]\n> **No pod has tried these values.** The agent was to try them in a running pod first, but the resize wasn't possible: %s\n>\n> After a merge, new pods start with values that nothing has tested.\n\n", opts.Untried)
+	}
 	buf.WriteString(throttlingWarning(opts.Undetected, wording))
 
 	writeSkipped(&buf, opts.Skipped)

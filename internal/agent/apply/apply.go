@@ -226,7 +226,7 @@ func (a *Applier) visit(ctx context.Context, namespace string) (busy bool, err e
 		return true, err
 	}
 	if record.Stopped {
-		return false, nil
+		return false, a.hold(ctx, record)
 	}
 	var errs []error
 	for _, k := range inOrder(record.Workloads) {
@@ -240,6 +240,21 @@ func (a *Applier) visit(ctx context.Context, namespace string) (busy bool, err e
 		}
 	}
 	return busy, errors.Join(errs...)
+}
+
+// hold notes that begun changes may not go on while everything is stopped.
+func (a *Applier) hold(ctx context.Context, record *autoscalingv1alpha1.AppliedResources) error {
+	held := false
+	for k, e := range record.Workloads {
+		if e.StartedAt != nil && !final(e.Phase) && e.HeldSince == nil {
+			hold(&e, a.now())
+			record.Workloads[k], held = e, true
+		}
+	}
+	if !held {
+		return nil
+	}
+	return a.save(ctx, record)
 }
 
 // inOrder puts the change first that ends first.
@@ -319,7 +334,7 @@ func (a *Applier) nodesHidden() string {
 	text := "The agent may not list the nodes and the pods of all namespaces, so it can't see if a node has room for more. "
 	if a.evicts {
 		text += "Running pods don't get more requests, because this version of Kubernetes can evict others for that. " +
-			"Such values come with the next new pod. "
+			"Such values don't come with new pods either before a pod has tried them. "
 	} else {
 		text += "It tries, and takes the values back when there is no room. "
 	}

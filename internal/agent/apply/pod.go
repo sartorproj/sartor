@@ -19,6 +19,7 @@ package apply
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -43,9 +44,17 @@ const (
 	reasonNotRunning   = "NotRunning"
 	reasonNoAnswer     = "NoAnswer"
 	reasonOldNode      = "NodeCannotResize"
+	// reasonInfeasible is that of a node that can never give a pod the values.
+	reasonInfeasible = "Infeasible"
 	// reasonStays is that of a request that the node can't grant and Kubernetes doesn't let
 	// the agent take back.
 	reasonStays = "RequestStays"
+	// reasonNodeGone is that the node of a pod doesn't exist any more. The pod is replaced then,
+	// so it is an interruption, not a node that can never give it the values.
+	reasonNodeGone = "NodeGone"
+	// reasonResizeAskFailed is that the agent couldn't ask for a change, for example because
+	// Kubernetes didn't answer. It is not a refusal, and the pod is tried again later.
+	reasonResizeAskFailed = "ResizeAskFailed"
 )
 
 // podValues are what the containers of a pod should have now.
@@ -141,6 +150,16 @@ const (
 	resizeImpossible
 	resizeFailed
 )
+
+// resizeMessage is what the kubelet says about a change that it hasn't made.
+func resizeMessage(p *corev1.Pod) string {
+	for _, t := range []corev1.PodConditionType{corev1.PodResizePending, corev1.PodResizeInProgress} {
+		if c := condition(p, t); c != nil && c.Status == corev1.ConditionTrue && c.Message != "" {
+			return strings.Join(strings.Fields(c.Message), " ")
+		}
+	}
+	return ""
+}
 
 // resizing returns what the last change of a pod has come to, and since when.
 func resizing(p *corev1.Pod) (resize, time.Time) {

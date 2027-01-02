@@ -150,6 +150,17 @@ type ChangeApplied struct {
 	// Since is when the last step was made.
 	// +optional
 	Since *metav1.Time `json:"since,omitempty"`
+	// TriedAt is when a pod had run with all values for long enough, and was ready.
+	// +optional
+	TriedAt *metav1.Time `json:"triedAt,omitempty"`
+	// Wanted is how many pods should have the values, from the agent. Zero when the agent
+	// hasn't said it, or an agent of an earlier version hasn't said it any more.
+	// +optional
+	Wanted int32 `json:"wanted,omitempty"`
+	// Untried is true while no pod is known to have run with the values, however short that was.
+	// An agent of an earlier version doesn't say it, so it is false then too.
+	// +optional
+	Untried bool `json:"untried,omitempty"`
 	// Over is true when the agent doesn't have the change any more, so nothing can become
 	// of it.
 	// +optional

@@ -127,6 +127,12 @@ spec:
                   description: ActiveAt is since when they get those of this change.
                   format: date-time
                   type: string
+                askedPod:
+                  description: |-
+                    AskedPod is the UID of the pod that was asked to try the values first. It is in the record
+                    before that pod is changed, so that another agent knows that a pod may have had them even
+                    when it never saw it with them.
+                  type: string
                 automatic:
                   description: Automatic is true when a policy allowed the change,
                     and no person approved it.
@@ -312,6 +318,17 @@ spec:
                     the values of changes before. Running out of memory always does.
                   format: date-time
                   type: string
+                heldSeconds:
+                  description: |-
+                    HeldSeconds is how long it was held before that. Neither counts towards the time that it
+                    has to find a pod that does well.
+                  format: int64
+                  type: integer
+                heldSince:
+                  description: HeldSince is since when a begun change may not go on,
+                    for example because of a pause.
+                  format: date-time
+                  type: string
                 live:
                   format: int32
                   type: integer
@@ -383,9 +400,20 @@ spec:
                     pods got the values.
                   format: date-time
                   type: string
+                triedAt:
+                  description: |-
+                    TriedAt is when a pod had run with all values of this change for long enough, and was
+                    ready. Values that only new pods can get are active before that.
+                  format: date-time
+                  type: string
                 uid:
                   description: UID is that of the workload.
                   type: string
+                untried:
+                  description: |-
+                    Untried is true from the beginning of a change until a pod runs with its values, however
+                    short that is.
+                  type: boolean
                 wanted:
                   description: |-
                     Wanted is how many pods there should be, and Live how many of them have the

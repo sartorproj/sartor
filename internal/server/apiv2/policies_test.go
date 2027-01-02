@@ -384,6 +384,31 @@ func TestEffectiveSettings_NobodyApproves(t *testing.T) {
 	assert.Contains(t, codesOf(e), policies.BlockSignInRequired)
 }
 
+// TestEffectiveSettings_InGitInstead has an automatic policy and an agent that can't change pods.
+func TestEffectiveSettings_InGitInstead(t *testing.T) {
+	db := databasetest.New(t)
+	tl := tailoring("", "apps", "web")
+	tl.Spec.WriteBack = autoscalingv1alpha1.WriteBackConfig{Repository: "acme/web", Path: "web.yaml", Type: autoscalingv1alpha1.WriteBackTypeRaw}
+	east := fleettest.NewCluster(t, db, "east", tl, bareDeployment("web", nil))
+	_, _, err := policies.NewStore(db).Put(t.Context(), access.Everything(), "auto", policies.Condition{}, policies.Content{
+		Priority: 1, Enabled: true, Settings: policies.Settings{ApplyWith: new(policies.ApplyWithAgent), ApplyAutomatically: new(true)},
+	})
+	require.NoError(t, err)
+	c := newPolicyTester(t, db, prometheus(t))
+	east.Set(t, "capabilities = array_append(capabilities, 'apply/v1'), kubernetes_version = 'v1.37.0'")
+	admin := newKey(t, db, access.Admin)
+	var e EffectiveSettings
+	c.get(webOf("east")+"/effective-settings", &e, admin...)
+	assert.Equal(t, ApplyWith(policies.ApplyWithAgent), e.Writes.ApplyWith)
+	assert.Equal(t, new(true), e.Writes.Automatic)
+
+	east.Set(t, "capabilities = array_remove(capabilities, 'apply/v1')")
+	e = EffectiveSettings{}
+	c.get(webOf("east")+"/effective-settings", &e, admin...)
+	assert.Equal(t, ApplyWith(policies.ApplyWithPullRequest), e.Writes.ApplyWith)
+	assert.Nil(t, e.Writes.Automatic)
+}
+
 // TestPolicies_DatabaseAway checks that nothing is answered or saved with an old or an
 // empty set of policies while the database is away.
 func TestPolicies_DatabaseAway(t *testing.T) {
