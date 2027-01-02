@@ -61,6 +61,11 @@ func (i *instance) Poll(ctx context.Context, from integration.PollFrom) (integra
 	if err != nil {
 		return integration.PollPage{}, err
 	}
+	if from.Cursor == "" {
+		i.mu.Lock()
+		i.unreadable = nil
+		i.mu.Unlock()
+	}
 	if kind == cursorOpen {
 		return i.pollOpen(ctx, offset)
 	}
@@ -120,11 +125,28 @@ func (i *instance) list(ctx context.Context, path string, query url.Values, offs
 	return page, offset + n, nil
 }
 
+// count counts an incident that can't be read, once in a pass.
+func (i *instance) count(page *integration.PollPage, id string) {
+	if id != "" {
+		i.mu.Lock()
+		if i.unreadable == nil {
+			i.unreadable = map[string]bool{}
+		}
+		if i.unreadable[id] {
+			i.mu.Unlock()
+			return
+		}
+		i.unreadable[id] = true
+		i.mu.Unlock()
+	}
+	page.Unreadable++
+}
+
 // add takes one incident of a page.
-func add(page *integration.PollPage, c incident) {
+func (i *instance) add(page *integration.PollPage, c incident) {
 	s, ok := apiSignal(c)
 	if !ok {
-		page.Unreadable++
+		i.count(page, c.ID)
 		return
 	}
 	if u, err := url.Parse(s.SourceURL); err == nil && page.Account == "" {
@@ -152,10 +174,14 @@ func (i *instance) pollOpen(ctx context.Context, offset int) (integration.PollPa
 	for _, raw := range rows(answer.Incidents) {
 		var c incident
 		if json.Unmarshal(raw, &c) != nil {
-			page.Unreadable++
+			var ref struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(raw, &ref)
+			i.count(&page, ref.ID)
 			continue
 		}
-		add(&page, c)
+		i.add(&page, c)
 	}
 	switch {
 	case next == 0:
@@ -199,7 +225,17 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset int, un
 			Incident  *incident   `json:"incident"`
 		}
 		if json.Unmarshal(raw, &entry) != nil {
-			page.Unreadable++
+			var ref struct {
+				Incident *struct {
+					ID string `json:"id"`
+				} `json:"incident"`
+			}
+			_ = json.Unmarshal(raw, &ref)
+			id := ""
+			if ref.Incident != nil {
+				id = ref.Incident.ID
+			}
+			i.count(&page, id)
 			continue
 		}
 		if at := entry.CreatedAt.Time; at != nil {
@@ -215,7 +251,7 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset int, un
 			page.Changed = append(page.Changed, c.ID)
 		default:
 			seen[c.ID] = true
-			add(&page, *c)
+			i.add(&page, *c)
 		}
 	}
 	switch {

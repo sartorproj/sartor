@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -96,6 +97,10 @@ type instance struct {
 	// listing keeps lists from taking what PagerDuty allows for everything else.
 	listing *rate.Limiter
 	pages   *hosted.Pages
+	// unreadable are the ids already counted in this pass, because the same incident
+	// is in both lists and many times in the log entries.
+	mu         sync.Mutex
+	unreadable map[string]bool
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {

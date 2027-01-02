@@ -333,7 +333,10 @@ func (a *Alerts) stale(ctx context.Context, receiver string) (list []question, e
 // incident. The links of alerts go to what sent them. elsewhere means that the incident was
 // read from another account than the last ones.
 func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wanted, elsewhere bool, link string, err error) {
-	what, from := "s.source_url, s.account <> '' AND EXISTS (SELECT FROM incident_polls p WHERE p.receiver = s.receiver AND p.account NOT IN ('', s.account))", askableIncidents+" AND s.external_id = $3"
+	// An incident read by polling knows its account. One that only came by webhook doesn't, but
+	// its link does when the account is the host of it, as with PagerDuty. incident.io warns
+	// nobody: its accounts have one host.
+	what, from := "s.source_url, EXISTS (SELECT FROM incident_polls p WHERE p.receiver = s.receiver AND p.account NOT IN ('', s.account) AND (s.account <> '' OR p.account NOT LIKE '%/%' AND s.source_url <> '' AND lower(split_part(s.source_url, '/', 3)) <> p.account))", askableIncidents+" AND s.external_id = $3"
 	if n.kind == integration.AlertSignal {
 		what, from = "'', false", askableAlerts+" AND s.fingerprint = $3"
 	}

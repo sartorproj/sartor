@@ -781,6 +781,37 @@ func TestPoll_AnotherAccount(t *testing.T) {
 	assert.True(t, h.incidents()["PUBLIC"].Restricted)
 }
 
+// accountUnknown is a service whose pages don't say which account they are from, as
+// incident.io's are when asking for the account fails.
+type accountUnknown struct{ integration.Poller }
+
+func (a accountUnknown) Poll(ctx context.Context, from integration.PollFrom) (integration.PollPage, error) {
+	page, err := a.Poller.Poll(ctx, from)
+	page.Account = ""
+	return page, err
+}
+
+// While the account of the key isn't known, incidents of the account from before stay as
+// they are. A page that doesn't name its account doesn't prove that the service doesn't
+// have them any more.
+func TestPoll_AccountUnknown(t *testing.T) {
+	h, l := polling(t, false)
+	h.account = "https://app.example.com/one"
+	l.set("A", "live", 2*time.Hour, time.Hour)
+	h.polled()
+	n, l2 := polling(t, false)
+	l2.set("B", "live", 2*time.Hour, time.Hour)
+	after := New(Options{DB: h.db, Integrations: n.Integrations, Log: h.Options.Log})
+	after.asking[incidentIO].settled, after.asking[incidentIO].backoff = 0, time.Millisecond
+	_, err := after.poll(t.Context(), incidentIO, accountUnknown{n.service()}, h.db.InTx)
+	require.NoError(t, err)
+	assert.False(t, after.asking[incidentIO].proven.Load(), "the account of the key isn't known")
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours' WHERE external_id = 'A'")
+	after.asking[incidentIO].addStale(t.Context())
+	after.asking[incidentIO].all(t.Context())
+	assert.False(t, h.incidents()["A"].Restricted)
+}
+
 // A service whose pages are from several accounts can't be read, but that has an end.
 func TestPoll_SeveralAccounts(t *testing.T) {
 	h, _ := polling(t, false)

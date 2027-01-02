@@ -274,8 +274,10 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 		}
 	}
 	// Without deliveries, all incidents are from lists like this one, so those that the
-	// service doesn't have are gone. Otherwise they can be from another account.
-	if d := a.doors[receiver]; err == nil && len(list) > 0 && a.asking[receiver] != nil && !integration.Receives(d.receiver) {
+	// service doesn't have are gone. Otherwise they can be from another account. Unless the
+	// account is known from before and this page doesn't say which one its incidents are
+	// from: then the key can be for another account while asking for it fails.
+	if d := a.doors[receiver]; err == nil && len(list) > 0 && a.asking[receiver] != nil && !integration.Receives(d.receiver) && (page.Account != "" || state.account == "") {
 		a.asking[receiver].proven.Store(true)
 	}
 	return err

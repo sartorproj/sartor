@@ -368,6 +368,40 @@ func TestPollPagerDuty_ScatteredFailures(t *testing.T) {
 	assert.Len(t, h.states(), 40)
 }
 
+// One incident that can't be read, in both lists and in many entries, is one incident.
+func TestPollPagerDuty_UnreadableCountedOnce(t *testing.T) {
+	h, l := pollingPagerDuty(t, false)
+	l.set("GOOD", "triggered", time.Hour, time.Minute)
+	for n := range 5 {
+		l.set("BAD", "triggered", time.Hour, time.Duration(n)*time.Minute)
+	}
+	l.incidents["BAD"]["title"] = 7
+	h.polled()
+	assert.Equal(t, map[string]string{"GOOD": "firing"}, h.states())
+	assert.Contains(t, h.result().PollMessage, "one incident can't be read")
+}
+
+// An incident that only came by webhook, from the account of its link, stays as it is
+// when only polling with the key of another account remains.
+func TestPollPagerDuty_WebhooksThenOtherAccount(t *testing.T) {
+	h := newHosted(t, ioSettings())
+	require.NoError(t, h.pd("invented-secret-1", "e1", "incident.triggered", time.Hour, object{
+		"id": "A", "status": "triggered", "title": "Checkout is down", "urgency": "high",
+		"created_at": ago(time.Hour), "html_url": "https://one.pagerduty.example.com/incidents/A"}))
+	o, l := pollingPagerDuty(t, false)
+	after := New(Options{DB: h.db, Integrations: o.Integrations, Log: h.Options.Log})
+	after.asking[pagerDuty].settled, after.asking[pagerDuty].backoff = 0, time.Millisecond
+	l.account = "two"
+	l.set("B", "triggered", time.Hour, time.Minute)
+	_, err := after.poll(t.Context(), pagerDuty, o.service(), h.db.InTx)
+	require.NoError(t, err)
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours' WHERE external_id = 'A'")
+	after.asking[pagerDuty].addStale(t.Context())
+	after.asking[pagerDuty].all(t.Context())
+	assert.False(t, h.incidents()["A"].Restricted, "the key of the other account can't know it")
+	assert.Equal(t, "Checkout is down", h.incidents()["A"].Title)
+}
+
 // What is from before the account was changed stays as it is, and the new one is read from
 // the beginning.
 func TestPollPagerDuty_AnotherAccount(t *testing.T) {
