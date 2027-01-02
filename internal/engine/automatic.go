@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -56,12 +57,12 @@ func AutomaticFailed(s *autoscalingv1alpha1.TailoringStatus) bool {
 	return a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible && !triedSameBefore(s.Changes, i)
 }
 
-// triedSameBefore reports whether a pod is known to have run with the values of changes[i], and
-// that change then failed or was undone.
+// triedSameBefore reports whether a pod is known to have run with about the same values as
+// changes[i], and that change then failed or was undone.
 func triedSameBefore(changes []autoscalingv1alpha1.ChangeRecord, i int) bool {
 	for _, c := range changes[i+1:] {
 		a := c.Applied
-		if a == nil || !a.Automatic || a.Untried || !SameTarget(c.Target, changes[i].Target) || !sameWritten(c.Written, changes[i].Written) {
+		if a == nil || a.Untried || !SameTarget(c.Target, changes[i].Target) || !nearWritten(c.Written, changes[i].Written) {
 			continue
 		}
 		switch a.Phase {
@@ -76,25 +77,34 @@ func triedSameBefore(changes []autoscalingv1alpha1.ChangeRecord, i int) bool {
 	return false
 }
 
-func sameWritten(a, b []autoscalingv1alpha1.ContainerResourcesRecord) bool {
+const nearPercent = 10
+
+func nearQuantity(a, b *resource.Quantity) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Cmp(*b) == 0 || !a.IsZero() && 100*math.Abs(b.AsApproximateFloat64()/a.AsApproximateFloat64()-1)+1e-9 < nearPercent
+}
+
+func nearWritten(a, b []autoscalingv1alpha1.ContainerResourcesRecord) bool {
 	if len(a) == 0 || len(a) != len(b) {
 		return false
 	}
 	for _, w := range a {
 		j := slices.IndexFunc(b, func(x autoscalingv1alpha1.ContainerResourcesRecord) bool { return x.Name == w.Name })
-		if j < 0 || !eqValues(w.Requests, b[j].Requests) || !eqValues(w.Limits, b[j].Limits) {
+		if j < 0 || !nearValues(w.Requests, b[j].Requests) || !nearValues(w.Limits, b[j].Limits) {
 			return false
 		}
 	}
 	return true
 }
 
-func eqValues(a, b *autoscalingv1alpha1.ResourceValues) bool {
-	eq := func(x, y *resource.Quantity) bool {
-		return x == nil && y == nil || x != nil && y != nil && x.Cmp(*y) == 0
-	}
+func nearValues(a, b *autoscalingv1alpha1.ResourceValues) bool {
 	a, b = orEmpty(a), orEmpty(b)
-	return eq(a.CPU, b.CPU) && eq(a.Memory, b.Memory)
+	return nearQuantity(a.CPU, b.CPU) && nearQuantity(a.Memory, b.Memory)
 }
 
 func orEmpty(v *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
@@ -104,10 +114,12 @@ func orEmpty(v *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.Resourc
 	return v
 }
 
-// untriedWhy says why no pod could try what a pull request with updates has, or "". It looks past
-// pull requests that weren't merged, because those didn't change any pod either. A pull request
-// with other values doesn't get the reason of an earlier change.
+// untriedWhy says why no pod could try what a pull request with updates has, or "". When the pull
+// request comes directly from the failed change, it always warns, even if the recommendation moved
+// slightly. When looking past pull requests that weren't merged, it only warns for about the same
+// values.
 func untriedWhy(s *autoscalingv1alpha1.TailoringStatus, updates []writer.ResourceUpdate) string {
+	skippedPR := false
 	for i := range s.Changes {
 		c := &s.Changes[i]
 		if c.OnlyTrigger() {
@@ -117,11 +129,12 @@ func untriedWhy(s *autoscalingv1alpha1.TailoringStatus, updates []writer.Resourc
 			if c.State == provider.StateMerged {
 				return ""
 			}
+			skippedPR = true
 			continue
 		}
 		a := c.Applied
 		if a.Phase == autoscalingv1alpha1.AppliedFailed && a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible &&
-			!triedSameBefore(s.Changes, i) && sameUpdates(c.Written, updates) {
+			!triedSameBefore(s.Changes, i) && (!skippedPR || nearUpdates(c.Written, updates)) {
 			return strings.Join(strings.Fields(strings.TrimPrefix(a.Message, autoscalingv1alpha1.AppliedNoneTried)), " ")
 		}
 		return ""
@@ -129,12 +142,12 @@ func untriedWhy(s *autoscalingv1alpha1.TailoringStatus, updates []writer.Resourc
 	return ""
 }
 
-func sameUpdates(written []autoscalingv1alpha1.ContainerResourcesRecord, updates []writer.ResourceUpdate) bool {
+func nearUpdates(written []autoscalingv1alpha1.ContainerResourcesRecord, updates []writer.ResourceUpdate) bool {
 	if len(written) == 0 || len(updates) == 0 {
 		return false
 	}
 	same := func(got, want *resource.Quantity) bool {
-		return got == nil || want != nil && got.Cmp(*want) == 0
+		return got == nil || want != nil && nearQuantity(want, got)
 	}
 	for _, u := range updates {
 		if u.Requests == nil && u.Limits == nil {
@@ -144,9 +157,9 @@ func sameUpdates(written []autoscalingv1alpha1.ContainerResourcesRecord, updates
 		if j < 0 {
 			return false
 		}
-		w := written[j]
-		if u.Requests != nil && (!same(u.Requests.CPU, w.Requests.CPU) || !same(u.Requests.Memory, w.Requests.Memory)) ||
-			u.Limits != nil && (!same(u.Limits.CPU, w.Limits.CPU) || !same(u.Limits.Memory, w.Limits.Memory)) {
+		req, lim := orEmpty(written[j].Requests), orEmpty(written[j].Limits)
+		if u.Requests != nil && (!same(u.Requests.CPU, req.CPU) || !same(u.Requests.Memory, req.Memory)) ||
+			u.Limits != nil && (!same(u.Limits.CPU, lim.CPU) || !same(u.Limits.Memory, lim.Memory)) {
 			return false
 		}
 	}

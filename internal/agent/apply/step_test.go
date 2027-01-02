@@ -1730,9 +1730,32 @@ func TestStep_KubeletErrorThenRollout(t *testing.T) {
 	assert.Equal(t, checking, s.e.Phase, s.e.Message)
 	s.run(65 * time.Minute)
 	assert.Equal(t, failed, s.e.Phase, s.e.Message)
-	assert.Equal(t, notPossibleP, s.e.Reason)
-	assert.Contains(t, s.e.Message, "runtime says no")
+	assert.Equal(t, reasonIncomplete, s.e.Reason)
+	assert.Zero(t, s.undone)
 	assert.True(t, s.e.Untried)
+}
+
+// A pod that was never changed (no room before) doesn't clear Untried when it is replaced.
+func TestStep_RefusedPodReplaced(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.refuse = reasonNoRoom
+	s.until(first)
+	s.step()
+	asked := s.e.AskedPod
+	require.NotEmpty(t, asked)
+	s.step()
+	assert.NotEqual(t, asked, s.e.AskedPod)
+	s.newPod()
+	s.until(failed)
+	assert.Equal(t, notPossibleP, s.e.Reason, s.e.Message)
+}
+
+// With many pods and Deferred on every node, expired blocks don't prevent ResizeNotPossible.
+func TestStep_ManyPodsDeferred(t *testing.T) {
+	s := newSim(t, 130, trialFrom, "400m//256Mi/256Mi")
+	s.full = true
+	s.until(failed)
+	assert.Equal(t, notPossibleP, s.e.Reason, s.e.Message)
 }
 
 // With many pods, some can always be tried again.

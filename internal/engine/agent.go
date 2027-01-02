@@ -401,7 +401,8 @@ func recordEntry(
 	if c.State == provider.StateClosed {
 		closeChange(c)
 	}
-	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason && before.Applied.TriedAt.Equal(c.Applied.TriedAt) {
+	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason &&
+		before.Applied.TriedAt.Equal(c.Applied.TriedAt) && before.Applied.Untried == c.Applied.Untried {
 		before.Applied = c.Applied // How many pods have the values isn't worth a new version.
 	}
 	return !equality.Semantic.DeepEqual(before, c)

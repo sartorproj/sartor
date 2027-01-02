@@ -443,11 +443,7 @@ func (s *stepper) checking() {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
 	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
-		if why, ok := s.resizeImpossible(); ok && e.Untried {
-			s.fail(autoscalingv1alpha1.AppliedResizeNotPossible, autoscalingv1alpha1.AppliedNoneTried+why)
-		} else {
-			s.fail(reasonIncomplete, noneTried(e, o.message))
-		}
+		s.fail(reasonIncomplete, noneTried(e, o.message))
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
 	case s.held() != nil:
@@ -647,8 +643,10 @@ type progress struct {
 	// coming says which pod is missing or isn't ready yet, so that it can perhaps be changed soon.
 	coming string
 	// open is true when a pod is missing, or isn't ready and could perhaps get the values later.
-	open  bool
-	notes notes
+	open bool
+	// unasked is true when a pod can be asked now and hasn't been tried before.
+	unasked bool
+	notes   notes
 	// before are the reasons of pods that can be tried again.
 	before notes
 }
@@ -778,7 +776,7 @@ func (s *stepper) first(p *progress) {
 		if over && s.memory != nil {
 			s.memory.triedLate = true
 		}
-		s.pods = []podWrite{pick(p)}
+		s.pods = []podWrite{s.pick(p)}
 		e.AskedPod = string(s.pods[0].pod.UID)
 	case !s.onlyRunning && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
 		s.activate() // A running pod can never get these values, so there is nothing to try.
@@ -787,27 +785,33 @@ func (s *stepper) first(p *progress) {
 	}
 }
 
-// pick returns a pod that can be tried now, a ready one if there is one.
-func pick(p *progress) podWrite {
-	w := p.can[0]
+// pick returns a pod that can be tried now, preferring one that hasn't been tried before and is ready.
+func (s *stepper) pick(p *progress) podWrite {
+	for _, wantReady := range []bool{true, false} {
+		for _, c := range p.can {
+			if _, seen := s.memory.blocked[c.pod.UID]; !seen && (!wantReady || ready(c.pod)) {
+				return c
+			}
+		}
+	}
 	for _, c := range p.can {
 		if ready(c.pod) {
 			return c
 		}
 	}
-	return w
+	return p.can[0]
 }
 
 // untried ends a change that no pod could try.
 func (s *stepper) untried(p *progress) {
 	all := notes{all: slices.Concat(p.notes.all, p.before.all)}
 	reason := reasonIncomplete
-	// Only when nothing can be tried any more is it known that a resize isn't possible. While a
-	// pod can still be asked, Sartor doesn't know that, so there is no pull request for it.
-	if s.decision.entry.Untried && !p.open && len(p.can) == 0 && all.onlyNotPossible() {
+	// Only when every pod has been asked is it known that a resize isn't possible. While an
+	// unasked pod can still be tried, Sartor doesn't know that, so there is no pull request for it.
+	if s.decision.entry.Untried && !p.open && !p.unasked && all.onlyNotPossible() {
 		reason = autoscalingv1alpha1.AppliedResizeNotPossible
 	}
-	s.fail(reason, noneTried(&s.decision.entry, cmp.Or(all.cause(), p.coming, all.first())))
+	s.fail(reason, noneTried(&s.decision.entry, cmp.Or(all.cause(), p.coming, all.first(), "The change couldn't be tried in time.")))
 }
 
 // noneTried begins a message about a change that, unless the entry says otherwise, no pod tried.
@@ -816,19 +820,6 @@ func noneTried(e *autoscalingv1alpha1.AppliedWorkload, cause string) string {
 		return autoscalingv1alpha1.AppliedNoneTried + cause
 	}
 	return cause
-}
-
-// resizeImpossible returns why a pod can't get the values because a node or Kubernetes won't let it.
-func (s *stepper) resizeImpossible() (string, bool) {
-	for i := range s.workload.pods {
-		p := &s.workload.pods[i]
-		if is, since := resizing(p); is == resizeImpossible || is == resizeFailed ||
-			is == resizeDeferred && s.now.Sub(since) >= s.deferred {
-			reason, message := notDone(p, is)
-			return cmp.Or(message, noteTexts[reason]), true
-		}
-	}
-	return "", false
 }
 
 // prove notes when a pod of this change has run with all values for long enough. A pod that
@@ -842,7 +833,7 @@ func (s *stepper) prove(p *progress) {
 		if ready(pod) && pod.Status.Phase == corev1.PodRunning {
 			if at, ok := s.shownSince(pod); ok && s.now.Sub(at) >= s.timing.first {
 				now := metav1.NewTime(s.now)
-				e.TriedAt = &now
+				e.TriedAt, e.Untried = &now, false
 				return
 			}
 		}
@@ -862,13 +853,7 @@ func (s *stepper) activate() {
 
 func (s *stepper) progress(goals map[string]values) progress {
 	var out progress
-	if asked := s.decision.entry.AskedPod; asked != "" {
-		// The pod that was asked to try the values is gone, and this agent never saw it refused
-		// or taken back: it may have had them. Say so, so that Git doesn't get them as untried.
-		if !slices.ContainsFunc(s.workload.pods, func(p corev1.Pod) bool { return string(p.UID) == asked }) {
-			s.decision.entry.Untried, s.decision.entry.AskedPod = false, ""
-		}
-	}
+	s.checkAskedGone()
 	if have := len(s.workload.pods); have < int(s.workload.wanted) {
 		out.coming, out.open = fmt.Sprintf("The workload has %d of %d pods.", have, s.workload.wanted), true
 	}
@@ -888,9 +873,11 @@ func (s *stepper) progress(goals map[string]values) progress {
 		blocked := known && s.now.Before(b.until)
 		switch {
 		case !mine || is == resizeDone:
+			s.clearAsked(p, mine, known, b)
 			if is == resizeDone && len(next) == 0 && len(reasons) == 0 {
 				out.live++
 				out.full = append(out.full, p)
+				s.noteCreated(p)
 				continue
 			}
 		case is == resizeImpossible, is == resizeDeferred && s.now.Sub(since) >= s.deferred, is == resizeFailed && s.now.Sub(since) >= s.unready:
@@ -917,12 +904,32 @@ func (s *stepper) progress(goals map[string]values) progress {
 		switch {
 		case len(next) > 0 && (ready(p) || !less):
 			out.can = append(out.can, podWrite{pod: p, next: next})
+			out.unasked = out.unasked || !known
 		case !ready(p):
 			out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
 			out.open = out.open || !anyNotPossible(append(reasons, b.reason))
 		}
 	}
 	return out
+}
+
+func (s *stepper) checkAskedGone() {
+	if asked := s.decision.entry.AskedPod; asked != "" &&
+		!slices.ContainsFunc(s.workload.pods, func(p corev1.Pod) bool { return string(p.UID) == asked }) {
+		s.decision.entry.Untried, s.decision.entry.AskedPod = false, ""
+	}
+}
+
+func (s *stepper) clearAsked(p *corev1.Pod, mine, known bool, b block) {
+	if !mine && s.decision.entry.AskedPod == string(p.UID) && (!known || b.reason != reasonResizeAskFailed) {
+		s.decision.entry.AskedPod = ""
+	}
+}
+
+func (s *stepper) noteCreated(p *corev1.Pod) {
+	if p.Annotations[AnnotationChange] == s.decision.entry.Change {
+		s.decision.entry.Untried = false
+	}
 }
 
 // hold notes why a pod couldn't get the values. It returns what it still can get now.
@@ -962,9 +969,6 @@ func notDone(p *corev1.Pod, is resize) (reason, message string) {
 
 // takeBack asks for what the pod has, so that a change doesn't happen later.
 func (s *stepper) takeBack(p *corev1.Pod, reason, message string) {
-	if s.decision.entry.AskedPod == string(p.UID) {
-		s.decision.entry.AskedPod = "" // The pod didn't get the values.
-	}
 	if back := actual(p, s.decision.entry.Containers); len(back) > 0 {
 		s.pods = append(s.pods, podWrite{pod: p, next: back, back: true})
 	}
