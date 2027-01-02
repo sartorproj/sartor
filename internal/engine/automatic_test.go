@@ -179,6 +179,25 @@ func TestAutomaticFailed(t *testing.T) {
 		"done":                   {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedDone)}, false},
 		"undone":                 {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedUndone)}, false},
 		"a pull request since":   {[]autoscalingv1alpha1.ChangeRecord{{PRNumber: 1}, failed}, false},
+		"begun trial failed with a final obstacle before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "400m"),
+			withWritten(because("HorizontalPodAutoscaler", nil)[0], "400m"),
+		}, false},
+		"same values expired before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			withWritten(because("Expired", nil)[0], "120m"),
+		}, true},
+		"approved values did badly before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			withWritten(change(false, autoscalingv1alpha1.AppliedUndone), "120m"),
+		}, false},
+		"one container of two did badly before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			{ID: "c0", Written: []autoscalingv1alpha1.ContainerResourcesRecord{
+				{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse("120m"))}}},
+				{Name: "side", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse("50m"))}}},
+			}, Applied: &autoscalingv1alpha1.ChangeApplied{Automatic: true, Phase: autoscalingv1alpha1.AppliedUndone}},
+		}, false},
 		"same values did badly before": {[]autoscalingv1alpha1.ChangeRecord{
 			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
 			withWritten(change(true, autoscalingv1alpha1.AppliedUndone), "120m"),
