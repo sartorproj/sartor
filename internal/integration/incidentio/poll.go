@@ -17,6 +17,7 @@ limitations under the License.
 package incidentio
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,34 +59,37 @@ func (i *instance) Poll(ctx context.Context, from integration.PollFrom) (integra
 		}
 		query.Set("after", from.Cursor)
 	}
-	for {
-		size := i.pageSize.Load()
-		query.Set("page_size", strconv.Itoa(int(size)))
-		page, err := i.list(ctx, "/v2/incidents?"+query.Encode())
-		if !errors.Is(err, safehttp.ErrTooLarge) || size == 1 {
-			return page, err
-		}
-		i.pageSize.CompareAndSwap(size, max(1, size/2))
+	page, err := i.list(ctx, query)
+	if err != nil {
+		return page, err
 	}
+	return page, nil
 }
 
-func (i *instance) list(ctx context.Context, path string) (page integration.PollPage, err error) {
-	if err := i.listing.Wait(ctx); err != nil {
-		return page, fmt.Errorf("%w: there was no time left to ask it", integration.ErrUnavailable)
-	}
+func (i *instance) list(ctx context.Context, query url.Values) (page integration.PollPage, err error) {
 	var answer struct {
 		Incidents *[]json.RawMessage `json:"incidents"`
 		Meta      struct {
 			After string `json:"after"`
 		} `json:"pagination_meta"`
 	}
-	if page.At, err = i.api.GetAt(ctx, path, &answer); err != nil {
+	at, start, err := i.pages.Get(ctx, maxPage, func(size int) (string, error) {
+		if err := i.listing.Wait(ctx); err != nil {
+			return "", fmt.Errorf("%w: there was no time left to ask it", integration.ErrUnavailable)
+		}
+		query.Set("page_size", strconv.Itoa(size))
+		return "/v2/incidents?" + query.Encode(), nil
+	}, &answer)
+	if id := firstID(start); errors.Is(err, safehttp.ErrTooLarge) && hosted.CheckID(id) == nil {
+		return integration.PollPage{At: at, Next: id, Unreadable: 1}, nil
+	}
+	if err != nil {
 		return page, err
 	}
 	if answer.Incidents == nil {
 		return page, hosted.ErrAnswer
 	}
-	page.Next = answer.Meta.After
+	page.At, page.Next = at, answer.Meta.After
 	for _, raw := range *answer.Incidents {
 		var c incident
 		if json.Unmarshal(raw, &c) != nil || c.ID == "" {
@@ -100,8 +104,40 @@ func (i *instance) list(ctx context.Context, path string) (page integration.Poll
 			page.Signals = append(page.Signals, s)
 		}
 	}
-	if page.Unreadable > 0 && page.Unreadable == len(*answer.Incidents) {
-		return page, hosted.ErrAnswer
-	}
 	return page, nil
+}
+
+// firstID returns the id of the first incident in the beginning of a list, or "".
+func firstID(start []byte) string {
+	d := json.NewDecoder(bytes.NewReader(start))
+	into := func(name string) bool {
+		if t, err := d.Token(); err != nil || t != json.Delim('{') {
+			return false
+		}
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return false
+			}
+			if key == name {
+				return true
+			}
+			var other json.RawMessage
+			if d.Decode(&other) != nil {
+				return false
+			}
+		}
+		return false
+	}
+	if !into("incidents") {
+		return ""
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return ""
+	}
+	var id string
+	if !into("id") || d.Decode(&id) != nil {
+		return ""
+	}
+	return id
 }

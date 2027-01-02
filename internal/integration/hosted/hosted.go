@@ -76,9 +76,14 @@ func (a *API) get(ctx context.Context, path string, into any, limit int) (at tim
 	}
 	r.Header = a.header.Clone()
 	answer, err := a.client.DoUpTo(r, limit)
+	if answer != nil {
+		at, _ = http.ParseTime(answer.Header.Get("Date"))
+	}
 	if errors.Is(err, safehttp.ErrTooLarge) {
-		_, err = integration.Answered(nil, err)
-		return time.Time{}, answer.Body, err
+		if failed := integration.Answered(answer, nil); failed == nil {
+			return at, answer.Body, integration.Answered(nil, err)
+		}
+		err = nil // The page of an error says nothing about the size of what was asked for.
 	}
 	err = integration.Answered(answer, err)
 	var limited *integration.RateLimited
@@ -91,7 +96,6 @@ func (a *API) get(ctx context.Context, path string, into any, limit int) (at tim
 	if json.Unmarshal(answer.Body, into) != nil {
 		return time.Time{}, nil, ErrAnswer // The error of json can quote the answer.
 	}
-	at, _ = http.ParseTime(answer.Header.Get("Date"))
 	return at, nil, nil
 }
 

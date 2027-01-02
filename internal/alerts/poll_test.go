@@ -98,7 +98,9 @@ func (l *incidentList) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		all = all[:size]
 		meta["after"] = all[size-1]["id"]
 	}
-	assert.NoError(l.t, json.NewEncoder(w).Encode(object{"incidents": append([]object{}, all...), "pagination_meta": meta}))
+	body, err := json.Marshal(object{"incidents": append([]object{}, all...), "pagination_meta": meta})
+	assert.NoError(l.t, err)
+	_, _ = w.Write(body) // Nobody reads the rest of one that is too large.
 }
 
 // set adds an incident or replaces it. It was created and changed this long ago.
@@ -140,7 +142,7 @@ func polling(t *testing.T, both bool) (*hostedFixture, *incidentList) {
 }
 
 func (h *hostedFixture) service() integration.Poller {
-	p, ok := integration.Find[integration.Poller](h.Integrations, incidentIO)
+	p, ok := integration.Find[integration.Poller](h.Integrations, h.polls)
 	require.True(h.t, ok)
 	return p
 }
@@ -148,7 +150,7 @@ func (h *hostedFixture) service() integration.Poller {
 // polled polls once and returns when to do that again.
 func (h *hostedFixture) polled() time.Duration {
 	h.t.Helper()
-	next, err := h.poll(h.t.Context(), incidentIO, h.service(), h.db.InTx)
+	next, err := h.poll(h.t.Context(), h.polls, h.service(), h.db.InTx)
 	require.NoError(h.t, err)
 	return next
 }
@@ -157,7 +159,7 @@ func (h *hostedFixture) result() checks.Result {
 	h.t.Helper()
 	all, err := checks.New(h.Integrations, h.db, logr.Discard()).Results(h.t.Context())
 	require.NoError(h.t, err)
-	return all[incidentIO]
+	return all[h.polls]
 }
 
 func (h *hostedFixture) states() map[string]string {
@@ -592,4 +594,92 @@ func TestPoll_LaterPageRejected(t *testing.T) {
 		assert.Equal(t, n >= pollFailures-1, h.result().PollCode != "", n)
 	}
 	assert.Equal(t, integration.CodeRejected, h.result().PollCode)
+}
+
+// One incident that can't be read, or is too large, doesn't keep the others from coming.
+func TestPoll_LeavesOut(t *testing.T) {
+	h, l := polling(t, false)
+	for n := range 9 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.incidents[2]["incident_status"] = 7
+	l.incidents[5]["summary"] = strings.Repeat("x", 9<<20)
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Len(t, h.states(), 7)
+	r := h.result()
+	assert.Empty(t, r.PollCode)
+	assert.NotNil(t, r.LastPollAt)
+	assert.Contains(t, r.PollMessage, "Some incidents can be missing or out of date: 2 incidents can't be read (")
+
+	// That stays there for a day, because nobody reads an incident again that didn't change.
+	l.remove("I2")
+	l.remove("I5")
+	h.polled()
+	assert.Equal(t, r.PollMessage, h.result().PollMessage)
+	h.exec("UPDATE incident_polls SET missing_at = now() - interval '25 hours'")
+	h.polled()
+	assert.Empty(t, h.result().PollMessage)
+}
+
+// When nothing can be read, the service probably answers in another way now. Nothing may be
+// missing once Sartor understands that.
+func TestPoll_NothingReadable(t *testing.T) {
+	h, l := polling(t, false)
+	h.polled()
+	h.exec("UPDATE incident_polls SET since = now() - interval '3 days'")
+	l.perPage = 1
+	l.set("A", "live", 2*time.Hour, 50*time.Hour)
+	l.set("B", "live", 2*time.Hour, time.Hour)
+	status := l.incidents[0]["incident_status"]
+	l.incidents[0]["incident_status"], l.incidents[1]["incident_status"] = 7, 7
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Equal(t, integration.CodeUnavailable, h.result().PollCode)
+	h.polled()
+	l.incidents[0]["incident_status"], l.incidents[1]["incident_status"] = status, status
+	h.polled()
+	assert.Len(t, h.states(), 2)
+	assert.Empty(t, h.result().PollCode)
+	l.set("A", "live", 2*time.Hour, 0)
+	l.set("B", "live", 2*time.Hour, 0)
+	l.incidents[1]["incident_status"] = 7
+	h.polled()
+	assert.Contains(t, h.result().PollMessage, "one incident can't be read")
+}
+
+// A page that never can be read doesn't keep what is new from coming.
+func TestPoll_LaterPageUnreadable(t *testing.T) {
+	h, l := polling(t, false)
+	l.perPage = 2
+	for n := range 5 {
+		l.set(fmt.Sprintf("I%d", n), "live", time.Duration(n+1)*time.Hour, time.Minute)
+	}
+	l.during = func(int) int {
+		if l.asked[len(l.asked)-1] != " " {
+			return http.StatusBadGateway
+		}
+		return 0
+	}
+	for range pollFailures {
+		h.polled()
+	}
+	assert.Equal(t, integration.CodeUnavailable, h.result().PollCode)
+	l.requests()
+	l.set("NEW", "live", time.Minute, 0)
+	h.polled()
+	assert.Equal(t, " ", l.requests()[0], "it begins again")
+	assert.Contains(t, h.states(), "NEW")
+}
+
+type cutOff struct{ endless }
+
+func (cutOff) Poll(context.Context, integration.PollFrom) (integration.PollPage, error) {
+	return integration.PollPage{CutOff: true}, nil
+}
+
+func TestPoll_CutOff(t *testing.T) {
+	h, _ := polling(t, false)
+	_, err := h.poll(t.Context(), incidentIO, cutOff{}, h.db.InTx)
+	require.NoError(t, err)
+	assert.Empty(t, h.result().PollCode)
+	assert.Contains(t, h.result().PollMessage, "the service has more incidents than it lists")
 }

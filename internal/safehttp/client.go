@@ -18,6 +18,7 @@ package safehttp
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"

@@ -80,6 +80,11 @@ func TestClient_Do(t *testing.T) {
 		_, err = do(client, server.URL+path)
 		require.ErrorIs(t, err, ErrTooLarge, path)
 	}
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/exact", nil)
+	require.NoError(t, err)
+	got, err = client.DoUpTo(r, 10)
+	require.ErrorIs(t, err, ErrTooLarge)
+	assert.Len(t, got.Body, 10, "the beginning")
 	_, err = do(client, server.URL+"/cut?token=hunter2")
 	var problem *Error
 	require.ErrorAs(t, err, &problem)

@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/integrationtest"
@@ -112,7 +114,7 @@ func TestPoll(t *testing.T) {
 	sent := fake.Requests()
 	require.Len(t, sent, 2)
 	assert.Equal(t, "all", sent[0].URL.Query().Get("date_range"))
-	assert.Equal(t, "created_at:asc", sent[0].URL.Query().Get("sort_by"))
+	assert.Equal(t, "created_at:desc", sent[0].URL.Query().Get("sort_by"))
 	assert.Equal(t, []string{"triggered", "acknowledged"}, sent[0].URL.Query()["statuses[]"])
 	assert.Equal(t, "true", sent[1].URL.Query().Get("is_overview"))
 	assert.Equal(t, []string{"incidents"}, sent[1].URL.Query()["include[]"])
@@ -137,7 +139,7 @@ func TestPoll_Failures(t *testing.T) {
 		code   integration.Code
 	}{
 		{401, "", integration.CodeUnauthorized}, {403, "", integration.CodeUnauthorized}, {422, "", integration.CodeRejected}, {500, "", integration.CodeUnavailable},
-		{200, "<html>", integration.CodeUnavailable}, {200, "{}", integration.CodeUnavailable}, {200, `{"incidents": [{}]}`, integration.CodeUnavailable},
+		{200, "<html>", integration.CodeUnavailable}, {200, "{}", integration.CodeUnavailable}, {200, `{"incidents": [{}]}`, ""},
 	} {
 		status, body = c.status, c.body
 		_, err := i.Poll(t.Context(), integration.PollFrom{})
@@ -164,8 +166,9 @@ func TestPoll_LargeIncidents(t *testing.T) {
 	assert.Len(t, page.Signals, 25)
 	assert.Len(t, fake.Requests(), 3)
 	size = safehttp.MaxResponse
-	_, err = i.Poll(t.Context(), integration.PollFrom{})
-	require.ErrorIs(t, err, integration.ErrRejected)
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Len(t, page.Signals, 1, "one alone can be larger")
 }
 
 func TestPoll_PaginationAndCursors(t *testing.T) {
@@ -194,7 +197,7 @@ func TestPoll_PaginationAndCursors(t *testing.T) {
 	i.listing.SetLimit(1000)
 	since := *at("2026-03-04T04:00:00Z")
 
-	for _, bad := range []string{"bad", "open:-1", "open:10000", "log:abc", "log:0@not-a-time"} {
+	for _, bad := range []string{"bad", "open-1", "open:-1", "open:10000", "log:abc", "log:0@not-a-time"} {
 		_, err := i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: bad})
 		require.ErrorIs(t, err, integration.ErrRejected, bad)
 	}
@@ -206,7 +209,8 @@ func TestPoll_PaginationAndCursors(t *testing.T) {
 	page, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: "log:0@2026-03-04T05:05:00Z"})
 	require.NoError(t, err)
 	assert.Equal(t, "log:4@2026-03-04T05:05:00Z", page.Next)
-	assert.Equal(t, 2, page.Unreadable)
+	assert.Equal(t, 1, page.Unreadable)
+	assert.Equal(t, []string{"P3"}, page.Changed, "it only says that it changed")
 	assert.Len(t, page.Signals, 1)
 
 	page, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: "log:9999"})
@@ -215,4 +219,124 @@ func TestPoll_PaginationAndCursors(t *testing.T) {
 
 	_, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: "log:5"})
 	require.ErrorIs(t, err, integration.ErrUnavailable)
+}
+
+// logList has entries from the newest to the oldest, and refuses what PagerDuty refuses.
+type logList struct {
+	t                   *testing.T
+	times               []time.Time
+	exclusive, backward bool
+	large               int // the number of one that is too large, if not 0
+	queries             []string
+}
+
+func (l *logList) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	l.queries = append(l.queries, q.Get("offset")+"@"+q.Get("until"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if limit < 1 || limit > maxPage || limit+offset > maxOffset {
+		l.t.Errorf("PagerDuty refuses %d from %d", limit, offset)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	until, _ := time.Parse(time.RFC3339, q.Get("until"))
+	var all []string
+	for n := range l.times {
+		if l.backward {
+			n = len(l.times) - 1 - n
+		}
+		at := l.times[n]
+		if !until.IsZero() && (at.After(until) || l.exclusive && at.Equal(until)) {
+			continue
+		}
+		text := ""
+		if l.large != 0 && n == l.large {
+			text = strings.Repeat("x", 9*safehttp.MaxResponse)
+		}
+		all = append(all, fmt.Sprintf(`{"channel": %q, "created_at": %q, "incident": {"id": "P%d", "status": "resolved", "created_at": %[2]q}}`, text, at.Format(time.RFC3339), n))
+		if len(all) > offset+limit {
+			break
+		}
+	}
+	page := all[min(offset, len(all)):min(offset+limit, len(all))]
+	_, _ = fmt.Fprintf(w, `{"log_entries": [%s], "more": %v}`, strings.Join(page, ","), len(all) > offset+limit)
+}
+
+// read reads all pages.
+func (l *logList) read() (found int, cutOff bool, unreadable int) {
+	l.t.Helper()
+	deps := integrationtest.NewFake(l.t, l).Deps()
+	i := with(l.t, deps, varSecret, "", varPrevious, "").Instance.(*instance)
+	i.listing.SetLimit(rate.Inf)
+	deps.HTTP.Limit("api.pagerduty.com", 1e6, 1e6)
+	seen := map[string]bool{}
+	for cursor := "log:0"; cursor != ""; {
+		page, err := i.Poll(l.t.Context(), integration.PollFrom{Since: integrationtest.Now, Cursor: cursor})
+		require.NoError(l.t, err)
+		for _, s := range page.Signals {
+			seen[s.Fingerprint] = true
+		}
+		cutOff, unreadable, cursor = cutOff || page.CutOff, unreadable+page.Unreadable, page.Next
+	}
+	return len(seen), cutOff, unreadable
+}
+
+// PagerDuty lists no more than 10,000 entries, so what is older needs another list.
+func TestPoll_ManyEntries(t *testing.T) {
+	entries := func(n, perSecond int) (times []time.Time) {
+		for i := range n {
+			times = append(times, integrationtest.Now.Truncate(time.Second).Add(-time.Duration(i/perSecond)*time.Second))
+		}
+		return times
+	}
+	for name, exclusive := range map[string]bool{"with until": false, "without it": true} {
+		found, cutOff, _ := (&logList{t: t, times: entries(10500, 7), exclusive: exclusive}).read()
+		assert.Equal(t, 10500, found, name)
+		assert.False(t, cutOff, name)
+	}
+	// Nothing tells those of one second apart, but those before it come.
+	same := entries(10500, 10500)
+	found, cutOff, _ := (&logList{t: t, times: append(same, integrationtest.Now.Add(-time.Minute))}).read()
+	assert.Equal(t, 10001, found)
+	assert.True(t, cutOff)
+	_, cutOff, _ = (&logList{t: t, times: entries(10500, 7), backward: true}).read()
+	assert.True(t, cutOff, "the oldest ones first would need another way")
+}
+
+func TestPoll_LargeEntry(t *testing.T) {
+	l := &logList{t: t, large: 4}
+	for n := range 300 {
+		l.times = append(l.times, integrationtest.Now.Add(-time.Duration(n)*time.Minute))
+	}
+	found, cutOff, unreadable := l.read()
+	assert.Equal(t, 299, found)
+	assert.Equal(t, 1, unreadable)
+	assert.False(t, cutOff)
+	assert.Less(t, len(l.queries), 25, "the pages are large again after it")
+}
+
+func TestPoll_CutOff(t *testing.T) {
+	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		one := `{"id": "P1", "status": "triggered", "created_at": "2026-03-04T04:00:00Z"}`
+		if r.URL.Query().Get("offset") == "100" {
+			one = ""
+		}
+		_, _ = fmt.Fprintf(w, `{"incidents": [%s], "log_entries": [{}], "more": true}`, one)
+	})
+	poll := func(cursor string) integration.PollPage {
+		t.Helper()
+		page, err := i.Poll(t.Context(), integration.PollFrom{Cursor: cursor})
+		require.NoError(t, err)
+		return page
+	}
+	page := poll("open:9999")
+	assert.Equal(t, "log:0", page.Next)
+	assert.True(t, page.CutOff)
+	page = poll("open:100")
+	assert.Equal(t, "open:200", page.Next, "there is more, but not here")
+	assert.True(t, page.CutOff)
+	page = poll("log:9999")
+	assert.Empty(t, page.Next, "nothing has a time")
+	assert.True(t, page.CutOff)
 }

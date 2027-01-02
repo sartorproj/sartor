@@ -88,7 +88,7 @@ func TestPoll(t *testing.T) {
 		}
 		return body
 	}
-	i, fake := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+	i, fake := keyOnly(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Date", "Wed, 04 Mar 2026 05:06:07 GMT")
 		_, _ = fmt.Fprintf(w, `{"incidents": [%s], "pagination_meta": {"after": "01NEXT", "page_size": 100, "total_record_count": 238}}`, strings.Join([]string{
 			string(public), change(`"visibility": "public"`, `"visibility": "private"`), change(`"standard"`, `"test"`),
@@ -132,7 +132,7 @@ func TestPoll_Failures(t *testing.T) {
 		code   integration.Code
 	}{
 		{401, "", integration.CodeUnauthorized}, {403, "", integration.CodeUnauthorized}, {422, "", integration.CodeRejected}, {500, "", integration.CodeUnavailable},
-		{200, "<html>", integration.CodeUnavailable}, {200, "{}", integration.CodeUnavailable}, {200, `{"incidents": [{}, 7]}`, integration.CodeUnavailable},
+		{200, "<html>", integration.CodeUnavailable}, {200, "{}", integration.CodeUnavailable}, {200, `{"incidents": [{}, 7]}`, ""},
 	} {
 		status, body = c.status, c.body
 		_, err := i.Poll(t.Context(), integration.PollFrom{})
@@ -169,6 +169,26 @@ func TestPoll_LargeIncidents(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, fake.Requests(), 1, "it remembers that")
 	size = safehttp.MaxResponse
-	_, err = i.Poll(t.Context(), integration.PollFrom{})
-	require.ErrorIs(t, err, integration.ErrRejected, "one alone is too large")
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Len(t, page.Signals, 1, "one alone can be larger")
+	fake.Requests()
+	size = 8 * safehttp.MaxResponse
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Equal(t, integration.PollPage{Next: "01X", Unreadable: 1, At: page.At}, page, "the next one comes after it")
+	size = 1
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Len(t, page.Signals, 100, "one that is left out doesn't make the others slow")
+}
+
+func TestFirstID(t *testing.T) {
+	for start, want := range map[string]string{
+		`{"pagination_meta": {"id": "no"}, "incidents": [{"creator": {"id": "no"}, "id": "01A", "summary": "xxx`: "01A",
+		`{"incidents": [{"creator": {"id": "no"}, "summary": "xxx`:                                               "", `{"incidents": [{"id": 7`: "", `{"incidents": []}`: "", `{"incidents": {}`: "",
+		`[`: "", `{"incidents": [{"id": "01`: "", `{"other": 1}`: "", `{"other`: "", "": "",
+	} {
+		assert.Equal(t, want, firstID([]byte(start)), start)
+	}
 }

@@ -91,6 +91,10 @@ type PollPage struct {
 	At time.Time
 	// Unreadable is how many incidents are left out, because they can't be read.
 	Unreadable int
+	// CutOff means that the service has more incidents, but doesn't list them.
+	CutOff bool
+	// Changed are the ids of incidents of which the service only says that they changed.
+	Changed []string
 }
 
 // PollingOf returns how the service of an instance is asked, which is never for most.

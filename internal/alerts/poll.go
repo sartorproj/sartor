@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,6 +44,8 @@ const (
 	maxPollWait = time.Hour
 	// pollFailures in a row are worth telling somebody, when trying again can help.
 	pollFailures = 3
+	// missingFor is how long the state of the integration says that something was left out.
+	missingFor = 24 * time.Hour
 )
 
 // pollJobs returns a job for each service whose incidents are listed. Its lease makes sure
@@ -72,6 +75,12 @@ type pollState struct {
 	next     *time.Time
 	cursor   string
 	failures int
+	// What was on these pages.
+	readable, unreadable int
+	cutOff               bool
+	// missing says what was left out the last time that something was.
+	missing   string
+	missingAt *time.Time
 	// now is by the clock of the database, before the service was asked.
 	now time.Time
 }
@@ -101,12 +110,19 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 		}
 		a.unreadable(receiver, page.Unreadable)
 		if state.cursor == "" {
+			state.readable, state.unreadable, state.cutOff = 0, 0, false
 			state.next = &state.since
 			// Of two clocks, the one that is behind leaves no gap.
 			if at := earlier(page.At, state.now); !page.At.IsZero() && at.After(state.since) {
 				state.next = &at
 			}
 		}
+		if page.Next != "" && page.Next == state.cursor {
+			return a.pollFailed(ctx, receiver, state, fmt.Errorf("%w: its pages don't end", integration.ErrUnavailable), do)
+		}
+		state.readable += len(page.Signals) + len(page.Changed)
+		state.unreadable += page.Unreadable
+		state.cutOff = state.cutOff || page.CutOff
 		state.cursor = page.Next
 		if page.Next == "" {
 			state.failures = 0
@@ -119,6 +135,35 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 		}
 	}
 	return 0, nil
+}
+
+// finish is for after the last page. The error is that nothing could be read, although there
+// was something. Then the same time is read again until something can, because it is more
+// likely that the service answers in another way now.
+func (s *pollState) finish() error {
+	var parts []string
+	switch {
+	case s.unreadable == 1:
+		parts = append(parts, "one incident can't be read")
+	case s.unreadable > 1:
+		parts = append(parts, fmt.Sprintf("%d incidents can't be read", s.unreadable))
+	}
+	if s.cutOff {
+		parts = append(parts, "the service has more incidents than it lists")
+	}
+	switch {
+	case len(parts) > 0:
+		s.missing = fmt.Sprintf("Some incidents can be missing or out of date: %s (%s UTC)", strings.Join(parts, ", and "), s.now.UTC().Format("2006-01-02 15:04"))
+		s.missingAt = &s.now
+	case s.missingAt != nil && s.now.Sub(*s.missingAt) > missingFor:
+		s.missing, s.missingAt = "", nil
+	}
+	if s.unreadable > 0 && s.readable == 0 {
+		s.next = nil
+		return fmt.Errorf("%w: none of the incidents in its answer can be read", integration.ErrUnavailable)
+	}
+	s.since, s.next = *s.next, nil
+	return nil
 }
 
 // unreadable says from time to time that incidents are left out, because the same ones come
@@ -144,17 +189,16 @@ func earlier(a, b time.Time) time.Time {
 func askPage(ctx context.Context, service integration.Poller, state pollState) (integration.PollPage, error) {
 	asking, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	page, err := service.Poll(asking, integration.PollFrom{Since: state.since.Add(-pollOverlap), Cursor: state.cursor})
-	if err == nil && page.Next != "" && page.Next == state.cursor {
-		err = fmt.Errorf("%w: its pages don't end", integration.ErrUnavailable)
-	}
-	return page, err
+	return service.Poll(asking, integration.PollFrom{Since: state.since.Add(-pollOverlap), Cursor: state.cursor})
 }
 
 func (a *Alerts) pollState(ctx context.Context, receiver string, lookback time.Duration) (s pollState, err error) {
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
-		return rows.Scan(&s.now, &s.since, &s.next, &s.cursor, &s.failures)
-	}, `SELECT n.now, CASE WHEN p.complete OR p.cursor <> '' THEN p.since ELSE n.now - $2::interval END, p.next_since, coalesce(p.cursor, ''), coalesce(p.failures, 0)
+		return rows.Scan(&s.now, &s.since, &s.next, &s.cursor, &s.failures,
+			&s.readable, &s.unreadable, &s.cutOff, &s.missing, &s.missingAt)
+	}, `SELECT n.now, CASE WHEN p.complete OR p.cursor <> '' THEN p.since ELSE n.now - $2::interval END, p.next_since, coalesce(p.cursor, ''), coalesce(p.failures, 0),
+			coalesce(p.readable, 0), coalesce(p.unreadable, 0), coalesce(p.cut_off, false),
+			coalesce(p.missing, ''), p.missing_at
 		FROM (SELECT clock_timestamp() AS now) n LEFT JOIN incident_polls p ON p.receiver = $1`, receiver, lookback)
 	// After a very long time, what ended first isn't kept any more. Keep a day of slack for
 	// a pass that is already in progress, so that a 90-day lookback can finish across runs.
@@ -181,12 +225,17 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 		if page.Next != "" {
 			return state.save(ctx, tx, receiver, false)
 		}
-		state.since, state.next = *state.next, nil
-		if err := state.save(ctx, tx, receiver, true); err != nil {
+		problem := state.finish()
+		if err := state.save(ctx, tx, receiver, problem == nil); err != nil {
 			return err
 		}
-		return checks.Polled(ctx, tx, receiver, nil)
+		return checks.Polled(ctx, tx, receiver, state.missing, problem)
 	})
+	if q := a.asking[receiver]; err == nil && q != nil {
+		for _, id := range page.Changed {
+			q.add(question{kind: integration.IncidentSignal, fingerprint: id})
+		}
+	}
 	// Without deliveries, all incidents are from lists like this one, so those that the
 	// service doesn't have are gone. Otherwise they can be from another account.
 	if d := a.doors[receiver]; err == nil && len(list) > 0 && a.asking[receiver] != nil && !integration.Receives(d.receiver) {
@@ -196,9 +245,13 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 }
 
 func (s pollState) save(ctx context.Context, tx pgx.Tx, receiver string, complete bool) error {
-	_, err := tx.Exec(ctx, `INSERT INTO incident_polls AS p (receiver, since, next_since, cursor, failures, complete) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (receiver) DO UPDATE SET since = $2, next_since = $3, cursor = $4, failures = $5, complete = p.complete OR $6`,
-		receiver, s.since, s.next, s.cursor, s.failures, complete)
+	_, err := tx.Exec(ctx, `INSERT INTO incident_polls AS p (receiver, since, next_since, cursor, failures, complete,
+			readable, unreadable, cut_off, missing, missing_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		ON CONFLICT (receiver) DO UPDATE SET since = $2, next_since = $3, cursor = $4, failures = $5, complete = p.complete OR $6,
+			readable = $7, unreadable = $8, cut_off = $9, missing = $10, missing_at = $11`,
+		receiver, s.since, s.next, s.cursor, s.failures, complete,
+		s.readable, s.unreadable, s.cutOff, s.missing, s.missingAt)
 	return err
 }
 
@@ -218,6 +271,9 @@ func (a *Alerts) pollFailed(ctx context.Context, receiver string, state pollStat
 	case code == integration.CodeRejected && state.cursor != "":
 		// What the page begins after can be gone. Everything is listed again then.
 		state.cursor, state.next, lasting = "", nil, false
+	case state.failures >= pollFailures:
+		// This page may never be readable. What is new is on the first ones.
+		state.cursor, state.next = "", nil
 	}
 	return pause, do(ctx, func(tx pgx.Tx) error {
 		if err := state.save(ctx, tx, receiver, false); err != nil {
@@ -227,6 +283,6 @@ func (a *Alerts) pollFailed(ctx context.Context, receiver string, state pollStat
 			return nil
 		}
 		a.Log.Info("The incidents of a service can't be read", "receiver", receiver, "problem", problem.Error(), "failuresInARow", state.failures)
-		return checks.Polled(ctx, tx, receiver, problem)
+		return checks.Polled(ctx, tx, receiver, "", problem)
 	})
 }

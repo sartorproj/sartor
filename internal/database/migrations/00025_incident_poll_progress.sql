@@ -1,0 +1,10 @@
+-- +goose Up
+
+ALTER TABLE incident_polls
+    -- What was on these pages, and whether the service has more than it lists.
+    ADD COLUMN readable integer NOT NULL DEFAULT 0,
+    ADD COLUMN unreadable integer NOT NULL DEFAULT 0,
+    ADD COLUMN cut_off boolean NOT NULL DEFAULT false,
+    -- What was left out the last time that something was, and when.
+    ADD COLUMN missing text NOT NULL DEFAULT '',
+    ADD COLUMN missing_at timestamptz;

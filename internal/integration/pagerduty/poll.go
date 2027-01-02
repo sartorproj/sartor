@@ -61,19 +61,10 @@ func (i *instance) Poll(ctx context.Context, from integration.PollFrom) (integra
 	if err != nil {
 		return integration.PollPage{}, err
 	}
-	for {
-		size := int(i.pageSize.Load())
-		var page integration.PollPage
-		if kind == cursorOpen {
-			page, err = i.pollOpen(ctx, offset, size)
-		} else {
-			page, err = i.pollLogs(ctx, from.Since, offset, size, until)
-		}
-		if !errors.Is(err, safehttp.ErrTooLarge) || size == 1 {
-			return page, err
-		}
-		i.pageSize.CompareAndSwap(int32(size), max(1, int32(size/2)))
+	if kind == cursorOpen {
+		return i.pollOpen(ctx, offset)
 	}
+	return i.pollLogs(ctx, from.Since, offset, until)
 }
 
 func parseCursor(cursor string) (kind string, offset int, until string, err error) {
@@ -97,65 +88,92 @@ func parseCursor(cursor string) (kind string, offset int, until string, err erro
 	return kind, offset, until, nil
 }
 
-func (i *instance) pollOpen(ctx context.Context, offset, size int) (page integration.PollPage, err error) {
-	if err := i.listing.Wait(ctx); err != nil {
-		return page, fmt.Errorf("%w: there was no time left to ask it", integration.ErrUnavailable)
+// list reads the page of a list that begins at offset. It returns where the next one
+// begins, or 0 after the last one.
+func (i *instance) list(ctx context.Context, path string, query url.Values, offset int, into any, count func() (n int, more bool)) (page integration.PollPage, next int, err error) {
+	asked := 0
+	page.At, _, err = i.pages.Get(ctx, maxOffset-offset, func(size int) (string, error) {
+		if err := i.listing.Wait(ctx); err != nil {
+			return "", fmt.Errorf("%w: there was no time left to ask it", integration.ErrUnavailable)
+		}
+		asked = size
+		query.Set("limit", strconv.Itoa(size))
+		query.Set("offset", strconv.Itoa(offset))
+		return path + "?" + query.Encode(), nil
+	}, into)
+	if errors.Is(err, safehttp.ErrTooLarge) {
+		page.Unreadable = 1
+		return page, offset + 1, nil
 	}
-	size = min(size, maxOffset-offset)
-	query := url.Values{
-		"date_range": {"all"},
-		"statuses[]": {"triggered", "acknowledged"},
-		"sort_by":    {"created_at:asc"},
-		"limit":      {strconv.Itoa(size)},
-		"offset":     {strconv.Itoa(offset)},
+	if err != nil {
+		return page, 0, err
 	}
+	n, more := count()
+	switch {
+	case !more:
+		return page, 0, nil
+	case n == 0:
+		// It says that there is more, so something is missing here.
+		page.CutOff = true
+		return page, offset + asked, nil
+	}
+	return page, offset + n, nil
+}
+
+// add takes one incident of a page.
+func add(page *integration.PollPage, c incident) {
+	s, ok := apiSignal(c)
+	if !ok {
+		page.Unreadable++
+		return
+	}
+	page.Signals = append(page.Signals, s)
+}
+
+// pollOpen has the newest ones first, so that what is new is there also when the list is cut
+// off or changes between two pages.
+func (i *instance) pollOpen(ctx context.Context, offset int) (integration.PollPage, error) {
 	var answer struct {
 		Incidents *[]json.RawMessage `json:"incidents"`
 		More      bool               `json:"more"`
 	}
-	if page.At, err = i.api.GetAt(ctx, "/incidents?"+query.Encode(), &answer); err != nil {
+	page, next, err := i.list(ctx, "/incidents", url.Values{
+		"date_range": {"all"}, "statuses[]": {"triggered", "acknowledged"}, "sort_by": {"created_at:desc"},
+	}, offset, &answer, func() (int, bool) { return len(rows(answer.Incidents)), answer.More })
+	if err != nil {
 		return page, err
 	}
-	if answer.Incidents == nil {
+	if answer.Incidents == nil && page.Unreadable == 0 {
 		return page, hosted.ErrAnswer
 	}
-	for _, raw := range *answer.Incidents {
+	for _, raw := range rows(answer.Incidents) {
 		var c incident
 		if json.Unmarshal(raw, &c) != nil {
 			page.Unreadable++
 			continue
 		}
-		s, ok := apiSignal(c)
-		if !ok {
-			page.Unreadable++
-			continue
-		}
-		page.Signals = append(page.Signals, s)
+		add(&page, c)
 	}
-	if page.Unreadable > 0 && page.Unreadable == len(*answer.Incidents) {
-		return page, hosted.ErrAnswer
-	}
-	nextOffset := offset + len(*answer.Incidents)
-	if answer.More && len(*answer.Incidents) > 0 && nextOffset < maxOffset {
-		page.Next = fmt.Sprintf("open:%d", nextOffset)
-	} else {
-		page.Next = "log:0"
+	switch {
+	case next == 0:
+		page.Next = cursorLog + ":0"
+	case next >= maxOffset:
+		page.Next, page.CutOff = cursorLog+":0", true
+	default:
+		page.Next = fmt.Sprintf("%s:%d", cursorOpen, next)
 	}
 	return page, nil
 }
 
-func (i *instance) pollLogs(ctx context.Context, since time.Time, offset, size int, until string) (page integration.PollPage, err error) {
-	if err := i.listing.Wait(ctx); err != nil {
-		return page, fmt.Errorf("%w: there was no time left to ask it", integration.ErrUnavailable)
+func rows(l *[]json.RawMessage) []json.RawMessage {
+	if l == nil {
+		return nil
 	}
-	size = min(size, maxOffset-offset)
-	query := url.Values{
-		"since":       {since.UTC().Format(time.RFC3339)},
-		"is_overview": {"true"},
-		"include[]":   {"incidents"},
-		"limit":       {strconv.Itoa(size)},
-		"offset":      {strconv.Itoa(offset)},
-	}
+	return *l
+}
+
+func (i *instance) pollLogs(ctx context.Context, since time.Time, offset int, until string) (integration.PollPage, error) {
+	query := url.Values{"since": {since.UTC().Format(time.RFC3339)}, "is_overview": {"true"}, "include[]": {"incidents"}}
 	if until != "" {
 		query.Set("until", until)
 	}
@@ -163,15 +181,16 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset, size i
 		Entries *[]json.RawMessage `json:"log_entries"`
 		More    bool               `json:"more"`
 	}
-	if page.At, err = i.api.GetAt(ctx, "/log_entries?"+query.Encode(), &answer); err != nil {
+	page, next, err := i.list(ctx, "/log_entries", query, offset, &answer, func() (int, bool) { return len(rows(answer.Entries)), answer.More })
+	if err != nil {
 		return page, err
 	}
-	if answer.Entries == nil {
+	if answer.Entries == nil && page.Unreadable == 0 {
 		return page, hosted.ErrAnswer
 	}
-	seen := map[string]int{}
-	var oldest time.Time
-	for _, raw := range *answer.Entries {
+	seen := map[string]bool{}
+	var first, last time.Time
+	for _, raw := range rows(answer.Entries) {
 		var entry struct {
 			CreatedAt hosted.Time `json:"created_at"`
 			Incident  *incident   `json:"incident"`
@@ -180,45 +199,47 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset, size i
 			page.Unreadable++
 			continue
 		}
-		if entry.CreatedAt.Time != nil && (oldest.IsZero() || entry.CreatedAt.Before(oldest)) {
-			oldest = *entry.CreatedAt.Time
-		}
-		if entry.Incident == nil || entry.Incident.Status == "" {
-			if entry.Incident != nil {
-				page.Unreadable++
+		if at := entry.CreatedAt.Time; at != nil {
+			if last = *at; first.IsZero() {
+				first = last
 			}
-			continue
 		}
-		s, ok := apiSignal(*entry.Incident)
-		if !ok {
-			page.Unreadable++
-			continue
+		switch c := entry.Incident; {
+		case c == nil: // It isn't about one.
+		case c.ID != "" && seen[c.ID]: // All have the incident as it is now.
+		case c.ID != "" && c.Status == "":
+			seen[c.ID] = true
+			page.Changed = append(page.Changed, c.ID)
+		default:
+			seen[c.ID] = true
+			add(&page, *c)
 		}
-		if idx, exists := seen[s.Fingerprint]; exists {
-			if s.At.After(page.Signals[idx].At) {
-				page.Signals[idx] = s
-			}
-			continue
-		}
-		seen[s.Fingerprint] = len(page.Signals)
-		page.Signals = append(page.Signals, s)
 	}
-	if !answer.More || len(*answer.Entries) == 0 {
-		return page, nil
-	}
-	nextOffset := offset + len(*answer.Entries)
-	if nextOffset < maxOffset {
-		page.Next = fmt.Sprintf("log:%d", nextOffset)
+	switch {
+	case next == 0:
+	case next < maxOffset:
+		page.Next = fmt.Sprintf("%s:%d", cursorLog, next)
 		if until != "" {
 			page.Next += "@" + until
 		}
-		return page, nil
-	}
-	if !oldest.IsZero() {
-		nextUntil := oldest.Add(time.Second).UTC().Format(time.RFC3339)
-		if nextUntil != until {
-			page.Next = "log:0@" + nextUntil
-		}
+	default:
+		next, cutOff := before(until, first, last)
+		page.Next, page.CutOff = next, page.CutOff || cutOff
 	}
 	return page, nil
+}
+
+// before returns the cursor for what is older than the last entry of a list that PagerDuty
+// cuts off, and whether something in between is missing. The second of that entry comes
+// again, because there can be more in it. But each list has to begin earlier than the one
+// before, or it would never end.
+func before(until string, first, last time.Time) (next string, cutOff bool) {
+	if last.IsZero() || first.Before(last) {
+		return "", true // Nothing says where to go on, or the oldest ones come first.
+	}
+	to := last.Truncate(time.Second).Add(time.Second)
+	if limit, err := time.Parse(time.RFC3339, until); err == nil && !to.Before(limit) {
+		to, cutOff = limit.Add(-time.Second), true
+	}
+	return fmt.Sprintf("%s:0@%s", cursorLog, to.UTC().Format(time.RFC3339)), cutOff
 }

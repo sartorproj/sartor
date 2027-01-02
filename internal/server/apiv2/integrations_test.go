@@ -495,6 +495,8 @@ func TestShow_Polled(t *testing.T) {
 	}{
 		"nothing yet":                  {checks.Result{}, IntegrationNotChecked, ""},
 		"read":                         {checks.Result{LastPollAt: &now}, IntegrationConnected, ""},
+		"not everything":               {checks.Result{LastPollAt: &now, PollMessage: "one is missing"}, IntegrationConnected, "one is missing"},
+		"not everything, checked":      {checks.Result{CheckedAt: &now, LastPollAt: &now, PollMessage: "one is missing"}, IntegrationConnected, "one is missing"},
 		"fails":                        {checks.Result{LastPollAt: &now, PollCode: integration.CodeUnavailable, PollMessage: "away"}, IntegrationFailed, "away"},
 		"fails from the start":         {checks.Result{PollCode: integration.CodeUnavailable, PollMessage: "away"}, IntegrationFailed, "away"},
 		"fails although the key is ok": {checks.Result{CheckedAt: &now, PollCode: integration.CodeUnavailable, PollMessage: "away"}, IntegrationFailed, "away"},

@@ -5941,7 +5941,7 @@ export interface components {
             /** @description `environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others. */
             configuredBy: string;
             state: components["schemas"]["IntegrationState"];
-            /** @description Why it failed, or what is missing. */
+            /** @description Why it failed, or what is missing. Also when it is connected, such as incidents that could not be read. */
             message?: string;
             /** @description Whether `/test` can check it. */
             testable: boolean;

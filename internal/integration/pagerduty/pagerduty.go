@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -93,9 +92,10 @@ type instance struct {
 	api *hosted.API
 	now func() time.Time
 
-	polling  integration.Polling
-	listing  *rate.Limiter
-	pageSize atomic.Int32
+	polling integration.Polling
+	// listing keeps lists from taking what PagerDuty allows for everything else.
+	listing *rate.Limiter
+	pages   *hosted.Pages
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {
@@ -103,7 +103,6 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 	if i.now == nil {
 		i.now = time.Now
 	}
-	i.pageSize.Store(maxPage)
 	if env.Get(varSecret) == "" && env.Get(varPrevious) != "" {
 		return nil, fmt.Errorf("%s is only for a secret before the one in %s, which isn't set", varPrevious, varSecret)
 	}
@@ -128,6 +127,7 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 		i.api = hosted.NewAPI(deps.HTTP, base, http.Header{
 			"Authorization": {"Token token=" + key}, "Accept": {"application/vnd.pagerduty+json;version=2"},
 		})
+		i.pages = hosted.NewPages(i.api, maxPage)
 	}
 	polling, err := hosted.Polling(env, varEvery, varLookback)
 	switch {

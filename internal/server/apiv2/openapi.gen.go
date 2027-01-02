@@ -4033,7 +4033,7 @@ type IntegrationStatus struct {
 	// LastSignalAt When something was received from it last. Only for alerts.
 	LastSignalAt *time.Time `json:"lastSignalAt,omitempty"`
 
-	// Message Why it failed, or what is missing.
+	// Message Why it failed, or what is missing. Also when it is connected, such as incidents that could not be read.
 	Message *string `json:"message,omitempty"`
 	Name    string  `json:"name"`
 
