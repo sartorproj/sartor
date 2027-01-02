@@ -25,6 +25,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -267,4 +268,71 @@ func (r reader) autoscaler(ctx context.Context, w *workload) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// scalesOn returns the name of a HorizontalPodAutoscaler that looks at a request that a change
+// makes another one, and which resource that is. KEDA makes one of these as well.
+func (r reader) scalesOn(ctx context.Context, w *workload, cs containers) (string, corev1.ResourceName, error) {
+	var list autoscalingv2.HorizontalPodAutoscalerList
+	if err := r.List(ctx, &list, client.InNamespace(w.namespace)); err != nil {
+		return "", "", err
+	}
+	// Without a name, it is about all containers.
+	changes := func(container string, resource corev1.ResourceName) bool {
+		of := cpuOf
+		if resource == corev1.ResourceMemory {
+			of = memoryOf
+		} else if resource != corev1.ResourceCPU {
+			return false
+		}
+		for name, c := range cs {
+			if (container == "" || container == name) &&
+				(!same(of(c.From).request, of(c.To).request) || !same(of(c.Template).request, of(c.To).request)) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, h := range list.Items {
+		if t := h.Spec.ScaleTargetRef; t.Kind != w.kind || t.Name != w.name {
+			continue
+		}
+		for _, m := range h.Spec.Metrics {
+			if x := m.Resource; x != nil && x.Target.AverageUtilization != nil && changes("", x.Name) {
+				return h.Name, x.Name, nil
+			}
+			if x := m.ContainerResource; x != nil && x.Target.AverageUtilization != nil && changes(x.Container, x.Name) {
+				return h.Name, x.Name, nil
+			}
+		}
+	}
+	return "", "", nil
+}
+
+// needsNewPods returns why pods can't get all values of a change while they run, or "". It matters
+// when new pods come with those of the workload.
+func (w *workload) needsNewPods(cs containers) string {
+	to := map[string]values{}
+	for i := range w.template.Containers {
+		c := &w.template.Containers[i]
+		change, ok := cs[c.Name]
+		if !ok {
+			continue
+		}
+		to[c.Name] = change.To
+		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+			why := cmp.Or(podvalues.InPlace(c, name, change.Template, change.To), podvalues.InPlace(c, name, change.From, change.To))
+			if why != "" {
+				return fmt.Sprintf("The %s of the container %s has to change in Git, because new pods of this cluster come with what the workload has, and %s.", name, c.Name, why)
+			}
+		}
+	}
+	before := map[string]values{}
+	for name := range to {
+		before[name] = cs[name].Template
+	}
+	if podvalues.QoS(&w.template, before) != podvalues.QoS(&w.template, to) {
+		return "The values have to change in Git, because " + podvalues.OtherClass + "."
+	}
+	return ""
 }

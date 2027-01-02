@@ -174,15 +174,18 @@ func (a *Applier) apply(ctx context.Context, m *agentv1.ApplyChange) error {
 	if err != nil {
 		return refusal(err)
 	}
-	if o, err := a.readObstacle(ctx, w); err != nil {
+	entry := autoscalingv1alpha1.AppliedWorkload{
+		UID: ref.GetUid(), Change: m.GetChange(), Revision: m.GetRevision(),
+		Phase: autoscalingv1alpha1.AppliedChecking, Since: metav1.NewTime(now), StartBefore: metav1.NewTime(m.GetStartBefore().AsTime()),
+		Containers: cs, Automatic: m.GetAutomatic(),
+	}
+	if o, err := a.readObstacle(ctx, w, &entry); err != nil {
 		return err
 	} else if o != nil {
 		return Refuse("%s", o.message)
 	}
-	entry := autoscalingv1alpha1.AppliedWorkload{
-		UID: ref.GetUid(), Change: m.GetChange(), Revision: m.GetRevision(),
-		Phase: autoscalingv1alpha1.AppliedChecking, Since: metav1.NewTime(now), StartBefore: metav1.NewTime(m.GetStartBefore().AsTime()),
-		Containers: cs,
+	if why := w.needsNewPods(cs); why != "" && a.onlyRunning() {
+		return Refuse("%s", why)
 	}
 	return a.modify(ctx, ref.GetNamespace(), func(r *autoscalingv1alpha1.AppliedResources) error {
 		switch {

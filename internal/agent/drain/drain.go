@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
@@ -57,7 +58,9 @@ type Options struct {
 	// Client has no cache.
 	Client client.Client
 	// Reader reads the facts for a plan, and has Identify set.
-	Reader     *collect.Reader
+	Reader *collect.Reader
+	// Applies is true when this agent also changes the resources of pods.
+	Applies    bool
 	ClusterUID string
 	// Namespace and Name are those of the pod of this agent, which has to stay.
 	Namespace, Name string
@@ -107,6 +110,9 @@ type Drainer struct {
 	next      chan *run
 	// heard is when the last message of the server arrived.
 	heard atomic.Int64
+
+	// cordoning is held while a node is cordoned, and while pods are changed.
+	cordoning sync.Mutex
 
 	mu sync.Mutex
 	// current is the drain that goes on here, or nil.
@@ -196,8 +202,15 @@ func (d *Drainer) drains(ctx context.Context, o consolidation.DrainOptions) (*co
 		}
 		o.General = owing
 	}
-	kinds := d.Reader.Check(ctx)
-	snapshot, err := d.Reader.Read(ctx, kinds)
+	reader := *d.Reader
+	if d.Applies {
+		var records autoscalingv1alpha1.AppliedResourcesList
+		if err := d.Client.List(ctx, &records); err != nil {
+			return nil, fmt.Errorf("reading what new pods get: %w", err)
+		}
+		reader.Replaced = apply.Replaced(records.Items)
+	}
+	snapshot, err := reader.Read(ctx, reader.Check(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("reading the cluster: %w", err)
 	}
@@ -302,6 +315,21 @@ func (d *Drainer) Begin(ctx context.Context, m *agentv1.StartDrain) error {
 	d.publish(d.lock.last())
 	d.next <- r // There is room, because nothing was active.
 	return nil
+}
+
+// Spare calls fn with the nodes that are being emptied. Until it returns, no other one is cordoned.
+func (d *Drainer) Spare(ctx context.Context, fn func(drained map[string]bool) error) error {
+	d.cordoning.Lock()
+	defer d.cordoning.Unlock()
+	list, err := d.labelled(ctx)
+	if err != nil {
+		return fmt.Errorf("reading which nodes are being emptied: %w", err)
+	}
+	drained := map[string]bool{}
+	for _, n := range list {
+		drained[n.Name] = true
+	}
+	return fn(drained)
 }
 
 func (d *Drainer) setCurrent(r *run) {

@@ -596,8 +596,11 @@ type NodePod struct {
 	// uid and resource_version are like those of Node.
 	Uid             string `protobuf:"bytes,16,opt,name=uid,proto3" json:"uid,omitempty"`
 	ResourceVersion string `protobuf:"bytes,17,opt,name=resource_version,json=resourceVersion,proto3" json:"resource_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// replacement is like shape, for the pod that its workload would make in its place. It
+	// is 0 when that is the same, and it is never sent.
+	Replacement   int32 `protobuf:"varint,18,opt,name=replacement,proto3" json:"replacement,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *NodePod) Reset() {
@@ -747,6 +750,13 @@ func (x *NodePod) GetResourceVersion() string {
 		return x.ResourceVersion
 	}
 	return ""
+}
+
+func (x *NodePod) GetReplacement() int32 {
+	if x != nil {
+		return x.Replacement
+	}
+	return 0
 }
 
 // PodShape is what decides where a pod can run, which many pods have in common.
@@ -2226,7 +2236,7 @@ const file_v1_nodes_proto_rawDesc = "" +
 	"\x05Taint\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\x12\x16\n" +
-	"\x06effect\x18\x03 \x01(\tR\x06effect\"\xce\x03\n" +
+	"\x06effect\x18\x03 \x01(\tR\x06effect\"\xf0\x03\n" +
 	"\aNodePod\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
@@ -2246,7 +2256,8 @@ const file_v1_nodes_proto_rawDesc = "" +
 	"\vlabel_group\x18\x0f \x01(\x05R\n" +
 	"labelGroup\x12\x10\n" +
 	"\x03uid\x18\x10 \x01(\tR\x03uid\x12)\n" +
-	"\x10resource_version\x18\x11 \x01(\tR\x0fresourceVersion\"\xd6\b\n" +
+	"\x10resource_version\x18\x11 \x01(\tR\x0fresourceVersion\x12 \n" +
+	"\vreplacement\x18\x12 \x01(\x05R\vreplacement\"\xd6\b\n" +
 	"\bPodShape\x12C\n" +
 	"\brequests\x18\x01 \x03(\v2'.sartor.agent.v1.PodShape.RequestsEntryR\brequests\x12P\n" +
 	"\rnode_selector\x18\x02 \x03(\v2+.sartor.agent.v1.PodShape.NodeSelectorEntryR\fnodeSelector\x12>\n" +

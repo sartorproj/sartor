@@ -163,7 +163,7 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 	m := &agentv1.ApplyChange{
 		ClusterUid: g.run.place.UID, Change: change, Revision: r.DecidedAt.UnixMicro(),
 		Workload: &agentv1.WorkloadRef{Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Uid: r.Content.Object.UID},
-		SentAt:   timestamppb.New(g.fleet.Now()), StartBefore: timestamppb.New(r.ExpiresAt),
+		SentAt:   timestamppb.New(g.fleet.Now()), StartBefore: timestamppb.New(r.ExpiresAt), Automatic: r.Automatic(),
 	}
 	for _, u := range r.Content.Updates {
 		m.Containers = append(m.Containers, &agentv1.ContainerChange{
@@ -177,11 +177,11 @@ func (g *gitLog) sendToAgent(ctx context.Context, _ *writeback.Request, change s
 	var refused *agents.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		return &writeback.Result{Outcome: writeback.OutcomeRefused, Message: refused.Message}, nil
+		return &writeback.Result{Outcome: writeback.OutcomeRefused, Message: refused.Message, Automatic: r.Automatic()}, nil
 	case err != nil:
 		return nil, &unconfirmedError{err}
 	}
-	return &writeback.Result{Outcome: writeback.OutcomeSent}, nil
+	return &writeback.Result{Outcome: writeback.OutcomeSent, Automatic: r.Automatic()}, nil
 }
 
 func messageOf(r autoscalingv1alpha1.ResourceRequirements) *agentv1.ResourceValues {
@@ -264,12 +264,12 @@ func (g *gitLog) findSent(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 		return err
 	}
 	entry := r.of(w.Kind, w.Name, p.ID)
+	requests, err := approval.Of(ctx, g.fleet.DB, []string{p.ID})
+	if err != nil {
+		return err
+	}
 	if entry == nil {
 		undos, err := incluster.Undos(ctx, g.fleet.DB, []string{p.ID})
-		if err != nil {
-			return err
-		}
-		requests, err := approval.Of(ctx, g.fleet.DB, []string{p.ID})
 		if err != nil {
 			return err
 		}
@@ -285,6 +285,9 @@ func (g *gitLog) findSent(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 		ctx = actor.Into(ctx, *p.RequestedBy)
 	}
 	p.Record.ID = p.ID
+	if a := requests[p.ID]; a != nil && p.Record.Applied != nil {
+		p.Record.Applied.Automatic = a.Automatic()
+	}
 	engine.InsertApplied(&t.Status, p.Record)
 	engine.RecordApplied(&t.Status, entry, false)
 	t.Status.LastPRUpdateTime = &metav1.Time{Time: g.fleet.Now()}

@@ -126,6 +126,9 @@ type AppliedWorkload struct {
 	// the values of changes before. Running out of memory always does.
 	// +optional
 	EarlierUntil *metav1.Time `json:"earlierUntil,omitempty"`
+	// Automatic is true when a policy allowed the change, and no person approved it.
+	// +optional
+	Automatic bool `json:"automatic,omitempty"`
 
 	Phase AppliedPhase `json:"phase"`
 	// Reason is a word for programs. It says why the change is in this phase.

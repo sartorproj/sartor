@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -100,6 +101,7 @@ type builder struct {
 	budgets []budget
 	// identify also keeps the UIDs and versions of nodes and pods.
 	identify bool
+	replaced func(*corev1.Pod) *corev1.Pod
 }
 
 type ownerKey struct{ namespace, group, kind, name string }
@@ -290,14 +292,35 @@ func (b *builder) addPod(p *corev1.Pod) {
 		}
 	}
 	shape := b.shape(p, controller)
-	data, _ := nodes.Marshal(shape) // It can only fail because of a string.
-	key := sha256.Sum256(data)
-	if out.Shape = b.shapes[key]; out.Shape == 0 {
-		out.Shape = int32(len(b.shapes) + 1)
-		b.shapes[key] = out.Shape
-		b.piece.Shapes = append(b.piece.Shapes, shape)
+	out.Shape = b.number(shape)
+	if b.replaced != nil {
+		if next := b.replaced(p); next != nil {
+			other := proto.CloneOf(shape)
+			other.Requests = requests(next)
+			if out.Replacement = b.number(other); out.Replacement == out.Shape {
+				out.Replacement = 0
+			}
+		}
 	}
 	b.piece.Pods = append(b.piece.Pods, out)
+}
+
+func (b *builder) number(shape *agentv1.PodShape) int32 {
+	data, _ := nodes.Marshal(shape) // It can only fail because of a string.
+	key := sha256.Sum256(data)
+	n := b.shapes[key]
+	if n == 0 {
+		n = int32(len(b.shapes) + 1)
+		b.shapes[key] = n
+		b.piece.Shapes = append(b.piece.Shapes, shape)
+	}
+	return n
+}
+
+func requests(p *corev1.Pod) map[string]int64 {
+	return quantities(resource.PodRequests(p, resource.PodResourcesOptions{
+		UseStatusResources: true, InPlacePodLevelResourcesVerticalScalingEnabled: true,
+	}))
 }
 
 func (b *builder) node(name string) int32 {
@@ -405,9 +428,7 @@ func cronJobOf(job string, created time.Time) string {
 func (b *builder) shape(p *corev1.Pod, controller *metav1.OwnerReference) *agentv1.PodShape {
 	spec := &p.Spec
 	out := &agentv1.PodShape{
-		Requests: quantities(resource.PodRequests(p, resource.PodResourcesOptions{
-			UseStatusResources: true, InPlacePodLevelResourcesVerticalScalingEnabled: true,
-		})),
+		Requests:     requests(p),
 		NodeSelector: spec.NodeSelector, Scheduler: spec.SchedulerName, Priority: spec.Priority,
 		ResourceClaims: len(spec.ResourceClaims) > 0, Annotations: keep(p.Annotations, podAnnotations),
 	}

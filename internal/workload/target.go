@@ -580,14 +580,19 @@ func (r Reader) ReadTarget(ctx context.Context, src metricsapi.Source, t *Target
 		NoNewRuns:   t.Suspended || t.Once,
 		VPAPolicies: map[string][]scaling.VPAPolicy{}, AutoscalerDetails: map[string]scaling.Details{},
 	}
-	r.readNamespace(ctx, t.ID.Namespace, view, logger)
+	if err := r.readNamespace(ctx, t.ID.Namespace, view); err != nil {
+		return nil, err
+	}
 	for i, scaled := range t.scaled {
 		group := t.ID.Group
 		if i > 0 {
 			group = appsv1.GroupName // The operator generated it.
 		}
-		view.Autoscalers = append(view.Autoscalers,
-			r.detectAutoscalers(ctx, t.ID.Namespace, group, scaled, logger, view.VPAPolicies, view.AutoscalerDetails)...)
+		found, err := r.detectAutoscalers(ctx, t.ID.Namespace, group, scaled, view.VPAPolicies, view.AutoscalerDetails)
+		if err != nil {
+			return nil, err
+		}
+		view.Autoscalers = append(view.Autoscalers, found...)
 	}
 	sortAutoscalers(view.Autoscalers)
 	return view, nil

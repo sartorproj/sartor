@@ -552,6 +552,8 @@ message ApplyChange {
   google.protobuf.Timestamp sent_at = 7;
   // start_before is when the change ends if it hasn't begun.
   google.protobuf.Timestamp start_before = 8;
+  // automatic is true when a policy allowed the change, and no person approved it.
+  bool automatic = 9;
 }
 
 // UndoChange takes a change back. New pods get what the workload has. The change can also be

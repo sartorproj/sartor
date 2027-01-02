@@ -13,6 +13,17 @@ type Entry = Namespace['changes'][number];
 
 const CAPABILITY = 'apply/v1';
 
+const RESIZE: Record<string, string> = { none: 'Not supported', runningPods: 'Supported', allPods: 'Supported, also for new pods' };
+
+/** Whether the cluster can change running pods, as its agent found out, and whether the agent may. Undefined when it hasn't said so. */
+export function resizeText(agent: Schemas['Agent']): { value: string; note?: string } | undefined {
+  const { inPlaceResize: can } = agent;
+  if (!can) return undefined;
+  const value = Object.hasOwn(RESIZE, can) ? RESIZE[can] : can;
+  if (can === 'none') return { value, note: 'changes go through Git' };
+  return { value, note: canApply({ agent }) ? 'the agent may apply changes' : 'not turned on in the agent' };
+}
+
 /** Whether the agent of the cluster is allowed to change pods, which is off by default. */
 export const canApply = (cluster: Pick<Schemas['Cluster'], 'agent'>): boolean => !!cluster.agent?.capabilities?.includes(CAPABILITY);
 
@@ -34,10 +45,10 @@ interface Stage {
 const STAGES: Record<string, Stage> = {
   Checking: { label: 'Checking', tone: 'info', hint: 'The agent checks whether it can make the change. No pod was changed yet.' },
   First: { label: 'Trying one pod', tone: 'info', hint: 'One running pod has the new values. The others follow when it does well for 10 minutes.' },
-  Batches: { label: 'Changing the others', tone: 'info', hint: 'The first pod did well. The others get the values a few at a time, and new pods start with them.' },
-  Waiting: { label: 'Waiting for new pods', tone: 'info', hint: 'New pods start with the values. The rest get them when they are replaced, for example with the next deployment.' },
+  Batches: { label: 'Changing the others', tone: 'info', hint: 'The first pod did well. The others get the values a few at a time, and new pods get them too.' },
+  Waiting: { label: 'Waiting for new pods', tone: 'info', hint: 'New pods get the values. The rest get them when they are replaced, for example with the next deployment.' },
   Watching: { label: 'Watching', tone: 'info', hint: 'The pods have the values, and the agent watches how they do.' },
-  Done: { label: 'Applied', tone: 'good', hint: 'The pods got the values, and new ones start with them.' },
+  Done: { label: 'Applied', tone: 'good', hint: 'The pods got the values, and new ones get them too.' },
   Undoing: { label: 'Being undone', tone: 'warn', hint: 'New pods start with the values of the workload again. Running ones get them as far as that works without a restart.' },
   Undone: { label: 'Undone', tone: 'neutral', hint: 'New pods start with the values of the workload again.' },
   Failed: { label: 'Failed', tone: 'bad', hint: "The agent doesn't go on with the change. Pods that have the values keep them." },
@@ -99,6 +110,8 @@ const NOTICES: Record<string, string> = {
   Refused: 'Refused by the cluster',
   NotRunning: 'Not running yet',
   NoAnswer: 'No answer from the node',
+  NodeCannotResize: "The node can't change running pods",
+  NodeDrained: 'The node is being emptied',
   UndoNeedsRestart: 'Undone only with a restart',
 };
 

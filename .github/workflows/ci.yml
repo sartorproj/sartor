@@ -293,12 +293,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-        # The oldest version in which the agent can change pods, and the newest that kind has.
-        - kubernetes: v1.36.4
-          digest: sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
-        - kubernetes: v1.37.0
-          digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        # The oldest version in which running pods can be changed, and the newest that kind has.
+        # main also checks the last one without that, and the first that gives values to new pods.
+        kubernetes: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["v1.33.4", "v1.37.0"]'
+          || '["v1.32.11", "v1.33.4", "v1.36.4", "v1.37.0"]') }}
     steps:
     - name: Checkout
       uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -308,10 +308,16 @@ jobs:
 
     - name: Create a cluster
       env:
-        IMAGE: kindest/node:${{ matrix.kubernetes }}@${{ matrix.digest }}
+        VERSION: ${{ matrix.kubernetes }}
       run: |
+        case "$VERSION" in
+          v1.32.11) digest=5fc52d52a7b9574015299724bd68f183702956aa4a2116ae75a63cb574b35af8 ;;
+          v1.33.4) digest=25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2 ;;
+          v1.36.4) digest=099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed ;;
+          v1.37.0) digest=a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5 ;;
+        esac
         go install sigs.k8s.io/kind@v0.33.0
-        kind create cluster --image "$IMAGE" --kubeconfig "$RUNNER_TEMP/kubeconfig" --wait 3m
+        kind create cluster --image "kindest/node:$VERSION@sha256:$digest" --kubeconfig "$RUNNER_TEMP/kubeconfig" --wait 3m
 
     - name: Change running pods
       run: SARTOR_TEST_KUBECONFIG="$RUNNER_TEMP/kubeconfig" go test -v -count=1 -timeout 20m -run TestReal ./internal/agent/apply

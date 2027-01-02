@@ -150,7 +150,7 @@ export default function WithoutGit() {
       {found.length === 0 ? (
         <Panel flush>
           <State kind="off" title="No agent applies changes here">
-            It is off by default. An agent needs to be installed with the right to change pods in some namespaces, and a policy has to choose it instead of pull requests. Somebody has to approve each change.
+            It is off by default. An agent needs to be installed with the right to change pods in some namespaces, and a policy has to choose it instead of pull requests. Somebody has to approve each change, unless the policy applies what Sartor recommends without that.
           </State>
         </Panel>
       ) : (

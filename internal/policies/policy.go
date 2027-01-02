@@ -99,8 +99,14 @@ func (c *Content) check(name string) error {
 		}
 	}
 	guardrails := c.guardrails()
-	if a := guardrails.Approval; a != nil && !a.Required && c.WithAgent() {
-		return invalidf("approval: what the agent applies always needs an approval, so required can't be false with applyWith agent")
+	automatic := c.Settings.ApplyAutomatically != nil && *c.Settings.ApplyAutomatically
+	switch a := guardrails.Approval; {
+	case automatic && !c.WithAgent():
+		return invalidf("applyAutomatically is only for applyWith agent")
+	case automatic && a != nil && a.Required:
+		return invalidf("applyAutomatically: it can't be on in a policy that requires an approval")
+	case a != nil && !a.Required && c.WithAgent() && !automatic:
+		return invalidf("approval: what the agent applies always needs an approval unless applyAutomatically is on, so required can't be false with applyWith agent alone")
 	}
 	return first(
 		checkRange("priority", &c.Priority, 1, maxPriority), c.Scope.check(), oneOf("mode", set(c.Mode), ModeRecommend, ModeWrite),
@@ -110,6 +116,11 @@ func (c *Content) check(name string) error {
 
 // WithAgent tells whether c lets the agents apply changes.
 func (c *Content) WithAgent() bool { return c.applyWith() == ApplyWithAgent }
+
+// Automatic tells whether c lets them do that before anybody has looked at a change.
+func (c *Content) Automatic() bool {
+	return c.WithAgent() && c.Settings.ApplyAutomatically != nil && *c.Settings.ApplyAutomatically
+}
 
 // applyWith is that of the policy or its preset, or "".
 func (c *Content) applyWith() ApplyWith {
@@ -194,6 +205,9 @@ func (c *OverrideContent) Check() error {
 	}
 	if v := c.Settings.ApplyWith; v != nil && *v != ApplyWithPullRequest {
 		return invalidf("applyWith: an override can only be pullRequest. Only a policy lets the agent apply changes")
+	}
+	if v := c.Settings.ApplyAutomatically; v != nil && *v {
+		return invalidf("applyAutomatically: an override can only turn it off. Only a policy lets the agent apply changes automatically")
 	}
 	if c.WriteBack != nil {
 		return checkWriteBack(c.WriteBack)

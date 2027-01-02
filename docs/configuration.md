@@ -561,14 +561,14 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 
 **Guards.** After the strategy and the autoscaler adjustment, every container goes through these guards, in this order; each is reported in `status.lastAnalysis.explanation.containers[].guards` with whether it changed a value (`clamped`):
 
-1. `PeakPodMemory`: the memory request covers `memoryRequestPercentile` of the busiest pod (capped at the `maxMemory` rail).
+1. `PeakPodMemory`: the memory request covers `memoryRequestPercentile` of the busiest pod (capped at the `maxMemory` rail). When the query for a percentile above 95 fails, the analysis stops and is tried again.
 2. `ObservedPeak`: the memory limit covers the strategy's limit (P99 of the busiest pod plus the limits buffer, within the change rails).
 3. `RuntimeMemoryCap`: the memory limit covers the runtime cap plus overhead. This guard takes precedence over the `maxMemory` rail for the limit; the request stays within the rail. A warning names the setting to lower together with the limit.
 4. `ScalingTarget`: when an HPA or ScaledObject has a fixed cpu or memory target (`AverageValue`), a recommended limit for that resource stays at least 20% above it, within the `maxCPU` and `maxMemory` rails and never above the current limit for this reason. Otherwise the container could be throttled or OOM-killed before pods are added. A target for the whole pod is shared between its containers by their usage. No limit is added where the policy recommends none.
 5. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept. They are also kept when a failed query leaves it open whether there was an OOM kill; the limit policy then raises neither to fit the other.
 6. `CPUThrottling`: when the container was throttled in at least 25% of its cpu periods, its cpu request and limit are not lowered, and an existing cpu limit is raised to 50% above the average limit it was throttled at, within the `maxCPU` rail, also with `limits.cpu: no-limit`. From 5% on, a warning says that the measured cpu usage is a lower bound.
 7. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
-8. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
+8. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported. When that query fails, the analysis stops and is tried again.
 9. `Autoscaler`: see [Autoscalers](controller.md#autoscalers).
 
 **OOM kills and throttling.** Both raises start from the values during the OOM kill or the throttling, not from the current ones, so the same evidence never raises a value twice. A raised cpu or memory limit is written even when the requests change by less than `minChangePercent`. The signals need these metrics; without them the guards don't apply and `status.provisioning` can be `unknown`:
@@ -601,7 +601,8 @@ An OOM kill in a pod that is deleted before the metrics backend scrapes the rest
 | `ShortLivedPods` | At least half of the pods in the window lived for less than an hour | 15 |
 | `QuietWindow` | P95 or P99 over the last 30 days is at least 25% above the one in the window, and the recommendation does not cover it | 15 to 55, half a point for each percent |
 | `WindowsDisagree` | P95 or P99 in the window is at least 50% above the one over the last 30 days | 10 to 25 |
-| `MissingSignals` | CPU throttling, OOM kills or the longer usage can't be read | 10 for each |
+| `MissingSignals` | The metrics don't tell CPU throttling, OOM kills or the longer usage | 10 for each |
+| `MissingSignals` | A query for the longer usage or the age of the pods failed, so nothing is lowered until one succeeds | 51 |
 
 For [jobs](target-kinds.md#jobs) the runs count instead, however long they were ago:
 

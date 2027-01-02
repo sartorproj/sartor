@@ -52,7 +52,7 @@ var specifications = []specification{
 	{
 		name:       "incident.io API",
 		url:        "https://docs.incident.io/openapi/latest.json",
-		operations: []string{"/v1/identity", "/v2/alerts/{id}", "/v2/incidents/{id}"},
+		operations: []string{"/v1/identity", "/v2/alerts/{id}", "/v2/incidents", "/v2/incidents/{id}"},
 	},
 	{
 		name: "incident.io webhooks",

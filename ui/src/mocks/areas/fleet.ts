@@ -1,3 +1,4 @@
+import { AUTOMATIC } from '../applying.ts';
 import { ACTOR, amountsOf, identity, PRICING, randomNumbers, REPOSITORY, resources } from '../fleet.ts';
 import { autoscalingOf, forecastSeries } from './forecast.ts';
 import { problem, type MockContext, type MockRoute, type Schemas } from '../types.ts';
@@ -152,7 +153,7 @@ function effectiveSettings(w: Schemas['Workload'], { fleet, scenario }: MockCont
       { name: 'defaults', priority: 10, mode: 'write' },
     ],
     writes: agent
-      ? { enabled: !paused, applyWith: 'agent', blockedBy: paused ? [{ code: 'changesPaused', message: 'The changes in this namespace are paused.' }] : [] }
+      ? { enabled: !paused, applyWith: 'agent', ...(`${w.cluster}/${w.name}` === AUTOMATIC && { automatic: true }), blockedBy: paused ? [{ code: 'changesPaused', message: 'The changes in this namespace are paused.' }] : [] }
       : { enabled: true, applyWith: 'pullRequest', blockedBy: [], writeBack: writeBackOf(w) },
     settings: [...(scenario.applies ? [from('applyWith', agent ? 'agent' : 'pullRequest', 'defaults')] : []), from('analysisWindow', '168h', 'defaults'), from('strategy', 'percentile', 'defaults')],
     guardrails: [from('minCPU', '100m', 'production-guardrails')],

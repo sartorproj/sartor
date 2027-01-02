@@ -40,8 +40,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -542,18 +544,77 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 			assert.True(t, slices.ContainsFunc(events, func(ev audit.Event) bool { return ev.Action == action }), action)
 		}
 	})
-	e.waits("the node isn't back", func() bool {
-		n := e.node(a)
-		return n != nil && slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
-			return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-		}) &&
-			!slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return strings.HasPrefix(t.Key, "node.kubernetes.io/") })
-	})
+	back := func() {
+		e.waits("the node isn't back", func() bool {
+			n := e.node(a)
+			return n != nil && slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+				return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+			}) &&
+				!slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return strings.HasPrefix(t.Key, "node.kubernetes.io/") })
+		})
+	}
+	back()
 	e.set("on")
 
 	slow := func() {
 		e.place(a, deployed("a-slow", slowStart, nil), deployed("later", 0, nil), deployed("more", 0, nil))
 	}
+
+	step("the resources of its pods are changed too", true, func(t *testing.T) {
+		e.apply("apply_role.yaml") // The RoleBinding was in the namespace.
+		slow()
+		applied := &autoscalingv1alpha1.AppliedResources{ObjectMeta: inShop("applied")}
+		read := func() error { return e.kube.Get(t.Context(), client.ObjectKeyFromObject(applied), applied) }
+		e.waits("the agent may not change pods", func() bool { return read() == nil })
+		d := e.begin(a)
+		e.evicted("a-slow", a)
+		later := deployed("later", 0, nil)
+		require.NoError(t, e.kube.Get(t.Context(), client.ObjectKeyFromObject(later), later))
+		of := func(cpu string) autoscalingv1alpha1.AppliedValues {
+			return autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse(cpu)), MemoryRequest: new(resource.MustParse("16Mi"))}
+		}
+		changes := map[string]autoscalingv1alpha1.AppliedWorkload{"Deployment/later": {
+			UID: string(later.UID), Change: "chg_test", Revision: 1, Phase: autoscalingv1alpha1.AppliedChecking, Since: metav1.Now(), StartBefore: metav1.NewTime(time.Now().Add(time.Hour)),
+			Containers: map[string]autoscalingv1alpha1.AppliedContainer{"app": {Template: of("20m"), From: of("20m"), To: of("30m")}},
+		}}
+		require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			require.NoError(t, read())
+			applied.Workloads = changes
+			return e.kube.Update(t.Context(), applied)
+		}))
+		pod := func() corev1.Pod {
+			var list corev1.PodList
+			require.NoError(t, e.kube.List(t.Context(), &list, client.InNamespace("shop"), client.MatchingLabels{"app": "later"}))
+			list.Items = slices.DeleteFunc(list.Items, func(p corev1.Pod) bool { return p.DeletionTimestamp != nil })
+			if len(list.Items) == 0 {
+				return corev1.Pod{}
+			}
+			return list.Items[0]
+		}
+		cpu := func(p corev1.Pod) string {
+			if len(p.Spec.Containers) == 0 {
+				return ""
+			}
+			return p.Spec.Containers[0].Resources.Requests.Cpu().String()
+		}
+		told := false
+		e.waits("the other pods aren't evicted", func() bool {
+			p := pod()
+			require.NoError(t, read())
+			w := applied.Workloads["Deployment/later"]
+			require.NotEqual(t, autoscalingv1alpha1.AppliedFailed, w.Phase, w.Message)
+			told = told || slices.ContainsFunc(w.Notices, func(n autoscalingv1alpha1.AppliedNotice) bool { return n.Reason == "NodeDrained" })
+			if p.Spec.NodeName == a {
+				assert.Equal(t, "20m", cpu(p), "it was changed on the node that is emptied")
+			}
+			return p.Spec.NodeName != "" && p.Spec.NodeName != a
+		})
+		assert.True(t, told, "the change says why it waits")
+		e.scaleDown(a)
+		assert.Equal(t, "removed", deref(e.ended(d.ID).Result))
+		e.waits("its new pod doesn't get the values", func() bool { return cpu(pod()) == "30m" })
+	})
+	back()
 
 	step("the agent is killed while it empties a node", false, func(t *testing.T) {
 		slow()

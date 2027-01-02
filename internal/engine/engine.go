@@ -86,6 +86,8 @@ type Engine struct {
 	Secrets client.Reader
 	// GitLog is told about writes to Git. Nil for none.
 	GitLog GitLog
+	// ToGit decides once more, for changes that go to Git instead of the agent.
+	ToGit func(ctx context.Context) (*Decided, error)
 	// SendToAgent lets the agent of the cluster apply a change with this id. The outcome is
 	// writeback.OutcomeSent or OutcomeRefused.
 	SendToAgent func(ctx context.Context, req *writeback.Request, change string) (*writeback.Result, error)

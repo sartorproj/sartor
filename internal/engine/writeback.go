@@ -116,6 +116,17 @@ func (e *Engine) WriteBack(
 		return nil
 	}
 	req.MinChangePercent = MinChangePercent(atelier)
+	if len(plan.Updates) == 0 && len(plan.NotInPlace) > 0 {
+		inGit, err := e.decideForGit(ctx, tailoring)
+		if err != nil {
+			fail(err)
+			return nil
+		}
+		if inGit {
+			logger.Info("The change goes to Git, because running pods can't get it", "why", plan.NotInPlace)
+			return e.WriteBack(ctx, tailoring, e.decided.Atelier, live, logger)
+		}
+	}
 	if len(plan.Skipped) > 0 {
 		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
 		if len(plan.Updates) == 0 && !goesBack(tailoring, openChange(&tailoring.Status)) {
@@ -125,7 +136,7 @@ func (e *Engine) WriteBack(
 	}
 
 	if len(plan.Updates) == 0 && req.Agent != nil {
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated. New pods have about the same values, or the limits of the agent allow no others")
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated. New pods have about the same values, or the limits of the agent allow no others"+notInPlaceText(plan))
 		return nil
 	}
 	if len(plan.Updates) == 0 && req.Autoscaler == nil {
@@ -155,6 +166,9 @@ func (e *Engine) WriteBack(
 
 	if req.Agent != nil {
 		e.RecordWritten(tailoring, req, result)
+		if ready := meta.FindStatusCondition(tailoring.Status.Conditions, ConditionTypeReady); ready != nil && len(plan.NotInPlace) > 0 {
+			e.setCondition(tailoring, ConditionTypeReady, ready.Status, ready.Reason, ready.Message+notInPlaceText(plan))
+		}
 		return nil
 	}
 	e.RecordWriteBack(tailoring, req, result)
@@ -209,7 +223,7 @@ func (e *Engine) PrepareLive(
 		t.Status.LastAnalysis.Containers = append(t.Status.LastAnalysis.Containers, c)
 	}
 	req, plan, err := e.prepareWriteBack(ctx, t, atelier, template, func(g *writeback.Guard) { g.MaxChangePercent = 0 }, logger)
-	req.Body = "New pods in the cluster have these values already. After the merge, they come from Git.\n\n" + req.Body
+	req.Body = "Pods in the cluster have these values already. After the merge, they come from Git.\n\n" + req.Body
 	return req, plan, err
 }
 

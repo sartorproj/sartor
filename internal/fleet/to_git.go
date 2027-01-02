@@ -39,7 +39,11 @@ import (
 )
 
 // NotLiveError says why there are no values of a change to put into a pull request.
-type NotLiveError struct{ Message string }
+type NotLiveError struct {
+	Message string
+	// Final is true when that doesn't change later.
+	Final bool
+}
 
 func (e *NotLiveError) Error() string { return e.Message }
 
@@ -51,15 +55,21 @@ func (e *GitError) Unwrap() error { return e.error }
 // WriteLive opens a pull request with the values that an agent gives to new pods for a change. It
 // returns the id of the change that has the pull request, or that waits for an approval.
 func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err error) {
+	id, _, err = f.writeLive(ctx, change)
+	return id, err
+}
+
+// writeLive is WriteLive. asked is true when the change with the id waits for an approval.
+func (f *Fleet) writeLive(ctx context.Context, change string) (id string, asked bool, err error) {
 	var cluster string
 	var key types.NamespacedName
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&cluster, &key.Namespace, &key.Name) },
 		"SELECT c.name, s.namespace, s.name FROM tailoring_status s JOIN clusters c ON c.id = s.cluster_id WHERE s.applied_change = $1", change)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if cluster == "" {
-		return "", &NotLiveError{"This isn't the last change that an agent applied to the workload"}
+		return "", false, &NotLiveError{Message: "This isn't the last change that an agent applied to the workload", Final: true}
 	}
 	err = f.withAnalysis(ctx, cluster, key, writeOptions{write: true, toGit: true}, func(ctx context.Context, run *analysis, w *service.Writing) error {
 		template, live, err := run.liveValues(ctx, w.Tailoring, change)
@@ -67,17 +77,18 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 		case err != nil:
 			return err
 		case PullRequestOpen(w.Tailoring):
-			return &NotLiveError{"A pull request for the workload is open already. Merge or close it first"}
+			return &NotLiveError{Message: "A pull request for the workload is open already. Merge or close it first"}
 		}
 		if err := w.Blocker(false); err != nil {
-			return &NotLiveError{"Nothing was written to Git: " + err.Error()}
+			// Without a file, there is nothing to wait for.
+			return &NotLiveError{Message: "Nothing was written to Git: " + err.Error(), Final: w.Tailoring.Spec.WriteBack.Repository == ""}
 		}
 		req, plan, err := w.Engine.PrepareLive(ctx, w.Tailoring, w.Atelier, template, live, f.Log)
 		if err != nil {
-			return &NotLiveError{"Nothing was written to Git: " + err.Error()}
+			return &NotLiveError{Message: "Nothing was written to Git: " + err.Error()}
 		}
 		if names := slices.Sorted(maps.Keys(plan.Skipped)); len(names) > 0 {
-			return &NotLiveError{"Nothing was written to Git, because the container " + names[0] + " ran short of resources: " + plan.Skipped[names[0]]}
+			return &NotLiveError{Message: "Nothing was written to Git, because the container " + names[0] + " ran short of resources: " + plan.Skipped[names[0]]}
 		}
 		result, err := w.Engine.ApplyToGit(ctx, w.Tailoring, w.Atelier, &req)
 		var refused *engine.NotAllowedError
@@ -99,9 +110,9 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 		}
 		if result.PR == nil {
 			if len(result.Kept) > 0 {
-				return &NotLiveError{"Nothing was written to Git" + engine.KeptText(result.Kept)}
+				return &NotLiveError{Message: "Nothing was written to Git" + engine.KeptText(result.Kept), Final: true}
 			}
-			return &NotLiveError{"Git has these values already"}
+			return &NotLiveError{Message: "Git has these values already", Final: true}
 		}
 		return w.Save(ctx, key, func(t *autoscalingv1alpha1.Tailoring) {
 			w.Engine.RecordWritten(t, req, result)
@@ -115,11 +126,11 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 	var refused *engine.NotAllowedError
 	switch {
 	case id != "" && errors.As(err, &refused):
-		return id, nil
+		return id, true, nil
 	case errors.As(err, &refused):
-		return "", &NotLiveError{refused.Message + engine.KeptText(refused.Kept)}
+		return "", false, &NotLiveError{Message: refused.Message + engine.KeptText(refused.Kept)}
 	}
-	return id, err
+	return id, false, err
 }
 
 // prepareApproved is Writing.Prepare for a request that somebody has approved.
@@ -156,7 +167,7 @@ func (a *analysis) liveValues(
 		return nil, nil, err
 	}
 	if object == nil {
-		return nil, nil, &NotLiveError{"There is no agent in the cluster of the workload"}
+		return nil, nil, &NotLiveError{Message: "There is no agent in the cluster of the workload"}
 	}
 	id := t.TargetIdentity()
 	applied, err := appliedIn(ctx, a.objects(), id.Namespace)
@@ -171,13 +182,18 @@ func (a *analysis) liveValues(
 	for i := range containers {
 		template[containers[i].Name] = sizing.CurrentResources(&containers[i])
 	}
+	stopped := false
 	if entry, ok := entryOf(applied, id.Kind, id.Name, object); ok && (change == "" || change == cmp.Or(entry.EarlierChange, entry.Change)) {
+		stopped = applied.Stopped && entry.Active
 		for name, c := range newPods(applied, entry, containers) {
 			live[name] = sizing.CurrentResources(c)
 		}
 	}
+	if len(live) == 0 && stopped {
+		return nil, nil, &NotLiveError{Message: "Everything that the agent changes is stopped, so new pods don't get the values now"}
+	}
 	if len(live) == 0 {
-		return nil, nil, &NotLiveError{"New pods don't get the values of this change, so there is nothing to put into a pull request"}
+		return nil, nil, &NotLiveError{Message: "New pods don't get the values of this change, so there is nothing to put into a pull request", Final: true}
 	}
 	return template, live, nil
 }

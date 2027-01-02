@@ -6,10 +6,12 @@ import type { Schemas } from './v2/client';
 export type Override = Schemas['Override'];
 export type OverrideInput = Schemas['OverrideInput'];
 
-/** An override can keep a workload with pull requests. Only a policy can let an agent apply its changes. */
-export const OVERRIDE_FIELDS: readonly SizingField[] = SETTING_FIELDS.map((f) =>
-  f.path === 'applyWith' ? { ...f, options: APPLY_WITH.filter((o) => o.value === 'pullRequest'), hint: 'Only a policy can let the agent apply changes' } : f,
-);
+/** An override can keep a workload with pull requests or approvals. Only a policy can let an agent apply its changes. */
+const ONLY: Record<string, Pick<SizingField, 'options' | 'hint'>> = {
+  applyWith: { options: APPLY_WITH.filter((o) => o.value === 'pullRequest'), hint: 'Only a policy can let the agent apply changes' },
+  applyAutomatically: { options: [{ value: 'false', label: 'No, somebody approves each change' }], hint: 'Only a policy can allow changes without an approval' },
+};
+export const OVERRIDE_FIELDS: readonly SizingField[] = SETTING_FIELDS.map((f) => ({ ...f, ...ONLY[f.path] }));
 
 export interface OverrideDraft {
   reason: string;

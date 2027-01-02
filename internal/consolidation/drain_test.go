@@ -344,3 +344,28 @@ func TestGitFix(t *testing.T) {
 	assert.Equal(t, &GitFix{OneAtATime: true}, gitFix(CodePDBNeverAllows, &pod{owner: &agentv1.PodOwner{Kind: "ReplicaSet"}}))
 	assert.Nil(t, gitFix(CodePDBNeverAllows, &pod{owner: &agentv1.PodOwner{Kind: "Thing"}}), "Kubernetes refuses maxUnavailable there")
 }
+
+// A pod that runs with less than its workload says needs room for what the next one asks for.
+func TestDrainRoomForReplacement(t *testing.T) {
+	for name, w := range drainWorlds([]corev1.Pod{aPod("web", "a"), aPod("zoo", "a")}, nil) {
+		assert.Empty(t, w.drains(t).Plan("a").Blockers, name)
+		w.pods = w.pods[:2]
+		w.replaced = func(p *corev1.Pod) *corev1.Pod {
+			if p.Name != "web" {
+				return nil
+			}
+			p = p.DeepCopy()
+			requests("cpu", "5")(p)
+			return p
+		}
+		d := w.drains(t)
+		for range 2 {
+			plan := d.Plan("a")
+			assert.Equal(t, []string{"noRoom temporary"}, plan.codes(), name)
+			assert.Equal(t, "web-5d9", plan.Blockers[0].Object.Name)
+		}
+		w.pods = w.pods[:2]
+		w.replaced = func(p *corev1.Pod) *corev1.Pod { return p }
+		assert.Empty(t, w.drains(t).Plan("a").Blockers, name)
+	}
+}

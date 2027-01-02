@@ -76,6 +76,34 @@ func canQuery(capabilities []string) bool {
 	return slices.Contains(capabilities, agentlink.CapabilityPromQL) || slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 }
 
+// Resize says which pods of a cluster can get other values than their workload has.
+type Resize string
+
+const (
+	// ResizeUnknown is for an agent that hasn't found out, or is too old to say so.
+	ResizeUnknown Resize = ""
+	// ResizeNone is for an API without pods/resize.
+	ResizeNone Resize = "none"
+	// ResizeRunningPods is for one that can only change running pods. New ones come with what the
+	// workload has, until the agent changes them too.
+	ResizeRunningPods Resize = "runningPods"
+	// ResizeAllPods is for one where new pods can get other values right away.
+	ResizeAllPods Resize = "allPods"
+)
+
+// ResizeOf returns what an agent says about its cluster.
+func ResizeOf(capabilities []string) Resize {
+	switch {
+	case slices.Contains(capabilities, agentlink.CapabilityNoResize):
+		return ResizeNone
+	case !slices.Contains(capabilities, agentlink.CapabilityResize):
+		return ResizeUnknown
+	case slices.Contains(capabilities, agentlink.CapabilityNewPods):
+		return ResizeAllPods
+	}
+	return ResizeRunningPods
+}
+
 // Place is what an analysis has to know about a cluster with an agent.
 type Place struct {
 	ID   int64
@@ -104,6 +132,8 @@ type Place struct {
 	CanApply bool
 	// CanDrain tells whether the agent can empty nodes.
 	CanDrain bool
+	// Resize is what the API of the cluster lets the agent do with pods.
+	Resize Resize
 	// ApplyLimits are what the agent allows for a change, or nil if it hasn't said.
 	ApplyLimits *podvalues.Limits
 	// UID is that of the namespace kube-system, and Kubernetes the version of the cluster.
@@ -126,6 +156,7 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 		}
 		p.CanMark, p.CanApply = slices.Contains(capabilities, agentlink.CapabilityMark), slices.Contains(capabilities, agentlink.CapabilityApply)
 		p.CanDrain = slices.Contains(capabilities, agentlink.CapabilityDrain)
+		p.Resize = ResizeOf(capabilities)
 		p.CanQuery, p.ClickHouse = canQuery(capabilities), slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)

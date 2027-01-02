@@ -183,7 +183,7 @@ func TestReader_Obstacle(t *testing.T) {
 			a := reading(t, nil, append(tt.others, tt.workload, namespace())...)
 			w, err := a.workload(t.Context(), kindDaemonSet, "shop", "logs")
 			require.NoError(t, err)
-			o, err := a.readObstacle(t.Context(), w)
+			o, err := a.readObstacle(t.Context(), w, &autoscalingv1alpha1.AppliedWorkload{})
 			require.NoError(t, err)
 			if tt.want == "" {
 				assert.Nil(t, o)
@@ -251,7 +251,7 @@ func TestReader_NoAutoscalersInstalled(t *testing.T) {
 	}, namespace(), daemonSet())
 	w, err := a.workload(t.Context(), kindDaemonSet, "shop", "logs")
 	require.NoError(t, err)
-	o, err := a.readObstacle(t.Context(), w)
+	o, err := a.readObstacle(t.Context(), w, &autoscalingv1alpha1.AppliedWorkload{})
 	require.NoError(t, err)
 	assert.Nil(t, o)
 }
@@ -331,6 +331,23 @@ func TestApplier_RefusedResize(t *testing.T) {
 				assert.Equal(t, reasonRefused, b.reason)
 				assert.Equal(t, now.Add(a.timing.blocked), b.until)
 			}
+		})
+	}
+}
+
+func TestApplier_CheckPolicyUnread(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"the API has none": {&meta.NoKindMatchError{GroupKind: schema.GroupKind{Kind: "MutatingAdmissionPolicy"}}, reasonPolicyMissing},
+		"not installed":    {apierrors.NewNotFound(schema.GroupResource{}, PolicyName), reasonPolicyMissing},
+		"no answer":        {errAway, reasonUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := reading(t, func(any) error { return tt.err }).checkPolicy(t.Context())
+			require.NotNil(t, n)
+			assert.Equal(t, tt.reason, n.Reason)
 		})
 	}
 }

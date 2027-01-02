@@ -6,7 +6,7 @@ import { policyClusters } from '@/lib/access';
 import { someCanApply } from '@/lib/applying';
 import { useServer } from '@/lib/server';
 import { keepsApprovals } from '@/lib/approval';
-import { APPLY_WITH, GUARDRAIL_FIELDS, isApprovalField, SETTING_FIELDS, usedFields } from '@/lib/sizing';
+import { APPLY_WITH, GUARDRAIL_FIELDS, isApprovalField, SETTING_FIELDS, usedFields, withApplyWith } from '@/lib/sizing';
 import { apiV2 } from '@/lib/v2/api';
 import { isMissing, isOutdated, isProblem, ProblemError } from '@/lib/v2/client';
 import { policiesQuery, policyPresetsQuery } from '@/lib/v2/queries';
@@ -26,8 +26,10 @@ import { SizingFields } from './SizingFields';
 
 const MODES = ['write', 'recommend'].map((value) => ({ value, label: modeText(value) }));
 
+const APPLYING = ['applyWith', 'applyAutomatically'];
 const APPLY_WITH_FIELD = SETTING_FIELDS.filter((f) => f.path === 'applyWith');
-const MORE_FIELDS = SETTING_FIELDS.filter((f) => f.path !== 'applyWith');
+const AUTOMATIC = SETTING_FIELDS.find((f) => f.path === 'applyAutomatically')!;
+const MORE_FIELDS = SETTING_FIELDS.filter((f) => !APPLYING.includes(f.path));
 
 interface Request {
   name: string;
@@ -160,10 +162,21 @@ export function PolicyForm({ policy }: { policy?: Policy }) {
                   label="Apply changes with"
                   value={draft.settings.applyWith ?? ''}
                   error={shown.settings.applyWith}
-                  onChange={(applyWith) => set({ settings: { ...draft.settings, applyWith } })}
+                  onChange={(applyWith) => set({ settings: withApplyWith(draft.settings, applyWith) })}
                   options={APPLY_WITH}
                   none="Left to other policies"
-                  hint="The agent gives the values to running pods. It needs that right, Kubernetes 1.36 or newer, and somebody who approves each change after signing in."
+                  hint="The agent gives the values to running pods. It needs that right, and a cluster that can change running pods, which its page shows."
+                />
+              )}
+              {(draft.settings.applyWith === 'agent' || !!draft.settings.applyAutomatically) && (
+                <SelectField
+                  label={AUTOMATIC.label}
+                  value={draft.settings.applyAutomatically ?? ''}
+                  error={shown.settings.applyAutomatically}
+                  onChange={(applyAutomatically) => set({ settings: { ...draft.settings, applyAutomatically } })}
+                  options={AUTOMATIC.options!}
+                  none="Left to other policies"
+                  hint={AUTOMATIC.hint}
                 />
               )}
             </div>

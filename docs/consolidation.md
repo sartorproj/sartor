@@ -127,6 +127,8 @@ Saving the settings withdraws a plan that waits. With another mode than `on`, it
 
 A budget that allows no eviction at the moment is waited for, as long as `readyTimeoutSeconds`.
 
+**If the agent also [changes running pods](policies.md#changes-without-git),** it leaves those on the node as they are until the node is gone or uncordoned. The change waits for them and says so, and the pods that replace them get its values. A pod that was changed before can ask for less than its replacement will, so the plan makes room for the larger of both.
+
 ### What rolling back does
 
 **Evicted pods can't be put back.** To roll back means exactly this: Sartor evicts no more pods, and uncordons the node. Pods that were evicted stay where they run now, and the others stay on the node. Data in an `emptyDir` of an evicted pod is gone.

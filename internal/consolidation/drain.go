@@ -575,6 +575,13 @@ func (c *drainCheck) checkRoom() {
 	if len(c.plan.Evict) == 0 {
 		return
 	}
+	for _, p := range c.node.pods {
+		if p.replaced != nil && p.movable {
+			before := p.amount
+			p.amount = p.replaced // The room that it takes now doesn't matter, because nothing goes to this node.
+			defer func() { p.amount = before }()
+		}
+	}
 	start := len(c.log)
 	defer c.undo(start)
 	if p := c.remove(c.node, c.others(c.node)); p != nil {

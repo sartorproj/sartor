@@ -65,6 +65,8 @@ type door struct {
 	logged    time.Time
 	cut       time.Time // when the log last said that alerts are left out
 	addresses map[netip.Prefix]*address
+
+	unreadable time.Time // when the log last said that incidents are left out of a list
 }
 
 // address is somebody who didn't prove anything yet.
@@ -93,7 +95,7 @@ type Visit struct {
 // the connection. End has to be called on the Visit.
 func (a *Alerts) Begin(receiver, remote string, h http.Header) (*Visit, error) {
 	d := a.doors[receiver]
-	if d == nil {
+	if d == nil || !integration.Receives(d.receiver) {
 		return nil, ErrUnknownReceiver
 	}
 	v := &Visit{alerts: a, id: receiver, door: d, address: prefixOf(remote)}

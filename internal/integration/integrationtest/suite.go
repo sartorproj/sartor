@@ -131,9 +131,25 @@ func (r *run) settings(t *testing.T) {
 		assert.Nil(t, got.Instance, "it must be off without %s", s.Variable)
 		r.discreet(t, got.Err)
 	}
-	got := r.configure(t, required)
-	require.NoError(t, got.Err, "only what is required is needed")
-	assert.NotNil(t, got.Instance)
+	// Without alternatives, this is only what is required.
+	enough := []map[string]string{required}
+	for _, s := range r.Provider.Descriptor.Settings {
+		if s.Alternative {
+			one := maps.Clone(required)
+			one[s.Variable] = r.Settings[s.Variable]
+			enough = append(enough, one)
+		}
+	}
+	if len(enough) > 1 {
+		got := r.configure(t, required)
+		assert.Nil(t, got.Instance, "it must be off without any of the alternatives")
+		enough = enough[1:]
+	}
+	for _, settings := range enough {
+		got := r.configure(t, settings)
+		require.NoError(t, got.Err, "only what is required is needed")
+		assert.NotNil(t, got.Instance)
+	}
 
 	for _, s := range r.Provider.Descriptor.Settings {
 		wrong := maps.Clone(r.Settings)

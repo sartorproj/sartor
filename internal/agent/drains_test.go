@@ -107,7 +107,7 @@ func TestSession_NoDrains(t *testing.T) {
 	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")
 	assert.Equal(t, map[uint64]string{1: errNoDrains.Error(), 2: errNoDrains.Error()}, got)
 	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_DISABLED, (<-results).GetError())
-	assert.NotContains(t, a.describe().GetCapabilities(), agentlink.CapabilityDrain)
+	assert.NotContains(t, a.describe(t.Context()).GetCapabilities(), agentlink.CapabilityDrain)
 }
 
 func TestSession_Drains(t *testing.T) {
@@ -147,7 +147,7 @@ func TestSession_Drains(t *testing.T) {
 	assert.Equal(t, map[uint64]string{1: "", 2: "no such drain", 3: "{}"}, got)
 	assert.ElementsMatch(t, []string{"begin d", "stop d"}, []string{<-d.calls, <-d.calls})
 	<-d.heard
-	assert.Contains(t, a.describe().GetCapabilities(), agentlink.CapabilityDrain)
+	assert.Contains(t, a.describe(t.Context()).GetCapabilities(), agentlink.CapabilityDrain)
 }
 
 // A server that missed something, or that waits for a drain the agent has forgotten, hears it later.

@@ -41,7 +41,7 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **[Pull requests](docs/configuration.md#writebackconfig)** on GitHub and GitLab, for raw YAML, Helm values, Kustomize patches, and the HelmReleases and Kustomizations of Flux.
 - **Autoscalers** stay consistent: Sartor knows [HPAs, VPAs and KEDA](docs/controller.md#autoscalers), and can [convert percentage targets](docs/configuration.md#converting-targets) so that scaling doesn't shift.
 - **[Approvals](docs/policies.md#approvals)**: a person has to approve a change before it is written to Git.
-- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs Kubernetes 1.36 or newer and [sign-in](docs/sign-in.md). You can undo, pause and stop these changes.
+- **[Changes without Git](docs/policies.md#changes-without-git)**, off by default: after an approval, the agent gives running pods the new values without a restart, one pod first. It needs a cluster that can change running pods, as Kubernetes does from 1.33 on, and [sign-in](docs/sign-in.md). A policy can also let Sartor apply what it recommends without an approval. You can undo, pause and stop these changes.
 - **Verified savings**: after a merge, Sartor watches the workload for 72 hours, and only counts the saving if it runs well.
 
 **One server for many clusters**
@@ -233,7 +233,7 @@ Without a server, the [controller](docs/controller.md) does the same for its own
 **Connections**
 
 - [Alertmanager](docs/alertmanager.md) - Receive the alerts of Prometheus
-- [incident.io](docs/incident-io.md) - Receive alerts and incidents
+- [incident.io](docs/incident-io.md) - Read incidents, and receive alerts
 - [PagerDuty](docs/pagerduty.md) - Receive incidents
 - [Datadog](docs/datadog.md) - Read usage from Datadog. Not tested with a real account yet
 - [Loki](docs/loki.md) and [ClickHouse](docs/clickhouse-logs.md) - Read the logs of alerts that the agent of a cluster can't read

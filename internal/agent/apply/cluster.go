@@ -37,7 +37,8 @@ import (
 // check finds out if the policy is there and what the agent may do. What can't be found
 // out counts as missing.
 func (a *Applier) check(ctx context.Context) {
-	c := conditions{policy: a.checkPolicy(ctx), denied: map[string]*autoscalingv1alpha1.AppliedNotice{}}
+	c := conditions{denied: map[string]*autoscalingv1alpha1.AppliedNotice{}}
+	c.support, c.policy = a.checkAPI(ctx)
 	may := func(r authorizationv1.ResourceAttributes) (bool, error) {
 		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &r}}
 		err := a.Create(ctx, review)
@@ -67,7 +68,29 @@ func (a *Applier) check(ctx context.Context) {
 		a.Log.Info("No pods are changed", "reason", p.Reason, "message", p.Message)
 	}
 	a.condition = c
-	policyInstalled.Set(map[bool]float64{true: 1}[c.policy == nil])
+	policyInstalled.Set(map[bool]float64{true: 1}[c.policy == nil && (c.support == nil || c.support.NewPods)])
+}
+
+// checkAPI finds out if the cluster can change running pods, and if new ones get the values. An API
+// that can't be asked now still has what it had before.
+func (a *Applier) checkAPI(ctx context.Context) (*Support, *autoscalingv1alpha1.AppliedNotice) {
+	a.mu.Lock()
+	support := a.condition.support
+	a.mu.Unlock()
+	if a.Discovery == nil {
+		support = &Support{Resize: true, NewPods: true}
+	} else if s, err := Discover(ctx, a.Discovery); err == nil {
+		support = &s
+	} else if support == nil {
+		return nil, notice(reasonUnknown, "The agent can't find out if the cluster can change running pods: "+err.Error())
+	}
+	switch {
+	case !support.Resize:
+		return support, notice(reasonNoResize, "This cluster can't change the resources of running pods: its API has no pods/resize.")
+	case !support.NewPods:
+		return support, nil
+	}
+	return support, a.checkPolicy(ctx)
 }
 
 func (a *Applier) checkPolicy(ctx context.Context) *autoscalingv1alpha1.AppliedNotice {
@@ -80,7 +103,7 @@ func (a *Applier) checkPolicy(ctx context.Context) *autoscalingv1alpha1.AppliedN
 		err := a.Get(ctx, client.ObjectKey{Name: PolicyName}, o)
 		switch {
 		case meta.IsNoMatchError(err):
-			return notice(reasonPolicyMissing, "This cluster has no MutatingAdmissionPolicy. It needs Kubernetes 1.36 or newer.")
+			return notice(reasonPolicyMissing, "This cluster has no MutatingAdmissionPolicy.")
 		case apierrors.IsNotFound(err):
 			return notice(reasonPolicyMissing, fmt.Sprintf("The %T %s isn't installed, so new pods get the values of their workload.", o, PolicyName))
 		case err != nil:
@@ -107,7 +130,8 @@ func (r reader) readQuotas(ctx context.Context, namespace string) ([]corev1.Reso
 const annotationWriteBack = "sartor.sartorproj.io/write-back"
 
 // readObstacle looks for what forbids any change of a workload.
-func (r reader) readObstacle(ctx context.Context, w *workload) (*obstacle, error) {
+func (a *Applier) readObstacle(ctx context.Context, w *workload, e *autoscalingv1alpha1.AppliedWorkload) (*obstacle, error) {
+	r := a.reader
 	refuse := func(reason, format string, args ...any) (*obstacle, error) {
 		return &obstacle{final: true, reason: reason, message: fmt.Sprintf(format, args...)}, nil
 	}
@@ -137,6 +161,16 @@ func (r reader) readObstacle(ctx context.Context, w *workload) (*obstacle, error
 	}
 	if name != "" {
 		return refuse("OtherAutoscaler", "The VerticalPodAutoscaler %s changes the pods too.", name)
+	}
+	if !e.Automatic && !a.onlyRunning() {
+		return nil, nil // Somebody has seen and approved what it does to the HorizontalPodAutoscaler.
+	}
+	hpa, resource, err := r.scalesOn(ctx, w, e.Containers)
+	if err != nil {
+		return nil, err
+	}
+	if hpa != "" {
+		return refuse("HorizontalPodAutoscaler", "The HorizontalPodAutoscaler %s scales on the %s that pods use in percent of their request, so another request would change how many pods there are.", hpa, resource)
 	}
 	return nil, nil
 }
@@ -263,11 +297,26 @@ func (a *Applier) write(ctx context.Context, namespace, k string, e *autoscaling
 				continue
 			}
 		}
-		if err := a.writePod(ctx, k, e, w, m); err != nil {
+		if err := a.spare(ctx, w.pod, func() error { return a.writePod(ctx, k, e, w, m) }); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const reasonDrained = "NodeDrained"
+
+// spare calls fn, unless the node of the pod has begun to be emptied since the step.
+func (a *Applier) spare(ctx context.Context, p *corev1.Pod, fn func() error) error {
+	if a.Drains == nil {
+		return fn()
+	}
+	return a.Drains.Spare(ctx, func(drained map[string]bool) error {
+		if drained[p.Spec.NodeName] {
+			return nil // The next step finds that too.
+		}
+		return fn()
+	})
 }
 
 func (a *Applier) writePod(ctx context.Context, k string, e *autoscalingv1alpha1.AppliedWorkload, w podWrite, m *memory) error {

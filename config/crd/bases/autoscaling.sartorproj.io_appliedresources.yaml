@@ -127,6 +127,10 @@ spec:
                   description: ActiveAt is since when they get those of this change.
                   format: date-time
                   type: string
+                automatic:
+                  description: Automatic is true when a policy allowed the change,
+                    and no person approved it.
+                  type: boolean
                 change:
                   description: Change is the id of the change on the server.
                   maxLength: 64

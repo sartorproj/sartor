@@ -61,6 +61,7 @@ type world struct {
 	opts        Options
 	// identify reads the UIDs too, as for a drain.
 	identify bool
+	replaced func(*corev1.Pod) *corev1.Pod
 }
 
 func (w *world) facts(t testing.TB) *agentv1.NodeFacts {
@@ -86,7 +87,7 @@ func (w *world) facts(t testing.TB) *agentv1.NodeFacts {
 	api.Forbid(w.forbidden...)
 	r, err := collect.NewReader(api.Config())
 	require.NoError(t, err)
-	r.Identify = w.identify
+	r.Identify, r.Replaced = w.identify, w.replaced
 	s, err := r.Read(t.Context(), r.Check(t.Context()))
 	require.NoError(t, err)
 	f, err := nodes.Decode(s.Data)

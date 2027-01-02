@@ -485,3 +485,25 @@ func TestShow_NothingYet(t *testing.T) {
 		assert.Equal(t, want, *i.Message)
 	}
 }
+
+func TestShow_Polled(t *testing.T) {
+	now := time.Now()
+	for name, c := range map[string]struct {
+		result  checks.Result
+		state   IntegrationState
+		message string
+	}{
+		"nothing yet":                  {checks.Result{}, IntegrationNotChecked, ""},
+		"read":                         {checks.Result{LastPollAt: &now}, IntegrationConnected, ""},
+		"fails":                        {checks.Result{LastPollAt: &now, PollCode: integration.CodeUnavailable, PollMessage: "away"}, IntegrationFailed, "away"},
+		"fails from the start":         {checks.Result{PollCode: integration.CodeUnavailable, PollMessage: "away"}, IntegrationFailed, "away"},
+		"fails although the key is ok": {checks.Result{CheckedAt: &now, PollCode: integration.CodeUnavailable, PollMessage: "away"}, IntegrationFailed, "away"},
+		"both fail":                    {checks.Result{CheckedAt: &now, Code: integration.CodeUnauthorized, Message: "View data", PollCode: integration.CodeUnauthorized, PollMessage: "no"}, IntegrationFailed, "View data"},
+	} {
+		i := IntegrationStatus{Kinds: []IntegrationKind{IntegrationAlerts}}
+		show(&i, c.result, true)
+		assert.Equal(t, c.state, i.State, name)
+		assert.Equal(t, c.message, value(i.Message, ""), name)
+		assert.Equal(t, c.result.LastPollAt != nil, i.LastPollAt != nil, name)
+	}
+}

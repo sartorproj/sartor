@@ -60,6 +60,30 @@ func Defaulted(v autoscalingv1alpha1.AppliedValues, ranges []corev1.LimitRange) 
 	return v
 }
 
+// WithDefaults returns a copy of the spec of a pod template with what Defaulted gives each container.
+func WithDefaults(spec *corev1.PodSpec, ranges []corev1.LimitRange) *corev1.PodSpec {
+	spec = spec.DeepCopy()
+	for _, list := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
+		for i := range list {
+			r, v := &list[i].Resources, Defaulted(Of(list[i].Resources), ranges)
+			set := func(to *corev1.ResourceList, name corev1.ResourceName, q *resource.Quantity) {
+				if q == nil {
+					return
+				}
+				if *to == nil {
+					*to = corev1.ResourceList{}
+				}
+				(*to)[name] = *q
+			}
+			set(&r.Requests, corev1.ResourceCPU, v.CPURequest)
+			set(&r.Requests, corev1.ResourceMemory, v.MemoryRequest)
+			set(&r.Limits, corev1.ResourceCPU, v.CPULimit)
+			set(&r.Limits, corev1.ResourceMemory, v.MemoryLimit)
+		}
+	}
+	return spec
+}
+
 // Missing returns the names of the values that want has and v hasn't.
 func Missing(v, want autoscalingv1alpha1.AppliedValues) (names []string) {
 	for _, x := range []struct {

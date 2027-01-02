@@ -47,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,10 +55,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/nodes/collect"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
+
+func init() { _ = autoscalingv1alpha1.AddToScheme(scheme.Scheme) }
 
 const (
 	agentNamespace = "sartor-agent"
@@ -87,7 +92,7 @@ func newWorld(t *testing.T) *world {
 		t.Skip("KUBEBUILDER_ASSETS not set; envtest binaries unavailable")
 	}
 	t.Parallel()
-	env := &envtest.Environment{}
+	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../../config/crd/bases"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = env.Stop() })
@@ -1255,4 +1260,118 @@ func TestRemovalTakesLong(t *testing.T) {
 	require.Never(t, func() bool { return w.stored("d1").Phase == Ended }, 4*time.Second, 100*time.Millisecond, "it is being removed")
 	w.lazy.Store(false)
 	w.ended("d1", Removed, "")
+}
+
+// The agent also changes the resources of pods. Those on the node that is emptied stay as they are, and
+// a change of one that came before doesn't end the drain.
+func TestPodsResizedToo(t *testing.T) {
+	w := newWorld(t)
+	for _, file := range []string{"apply_policy.yaml", "apply_role.yaml"} {
+		w.apply(file)
+	}
+	w.deployment("api", "b")
+	w.deployment("web", "a")
+	web := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"}}
+	require.True(t, w.get(web))
+	web.Status.ObservedGeneration, web.Status.Replicas, web.Status.UpdatedReplicas = web.Generation, 1, 1
+	require.NoError(t, w.admin.Status().Update(t.Context(), web))
+	a := w.agent("one")
+	a.Applies = true
+	m := a.order("d1")
+	resize := func(name, cpu string) {
+		for _, p := range w.pods() {
+			if p.Labels["app"] == name {
+				patch := fmt.Appendf(nil, `{"spec":{"containers":[{"name":"app","resources":{"requests":{"cpu":%q}}}]}}`, cpu)
+				assert.NoError(t, w.admin.SubResource("resize").Patch(t.Context(), &p, client.RawPatch(types.StrategicMergePatchType, patch)))
+			}
+		}
+	}
+
+	evict, tries := make(chan struct{}), atomic.Int64{}
+	a.setBefore(func(what string) error {
+		if what == "evict" && tries.Add(1) == 1 {
+			select {
+			case <-evict:
+			case <-t.Context().Done():
+				return errDead
+			}
+			resize("web", "120m") // After it was approved, between the last look and the eviction.
+		}
+		return nil
+	})
+	m.ReadyTimeout = durationpb.New(30 * time.Second)
+	require.NoError(t, a.Begin(t.Context(), m))
+	w.eventually(func() bool { return tries.Load() == 1 }, "no eviction")
+
+	disco, err := discovery.NewDiscoveryClientForConfig(w.cfg)
+	require.NoError(t, err)
+	applier := apply.New(apply.Options{
+		Client: a.Client, ClusterUID: uidOfCluster, KubernetesVersion: "v1.37.0", Namespaces: []string{"shop"}, Limits: podvalues.Unlimited,
+		Log: testr.New(t), Discovery: disco, Drains: a.Drainer,
+	})
+	go func() { _ = applier.Start(t.Context()) }()
+	change := func(name, from string) error {
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name}}
+		require.True(t, w.get(d))
+		return applier.Apply(t.Context(), &agentv1.ApplyChange{
+			Id: 1, ClusterUid: uidOfCluster, Change: "c-" + name, Revision: 1, SentAt: timestamppb.Now(), StartBefore: timestamppb.New(time.Now().Add(time.Hour)),
+			Workload: &agentv1.WorkloadRef{Kind: "Deployment", Namespace: "shop", Name: name, Uid: string(d.UID)},
+			Containers: []*agentv1.ContainerChange{{
+				Name: "app", Template: &agentv1.ResourceValues{}, From: &agentv1.ResourceValues{CpuRequest: from, MemoryRequest: "100Mi"},
+				To: &agentv1.ResourceValues{CpuRequest: "150m", MemoryRequest: "100Mi"},
+			}},
+		})
+	}
+	entry := func(name string) autoscalingv1alpha1.AppliedWorkload {
+		r := &autoscalingv1alpha1.AppliedResources{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "applied"}}
+		w.get(r)
+		return r.Workloads["Deployment/"+name]
+	}
+	cpu := func(name string) string {
+		for _, p := range w.pods() {
+			if p.Labels["app"] == name {
+				return p.Spec.Containers[0].Resources.Requests.Cpu().String()
+			}
+		}
+		return ""
+	}
+	w.eventually(func() bool { return change("web", "100m") == nil }, "refused: %v", change("web", "100m"))
+	w.eventually(func() bool {
+		return len(entry("web").Notices) > 0 || entry("web").Phase == autoscalingv1alpha1.AppliedFailed
+	}, "it doesn't wait: %v", change("web", "100m"))
+	assert.Equal(t, "NodeDrained", entry("web").Notices[0].Reason)
+	assert.Equal(t, "100m", cpu("web"))
+
+	close(evict)
+	r := w.ended("d1", Removed, "")
+	assert.Equal(t, PodReady, r.Pods[0].State)
+	assert.GreaterOrEqual(t, tries.Load(), int64(2), "the first eviction was for the pod before it was changed")
+	w.eventually(func() bool { return cpu("web") == "150m" }, "the pod on the other node didn't get it")
+	assert.Equal(t, autoscalingv1alpha1.AppliedFirst, entry("web").Phase)
+	assert.Equal(t, "100m", cpu("api"))
+}
+
+// While a pod is changed, its node can't be cordoned.
+func TestSpare(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a")
+	a := w.agent("one")
+	m := a.order("d1")
+	require.NoError(t, a.Spare(t.Context(), func(drained map[string]bool) error {
+		assert.Empty(t, drained)
+		require.NoError(t, a.Begin(t.Context(), m))
+		w.eventually(func() bool { s := w.stored("d1"); return s != nil && s.Phase == Cordoning }, "it didn't begin")
+		time.Sleep(500 * time.Millisecond)
+		assert.False(t, w.getNode("a").Spec.Unschedulable)
+		return nil
+	}))
+	w.eventually(func() bool { n := w.getNode("a"); return n == nil || n.Spec.Unschedulable }, "it isn't cordoned")
+	w.ended("d1", Removed, "")
+	a.setBefore(func(what string) error {
+		if what == "list" {
+			return errDead
+		}
+		return nil
+	})
+	assert.ErrorIs(t, a.Spare(t.Context(), func(map[string]bool) error { t.Error("it isn't known"); return nil }), errDead)
 }

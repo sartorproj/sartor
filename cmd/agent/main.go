@@ -153,8 +153,8 @@ func (f *flags) bind(fs *flag.FlagSet) {
 			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
 	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
-			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
-			"namespaces, and the permissions in apply_role.yaml.")
+			"in Git. Empty means nowhere. Requires a cluster that can change running pods, the permissions "+
+			"in apply_role.yaml and, from Kubernetes 1.36 on, the policy in apply_policy.yaml with the same namespaces.")
 	fs.IntVar(&f.applyMaxDecrease, "apply-max-decrease-percent", 50,
 		"How much less one change can give a container, in percent.")
 	fs.StringVar(&f.applyFloor, "apply-floor", "cpu=10m,memory=32Mi",
@@ -397,16 +397,15 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		Client: direct, Name: types.NamespacedName{Namespace: namespace, Name: f.identitySecret},
 	}
 	o.Status, o.Leases = agent.Tailorings{Client: direct}, direct
-
-	if f.collectNodes {
-		reader, err := nodescollect.NewReader(cfg)
+	o.ClusterCapabilities = func(ctx context.Context) ([]string, error) {
+		s, err := apply.Discover(ctx, disco)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+		return s.Capabilities(), nil
 	}
 
-	if err := f.addDrainer(mgr, cfg, namespace, &o); err != nil {
+	if err := f.addNodes(mgr, cfg, namespace, applies, &applyOptions, &o); err != nil {
 		return err
 	}
 
@@ -444,7 +443,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	}
 	var held func(context.Context, string, string, string) (bool, error)
 	if applies {
-		applier, err := newApplier(cfg, applyOptions, &o)
+		applier, err := newApplier(cfg, disco, applyOptions, &o)
 		if err != nil {
 			return err
 		}
@@ -492,20 +491,31 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 
 // newApplier has a client of its own, so that a stop doesn't have to wait for anything
 // else that the agent asks Kubernetes.
-func newApplier(cfg *rest.Config, options apply.Options, o *agent.Options) (*apply.Applier, error) {
+func newApplier(
+	cfg *rest.Config, disco apply.Discovery, options apply.Options, o *agent.Options,
+) (*apply.Applier, error) {
 	cfg = rest.CopyConfig(cfg)
 	cfg.QPS, cfg.Burst, cfg.Timeout = 50, 100, 30*time.Second
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, err
 	}
-	options.Client, options.Log = c, ctrl.Log.WithName("apply")
+	options.Client, options.Discovery, options.Log = c, disco, ctrl.Log.WithName("apply")
 	options.ClusterUID, options.KubernetesVersion = o.ClusterUID, o.KubernetesVersion
 	return apply.New(options), nil
 }
 
-// addDrainer gives the drainer a client of its own too, because the Lease has to be renewed in time.
-func (f flags) addDrainer(mgr manager.Manager, cfg *rest.Config, namespace string, o *agent.Options) error {
+// addNodes gives the drainer a client of its own too, because the Lease has to be renewed in time.
+func (f flags) addNodes(
+	mgr manager.Manager, cfg *rest.Config, namespace string, applies bool, a *apply.Options, o *agent.Options,
+) error {
+	if f.collectNodes {
+		reader, err := nodescollect.NewReader(cfg)
+		if err != nil {
+			return err
+		}
+		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+	}
 	if !f.drainNodes {
 		return nil
 	}
@@ -521,11 +531,11 @@ func (f flags) addDrainer(mgr manager.Manager, cfg *rest.Config, namespace strin
 		return err
 	}
 	drainer := drain.New(drain.Options{
-		Client: c, Reader: reader, ClusterUID: o.ClusterUID,
+		Client: c, Reader: reader, Applies: applies, ClusterUID: o.ClusterUID,
 		Namespace: namespace, Name: cmp.Or(os.Getenv("POD_NAME"), o.Instance),
 		ID: fmt.Sprintf("%s_%016x", o.Instance, rand.Uint64()), Log: ctrl.Log.WithName("drain"),
 	})
-	o.Drains = drainer
+	o.Drains, a.Drains = drainer, drainer
 	setupLog.Info("Nodes can be drained")
 	return mgr.Add(drainer)
 }

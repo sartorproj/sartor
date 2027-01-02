@@ -345,7 +345,7 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 			}
 		}
 	}
-	if !e.checkCooldownPeriod(t, c.atelier) {
+	if (e.agent() != nil || !AutomaticFailed(&t.Status)) && !e.checkCooldownPeriod(t, c.atelier) {
 		return decision{
 			git: gitCorrected, reason: "CooldownActive", message: "Cooldown period has not elapsed",
 			log: "Cooldown period not elapsed, skipping PR creation",

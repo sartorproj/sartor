@@ -153,13 +153,13 @@ func (g *gitLog) gate(
 	if err != nil {
 		return gate{}, err
 	}
-	if req.Trigger != nil && policies.ApprovalFor(matching, false) != nil {
+	if req.Trigger != nil && policies.ApprovalFor(matching, override, false) != nil {
 		// Requests for approval don't show the trigger, and one for other values stays as it is.
 		// The analysis didn't know the policy yet, otherwise it wouldn't be here.
 		return gate{}, g.policiesChanged()
 	}
 	p := proposal{
-		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching, req.Agent != nil), rules: policies.RulesOf(matching, override),
+		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching, override, req.Agent != nil), rules: policies.RulesOf(matching, override),
 		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
@@ -224,6 +224,9 @@ type proposal struct {
 	// closed when it is too low by closeLow percent, or never when that is zero.
 	minChange, closeLow int32
 	cooldown            time.Duration
+	// automatic is true when Sartor itself approves the change. It never does that for what a
+	// person asked for.
+	automatic bool
 }
 
 // propose saves the change. before is its record from an earlier time, or nil.
@@ -274,7 +277,8 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	}
 	p.change.Held = true
 	by := actor.From(ctx)
-	if approval.ByItself(by) && p.old != nil && p.old.Held {
+	p.automatic = approval.ByItself(by) && p.mayBeAutomatic()
+	if approval.ByItself(by) && !p.automatic && p.old != nil && p.old.Held {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
 	content, low, fix, err := p.wanted(p.keepsFix(by))
@@ -285,10 +289,11 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
-	if p.agent && asking.Unknown && !p.approved && !p.terms.AllowSelf {
+	if p.agent && asking.Unknown && !p.approved && !p.terms.AllowSelf && !p.automatic {
 		return gate{stop: p.requesterUnknown()}, nil // Others can have asked for it too.
 	}
-	if fix || p.counts(content) {
+	// What somebody asked for before doesn't hold up what needs no approval.
+	if fix || p.counts(content) && (!p.automatic || p.last.State != approval.Pending) {
 		return p.again(ctx, asking)
 	}
 	if p.approved && p.agent && p.old != nil && !p.old.Held {
@@ -309,9 +314,25 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 				"The open pull request has about these values already")
 		}
 	}
-	if stop, message, err := p.holdUp(ctx, content); err != nil {
+	return p.askUnlessHeldUp(ctx, content, asking)
+}
+
+// mayBeAutomatic tells whether Sartor itself can approve the change. What somebody asked for after a
+// change was undone keeps waiting for a person, as long as Sartor applies nothing automatically.
+func (p *proposal) mayBeAutomatic() bool {
+	if !p.agent || !p.terms.Automatic {
+		return false
+	}
+	waits := p.last != nil && p.last.State == approval.Pending && p.old != nil && askedFor(p.old)
+	return !waits || !p.fleet.Now().Before(undoneUntil(&p.t.Status, p.cooldown))
+}
+
+func (p *proposal) askUnlessHeldUp(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
+	stop, message, err := p.holdUp(ctx, content)
+	if err != nil {
 		return gate{}, err
-	} else if stop != nil {
+	}
+	if stop != nil {
 		return p.giveUp(ctx, stop, message)
 	}
 	return p.askFor(ctx, content, asking)
@@ -361,6 +382,10 @@ func (p *proposal) holdUp(ctx context.Context, content approval.Content) (*engin
 	if !p.agent {
 		return nil, "", nil
 	}
+	if until := undoneUntil(&p.t.Status, p.cooldown); p.automatic && p.fleet.Now().Before(until) {
+		return refuse(reasonUndone, fmt.Sprintf("%s: a change was undone or failed, so none is applied automatically until %s. Somebody can still ask for it",
+			nothing(true), until.UTC().Format("2006-01-02 15:04 UTC")), 0), "A change was undone or failed before", nil
+	}
 	// The values that count are only known when the agent is done.
 	applied, err := appliedIn(ctx, p.run.objects(), p.req.Target.Namespace)
 	if err != nil || !busy(applied, p.t, "") {
@@ -368,6 +393,38 @@ func (p *proposal) holdUp(ctx context.Context, content approval.Content) (*engin
 	}
 	return refuse(reasonEarlier, nothing(true)+" yet: the agent isn't done with the change before", 0),
 		"The agent isn't done with the change before", nil
+}
+
+// undoneHold is how long nothing is applied automatically at least after a change was undone.
+const undoneHold = 7 * 24 * time.Hour
+
+// failedHold is that after the agent couldn't make an automatic one, and no pull request can have it.
+const failedHold = 24 * time.Hour
+
+const reasonUndone = "ChangeUndone"
+
+// undoneUntil returns until when nothing is applied automatically because a change was undone or
+// failed. The same would happen again and again otherwise.
+func undoneUntil(s *autoscalingv1alpha1.TailoringStatus, cooldown time.Duration) (until time.Time) {
+	for i := range s.Changes {
+		a := s.Changes[i].Applied
+		if a == nil || a.Since == nil {
+			continue
+		}
+		hold := time.Duration(0)
+		switch {
+		case a.Phase == autoscalingv1alpha1.AppliedUndone, a.Phase == autoscalingv1alpha1.AppliedUndoing:
+			hold = undoneHold
+		case a.Phase == autoscalingv1alpha1.AppliedFailed && a.Automatic:
+			hold = failedHold
+		default:
+			continue
+		}
+		if t := a.Since.Add(max(cooldown, hold)); t.After(until) {
+			until = t
+		}
+	}
+	return until
 }
 
 // askFor asks for content once it is known what would change in Git.
@@ -478,7 +535,7 @@ func (p *proposal) wanted(fix bool) (content approval.Content, low, kept bool, e
 // keepsFix tells whether an analysis finds a request for the fix of an alert. Somebody asked for
 // that, so what is recommended by now doesn't take its place.
 func (p *proposal) keepsFix(by actor.Actor) bool {
-	return approval.ByItself(by) && !p.approved && p.usable() && p.last.Content.OnlyRaises && p.last.Content.Rules.Equal(p.rules)
+	return approval.ByItself(by) && !p.automatic && !p.approved && p.usable() && p.last.Content.OnlyRaises && p.last.Content.Rules.Equal(p.rules)
 }
 
 // usable tells whether the last request is open, or used by a write that is tried again.
@@ -488,8 +545,12 @@ func (p *proposal) usable() bool {
 
 // counts tells whether the last request is still for content.
 func (p *proposal) counts(content approval.Content) bool {
+	near := p.minChange
+	if p.automatic && p.last != nil && p.last.Automatic() && p.last.State == approval.Approved {
+		near = 0 // What the analysis holds back by now can be as little.
+	}
 	return p.usable() && p.last.Content.SamePlace(content) && p.last.Content.Rules.Equal(p.rules) &&
-		(p.approved || p.last.Content.Close(content, p.minChange))
+		(p.approved || p.last.Content.Close(content, near))
 }
 
 // again goes on with the last request and its values, unless they would change more in Git by now
@@ -537,7 +598,7 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 	switch {
 	case err != nil:
 		return gate{}, err
-	case p.last.State != approval.Pending && p.configured():
+	case p.last.State != approval.Pending && (p.configured() || p.last.Automatic()):
 		out.approval = p.last
 	default:
 		out.stop = p.waiting(p.closeLow)
@@ -556,15 +617,20 @@ func (p *proposal) ask(ctx context.Context, content approval.Content, asking app
 			return gate{}, err
 		}
 	}
-	if p.agent && asking.Unknown && !p.terms.AllowSelf {
+	if p.agent && asking.Unknown && !p.terms.AllowSelf && !p.automatic {
 		return p.giveUp(ctx, p.requesterUnknown(), "Nobody knows who asked for the change")
 	}
 	out, err := p.propose(ctx, nil)
 	if err != nil {
 		return gate{}, err
 	}
-	if _, err := approval.Ask(ctx, p.tx, &p.change, content, asking, *p.terms); err != nil {
+	r, err := approval.Ask(ctx, p.tx, &p.change, content, asking, *p.terms)
+	if err != nil {
 		return gate{}, err
+	}
+	if p.automatic {
+		out.approval = r
+		return out, r.ApproveItself(ctx, p.tx, applyAgain)
 	}
 	out.stop = p.waiting(p.closeLow)
 	return out, nil
@@ -653,7 +719,7 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 		if err != nil {
 			return err
 		}
-		terms := policies.ApprovalFor(matching, req.Agent != nil)
+		terms := policies.ApprovalFor(matching, override, req.Agent != nil)
 		if terms == nil || !policies.RulesOf(matching, override).Equal(r.Content.Rules) {
 			return g.policiesChanged()
 		}
@@ -664,7 +730,7 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 		if now == nil || now.ID != r.ID || now.State != approval.Approved && now.State != approval.Used {
 			return foundError{refuse(engine.ReasonPullRequestFound, nothing(g.agent)+" yet: the approval has just ended", 0)}
 		}
-		if !g.configured() {
+		if !now.Automatic() && !g.configured() {
 			stop = g.waiting(0)
 			return nil
 		}
@@ -673,6 +739,9 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 			return g.endAsked(ctx, tx, now, approval.Unusable{State: approval.Ended, Message: "Nobody knows who asked for the change"})
 		}
 		err = now.Check(ctx, tx, g.fleet.People)
+		if err == nil && now.Automatic() && now.State == approval.Approved && meta.IsStatusConditionFalse(t.Status.Conditions, engine.ConditionTypeAnalyzed) {
+			err = &approval.Unusable{State: approval.Ended, Message: "the last analysis failed"}
+		}
 		var unusable *approval.Unusable
 		if !errors.As(err, &unusable) {
 			g.using = now
@@ -686,6 +755,10 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 			if err := now.End(ctx, tx, *unusable); err != nil {
 				return err
 			}
+		}
+		if now.Automatic() {
+			stop = refuse(engine.ReasonPullRequestFound, nothing(g.agent)+" yet: "+unusable.Message+". The next analysis tries it again", 0)
+			return history.Withdraw(ctx, tx, g.job, unusable.Message)
 		}
 		change := history.Change{ID: now.ChangeID, Workload: now.Content.Workload, Record: engine.ProposedChange(t, req, g.fleet.Now())}
 		if _, err := approval.Ask(ctx, tx, &change, now.Content, now.Requesters, *terms); err != nil {
@@ -784,6 +857,9 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 	soon := []string{"CooldownActive", engine.ReasonPodsDisagree, engine.ReasonSignalsUnavailable}
 	if askedFor(p) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
+	}
+	if r.Open() && r.Automatic() {
+		soon = nil // Nobody has looked at it, so it counts only while each analysis still says so.
 	}
 	message := why.Message
 	if slices.Contains(soon, why.Reason) {

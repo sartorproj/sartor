@@ -26,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
@@ -45,6 +46,8 @@ type foundWorkload struct {
 	ignored bool
 	// open is true while there is a pull request.
 	open bool
+	// failed is that of engine.AutomaticFailed.
+	failed bool
 }
 
 // gather returns the workloads in scope with a Tailoring, and those that the agents sent.
@@ -73,12 +76,12 @@ func (h *handler) gather(ctx context.Context, scope access.Scope, name string) (
 		}
 		index[w] = len(out)
 		if store.WithoutTailoring(m.tailoring) {
-			out = append(out, foundWorkload{Workload: w, ignored: m.tailoring.Status.Ignored, open: fleet.PullRequestOpen(m.tailoring)})
+			out = append(out, foundWorkload{Workload: w, ignored: m.tailoring.Status.Ignored, open: fleet.PullRequestOpen(m.tailoring), failed: engine.AutomaticFailed(&m.tailoring.Status)})
 			continue
 		}
 		out = append(out, foundWorkload{
 			Workload: w, tailoring: m.tailoring, fitProfile: profileOf[profileKey{store.ClusterOf(m.tailoring), fitProfileOf(m.tailoring)}],
-			open: fleet.PullRequestOpen(m.tailoring),
+			open: fleet.PullRequestOpen(m.tailoring), failed: engine.AutomaticFailed(&m.tailoring.Status),
 		})
 	}
 	if h.Agents != nil && h.Database != nil {
@@ -216,18 +219,22 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 		return nil, err
 	}
 	resolved := policies.Resolve(in)
+	if fleet.InGitInstead(&resolved, place, in.Workload, w.failed) {
+		in.PullRequestOpen = true
+		resolved = policies.Resolve(in)
+	}
 	if w.tailoring == nil && len(resolved.Policies) == 0 {
 		others = append(others, policies.Block{Code: policies.BlockNoTailoring,
 			Message: "The workload has no Tailoring and no policy applies to it, so it isn't analyzed"})
 	}
 	matching := policies.Matching(in.Policies, in.Workload)
-	terms := policies.ApprovalFor(matching, resolved.Agent)
-	if terms != nil && !h.canApprove() {
+	terms := policies.ApprovalFor(matching, in.Override, resolved.Agent)
+	if terms != nil && !terms.Automatic && !h.canApprove() {
 		others = append(others, policies.Block{Code: policies.BlockSignInRequired,
 			Message: "A policy requires an approval, and nobody can approve anything, because people can't sign in to this server"})
 	}
 	if resolved.Agent && h.Database != nil && (place == nil || !place.Controller) {
-		more, err := h.agentBlocks(ctx, place, in.Workload, matching, in.Override, terms.AllowSelf)
+		more, err := h.agentBlocks(ctx, place, in.Workload, matching, in.Override, terms)
 		if err != nil {
 			return nil, err
 		}
@@ -248,7 +255,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	}
 	blocks := append(append([]policies.Block{}, resolved.Blocks...), others...)
 	out.Writes = EffectiveWrites{
-		Enabled: len(blocks) == 0, ApplyWith: ApplyWith(resolved.ApplyWith()), BlockedBy: blocks, WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
+		Enabled: len(blocks) == 0, ApplyWith: ApplyWith(resolved.ApplyWith()), BlockedBy: blocks, Automatic: optional(resolved.Agent && resolved.Automatic && terms != nil && terms.Automatic), WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
 	}
 	return out, nil
 }

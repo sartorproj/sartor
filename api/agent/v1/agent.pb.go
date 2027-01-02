@@ -3862,7 +3862,9 @@ type ApplyChange struct {
 	// too far apart.
 	SentAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=sent_at,json=sentAt,proto3" json:"sent_at,omitempty"`
 	// start_before is when the change ends if it hasn't begun.
-	StartBefore   *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=start_before,json=startBefore,proto3" json:"start_before,omitempty"`
+	StartBefore *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=start_before,json=startBefore,proto3" json:"start_before,omitempty"`
+	// automatic is true when a policy allowed the change, and no person approved it.
+	Automatic     bool `protobuf:"varint,9,opt,name=automatic,proto3" json:"automatic,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3951,6 +3953,13 @@ func (x *ApplyChange) GetStartBefore() *timestamppb.Timestamp {
 		return x.StartBefore
 	}
 	return nil
+}
+
+func (x *ApplyChange) GetAutomatic() bool {
+	if x != nil {
+		return x.Automatic
+	}
+	return false
 }
 
 // UndoChange takes a change back. New pods get what the workload has. The change can also be
@@ -5052,7 +5061,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12;\n" +
 	"\btemplate\x18\x02 \x01(\v2\x1f.sartor.agent.v1.ResourceValuesR\btemplate\x123\n" +
 	"\x04from\x18\x03 \x01(\v2\x1f.sartor.agent.v1.ResourceValuesR\x04from\x12/\n" +
-	"\x02to\x18\x04 \x01(\v2\x1f.sartor.agent.v1.ResourceValuesR\x02to\"\xe2\x02\n" +
+	"\x02to\x18\x04 \x01(\v2\x1f.sartor.agent.v1.ResourceValuesR\x02to\"\x80\x03\n" +
 	"\vApplyChange\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vcluster_uid\x18\x02 \x01(\tR\n" +
@@ -5064,7 +5073,8 @@ const file_v1_agent_proto_rawDesc = "" +
 	"containers\x18\x06 \x03(\v2 .sartor.agent.v1.ContainerChangeR\n" +
 	"containers\x123\n" +
 	"\asent_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\x12=\n" +
-	"\fstart_before\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vstartBefore\"\xc6\x01\n" +
+	"\fstart_before\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vstartBefore\x12\x1c\n" +
+	"\tautomatic\x18\t \x01(\bR\tautomatic\"\xc6\x01\n" +
 	"\n" +
 	"UndoChange\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +

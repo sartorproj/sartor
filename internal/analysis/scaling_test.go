@@ -17,6 +17,7 @@ limitations under the License.
 package analysis
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,6 +66,11 @@ func (f *fakeSignals) GetScalingSignals(context.Context, string, metricsapi.Work
 	return f.signals, f.err
 }
 
+// noScalingHistory is a backend that has no series for the scaling signals.
+func noScalingHistory(context.Context, string, metricsapi.Workload, time.Duration) (*metricsapi.ScalingSignals, error) {
+	return &metricsapi.ScalingSignals{}, nil
+}
+
 func fptr(v float64) *float64 { return &v }
 
 func scalingRecs() []strategy.Recommendation {
@@ -110,24 +116,38 @@ func TestApplyScaling(t *testing.T) {
 		assert.False(t, s.VPA[0].WriteBack)
 		assert.Contains(t, s.VPA[0].Reason, "Only raw write-back edits VPA objects")
 	})
-	t.Run("signals that are too large even in parts stop the analysis", func(t *testing.T) {
-		f := &fakeSignals{err: fmt.Errorf("failed to query CPU signals: %w", &metricsapi.TooLargeError{})}
-		_, _, err := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, scalingRecs(), &safetyState{}, logr.Discard())
-		require.NoError(t, err, "the usage was read at once, so another source may have refused this for now")
-		metrics := []metricsapi.ContainerMetrics{{ContainerName: "app", P99CPU: &p99, InParts: true}}
-		_, _, err = applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, scalingRecs(), &safetyState{}, logr.Discard())
-		require.EqualError(t, err, "failed to query CPU signals: the query needs more memory than the metrics backend allows")
-		f.err = errors.New("backend down")
-		_, _, err = applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, scalingRecs(), &safetyState{}, logr.Discard())
-		require.NoError(t, err)
-	})
-	t.Run("signal errors keep per-pod sizing", func(t *testing.T) {
+	hpa := func(a autoscalingv1alpha1.DetectedAutoscaler) WorkloadView {
+		a.Kind, a.Name = cmp.Or(a.Kind, autoscalingv1alpha1.AutoscalerKindHPA), "web"
+		return WorkloadView{Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{a}}
+	}
+	average := hpa(autoscalingv1alpha1.DetectedAutoscaler{OtherMetrics: []string{"cpu AverageValue"}})
+	average.AutoscalerDetails = map[string]scaling.Details{
+		scaling.DetailsKey(autoscalingv1alpha1.AutoscalerKindHPA, "web"): {Metrics: []scaling.Metric{{Resource: "cpu"}}},
+	}
+	targets := []autoscalingv1alpha1.UtilizationTarget{{Resource: "cpu", AverageUtilization: 60}}
+	for name, view := range map[string]WorkloadView{
+		"VPA":                            vpaView,
+		"HPA with a target":              hpa(autoscalingv1alpha1.DetectedAutoscaler{UtilizationTargets: targets}),
+		"HPA with an unknown target":     hpa(autoscalingv1alpha1.DetectedAutoscaler{UtilizationResources: []string{"memory"}}),
+		"HPA with a value":               average,
+		"ScaledObject with a target":     hpa(autoscalingv1alpha1.DetectedAutoscaler{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, UtilizationTargets: targets}),
+		"HPA with a target and a metric": hpa(autoscalingv1alpha1.DetectedAutoscaler{UtilizationTargets: targets, OtherMetrics: []string{"Pods queue"}}),
+	} {
+		t.Run("signals that can't be read stop the analysis: "+name, func(t *testing.T) {
+			for _, cause := range []error{errors.New("503 backend down"), &metricsapi.TooLargeError{}, metricsapi.ErrNotSupported, context.DeadlineExceeded} {
+				_, _, err := applyScaling(ctx, &fakeSignals{err: cause}, input(autoscalingv1alpha1.WriteBackTypeRaw, view), metrics, scalingRecs(), &safetyState{}, logr.Discard())
+				require.ErrorIs(t, err, cause)
+				assert.EqualError(t, err, fmt.Sprintf("the usage and replicas for the %s web can't be read: %v", view.Autoscalers[0].Kind, cause))
+			}
+		})
+	}
+	t.Run("an autoscaler that doesn't depend on the signals", func(t *testing.T) {
 		f := &fakeSignals{err: errors.New("backend down")}
 		recs := scalingRecs()
-		s, _, err := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, recs, &safetyState{}, logr.Discard())
+		view := hpa(autoscalingv1alpha1.DetectedAutoscaler{OtherMetrics: []string{"External queue"}})
+		s, _, err := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, view), metrics, recs, &safetyState{}, logr.Discard())
 		require.NoError(t, err)
 		assert.Equal(t, "300m", recs[0].Requests.CPU.String())
-		assert.Empty(t, s.VPA)
 		assert.NotEmpty(t, s.Reason)
 	})
 }

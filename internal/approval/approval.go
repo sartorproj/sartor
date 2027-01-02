@@ -84,6 +84,10 @@ type Request struct {
 	Message     string
 }
 
+// Automatic tells whether Sartor itself has approved r, because a policy lets the agent apply changes
+// automatically.
+func (r *Request) Automatic() bool { return r.DecidedBy != nil && ByItself(*r.DecidedBy) }
+
 // Open tells whether r is waiting for a decision or for its use.
 func (r *Request) Open() bool { return r.State == Pending || r.State == Approved }
 
@@ -256,7 +260,7 @@ func (r Requesters) Include(person string) bool {
 // TooUnknown tells whether r can't be approved, because the agent would apply it without another
 // look, and whoever approves it can be the one who asked for it.
 func (r *Request) TooUnknown() bool {
-	return r.Content.ApplyWith == WithAgent && r.Unknown && !r.AllowSelf
+	return !r.Automatic() && r.Content.ApplyWith == WithAgent && r.Unknown && !r.AllowSelf
 }
 
 // Join adds others to those who asked for r, which is pending. When nobody knows who one of them
@@ -303,6 +307,25 @@ func Ask(ctx context.Context, tx pgx.Tx, c *history.Change, content Content, by 
 
 // detailDigest is in the details of events.
 const detailDigest = "digest"
+
+// ApproveItself approves r, which is pending, for a policy that lets the agent apply what Sartor
+// recommends automatically. again is when it is tried again, if this try doesn't use it.
+func (r *Request) ApproveItself(ctx context.Context, tx pgx.Tx, again time.Duration) error {
+	by := actor.Actor{Kind: actor.System, Name: "sartor"}
+	err := tx.QueryRow(ctx, `UPDATE approvals SET state = 'approved', decided_by = $2, decided_by_id = '', decided_at = now(),
+		expires_at = now() + valid_for, try_at = now() + $3::interval WHERE id = $1 AND state = 'pending' RETURNING `+columns, r.ID, by, again).Scan(r.fields()...)
+	if err != nil {
+		return fmt.Errorf("approving the change automatically: %w", err)
+	}
+	details := r.details()
+	details["automatic"], details["expiresAt"] = true, r.ExpiresAt.UTC()
+	for _, p := range r.Content.Rules.Policies {
+		if p.Automatic {
+			details["automaticBy"] = p.Name
+		}
+	}
+	return r.record(actor.Into(ctx, by), tx, r.change(), audit.ApprovalApprove, details)
+}
 
 func (r *Request) details() map[string]any {
 	names := []string{}
@@ -398,6 +421,23 @@ func (r *Request) Check(ctx context.Context, tx pgx.Tx, people People) error {
 	if expired {
 		return &Unusable{Expired, "The approval wasn't used in time"}
 	}
+	if !r.Automatic() {
+		if err := r.checkPerson(ctx, tx, people); err != nil {
+			return err
+		}
+	}
+	digest, err := r.Content.Digest()
+	if err != nil {
+		return err
+	}
+	if digest != r.Digest {
+		return &Unusable{Ended, "The change isn't what was approved"}
+	}
+	return nil
+}
+
+// checkPerson returns an *Unusable when who approved r couldn't do that any more.
+func (r *Request) checkPerson(ctx context.Context, tx pgx.Tx, people People) error {
 	w := r.Content.Workload
 	may, err := people.May(ctx, tx, r.DecidedByID, access.Approve, w.Cluster, w.Namespace)
 	if err != nil {
@@ -411,13 +451,6 @@ func (r *Request) Check(ctx context.Context, tx pgx.Tx, people People) error {
 	}
 	if !may {
 		return &Unusable{Ended, fmt.Sprintf("%s, who approved the change, can't approve everything that it changes any more", r.DecidedBy.Name)}
-	}
-	digest, err := r.Content.Digest()
-	if err != nil {
-		return err
-	}
-	if digest != r.Digest {
-		return &Unusable{Ended, "The change isn't what was approved"}
 	}
 	return nil
 }

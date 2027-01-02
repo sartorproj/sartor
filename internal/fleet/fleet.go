@@ -211,6 +211,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	})
 	if f.WriteToGit {
 		running.Go(func() { inLanes("find the clusters with approved changes", syncEvery, f.applyApproved) })
+		running.Go(func() { inLanes("find what was applied automatically and isn't in Git", syncEvery, f.keepInGit) })
 		running.Go(func() { f.repeat(ctx, "find requests for approvals with former policies", syncEvery, f.renewRequests) })
 	}
 	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
@@ -572,6 +573,10 @@ func (f *Fleet) prepare(
 		run.engine.NewGitProvider = f.watchedGit(func() string { return git.pause.check })
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
 		run.engine.SendToAgent = git.sendToAgent
+		run.engine.ToGit = func(ctx context.Context) (*engine.Decided, error) {
+			git.toGit = true
+			return git.again(ctx)
+		}
 		run.engine.ForecastTrigger = func(
 			ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode,
 		) (*engine.TriggerWish, error) {

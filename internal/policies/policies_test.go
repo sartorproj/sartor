@@ -137,40 +137,43 @@ func TestScope_InNamespaces(t *testing.T) {
 func TestContent_Refused(t *testing.T) {
 	for body, detail := range map[string]string{
 		`null`: "object", `[]`: "object", `{`: "", `{}`: "priority must be from 1",
-		`{"priority": 1000001}`:                                                                                   "priority",
-		`{"priority": 1, "guardrail": {}}`:                                                                        "guardrail",
-		`{"priority": 1, "guardrails": {"maxCpus": "1"}}`:                                                         "maxCpus",
-		`{"priority": 1, "scope": null}`:                                                                          "scope is null",
-		`{"priority": 1, "scope": {"include": []}}`:                                                               "Leave it out",
-		`{"priority": 1, "scope": {"include": [{}]}}`:                                                             "selects everything",
-		`{"priority": 1, "scope": {"include": [{"names": []}]}}`:                                                  "Leave it out",
-		`{"priority": 1, "scope": {"include": [{"names": [""]}]}}`:                                                "characters",
-		`{"priority": 1, "scope": {"include": [{"names": ["a\u0000"]}]}}`:                                         "can't be saved",
-		`{"priority": 1, "scope": {"include": [{"kinds": ["apps/Deployment"]}]}}`:                                 "Kind.group",
-		`{"priority": 1, "scope": {"otherClusters": true}}`:                                                       "otherClusters",
-		`{"priority": 1, "scope": {"otherNamespaces": true}}`:                                                     "otherNamespaces",
-		`{"priority": 1, "mode": "apply"}`:                                                                        "mode",
-		`{"priority": 1, "preset": "none"}`:                                                                       "no preset",
-		`{"priority": 1, "description": "` + strings.Repeat("a", 1001) + `"}`:                                     "1000 characters",
-		`{"priority": 1, "settings": {"strategy": "none"}}`:                                                       "no strategy",
-		`{"priority": 1, "settings": {"strategyParameters": {"a": 1}}}`:                                           "needs a strategy",
-		`{"priority": 1, "settings": {"analysisWindow": "1w"}}`:                                                   "such as",
-		`{"priority": 1, "settings": {"analysisWindow": "91d"}}`:                                                  "from 1h0m0s to 90d",
-		`{"priority": 1, "settings": {"cooldownPeriod": "-1h"}}`:                                                  "cooldownPeriod",
-		`{"priority": 1, "settings": {"minChangePercent": 0}}`:                                                    "minChangePercent",
-		`{"priority": 1, "settings": {"fitProfileMode": "off"}}`:                                                  "fitProfileMode",
-		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpu": "a"}}}}`:                         "limits.cpu",
-		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpuLimitRatio": "0.5"}}}}`:             "from 1 to 100",
-		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"memory": "a"}}}}`:                      "limits.memory",
-		`{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": -1}}}`: "strategyParameters",
-		`{"priority": 1, "settings": {"strategyParameters": {"a\u0000": 1}}}`:                                     "can't be saved",
-		`{"priority": 1, "guardrails": {"minCPU": "0"}}`:                                                          "more than 0",
-		`{"priority": 1, "guardrails": {"minCPU": "2", "maxCPU": "1500m"}}`:                                       "minCPU is more",
-		`{"priority": 1, "guardrails": {"maxMemory": "1Mi"}, "preset": "balanced"}`:                               "minMemory is more",
-		`{"priority": 1, "guardrails": {"maxChangePercent": 0}}`:                                                  "maxChangePercent",
-		`{"priority": 1, "guardrails": {"maxChangePercent": 100}}`:                                                "maxChangePercent",
-		`{"priority": 1, "settings": {"applyWith": "kubectl"}}`:                                                   "applyWith",
-		`{"priority": 1, "settings": {"applyWith": "agent"}, "guardrails": {"approval": {"required": false}}}`:    "always needs an approval",
+		`{"priority": 1000001}`:                                                                                                           "priority",
+		`{"priority": 1, "guardrail": {}}`:                                                                                                "guardrail",
+		`{"priority": 1, "guardrails": {"maxCpus": "1"}}`:                                                                                 "maxCpus",
+		`{"priority": 1, "scope": null}`:                                                                                                  "scope is null",
+		`{"priority": 1, "scope": {"include": []}}`:                                                                                       "Leave it out",
+		`{"priority": 1, "scope": {"include": [{}]}}`:                                                                                     "selects everything",
+		`{"priority": 1, "scope": {"include": [{"names": []}]}}`:                                                                          "Leave it out",
+		`{"priority": 1, "scope": {"include": [{"names": [""]}]}}`:                                                                        "characters",
+		`{"priority": 1, "scope": {"include": [{"names": ["a\u0000"]}]}}`:                                                                 "can't be saved",
+		`{"priority": 1, "scope": {"include": [{"kinds": ["apps/Deployment"]}]}}`:                                                         "Kind.group",
+		`{"priority": 1, "scope": {"otherClusters": true}}`:                                                                               "otherClusters",
+		`{"priority": 1, "scope": {"otherNamespaces": true}}`:                                                                             "otherNamespaces",
+		`{"priority": 1, "mode": "apply"}`:                                                                                                "mode",
+		`{"priority": 1, "preset": "none"}`:                                                                                               "no preset",
+		`{"priority": 1, "description": "` + strings.Repeat("a", 1001) + `"}`:                                                             "1000 characters",
+		`{"priority": 1, "settings": {"strategy": "none"}}`:                                                                               "no strategy",
+		`{"priority": 1, "settings": {"strategyParameters": {"a": 1}}}`:                                                                   "needs a strategy",
+		`{"priority": 1, "settings": {"analysisWindow": "1w"}}`:                                                                           "such as",
+		`{"priority": 1, "settings": {"analysisWindow": "91d"}}`:                                                                          "from 1h0m0s to 90d",
+		`{"priority": 1, "settings": {"cooldownPeriod": "-1h"}}`:                                                                          "cooldownPeriod",
+		`{"priority": 1, "settings": {"minChangePercent": 0}}`:                                                                            "minChangePercent",
+		`{"priority": 1, "settings": {"fitProfileMode": "off"}}`:                                                                          "fitProfileMode",
+		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpu": "a"}}}}`:                                                 "limits.cpu",
+		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpuLimitRatio": "0.5"}}}}`:                                     "from 1 to 100",
+		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"memory": "a"}}}}`:                                              "limits.memory",
+		`{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": -1}}}`:                         "strategyParameters",
+		`{"priority": 1, "settings": {"strategyParameters": {"a\u0000": 1}}}`:                                                             "can't be saved",
+		`{"priority": 1, "guardrails": {"minCPU": "0"}}`:                                                                                  "more than 0",
+		`{"priority": 1, "guardrails": {"minCPU": "2", "maxCPU": "1500m"}}`:                                                               "minCPU is more",
+		`{"priority": 1, "guardrails": {"maxMemory": "1Mi"}, "preset": "balanced"}`:                                                       "minMemory is more",
+		`{"priority": 1, "guardrails": {"maxChangePercent": 0}}`:                                                                          "maxChangePercent",
+		`{"priority": 1, "guardrails": {"maxChangePercent": 100}}`:                                                                        "maxChangePercent",
+		`{"priority": 1, "settings": {"applyWith": "kubectl"}}`:                                                                           "applyWith",
+		`{"priority": 1, "settings": {"applyWith": "agent"}, "guardrails": {"approval": {"required": false}}}`:                            "always needs an approval",
+		`{"priority": 1, "settings": {"applyAutomatically": true}}`:                                                                       "only for applyWith agent",
+		`{"priority": 1, "settings": {"applyWith": "pullRequest", "applyAutomatically": true}}`:                                           "only for applyWith agent",
+		`{"priority": 1, "settings": {"applyWith": "agent", "applyAutomatically": true}, "guardrails": {"approval": {"required": true}}}`: "requires an approval",
 	} {
 		var c Content
 		err := json.Unmarshal([]byte(body), &c)
@@ -359,7 +362,7 @@ func TestResolve_Guardrails(t *testing.T) {
 }
 
 func TestResolve_Approval(t *testing.T) {
-	assert.Nil(t, ApprovalFor(nil, false))
+	assert.Nil(t, ApprovalFor(nil, nil, false))
 	for _, tt := range []struct {
 		high, low string
 		self      bool
@@ -373,7 +376,7 @@ func TestResolve_Approval(t *testing.T) {
 		matching := []Policy{
 			policy(t, "high", `{"priority": 2, "guardrails": {"approval": `+tt.high+`}}`), policy(t, "low", `{"priority": 1, "guardrails": {"approval": `+tt.low+`}}`),
 		}
-		assert.Equal(t, &Approval{AllowSelf: tt.self, ValidFor: tt.validFor}, ApprovalFor(matching, false), "the strictest wins: %s and %s", tt.high, tt.low)
+		assert.Equal(t, &Approval{AllowSelf: tt.self, ValidFor: tt.validFor}, ApprovalFor(matching, nil, false), "the strictest wins: %s and %s", tt.high, tt.low)
 		r := Resolve(Input{Workload: web, Tailoring: tailoring(), Policies: matching})
 		assert.Equal(t, true, find(t, r.Guardrails, "approval.required").Value.Value)
 	}
@@ -411,21 +414,21 @@ func TestResolve_ApplyWith(t *testing.T) {
 
 // TestApprovalFor_Agent has policies that ask for less than what the agent always needs.
 func TestApprovalFor_Agent(t *testing.T) {
-	assert.Equal(t, &Approval{ValidFor: 24 * time.Hour}, ApprovalFor(nil, true))
+	assert.Equal(t, &Approval{ValidFor: 24 * time.Hour}, ApprovalFor(nil, nil, true))
 	for body, want := range map[string]Approval{
 		`{"required": false}`:                                         {ValidFor: 24 * time.Hour},
 		`{"required": true, "expiresAfter": "7d"}`:                    {ValidFor: 24 * time.Hour},
 		`{"required": true, "expiresAfter": "2h"}`:                    {ValidFor: 2 * time.Hour},
 		`{"required": true, "allowSelf": true, "expiresAfter": "7d"}`: {ValidFor: 24 * time.Hour, AllowSelf: true},
 	} {
-		assert.Equal(t, &want, ApprovalFor([]Policy{policy(t, "a", `{"priority": 1, "guardrails": {"approval": `+body+`}}`)}, true), body)
+		assert.Equal(t, &want, ApprovalFor([]Policy{policy(t, "a", `{"priority": 1, "guardrails": {"approval": `+body+`}}`)}, nil, true), body)
 	}
 }
 
 // TestApprovalFor_Unreadable has a time that nobody could save. It doesn't make approvals last longer.
 func TestApprovalFor_Unreadable(t *testing.T) {
 	p := Policy{Content: Content{Guardrails: Guardrails{Approval: &ApprovalRule{Required: true, ExpiresAfter: "soon"}}}}
-	assert.Equal(t, time.Hour, ApprovalFor([]Policy{p}, false).ValidFor)
+	assert.Equal(t, time.Hour, ApprovalFor([]Policy{p}, nil, false).ValidFor)
 }
 
 func TestResolve_Writes(t *testing.T) {
@@ -657,4 +660,48 @@ func TestApprovalRule_NotRequired(t *testing.T) {
 	require.NoError(t, (&ApprovalRule{}).check())
 	require.ErrorContains(t, (&ApprovalRule{AllowSelf: true}).check(), "only for required")
 	require.ErrorContains(t, (&ApprovalRule{ExpiresAfter: "2h"}).check(), "only for required")
+}
+
+// TestResolve_ApplyAutomatically has everything that decides whether somebody has to approve what
+// the agent applies.
+func TestResolve_ApplyAutomatically(t *testing.T) {
+	const agent, auto, off, approve, only = `{"priority": %d, "settings": {"applyWith": "agent"}}`,
+		`{"priority": %d, "settings": {"applyWith": "agent", "applyAutomatically": true}}`,
+		`{"priority": %d, "settings": {"applyAutomatically": false}}`,
+		`{"priority": %d, "guardrails": {"approval": {"required": true}}}`, `{"priority": %d, "guardrails": {"pullRequestOnly": true}}`
+	both := func(high, low string) Input {
+		return Input{Policies: []Policy{policy(t, "high", fmt.Sprintf(high, 2)), policy(t, "low", fmt.Sprintf(low, 1))}}
+	}
+	overridden, open := both(auto, auto), both(auto, auto)
+	overridden.Override = &Override{OverrideContent: OverrideContent{Settings: content(t, fmt.Sprintf(off, 1)).Settings}}
+	open.PullRequestOpen = true
+	for name, tt := range map[string]struct {
+		in               Input
+		agent, automatic bool
+	}{
+		"nothing is said":                     {Input{}, false, false},
+		"only the agent":                      {both(agent, agent), true, false},
+		"automatically":                       {both(auto, agent), true, true},
+		"the setting isn't for another agent": {both(agent, auto), true, false},
+		"a higher policy turns it off":        {both(off, auto), true, false},
+		"a lower one doesn't":                 {both(auto, off), true, true},
+		"any policy can want an approval":     {both(auto, approve), true, false},
+		"any policy can forbid the agent":     {both(auto, only), false, false},
+		"an override turns it off":            {overridden, true, false},
+		"a pull request is open":              {open, false, false},
+	} {
+		tt.in.Workload, tt.in.Tailoring = web, tailoring()
+		r := Resolve(tt.in)
+		assert.Equal(t, tt.agent, r.Agent, name)
+		assert.Equal(t, tt.automatic, r.Automatic, name)
+		terms := ApprovalFor(Matching(tt.in.Policies, web), tt.in.Override, r.Agent)
+		assert.Equal(t, tt.automatic, terms != nil && terms.Automatic, name)
+		assert.Equal(t, tt.agent && !tt.automatic, slices.ContainsFunc(r.Guardrails, func(s Setting) bool {
+			return s.Name == "approval.required" && s.Value.Value == true
+		}), "%s: an approval is only shown when somebody has to give it", name)
+	}
+	on := OverrideContent{Settings: Settings{ApplyAutomatically: new(true)}}
+	require.ErrorContains(t, on.Check(), "only turn it off")
+	on.Settings.ApplyAutomatically = new(false)
+	require.NoError(t, on.Check())
 }
