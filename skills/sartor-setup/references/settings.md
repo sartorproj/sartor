@@ -98,7 +98,7 @@ Keys of `sartor-integrations`. Only those marked with * are secret. The others a
 | `loki` | `SARTOR_LOKI_URL`, `SARTOR_LOKI_USERNAME` and `SARTOR_LOKI_PASSWORD`*, or `SARTOR_LOKI_TOKEN`*, `SARTOR_LOKI_TENANT`, `SARTOR_LOKI_CLUSTER`, and the names of the [labels](https://github.com/sartorproj/sartor/blob/main/docs/loki.md#labels) |
 | `clickhouse`, for logs | `SARTOR_CLICKHOUSE_URL`, `SARTOR_CLICKHOUSE_USERNAME`, `SARTOR_CLICKHOUSE_PASSWORD`*, `SARTOR_CLICKHOUSE_DATABASE`, `SARTOR_CLICKHOUSE_TABLE`, `SARTOR_CLICKHOUSE_CLUSTER`, and the names of the [columns](https://github.com/sartorproj/sartor/blob/main/docs/clickhouse-logs.md#connect) |
 | `incidentio` | `SARTOR_INCIDENTIO_API_KEY`*, `SARTOR_INCIDENTIO_SIGNING_SECRET`*, `SARTOR_INCIDENTIO_CLUSTER` |
-| `pagerduty` | `SARTOR_PAGERDUTY_SIGNING_SECRET`*, `SARTOR_PAGERDUTY_API_KEY`*, `SARTOR_PAGERDUTY_REGION` |
+| `pagerduty` | `SARTOR_PAGERDUTY_API_KEY`*, `SARTOR_PAGERDUTY_SIGNING_SECRET`*, `SARTOR_PAGERDUTY_REGION` |
 
 Never add other keys that begin with `SARTOR_`: the chart sets those of the database and of the encryption itself, and refuses them here.
 

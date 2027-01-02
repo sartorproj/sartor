@@ -66,7 +66,7 @@ var specifications = []specification{
 	{
 		name:       "PagerDuty API and webhooks",
 		url:        "https://raw.githubusercontent.com/PagerDuty/api-schema/main/reference/REST/openapiv3.json",
-		operations: []string{"/incidents/{id}"},
+		operations: []string{"/incidents", "/incidents/{id}", "/log_entries"},
 		events:     []string{"incident.acknowledged", "incident.reopened", "incident.resolved", "incident.triggered"},
 	},
 }

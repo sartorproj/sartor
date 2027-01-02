@@ -43,7 +43,7 @@ const (
 	apiKey   = "invented-api-key"
 )
 
-var settings = map[string]string{varSecret: secret, varPrevious: previous, varAPIKey: apiKey, varRegion: "us"}
+var settings = map[string]string{varSecret: secret, varPrevious: previous, varAPIKey: apiKey, varRegion: "us", varEvery: "1m", varLookback: "720h"}
 
 func fixture(t *testing.T, name string, pairs ...string) []byte {
 	t.Helper()
@@ -97,7 +97,7 @@ func service(host, incident string) http.Handler {
 func signalAt(state integration.State, severity integration.Severity, t string) integration.Signal {
 	return integration.Signal{
 		Type: integration.IncidentSignal, Fingerprint: "PEXINC1", State: state, Severity: severity, Title: "Checkout is down",
-		SourceURL: "https://pagerduty.example.com/incidents/PEXINC1", At: *at(t), StartsAt: at("2026-03-04T04:30:00Z"),
+		SourceURL: "https://pagerduty.example.com/incidents/PEXINC1", At: *at(t), StartsAt: at("2026-03-04T04:30:00Z"), Key: "shop/web",
 	}
 }
 
@@ -105,6 +105,7 @@ func TestProvider(t *testing.T) {
 	merged := signalAt(integration.Resolved, integration.Warning, "2026-03-04T05:00:00.789Z")
 	merged.EndsAt = &merged.At
 	refreshed := signalAt(integration.Resolved, integration.Warning, "2026-03-04T05:00:00.999999Z")
+	refreshed.Key = ""
 	refreshed.EndsAt = at("2026-03-04T05:00:00Z")
 	integrationtest.Run(t, integrationtest.Case{
 		Provider: Provider,

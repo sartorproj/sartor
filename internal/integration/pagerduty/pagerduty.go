@@ -28,7 +28,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/hosted"
@@ -39,6 +42,8 @@ const (
 	varPrevious = "SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS"
 	varAPIKey   = "SARTOR_PAGERDUTY_API_KEY"
 	varRegion   = "SARTOR_PAGERDUTY_REGION"
+	varEvery    = "SARTOR_PAGERDUTY_POLL_INTERVAL"
+	varLookback = "SARTOR_PAGERDUTY_POLL_LOOKBACK"
 
 	headerSignature = "X-Pagerduty-Signature"
 	maxHeader       = 4096
@@ -70,10 +75,12 @@ var Provider = integration.Provider{
 		Kinds:   []integration.Kind{integration.Alerts},
 		DocsURL: "https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md",
 		Settings: []integration.Setting{
-			{Variable: varSecret, Secret: true, Required: true, Help: "The secret that PagerDuty shows once when a webhook is added"},
-			{Variable: varPrevious, Secret: true, Help: "The secret of a second webhook of the same account, while the secret is changed"},
-			{Variable: varAPIKey, Secret: true, Help: "A read-only API key. With it, Sartor notices what a webhook didn't say"},
+			{Variable: varAPIKey, Secret: true, Alternative: true, Help: "A read-only API key. With it, Sartor reads the incidents, and nothing has to reach Sartor"},
+			{Variable: varEvery, Default: "1m", Help: "How often the incidents are read with the API key, or 0 for never"},
+			{Variable: varLookback, Default: "720h", Help: "How old a change to an incident can be to be read the first time"},
 			{Variable: varRegion, Default: "us", Help: "The region of the account: us or eu"},
+			{Variable: varSecret, Secret: true, Alternative: true, Help: "The secret that PagerDuty shows once when a webhook is added. Only for webhooks"},
+			{Variable: varPrevious, Secret: true, Help: "The secret of a second webhook of the same account, while the secret is changed"},
 		},
 		Rights: []string{"Read-only API key"},
 	},
@@ -85,16 +92,24 @@ type instance struct {
 	// api is nil without a key for it.
 	api *hosted.API
 	now func() time.Time
+
+	polling  integration.Polling
+	listing  *rate.Limiter
+	pageSize atomic.Int32
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {
-	i := &instance{now: deps.Clock}
+	i := &instance{now: deps.Clock, listing: rate.NewLimiter(rate.Every(listEvery), listAtOnce)}
 	if i.now == nil {
 		i.now = time.Now
 	}
+	i.pageSize.Store(maxPage)
+	if env.Get(varSecret) == "" && env.Get(varPrevious) != "" {
+		return nil, fmt.Errorf("%s is only for a secret before the one in %s, which isn't set", varPrevious, varSecret)
+	}
 	for _, name := range []string{varSecret, varPrevious} {
 		secret := env.Get(name)
-		if secret == "" && name == varPrevious {
+		if secret == "" {
 			continue
 		}
 		if err := hosted.CheckCredential(name, secret); err != nil {
@@ -114,11 +129,24 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 			"Authorization": {"Token token=" + key}, "Accept": {"application/vnd.pagerduty+json;version=2"},
 		})
 	}
+	polling, err := hosted.Polling(env, varEvery, varLookback)
+	switch {
+	case err != nil:
+		return nil, err
+	case i.api != nil:
+		i.polling = polling
+	}
+	if len(i.keys) == 0 && i.polling.Every == 0 {
+		return nil, fmt.Errorf("%s must be set when %s is 0, because nothing would come otherwise", varSecret, varEvery)
+	}
 	return i, nil
 }
 
 // CanCheck implements integration.Passive.
 func (i *instance) CanCheck() bool { return i.api != nil }
+
+// Receives implements integration.Silent.
+func (i *instance) Receives() bool { return len(i.keys) > 0 }
 
 // Check implements integration.Instance.
 func (i *instance) Check(ctx context.Context) error {
@@ -164,14 +192,15 @@ func (i *instance) Verify(h http.Header, body []byte, _ time.Time) error {
 }
 
 type incident struct {
-	ID        string      `json:"id"`
-	Type      string      `json:"type"`
-	Title     string      `json:"title"`
-	Status    string      `json:"status"`
-	Urgency   string      `json:"urgency"`
-	URL       string      `json:"html_url"`
-	CreatedAt hosted.Time `json:"created_at"`
-	Priority  *struct {
+	ID          string      `json:"id"`
+	Type        string      `json:"type"`
+	Title       string      `json:"title"`
+	Status      string      `json:"status"`
+	Urgency     string      `json:"urgency"`
+	URL         string      `json:"html_url"`
+	IncidentKey string      `json:"incident_key"`
+	CreatedAt   hosted.Time `json:"created_at"`
+	Priority    *struct {
 		Summary string `json:"summary"`
 	} `json:"priority"`
 
@@ -224,6 +253,7 @@ func signal(c incident, at time.Time) integration.Signal {
 	s := integration.Signal{
 		Type: integration.IncidentSignal, Fingerprint: c.ID, State: integration.Firing, Severity: integration.UnknownSeverity,
 		Title: hosted.First(c.Title, "Incident without a title"), SourceURL: hosted.Secure(c.URL), StartsAt: c.CreatedAt.Time, At: at,
+		Key: c.IncidentKey,
 	}
 	if c.Priority != nil {
 		s.Severity = hosted.SeverityOf(c.Priority.Summary)
@@ -256,15 +286,22 @@ func (i *instance) Refresh(ctx context.Context, t integration.SignalType, id str
 	if err := i.api.Get(ctx, "/incidents/"+id, &answer); err != nil {
 		return integration.Signal{}, err
 	}
-	c := answer.Incident
+	s, ok := apiSignal(answer.Incident)
+	if !ok || answer.Incident.ID != id {
+		return integration.Signal{}, hosted.ErrAnswer
+	}
+	return s, nil
+}
+
+func apiSignal(c incident) (integration.Signal, bool) {
 	at := time.Time{}
 	for _, t := range []hosted.Time{c.CreatedAt, c.UpdatedAt, c.StatusChangedAt} {
 		if t.Time != nil && t.After(at) {
 			at = *t.Time
 		}
 	}
-	if c.ID != id || c.Status == "" || at.IsZero() {
-		return integration.Signal{}, hosted.ErrAnswer
+	if c.ID == "" || c.Status == "" || at.IsZero() {
+		return integration.Signal{}, false
 	}
 	// The API only has whole seconds, and events have parts of them. What the API says is
 	// from the end of the second then, or it would look older than what it is about.
@@ -275,5 +312,5 @@ func (i *instance) Refresh(ctx context.Context, t integration.SignalType, id str
 	if s.State == integration.Resolved {
 		s.EndsAt = c.ResolvedAt.Time
 	}
-	return s, nil
+	return s, true
 }
