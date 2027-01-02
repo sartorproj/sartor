@@ -127,6 +127,12 @@ spec:
                   description: ActiveAt is since when they get those of this change.
                   format: date-time
                   type: string
+                askedPod:
+                  description: |-
+                    AskedPod is the UID of the pod that was asked to try the values first. It is in the record
+                    before that pod is changed, so that another agent knows that a pod may have had them even
+                    when it never saw it with them.
+                  type: string
                 automatic:
                   description: Automatic is true when a policy allowed the change,
                     and no person approved it.

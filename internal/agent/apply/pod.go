@@ -49,6 +49,12 @@ const (
 	// reasonStays is that of a request that the node can't grant and Kubernetes doesn't let
 	// the agent take back.
 	reasonStays = "RequestStays"
+	// reasonNodeGone is that the node of a pod doesn't exist any more. The pod is replaced then,
+	// so it is an interruption, not a node that can never give it the values.
+	reasonNodeGone = "NodeGone"
+	// reasonResizeAskFailed is that the agent couldn't ask for a change, for example because
+	// Kubernetes didn't answer. It is not a refusal, and the pod is tried again later.
+	reasonResizeAskFailed = "ResizeAskFailed"
 )
 
 // podValues are what the containers of a pod should have now.

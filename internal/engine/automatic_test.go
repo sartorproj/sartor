@@ -151,28 +151,86 @@ func TestAutomaticFailed(t *testing.T) {
 		c.Applied.Reason, c.Applied.TriedAt = reason, tried
 		return []autoscalingv1alpha1.ChangeRecord{c}
 	}
+	withWritten := func(c autoscalingv1alpha1.ChangeRecord, cpu string) autoscalingv1alpha1.ChangeRecord {
+		c.Written = []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app",
+			ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse(cpu))}}}}
+		return c
+	}
+	untried := func(c autoscalingv1alpha1.ChangeRecord) autoscalingv1alpha1.ChangeRecord {
+		c.Applied.Untried = true
+		return c
+	}
 	now := metav1.Now()
 	for name, tt := range map[string]struct {
 		changes []autoscalingv1alpha1.ChangeRecord
 		want    bool
 	}{
-		"none":                    {nil, false},
-		"it failed untried":       {[]autoscalingv1alpha1.ChangeRecord{failed}, false},
-		"it failed tried":         {because("", &now), true},
-		"no pod could try it":     {because("Incomplete", nil), false},
-		"no pod stayed":           {because("NoPodStayed", nil), false},
-		"the first isn't ready":   {because("NotReady", nil), false},
-		"no resize was possible":  {because(autoscalingv1alpha1.AppliedResizeNotPossible, nil), true},
-		"only some pods have it":  {because("Incomplete", &now), true},
-		"it couldn't begin":       {because("Expired", nil), false},
-		"a final obstacle":        {because("HorizontalPodAutoscaler", nil), false},
-		"approved":                {[]autoscalingv1alpha1.ChangeRecord{change(false, autoscalingv1alpha1.AppliedFailed)}, false},
-		"done":                    {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedDone)}, false},
-		"undone":                  {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedUndone)}, false},
-		"a pull request since":    {[]autoscalingv1alpha1.ChangeRecord{{PRNumber: 1}, failed}, false},
+		"none":                   {nil, false},
+		"it failed untried":      {[]autoscalingv1alpha1.ChangeRecord{failed}, false},
+		"it failed tried":        {because("", &now), true},
+		"no pod could try it":    {because("Incomplete", nil), false},
+		"no pod stayed":          {because("NoPodStayed", nil), false},
+		"the first isn't ready":  {because("NotReady", nil), false},
+		"no resize was possible": {because(autoscalingv1alpha1.AppliedResizeNotPossible, nil), true},
+		"only some pods have it": {because("Incomplete", &now), true},
+		"it couldn't begin":      {because("Expired", nil), false},
+		"a final obstacle":       {because("HorizontalPodAutoscaler", nil), false},
+		"approved":               {[]autoscalingv1alpha1.ChangeRecord{change(false, autoscalingv1alpha1.AppliedFailed)}, false},
+		"done":                   {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedDone)}, false},
+		"undone":                 {[]autoscalingv1alpha1.ChangeRecord{change(true, autoscalingv1alpha1.AppliedUndone)}, false},
+		"a pull request since":   {[]autoscalingv1alpha1.ChangeRecord{{PRNumber: 1}, failed}, false},
+		"same values did badly before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			withWritten(change(true, autoscalingv1alpha1.AppliedUndone), "120m"),
+		}, false},
+		"other values did badly before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			withWritten(change(true, autoscalingv1alpha1.AppliedUndone), "200m"),
+		}, true},
+		"same values untried before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			withWritten(untried(change(true, autoscalingv1alpha1.AppliedUndone)), "120m"),
+		}, true},
+		"same values interrupted before": {[]autoscalingv1alpha1.ChangeRecord{
+			withWritten(because(autoscalingv1alpha1.AppliedResizeNotPossible, nil)[0], "120m"),
+			withWritten(because("Incomplete", nil)[0], "120m"),
+		}, false},
 		"a trigger for KEDA next": {[]autoscalingv1alpha1.ChangeRecord{{Trigger: &autoscalingv1alpha1.ChangeTrigger{}}, because("", &now)[0]}, true},
 	} {
 		assert.Equal(t, tt.want, AutomaticFailed(&autoscalingv1alpha1.TailoringStatus{Changes: tt.changes}), name)
+	}
+}
+
+func TestUntriedWhy(t *testing.T) {
+	written := func(cpu string) []autoscalingv1alpha1.ContainerResourcesRecord {
+		return []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app",
+			ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse(cpu))}}}}
+	}
+	failed := autoscalingv1alpha1.ChangeRecord{ID: "c1", Written: written("120m"), Applied: &autoscalingv1alpha1.ChangeApplied{
+		Automatic: true, Phase: autoscalingv1alpha1.AppliedFailed, Reason: autoscalingv1alpha1.AppliedResizeNotPossible,
+		Message: autoscalingv1alpha1.AppliedNoneTried + "The node has no room for more.",
+	}}
+	updates := func(cpu string) []writer.ResourceUpdate {
+		return []writer.ResourceUpdate{{ContainerName: "app", Requests: &writer.ResourceValues{CPU: new(resource.MustParse(cpu))}}}
+	}
+	for name, tt := range map[string]struct {
+		changes []autoscalingv1alpha1.ChangeRecord
+		updates []writer.ResourceUpdate
+		want    string
+	}{
+		"same values":  {[]autoscalingv1alpha1.ChangeRecord{failed}, updates("120m"), "The node has no room for more."},
+		"other values": {[]autoscalingv1alpha1.ChangeRecord{failed}, updates("200m"), ""},
+		"a closed pull request": {[]autoscalingv1alpha1.ChangeRecord{
+			{ID: "p1", State: "closed"}, failed,
+		}, updates("120m"), "The node has no room for more."},
+		"a merged pull request": {[]autoscalingv1alpha1.ChangeRecord{
+			{ID: "p1", State: "merged"}, failed,
+		}, updates("120m"), ""},
+		"done before": {[]autoscalingv1alpha1.ChangeRecord{failed, {ID: "c0", Written: written("120m"), Applied: &autoscalingv1alpha1.ChangeApplied{
+			Automatic: true, Phase: autoscalingv1alpha1.AppliedUndone,
+		}}}, updates("120m"), ""},
+	} {
+		assert.Equal(t, tt.want, untriedWhy(&autoscalingv1alpha1.TailoringStatus{Changes: tt.changes}, tt.updates), name)
 	}
 }
 

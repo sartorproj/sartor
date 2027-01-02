@@ -23,6 +23,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1672,6 +1673,66 @@ func TestStep_FailedActiveNotices(t *testing.T) {
 	s.until(failed)
 	require.True(t, s.e.Active)
 	assert.Contains(t, s.notices(), reasonNextPod)
+}
+
+// The pod that was asked is gone before this agent saw it with the values, so it may have had
+// them, and nodes are full now. That is no pull request, and the message doesn't say otherwise.
+func TestStep_AskedPodGone(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	require.NotEmpty(t, s.e.AskedPod)
+	s.w.pods = s.w.pods[1:]
+	s.full = true
+	s.until(failed)
+	assert.Equal(t, reasonIncomplete, s.e.Reason, s.e.Message)
+	assert.False(t, s.e.Untried)
+	assert.False(t, strings.HasPrefix(s.e.Message, autoscalingv1alpha1.AppliedNoneTried), s.e.Message)
+}
+
+// After the hour, a pod is asked once more. When that doesn't get through, the trial ends
+// instead of asking for ever.
+func TestStep_LateAskOnlyOnce(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.now = s.e.StartedAt.Add(61 * time.Minute)
+	s.step()
+	require.Equal(t, first, s.e.Phase)
+	p := &s.w.pods[0]
+	p.Spec.Containers[0].Resources = requirements(parsed(trialFrom))
+	p.Generation--
+	s.settle()
+	s.step()
+	assert.Equal(t, failed, s.e.Phase, s.e.Message)
+	assert.Equal(t, reasonIncomplete, s.e.Reason)
+}
+
+// After a restart past the hour, one blocked pod does not show that no pod can be tried.
+func TestStep_OneBlockedLate(t *testing.T) {
+	s := newSim(t, 10, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.now = s.e.StartedAt.Add(61 * time.Minute)
+	s.m.block(&s.w.pods[0], reasonNoRoom, "", s.now.Add(time.Hour))
+	s.step()
+	assert.Equal(t, failed, s.e.Phase)
+	assert.Equal(t, reasonIncomplete, s.e.Reason, s.e.Message)
+}
+
+// The node says no, and a rollout begins. The change ends with that reason, not undone.
+func TestStep_KubeletErrorThenRollout(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "120m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	s.kubelet = &corev1.PodCondition{Type: corev1.PodResizeInProgress, Reason: corev1.PodReasonError, Message: "runtime says no"}
+	s.settle()
+	s.w.rolling = true
+	s.run(3 * time.Minute)
+	assert.Equal(t, checking, s.e.Phase, s.e.Message)
+	s.run(65 * time.Minute)
+	assert.Equal(t, failed, s.e.Phase, s.e.Message)
+	assert.Equal(t, notPossibleP, s.e.Reason)
+	assert.Contains(t, s.e.Message, "runtime says no")
+	assert.True(t, s.e.Untried)
 }
 
 // With many pods, some can always be tried again.

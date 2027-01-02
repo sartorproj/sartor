@@ -44,24 +44,113 @@ func AutomaticFailed(s *autoscalingv1alpha1.TailoringStatus) bool {
 		return false
 	}
 	a := s.Changes[i].Applied
-	return a != nil && a.Automatic && a.Phase == autoscalingv1alpha1.AppliedFailed &&
-		(a.TriedAt != nil || a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible)
+	if a == nil || !a.Automatic || a.Phase != autoscalingv1alpha1.AppliedFailed {
+		return false
+	}
+	if a.TriedAt != nil {
+		return true
+	}
+	// A resize wasn't possible for these values. But if a pod already ran with about the same
+	// values and that went badly, or was interrupted, a pull request must not say that nothing
+	// has tried them. The agent tries again after its hold instead.
+	return a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible && !triedSameBefore(s.Changes, i)
 }
 
-// untriedWhy says why no pod could try what the next pull request has, or "". It looks past pull
-// requests that weren't merged, because those didn't change any pod either.
-func untriedWhy(s *autoscalingv1alpha1.TailoringStatus) string {
-	for i := range s.Changes {
-		c := &s.Changes[i]
-		if c.OnlyTrigger() || c.Applied == nil && c.State != provider.StateMerged {
+// triedSameBefore reports whether a pod is known to have run with the values of changes[i], and
+// that change then failed or was undone.
+func triedSameBefore(changes []autoscalingv1alpha1.ChangeRecord, i int) bool {
+	for _, c := range changes[i+1:] {
+		a := c.Applied
+		if a == nil || !a.Automatic || a.Untried || !SameTarget(c.Target, changes[i].Target) || !sameWritten(c.Written, changes[i].Written) {
 			continue
 		}
-		if a := c.Applied; a != nil && a.Phase == autoscalingv1alpha1.AppliedFailed && a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible {
+		switch a.Phase {
+		case autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedUndoing:
+			return true
+		case autoscalingv1alpha1.AppliedFailed:
+			if a.Reason != autoscalingv1alpha1.AppliedResizeNotPossible {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameWritten(a, b []autoscalingv1alpha1.ContainerResourcesRecord) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	for _, w := range a {
+		j := slices.IndexFunc(b, func(x autoscalingv1alpha1.ContainerResourcesRecord) bool { return x.Name == w.Name })
+		if j < 0 || !eqValues(w.Requests, b[j].Requests) || !eqValues(w.Limits, b[j].Limits) {
+			return false
+		}
+	}
+	return true
+}
+
+func eqValues(a, b *autoscalingv1alpha1.ResourceValues) bool {
+	eq := func(x, y *resource.Quantity) bool {
+		return x == nil && y == nil || x != nil && y != nil && x.Cmp(*y) == 0
+	}
+	a, b = orEmpty(a), orEmpty(b)
+	return eq(a.CPU, b.CPU) && eq(a.Memory, b.Memory)
+}
+
+func orEmpty(v *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+	if v == nil {
+		return &autoscalingv1alpha1.ResourceValues{}
+	}
+	return v
+}
+
+// untriedWhy says why no pod could try what a pull request with updates has, or "". It looks past
+// pull requests that weren't merged, because those didn't change any pod either. A pull request
+// with other values doesn't get the reason of an earlier change.
+func untriedWhy(s *autoscalingv1alpha1.TailoringStatus, updates []writer.ResourceUpdate) string {
+	for i := range s.Changes {
+		c := &s.Changes[i]
+		if c.OnlyTrigger() {
+			continue
+		}
+		if c.Applied == nil {
+			if c.State == provider.StateMerged {
+				return ""
+			}
+			continue
+		}
+		a := c.Applied
+		if a.Phase == autoscalingv1alpha1.AppliedFailed && a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible &&
+			!triedSameBefore(s.Changes, i) && sameUpdates(c.Written, updates) {
 			return strings.Join(strings.Fields(strings.TrimPrefix(a.Message, autoscalingv1alpha1.AppliedNoneTried)), " ")
 		}
 		return ""
 	}
 	return ""
+}
+
+func sameUpdates(written []autoscalingv1alpha1.ContainerResourcesRecord, updates []writer.ResourceUpdate) bool {
+	if len(written) == 0 || len(updates) == 0 {
+		return false
+	}
+	same := func(got, want *resource.Quantity) bool {
+		return got == nil || want != nil && got.Cmp(*want) == 0
+	}
+	for _, u := range updates {
+		if u.Requests == nil && u.Limits == nil {
+			continue
+		}
+		j := slices.IndexFunc(written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool { return w.Name == u.ContainerName })
+		if j < 0 {
+			return false
+		}
+		w := written[j]
+		if u.Requests != nil && (!same(u.Requests.CPU, w.Requests.CPU) || !same(u.Requests.Memory, w.Requests.Memory)) ||
+			u.Limits != nil && (!same(u.Limits.CPU, w.Limits.CPU) || !same(u.Limits.Memory, w.Limits.Memory)) {
+			return false
+		}
+	}
+	return true
 }
 
 // decideForGit decides once more for a change that the agent can't apply automatically to running

@@ -277,7 +277,7 @@ func TestApplier_Room_FailedReads(t *testing.T) {
 		err   error
 	}{
 		"there is room":       {node: "a"},
-		"the node is gone":    {node: "gone", want: reasonNoRoom},
+		"the node is gone":    {node: "gone", want: reasonNodeGone},
 		"nodes can't be read": {node: "a", fails: &corev1.NodeList{}, err: errAway},
 		"pods can't be read":  {node: "a", fails: &corev1.PodList{}, err: errAway},
 	} {
@@ -300,15 +300,16 @@ func TestApplier_RefusedResize(t *testing.T) {
 	pods := schema.GroupResource{Resource: "pods"}
 	next := map[string]values{"app": {CPURequest: new(resource.MustParse("500m"))}}
 	for name, tt := range map[string]struct {
-		answer  error
-		blocked bool
-		err     bool
+		answer    error
+		blocked   bool
+		askFailed bool
+		err       bool
 	}{
 		"the pod is different now": {answer: apierrors.NewConflict(pods, "logs-a", errAway)},
 		"the pod is gone":          {answer: apierrors.NewNotFound(pods, "logs-a")},
 		"it isn't allowed":         {answer: apierrors.NewForbidden(pods, "logs-a", errAway), blocked: true},
 		"the values are wrong":     {answer: apierrors.NewBadRequest("no"), blocked: true},
-		"no answer":                {answer: errAway, err: true},
+		"no answer":                {answer: errAway, blocked: true, askFailed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := reading(t, nil)
@@ -328,7 +329,11 @@ func TestApplier_RefusedResize(t *testing.T) {
 			b, blocked := m.blocked[p.UID]
 			require.Equal(t, tt.blocked, blocked)
 			if blocked {
-				assert.Equal(t, reasonRefused, b.reason)
+				if tt.askFailed {
+					assert.Equal(t, reasonResizeAskFailed, b.reason)
+				} else {
+					assert.Equal(t, reasonRefused, b.reason)
+				}
 				assert.Equal(t, now.Add(a.timing.blocked), b.until)
 			}
 		})

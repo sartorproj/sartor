@@ -157,6 +157,10 @@ type ChangeApplied struct {
 	// hasn't said it, or an agent of an earlier version hasn't said it any more.
 	// +optional
 	Wanted int32 `json:"wanted,omitempty"`
+	// Untried is true while no pod is known to have run with the values, however short that was.
+	// An agent of an earlier version doesn't say it, so it is false then too.
+	// +optional
+	Untried bool `json:"untried,omitempty"`
 	// Over is true when the agent doesn't have the change any more, so nothing can become
 	// of it.
 	// +optional

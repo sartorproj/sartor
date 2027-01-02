@@ -246,7 +246,7 @@ func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv
 			// Its values are taken back together with the change after it.
 			c.Applied = &autoscalingv1alpha1.ChangeApplied{
 				Phase: autoscalingv1alpha1.AppliedUndone, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(), Over: true,
-				Automatic: c.Applied.Automatic, InGit: c.Applied.InGit,
+				Automatic: c.Applied.Automatic, InGit: c.Applied.InGit, Untried: c.Applied.Untried,
 			}
 			closeChange(c)
 			changed = true
@@ -378,7 +378,7 @@ func recordEntry(
 	c.Applied = &autoscalingv1alpha1.ChangeApplied{
 		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
 		Automatic: before.Applied.Automatic || applied.Automatic, // An older agent doesn't know it.
-		InGit:     before.Applied.InGit, TriedAt: applied.TriedAt.DeepCopy(), Wanted: applied.Wanted,
+		InGit:     before.Applied.InGit, TriedAt: applied.TriedAt.DeepCopy(), Wanted: applied.Wanted, Untried: applied.Untried,
 	}
 	if applied.ActiveAt != nil {
 		c.MergedAt = applied.ActiveAt.DeepCopy()

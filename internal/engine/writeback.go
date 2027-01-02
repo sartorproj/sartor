@@ -672,7 +672,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		Notes:            map[string][]string{},
 		Skipped:          plan.Skipped,
 		Undetected:       undetectedThrottling(tailoring, plan),
-		Untried:          untriedWhy(&tailoring.Status),
+		Untried:          untriedWhy(&tailoring.Status, plan.Updates),
 	}
 	if ex := last.Explanation; ex != nil {
 		opts.Policy = policyLines(ex.Policy, last.Runs != nil)

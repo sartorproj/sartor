@@ -112,6 +112,8 @@ type memory struct {
 	batch time.Time
 	// shown is since when a pod is first seen running with all values that a running pod can get.
 	shown map[types.UID]time.Time
+	// triedLate is true when a pod was already asked after the hour of the trial went by.
+	triedLate bool
 }
 
 // block is why a pod isn't tried again until some time.
@@ -441,7 +443,11 @@ func (s *stepper) checking() {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
 	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
-		s.fail(reasonIncomplete, autoscalingv1alpha1.AppliedNoneTried+o.message)
+		if why, ok := s.resizeImpossible(); ok && e.Untried {
+			s.fail(autoscalingv1alpha1.AppliedResizeNotPossible, autoscalingv1alpha1.AppliedNoneTried+why)
+		} else {
+			s.fail(reasonIncomplete, noneTried(e, o.message))
+		}
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
 	case s.held() != nil:
@@ -766,15 +772,14 @@ func (s *stepper) first(p *progress) {
 		s.untried(p)
 	case over && len(p.can) > 0 && (!e.Untried || len(s.memory.blocked) > 0):
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
+	case over && len(p.can) > 0 && s.memory != nil && s.memory.triedLate:
+		s.untried(p)
 	case len(p.can) > 0:
-		w := p.can[0]
-		for _, c := range p.can {
-			if ready(c.pod) {
-				w = c
-				break
-			}
+		if over && s.memory != nil {
+			s.memory.triedLate = true
 		}
-		s.pods = []podWrite{w}
+		s.pods = []podWrite{pick(p)}
+		e.AskedPod = string(s.pods[0].pod.UID)
 	case !s.onlyRunning && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
 		s.activate() // A running pod can never get these values, so there is nothing to try.
 	case over:
@@ -782,14 +787,48 @@ func (s *stepper) first(p *progress) {
 	}
 }
 
+// pick returns a pod that can be tried now, a ready one if there is one.
+func pick(p *progress) podWrite {
+	w := p.can[0]
+	for _, c := range p.can {
+		if ready(c.pod) {
+			return c
+		}
+	}
+	return w
+}
+
 // untried ends a change that no pod could try.
 func (s *stepper) untried(p *progress) {
 	all := notes{all: slices.Concat(p.notes.all, p.before.all)}
 	reason := reasonIncomplete
-	if s.decision.entry.Untried && !p.open && all.onlyNotPossible() {
+	// Only when nothing can be tried any more is it known that a resize isn't possible. While a
+	// pod can still be asked, Sartor doesn't know that, so there is no pull request for it.
+	if s.decision.entry.Untried && !p.open && len(p.can) == 0 && all.onlyNotPossible() {
 		reason = autoscalingv1alpha1.AppliedResizeNotPossible
 	}
-	s.fail(reason, autoscalingv1alpha1.AppliedNoneTried+cmp.Or(all.cause(), p.coming, all.first()))
+	s.fail(reason, noneTried(&s.decision.entry, cmp.Or(all.cause(), p.coming, all.first())))
+}
+
+// noneTried begins a message about a change that, unless the entry says otherwise, no pod tried.
+func noneTried(e *autoscalingv1alpha1.AppliedWorkload, cause string) string {
+	if e.Untried {
+		return autoscalingv1alpha1.AppliedNoneTried + cause
+	}
+	return cause
+}
+
+// resizeImpossible returns why a pod can't get the values because a node or Kubernetes won't let it.
+func (s *stepper) resizeImpossible() (string, bool) {
+	for i := range s.workload.pods {
+		p := &s.workload.pods[i]
+		if is, since := resizing(p); is == resizeImpossible || is == resizeFailed ||
+			is == resizeDeferred && s.now.Sub(since) >= s.deferred {
+			reason, message := notDone(p, is)
+			return cmp.Or(message, noteTexts[reason]), true
+		}
+	}
+	return "", false
 }
 
 // prove notes when a pod of this change has run with all values for long enough. A pod that
@@ -823,6 +862,13 @@ func (s *stepper) activate() {
 
 func (s *stepper) progress(goals map[string]values) progress {
 	var out progress
+	if asked := s.decision.entry.AskedPod; asked != "" {
+		// The pod that was asked to try the values is gone, and this agent never saw it refused
+		// or taken back: it may have had them. Say so, so that Git doesn't get them as untried.
+		if !slices.ContainsFunc(s.workload.pods, func(p corev1.Pod) bool { return string(p.UID) == asked }) {
+			s.decision.entry.Untried, s.decision.entry.AskedPod = false, ""
+		}
+	}
 	if have := len(s.workload.pods); have < int(s.workload.wanted) {
 		out.coming, out.open = fmt.Sprintf("The workload has %d of %d pods.", have, s.workload.wanted), true
 	}
@@ -835,7 +881,7 @@ func (s *stepper) progress(goals map[string]values) progress {
 		is, since := resizing(p)
 		if mine && is == resizeDone && len(next) == 0 {
 			out.tried = append(out.tried, p)
-			s.decision.entry.Untried = false
+			s.decision.entry.Untried, s.decision.entry.AskedPod = false, ""
 		}
 		s.noteShown(p, mine, is, next, goals)
 		b, known := s.memory.blocked[p.UID]
@@ -916,6 +962,9 @@ func notDone(p *corev1.Pod, is resize) (reason, message string) {
 
 // takeBack asks for what the pod has, so that a change doesn't happen later.
 func (s *stepper) takeBack(p *corev1.Pod, reason, message string) {
+	if s.decision.entry.AskedPod == string(p.UID) {
+		s.decision.entry.AskedPod = "" // The pod didn't get the values.
+	}
 	if back := actual(p, s.decision.entry.Containers); len(back) > 0 {
 		s.pods = append(s.pods, podWrite{pod: p, next: back, back: true})
 	}
@@ -1218,8 +1267,9 @@ func (s *stepper) podWorse(p *corev1.Pod, since time.Time) *signal {
 	if s.workload.failing[p.Spec.NodeName] {
 		return nil
 	}
-	// The first pod doesn't have the values then, so there is only the request to take back.
-	if is, at := resizing(p); is == resizeFailed && s.now.Sub(at) >= s.unready && e.Phase != autoscalingv1alpha1.AppliedFirst {
+	// While no pod is known to have the values, the pod doesn't have them then, so there is only
+	// the request to take back. That also holds when a rollout took the change back to Checking.
+	if is, at := resizing(p); is == resizeFailed && s.now.Sub(at) >= s.unready && !e.Untried {
 		return bad(reasonResizeError, fmt.Sprintf("The node can't change the resources of the pod %s.", p.Name))
 	}
 	c := condition(p, corev1.PodReady)
@@ -1312,18 +1362,19 @@ const (
 )
 
 var noteTexts = map[string]string{
-	reasonNextPod:      "Less memory comes with the next new pod, because taking it from a running one can end it.",
-	reasonNeedsRestart: "These values can't be changed without a restart. They come with the next new pod.",
-	reasonNoRoom:       "The node has no room for more.",
-	reasonInfeasible:   "The node can never give the pod the values.",
-	reasonResizeError:  "The node couldn't change the pod.",
-	reasonNoAnswer:     "The node hasn't made the change in time.",
-	reasonOldNode:      "The node can't change a running pod.",
-	reasonStays:        "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
-	reasonNotRunning:   "The pod isn't running, so it can't be changed.",
-	reasonOthers:       "Somebody else has changed the resources of the pod, so Sartor leaves it as it is.",
-	reasonUndoNoRoom:   "The node has no room to give the pod back what it had. The pod gets it when there is room, or when it is replaced.",
-	reasonUndoRestart:  "The pod can't get back all it had while it runs. It gets it when it is restarted.",
+	reasonNextPod:         "Less memory comes with the next new pod, because taking it from a running one can end it.",
+	reasonNeedsRestart:    "These values can't be changed without a restart. They come with the next new pod.",
+	reasonNoRoom:          "The node has no room for more.",
+	reasonInfeasible:      "The node can never give the pod the values.",
+	reasonNodeGone:        "The node of the pod doesn't exist any more.",
+	reasonResizeAskFailed: "The agent couldn't change the pod.", reasonResizeError: "The node couldn't change the pod.",
+	reasonNoAnswer:    "The node hasn't made the change in time.",
+	reasonOldNode:     "The node can't change a running pod.",
+	reasonStays:       "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
+	reasonNotRunning:  "The pod isn't running, so it can't be changed.",
+	reasonOthers:      "Somebody else has changed the resources of the pod, so Sartor leaves it as it is.",
+	reasonUndoNoRoom:  "The node has no room to give the pod back what it had. The pod gets it when there is room, or when it is replaced.",
+	reasonUndoRestart: "The pod can't get back all it had while it runs. It gets it when it is restarted.",
 }
 
 func (n *notes) add(reason, message, pod string) {

@@ -132,6 +132,11 @@ type AppliedWorkload struct {
 	// short that is.
 	// +optional
 	Untried bool `json:"untried,omitempty"`
+	// AskedPod is the UID of the pod that was asked to try the values first. It is in the record
+	// before that pod is changed, so that another agent knows that a pod may have had them even
+	// when it never saw it with them.
+	// +optional
+	AskedPod string `json:"askedPod,omitempty"`
 	// HeldSince is since when a begun change may not go on, for example because of a pause.
 	// +optional
 	HeldSince *metav1.Time `json:"heldSince,omitempty"`

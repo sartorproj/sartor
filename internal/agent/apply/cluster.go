@@ -245,7 +245,7 @@ func (a *Applier) room(ctx context.Context, p *corev1.Pod, next map[string]value
 		return "", "", err
 	}
 	if node == nil {
-		return reasonNoRoom, "", nil
+		return reasonNodeGone, "", nil
 	}
 	var others corev1.PodList
 	if err := a.List(ctx, &others, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
@@ -290,7 +290,8 @@ func (a *Applier) write(ctx context.Context, namespace, k string, e *autoscaling
 		if !undoing && !w.back {
 			reason, message, err := a.room(ctx, w.pod, w.next)
 			if err != nil {
-				return err
+				m.block(w.pod, reasonResizeAskFailed, "The agent couldn't find out if the node has room: "+err.Error(), a.now().Add(a.timing.blocked))
+				continue
 			}
 			if reason != "" {
 				m.block(w.pod, reason, message, a.now().Add(a.timing.blocked))
@@ -328,7 +329,10 @@ func (a *Applier) writePod(ctx context.Context, k string, e *autoscalingv1alpha1
 		log.Info("Kubernetes didn't let the agent change the resources of a pod", "error", err.Error())
 		m.block(w.pod, reasonRefused, "Kubernetes refused the values: "+err.Error(), a.now().Add(a.timing.blocked))
 	default:
-		return err
+		// Not a refusal: the pod is tried again after the block, and the hour of a trial still ends.
+		podChanges.WithLabelValues("failed").Inc()
+		log.Info("Kubernetes didn't change the resources of a pod", "error", err.Error())
+		m.block(w.pod, reasonResizeAskFailed, "Kubernetes didn't change the pod: "+err.Error(), a.now().Add(a.timing.blocked))
 	}
 	return nil
 }
