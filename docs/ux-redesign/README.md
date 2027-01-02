@@ -8,7 +8,7 @@ A proposal for review. Nothing of it is built yet.
 | [Journeys](journeys.md) | Who uses Sartor, what they want to know, and where the UI makes that hard |
 | [Pages](pages.md) | What each page shows, and what the API needs for it |
 | [Settings in the UI](settings.md) | Integrations, sign-in and SCIM without editing the deployment |
-| [Design system](design-system.md) | Colours, type, components |
+| [Design system](design-system.md) | The look: colours, type, space, components and their states |
 | [Colour checks](color-checks.md) | Calculated contrast and colour-blindness tables |
 
 Names such as `07-workload` are mockups. They are attached to the pull request, and show made-up data. Pages that keep their content are not drawn: *Costs*, *All nodes*, *GPUs*, *API keys*, *Alert routes* and *Account*. *Emptying* follows [#177](https://github.com/sartorproj/sartor/pull/177).
@@ -101,7 +101,7 @@ Each pull request can be merged alone, and leaves a UI that works. The two track
 
 | | Pull request | Needs from the API |
 |-|--------------|--------------------|
-| A1 | Tokens, figures coloured by meaning, state with icon and word, panel, state filter | Nothing |
+| A1 | The new look: tokens and the basic components (buttons, fields, tables, cards, badges, menu). Figures coloured by meaning, panel, state filter | Nothing |
 | A2 | New navigation and redirects. Pages keep their content | Nothing |
 | A3 | Workloads: one list and the panel | State, counts and grouping in `/workloads` |
 | A4 | Workload page: summary, events on the axis, calculation | Nothing |

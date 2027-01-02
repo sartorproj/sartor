@@ -3,7 +3,10 @@
 // It exits with 1 when a pair misses its minimum.
 import { readFileSync } from 'node:fs';
 
-const modes = JSON.parse(readFileSync(new URL('tokens.json', import.meta.url)));
+const tokens = JSON.parse(readFileSync(new URL('tokens.json', import.meta.url)));
+const hex = (value) => value.replace(/^\{(\w+)\.(\w+)\}$/, (_, ramp, step) => tokens.palette[ramp][step]);
+const resolve = (theme) => Object.fromEntries(Object.entries(theme).map(([name, value]) => [name, hex(value)]));
+const themes = { light: resolve(tokens.light), dark: resolve(tokens.dark) };
 const linear = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
 const luminance = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 const contrast = (a, b) => {
@@ -45,14 +48,23 @@ function ciede2000([L1, a1, b1], [L2, a2, b2]) {
   return Math.sqrt(l * l + c * c + hh * hh + RT * c * hh);
 }
 
-const TEXT = ['foreground', 'muted-foreground', 'primary', 'good', 'warn', 'bad', 'info', 'frees', 'adds'];
-const SURFACES = ['background', 'panel', 'popover', 'sunk', 'accent'];
-const ON_COLOR = [['primary-foreground', 'primary'], ['destructive-foreground', 'bad'], ...['primary', 'good', 'warn', 'bad', 'info'].flatMap((t) => [[t, `${t}-soft`], ['foreground', `${t}-soft`]]), ['foreground', 'frees-fill'], ['foreground', 'adds-fill']];
-const UI = ['input', 'ring', 'chart-usage', 'chart-now', 'chart-limit', 'frees', 'adds', 'good', 'warn', 'bad', 'info'];
-const DECORATION = ['border', 'line'];
+const TEXT = ['foreground', 'muted-foreground', 'link', 'success', 'warning', 'danger', 'info', 'frees', 'adds'];
+const SURFACES = ['background', 'nav', 'panel', 'popover', 'sunk', 'hover', 'accent', 'primary-soft'];
+const SOFT = ['primary-soft', 'success-soft', 'warning-soft', 'danger-soft', 'info-soft'];
+const ON_COLOR = [
+  ...['primary', 'primary-hover', 'primary-active'].map((b) => ['primary-foreground', b]),
+  ...['danger-solid', 'danger-solid-hover'].map((b) => ['danger-foreground', b]),
+  ['inverse-foreground', 'inverse'],
+  ['foreground', 'frees-fill'], ['foreground', 'adds-fill'],
+  ...['success', 'warning', 'danger', 'info'].map((t) => [t, `${t}-soft`]),
+  ...SOFT.flatMap((b) => [['foreground', b], ['muted-foreground', b], ['link', b]]),
+];
+const UI_SURFACES = ['background', 'panel', 'popover', 'sunk'];
+const UI = ['input', 'ring', 'chart-usage', 'chart-now', 'chart-limit', 'chart-bar', 'chart-frees', 'chart-adds', 'success', 'warning', 'danger', 'info'];
+const DECORATION = ['border', 'line', 'chart-grid', 'chart-area', 'frees-fill', 'adds-fill', 'disabled-foreground'];
 // Areas and lines that only their colour and a label tell apart, and pairs that always have an icon and a word too.
-const APART = [['frees', 'adds'], ['frees-fill', 'adds-fill'], ['chart-usage', 'chart-now'], ['chart-usage', 'frees'], ['chart-usage', 'adds'], ['chart-now', 'frees'], ['chart-now', 'adds']];
-const WITH_ICON = [['good', 'bad'], ['good', 'warn'], ['warn', 'bad'], ['warn', 'adds'], ['good', 'frees'], ['primary', 'good'], ['primary', 'info'], ['chart-usage', 'chart-limit']];
+const APART = [['chart-frees', 'chart-adds'], ['frees', 'adds'], ['frees-fill', 'adds-fill'], ['chart-usage', 'chart-now'], ['chart-usage', 'frees'], ['chart-usage', 'adds'], ['chart-now', 'frees'], ['chart-now', 'adds'], ['chart-bar', 'chart-now'], ['chart-bar', 'chart-frees'], ['chart-bar', 'chart-adds'], ['chart-usage', 'chart-frees'], ['chart-usage', 'chart-bar']];
+const WITH_ICON = [['success', 'danger'], ['success', 'warning'], ['warning', 'danger'], ['warning', 'adds'], ['link', 'success'], ['link', 'info'], ['chart-now', 'chart-limit'], ['success-soft', 'danger-soft'], ['success-soft', 'warning-soft'], ['warning-soft', 'danger-soft'], ['primary-soft', 'info-soft']];
 const MINIMUM = { text: 4.5, ui: 3, apart: 11 };
 
 let failed = 0;
@@ -65,12 +77,12 @@ const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map((_, i) =>
 const names = (list) => list.map((n) => `\`${n}\``);
 
 const out = ['# Colour checks', '', 'Made by [`check-colors.mjs`](check-colors.mjs) from [`tokens.json`](tokens.json). Don\'t edit it by hand.', ''];
-for (const [mode, t] of Object.entries(modes)) {
+for (const [mode, t] of Object.entries(themes)) {
   const title = mode[0].toUpperCase() + mode.slice(1);
   out.push(`## ${title}: text on surfaces`, '', `WCAG 2.2 AA for text of any size: at least ${MINIMUM.text}.`, '', table(['Text', ...names(SURFACES)], TEXT.map((a) => [`\`${a}\``, ...SURFACES.map((s) => cell(contrast(t[a], t[s]), MINIMUM.text))])), '');
   out.push(`## ${title}: text on colour`, '', `At least ${MINIMUM.text}.`, '', table(['Text', 'On', 'Contrast'], ON_COLOR.map(([a, b]) => [`\`${a}\``, `\`${b}\``, cell(contrast(t[a], t[b]), MINIMUM.text)])), '');
-  out.push(`## ${title}: controls, icons and lines of charts`, '', `WCAG 2.2 AA for what isn't text: at least ${MINIMUM.ui}.`, '', table(['Colour', ...names(SURFACES)], UI.map((a) => [`\`${a}\``, ...SURFACES.map((s) => cell(contrast(t[a], t[s]), MINIMUM.ui))])), '');
-  out.push(`## ${title}: decoration`, '', 'They only group things. Nothing depends on seeing them, so they have no minimum.', '', table(['Colour', ...names(SURFACES)], DECORATION.map((a) => [`\`${a}\``, ...SURFACES.map((s) => contrast(t[a], t[s]).toFixed(2))])), '');
+  out.push(`## ${title}: controls, icons and lines of charts`, '', `WCAG 2.2 AA for what isn't text: at least ${MINIMUM.ui}.`, '', table(['Colour', ...names(UI_SURFACES)], UI.map((a) => [`\`${a}\``, ...UI_SURFACES.map((s) => cell(contrast(t[a], t[s]), MINIMUM.ui))])), '');
+  out.push(`## ${title}: without a minimum`, '', 'Lines and areas that only group things, areas that always have a label on or next to them, the edge of a button whose word says what it is, and the text of controls that are off. Nothing depends on seeing them.', '', table(['Colour', ...names(UI_SURFACES)], DECORATION.map((a) => [`\`${a}\``, ...UI_SURFACES.map((s) => contrast(t[a], t[s]).toFixed(2))])), '');
   const distances = (pairs, show) => table(['Pair', ...Object.keys(VISION)], pairs.map(([a, b]) => [`\`${a}\` and \`${b}\``, ...Object.values(VISION).map((m) => show(ciede2000(lab(seen(t[a], m)), lab(seen(t[b], m)))))]));
   out.push(`## ${title}: colours that have to be told apart`, '', `The distance (CIEDE2000) as people with each kind of colour blindness see it, simulated after Machado et al. 2009. At least ${MINIMUM.apart}. They also differ in a sign, a label or the kind of line.`, '', distances(APART, (d) => cell(d, MINIMUM.apart)), '');
   out.push(`## ${title}: colours that always come with an icon and a word, or with another kind of line`, '', 'Some of these look alike to some people, or to everybody. That is why none of them may ever stand alone.', '', distances(WITH_ICON, (d) => d.toFixed(2)), '');
