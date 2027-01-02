@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 export function AllOfIt({ text }: { text: string }) {
   return (
     <details className="mt-1">
-      <summary className="w-fit cursor-pointer text-primary hover:underline">Details</summary>
+      <summary className="w-fit cursor-pointer text-link hover:underline">Details</summary>
       <pre tabIndex={0} aria-label="All that the server said" className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2 font-mono text-xs text-foreground">
         {text}
       </pre>

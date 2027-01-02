@@ -42,7 +42,7 @@ export function AlertTable({ alerts, now, label }: { alerts: Alert[]; now: numbe
           return (
             <TableRow key={alert.id}>
               <TableCell className="align-top">
-                <Link to={withClusters(alertPath(alert.id), selected)} className="line-clamp-2 font-medium text-primary hover:underline [overflow-wrap:anywhere] pointer-coarse:py-1" title={alert.title}>
+                <Link to={withClusters(alertPath(alert.id), selected)} className="line-clamp-2 font-medium text-link hover:underline [overflow-wrap:anywhere] pointer-coarse:py-1" title={alert.title}>
                   {alert.title}
                 </Link>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-13 text-muted-foreground">

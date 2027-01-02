@@ -33,7 +33,7 @@ function Sentence({ alert, now }: { alert: Schemas['AlertDetail']; now: number }
       <Pill tone={severity.tone}>{severity.label}</Pill>
       {w ? (
         <span className="[overflow-wrap:anywhere]">
-          <Link to={withClusters(workloadPath(w), selected)} className="font-medium text-primary hover:underline">{w.name}</Link>, {w.namespace}
+          <Link to={withClusters(workloadPath(w), selected)} className="font-medium text-link hover:underline">{w.name}</Link>, {w.namespace}
           {showClusters && ` in ${w.cluster}`}
         </span>
       ) : (

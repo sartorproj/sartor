@@ -41,7 +41,7 @@ function ChangeLine({ change, place: { stopped, undoWaits } }: { change: Schemas
         {label}
       </Pill>
       {change.known && (
-        <Link to={withClusters(`/changes/${encodeURIComponent(change.id)}`, selected)} className="text-13 text-primary hover:underline" aria-label={`Details of the change of ${w.namespace}/${w.name}`}>
+        <Link to={withClusters(`/changes/${encodeURIComponent(change.id)}`, selected)} className="text-13 text-link hover:underline" aria-label={`Details of the change of ${w.namespace}/${w.name}`}>
           Details
         </Link>
       )}

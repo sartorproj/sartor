@@ -93,7 +93,7 @@ function InGit({ state, message, change, tryAt }: Schemas['AppliedInGit']) {
       {message && <span className="text-muted-foreground"> {sentence(message)}</span>}
       {(state === 'Waiting' || state === 'Opened') && tryAt && <span className="text-muted-foreground"> It tries again after {when(tryAt)}.</span>}{' '}
       {change && (
-        <Link to={`/changes/${encodeURIComponent(change)}`} className="text-primary underline underline-offset-2">
+        <Link to={`/changes/${encodeURIComponent(change)}`} className="text-link underline underline-offset-2">
           {state === 'WaitingForApproval' ? 'Show what waits' : 'Show the pull request'}
         </Link>
       )}
@@ -108,7 +108,7 @@ function Held({ cluster, place: { state, brake } }: { cluster: string; place: Pl
       {state.text && <p>{state.text}</p>}
       {brake && <BrakeLine brake={brake} />}
       <p className="text-13">
-        <Link to={`/changes/without-git?${new URLSearchParams({ cluster })}`} className="text-primary hover:underline">
+        <Link to={`/changes/without-git?${new URLSearchParams({ cluster })}`} className="text-link hover:underline">
           All changes without Git in {cluster}
         </Link>
       </p>

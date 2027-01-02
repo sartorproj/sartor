@@ -132,7 +132,7 @@ function Rows({ rows }: { rows: Row[] }) {
 }
 
 const PolicyLink = ({ name }: { name: string }) => (
-  <Link to={`/policies/${encodeURIComponent(name)}`} className="text-primary underline underline-offset-2">
+  <Link to={`/policies/${encodeURIComponent(name)}`} className="text-link underline underline-offset-2">
     {name}
   </Link>
 );
@@ -187,7 +187,7 @@ function Where({ change, approval: a }: { change: Change; approval: Approval }) 
   const byPullRequest = isPullRequest(a);
   const rows: Row[] = [
     ['Applied with', wayText(a) ?? <span className="font-mono">{a.applyWith}</span>],
-    ...(byPullRequest ? [['Pull request', a.pullRequest ? <>Updates {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">#{a.pullRequest.number}</a> : `#${a.pullRequest.number}`}, which is open</> : 'A new one'] as Row] : []),
+    ...(byPullRequest ? [['Pull request', a.pullRequest ? <>Updates {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-link hover:underline">#{a.pullRequest.number}</a> : `#${a.pullRequest.number}`}, which is open</> : 'A new one'] as Row] : []),
     ...places(change).map((p): Row => [p.label, p.code ? <span className="font-mono">{visible(p.value)}</span> : p.value]),
   ];
   if (isInCluster(a)) {
@@ -380,7 +380,7 @@ function Decide({ change, approval, me, outdated, onDecided, onFailed }: { chang
             <>
               {' '}
               <span className="text-muted-foreground">Can nobody else approve here?</span>{' '}
-              <a href={APPROVAL_DOCS} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">
+              <a href={APPROVAL_DOCS} target="_blank" rel="noopener noreferrer" className="text-link underline underline-offset-2">
                 Who can approve, and how to change that
                 <span className="sr-only"> (opens in a new tab)</span>
               </a>

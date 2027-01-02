@@ -97,7 +97,7 @@ function useColumns(): TableColumn<ChangeRow>[] {
       sortable: true,
       render: (c) =>
         c.view.url ? (
-          <a href={c.view.url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 whitespace-nowrap text-primary hover:underline">
+          <a href={c.view.url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 whitespace-nowrap text-link hover:underline">
             {c.view.title} <ExternalLink aria-hidden className="size-3" />
             <span className="sr-only"> (opens in a new tab)</span>
           </a>
@@ -114,7 +114,7 @@ function useColumns(): TableColumn<ChangeRow>[] {
         <Link
           to={detailPath(c)}
           onClick={(e) => e.stopPropagation()}
-          className="whitespace-nowrap text-primary hover:underline"
+          className="whitespace-nowrap text-link hover:underline"
           title={new Date(c.createdAt).toLocaleString()}
           aria-label={`Details of the change of ${c.workloadName}, created ${new Date(c.createdAt).toLocaleString()}`}
         >

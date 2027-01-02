@@ -112,18 +112,18 @@ function ChangesTable({ changes, showCluster }: { changes: VerifiedChange[]; sho
                 {merged && !Number.isNaN(merged.getTime()) ? merged.toLocaleDateString(undefined, { dateStyle: 'medium' }) : DASH}
               </td>
               <td className="whitespace-nowrap px-3 py-2 align-top">
-                <TailoringLink of={c} className="font-medium text-primary hover:underline">
+                <TailoringLink of={c} className="font-medium text-link hover:underline">
                   {tailoringName(c)}
                 </TailoringLink>
               </td>
               {showCluster && <td className="whitespace-nowrap px-3 py-2 align-top text-muted-foreground">{clusterLabel(c.cluster)}</td>}
               <td className="whitespace-nowrap px-3 py-2 align-top font-mono text-xs">
                 {c.changeId ? (
-                  <Link to={`/changes/${encodeURIComponent(c.changeId)}`} className="text-primary hover:underline">
+                  <Link to={`/changes/${encodeURIComponent(c.changeId)}`} className="text-link hover:underline">
                     {title}
                   </Link>
                 ) : url ? (
-                  <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+                  <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
                     {title}
                     <ExternalLink className="h-3 w-3" />
                   </a>

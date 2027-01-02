@@ -8,7 +8,7 @@ export function ExternalLink({ href, className, children }: { href: string | und
   const url = safeURL(href);
   if (!url) return <span className={className}>{children}</span>;
   return (
-    <a href={url} target="_blank" rel="noopener noreferrer" className={cn('text-primary hover:underline', className)}>
+    <a href={url} target="_blank" rel="noopener noreferrer" className={cn('text-link hover:underline', className)}>
       {children}
       <Icon aria-hidden className="ml-1 inline size-3" />
       <span className="sr-only"> (opens in a new tab)</span>

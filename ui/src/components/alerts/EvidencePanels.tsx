@@ -76,7 +76,7 @@ export function WhatHappened({ alert, evidence, now }: { alert: Schemas['AlertDe
       {evidence && line === undefined && <Incomplete part={evidence.usage} what="Usage" />}
       {timelineEntries(rows, span.from, span.to).length > 0 && (
         <details className="border-t border-border">
-          <summary className="cursor-pointer px-4 py-2.5 font-medium text-primary hover:underline pointer-coarse:py-3">All events as a list</summary>
+          <summary className="cursor-pointer px-4 py-2.5 font-medium text-link hover:underline pointer-coarse:py-3">All events as a list</summary>
           <EventList {...span} rows={rows} />
         </details>
       )}

@@ -42,7 +42,7 @@ export function SetupGuide({ integration: i }: { integration: Integration }) {
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {i.configuredBy === 'atelier' ? (
             <p>
-              These are fields of the Atelier. <Link to="/settings" className="font-medium text-primary hover:underline">Open the settings</Link>
+              These are fields of the Atelier. <Link to="/settings" className="font-medium text-link hover:underline">Open the settings</Link>
             </p>
           ) : i.configuredBy === 'agent' ? (
             <p>Nothing to set on the server: the agent of each cluster looks for it. The list of clusters says what it found.</p>

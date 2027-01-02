@@ -18,7 +18,7 @@ export function FilterBar({ children, more, moreActive = 0, onClear, result }: {
               <SlidersHorizontal aria-hidden />
               More filters
               {moreActive > 0 && (
-                <span className="rounded-full bg-primary/10 px-1.5 text-xs text-primary">
+                <span className="rounded-full bg-primary/10 px-1.5 text-xs text-link">
                   {moreActive}
                   <span className="sr-only"> in use</span>
                 </span>

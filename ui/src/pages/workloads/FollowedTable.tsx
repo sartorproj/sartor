@@ -36,7 +36,7 @@ function Change({ of: { summary } }: { of: Place }) {
       {summary.prState && <Pill tone={Object.hasOwn(CHANGE_TONES, summary.prState) ? CHANGE_TONES[summary.prState] : 'neutral'}>{summary.prState}</Pill>}
       {!!summary.prNumber &&
         (url ? (
-          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
             {label}
             <ExternalLink aria-hidden className="size-3" />
           </a>
@@ -76,7 +76,7 @@ function PlaceDetails({ place, currency, alone }: { place: Place; currency?: str
   return (
     <section aria-label={`${w.name} in ${w.cluster}`} className="grid gap-3 border-t border-border px-4 py-3 first:border-t-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <Link to={withClusters(path, selected)} className="font-semibold text-primary hover:underline">
+        <Link to={withClusters(path, selected)} className="font-semibold text-link hover:underline">
           {alone ? 'Open the workload' : w.cluster}
         </Link>
         <Pill tone={state.tone}>{state.label}</Pill>
@@ -141,11 +141,11 @@ function Row({ row, open, onToggle, currency, priced }: { row: FollowedRow; open
             </button>
             <div className="min-w-0">
               {single ? (
-                <Link to={withClusters(path, selected)} className="block truncate text-sm font-medium hover:text-primary hover:underline sm:max-w-72" title={w.name}>
+                <Link to={withClusters(path, selected)} className="block truncate text-sm font-medium hover:text-link hover:underline sm:max-w-72" title={w.name}>
                   {w.name}
                 </Link>
               ) : (
-                <button type="button" onClick={onToggle} className="block max-w-full truncate text-left text-sm font-medium hover:text-primary hover:underline sm:max-w-72" title={w.name}>
+                <button type="button" onClick={onToggle} className="block max-w-full truncate text-left text-sm font-medium hover:text-link hover:underline sm:max-w-72" title={w.name}>
                   {w.name}
                 </button>
               )}

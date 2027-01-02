@@ -107,7 +107,7 @@ export function SavingsSummary() {
       title="Savings"
       flush
       note={
-        <Link to={withClusters('/savings', selected)} className="text-primary hover:underline">
+        <Link to={withClusters('/savings', selected)} className="text-link hover:underline">
           All savings
         </Link>
       }

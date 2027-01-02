@@ -18,7 +18,7 @@ function Waiting({ change }: { change: Schemas['Change'] }) {
       <span className="min-w-0 [overflow-wrap:anywhere]">
         A change {isInCluster(change) ? "is ready but wasn't applied yet" : 'is ready but has no pull request yet'}. <span className="text-muted-foreground">{wait ? waitText(wait) : 'It comes within a few minutes.'}</span>
         {wait?.until && <span className="text-muted-foreground"> Sartor goes on within a few minutes after {new Date(wait.until).toLocaleString()}.</span>}{' '}
-        <Link to={`/changes/${encodeURIComponent(change.id)}`} className="text-primary underline underline-offset-2">
+        <Link to={`/changes/${encodeURIComponent(change.id)}`} className="text-link underline underline-offset-2">
           Show the change
         </Link>
       </span>

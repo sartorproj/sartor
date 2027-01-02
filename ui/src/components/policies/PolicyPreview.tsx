@@ -15,7 +15,7 @@ function Item({ item }: { item: Preview['items'][number] }) {
   const w = item.workload;
   return (
     <li className="px-4 py-2.5 text-13">
-      <Link to={withClusters(workloadPath(w), selected)} className="font-medium text-primary hover:underline [overflow-wrap:anywhere]">
+      <Link to={withClusters(workloadPath(w), selected)} className="font-medium text-link hover:underline [overflow-wrap:anywhere]">
         {w.namespace}/{w.name}
         {w.component && `/${w.component}`}
       </Link>

@@ -187,7 +187,7 @@ function AttentionNote({ explorer }: { explorer: WorkloadExplorer }) {
         ))}
         <span className="text-muted-foreground">
           (one can have both, or a more serious problem).{' '}
-          <Link to={withClusters('/workloads?state=attention', selected)} className="text-primary underline underline-offset-2">
+          <Link to={withClusters('/workloads?state=attention', selected)} className="text-link underline underline-offset-2">
             All that need attention
           </Link>
         </span>

@@ -141,7 +141,7 @@ function ChangePage({ id }: { id: string }) {
     {
       label: w.kind,
       value: (
-        <Link to={withClusters(workloadPath(w), selected)} className="text-primary hover:underline">
+        <Link to={withClusters(workloadPath(w), selected)} className="text-link hover:underline">
           {w.namespace}/{name}
         </Link>
       ),
@@ -151,7 +151,7 @@ function ChangePage({ id }: { id: string }) {
     ...(inCluster ? [{ label: 'Applied by', value: change.applied?.automatic ? 'The agent, without an approval' : 'The agent, without Git' }] : !view.url && change.approval && !isPullRequest(change.approval) ? [] : [{
       label: 'Pull request',
       value: view.url ? (
-        <a href={view.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+        <a href={view.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
           {view.title} <ExternalLink aria-hidden className="size-3.5" />
           <span className="sr-only"> (opens in a new tab)</span>
         </a>

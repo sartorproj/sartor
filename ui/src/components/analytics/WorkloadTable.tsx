@@ -229,7 +229,7 @@ function WorkloadDetail({ row, currency }: { row: WorkloadSavingsRow; currency?:
           </DetailRow>
         )}
         {row.namespace && row.tailoring && (
-          <TailoringLink of={row} className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline">
+          <TailoringLink of={row} className="mt-2 inline-flex items-center gap-1 text-xs text-link hover:underline">
             Open the workload <ExternalLink className="h-3 w-3" />
           </TailoringLink>
         )}
@@ -296,7 +296,7 @@ export function WorkloadTable({ rows, sort, order, onSort, expanded, onToggle, s
                       <ChevronRight className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-90')} />
                     </button>
                     {row.namespace && row.tailoring ? (
-                      <TailoringLink of={row} title={`Tailoring ${row.namespace}/${row.tailoring}`} className="truncate font-medium text-foreground hover:text-primary hover:underline">
+                      <TailoringLink of={row} title={`Tailoring ${row.namespace}/${row.tailoring}`} className="truncate font-medium text-foreground hover:text-link hover:underline">
                         {name}
                       </TailoringLink>
                     ) : (

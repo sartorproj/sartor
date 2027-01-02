@@ -14,7 +14,7 @@ import { isProblem } from '@/lib/v2/client';
 import { consolidationQuery, currentCostsQuery, savingsQuery, verifiedSavingsQuery } from '@/lib/v2/queries';
 import { possibleSaving, verifiedSaving } from './amounts';
 
-const link = 'text-primary underline underline-offset-2';
+const link = 'text-link underline underline-offset-2';
 
 function Figure({ title, value, unit, loading, children }: { title: string; value?: string; unit?: string; loading: boolean; children: ReactNode }) {
   return (

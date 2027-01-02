@@ -1,12 +1,19 @@
 const KEY = 'sartor-ui-sidebar-collapsed';
 
 export function readSidebarCollapsed(): boolean {
-  if (typeof localStorage === 'undefined') return false;
-  return localStorage.getItem(KEY) === '1';
+  try {
+    return localStorage.getItem(KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function writeSidebarCollapsed(collapsed: boolean) {
-  localStorage.setItem(KEY, collapsed ? '1' : '0');
+  try {
+    localStorage.setItem(KEY, collapsed ? '1' : '0');
+  } catch {
+    // It then only lasts until the page is loaded again.
+  }
   document.documentElement.dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
 }
 

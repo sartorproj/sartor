@@ -53,7 +53,7 @@ function BlockerHolds({ blocker: b }: { blocker: Blocker }) {
       {b.resolvedAt || b.nodes === 0 ? (
         nodes
       ) : (
-        <Link to={blockerNodesPath(b)} className="text-primary hover:underline">
+        <Link to={blockerNodesPath(b)} className="text-link hover:underline">
           {nodes}
         </Link>
       )}

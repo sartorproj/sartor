@@ -15,7 +15,7 @@ export function ForecastTrigger({ trigger, pullRequest }: { trigger: Schemas['Fo
         <h3 className="text-13 font-semibold">Scaling on the forecast</h3>
         <Pill tone={tone}>{label}</Pill>
         {link?.url && (
-          <a href={link.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-13 text-primary hover:underline">
+          <a href={link.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-13 text-link hover:underline">
             {link.label}
             <ExternalLink aria-hidden className="size-3.5" />
             <span className="sr-only"> (opens in a new tab)</span>

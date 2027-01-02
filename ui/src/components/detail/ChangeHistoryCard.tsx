@@ -141,7 +141,7 @@ function Change({ change }: { change: ChangeView }) {
     <li className="border-t border-border px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-13">
         {change.url ? (
-          <a href={change.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+          <a href={change.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-link hover:underline">
             {change.title}
             <ExternalLink className="h-3 w-3" />
           </a>
@@ -168,7 +168,7 @@ function Change({ change }: { change: ChangeView }) {
             .join(' · ')}
         </span>
         {change.id && (
-          <Link to={`/changes/${encodeURIComponent(change.id)}`} className="text-primary hover:underline" aria-label={`Details of ${change.title}`}>
+          <Link to={`/changes/${encodeURIComponent(change.id)}`} className="text-link hover:underline" aria-label={`Details of ${change.title}`}>
             Details
           </Link>
         )}
