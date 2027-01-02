@@ -111,7 +111,7 @@ const NOTICES: Record<string, string> = {
   NotRunning: 'Not running yet',
   NoAnswer: 'No answer from the node',
   NodeCannotResize: "The node can't change running pods",
-  NodeDrained: 'The node is being emptied',
+  NodeDrained: 'A node is being emptied',
   UndoNeedsRestart: 'Undone only with a restart',
 };
 

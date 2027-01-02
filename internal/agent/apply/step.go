@@ -110,6 +110,8 @@ type memory struct {
 	blocked map[types.UID]block
 	// drained are the nodes that this agent empties now.
 	drained map[string]bool
+	// spared is when a change last waited for that before its first pod.
+	spared time.Time
 	// batch is when pods of a change that is over got its values last.
 	batch time.Time
 }
@@ -544,7 +546,7 @@ type progress struct {
 	tried []*corev1.Pod
 	live  int
 	busy  bool
-	// drained is true when pods have to wait because their node is being emptied.
+	// drained is true when pods have to wait because a node is being emptied.
 	drained bool
 	notes   notes
 }
@@ -649,6 +651,7 @@ func (s *stepper) group(can []podWrite) []podWrite {
 // first changes one pod, and lets new ones have the values when that went well.
 func (s *stepper) first(p *progress) {
 	e := &s.decision.entry
+	waited := s.now.Sub(latest(e.StartedAt.Time, s.memory.spared)) >= s.firstMost
 	switch {
 	case p.busy:
 	case len(p.tried) > 0:
@@ -656,14 +659,14 @@ func (s *stepper) first(p *progress) {
 		if s.now.Sub(latest(at, e.Since.Time)) >= s.timing.first {
 			s.activate()
 		}
-	case s.now.Sub(e.StartedAt.Time) >= s.firstMost && len(p.can) > 0:
+	case waited && len(p.can) > 0:
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
 		s.pods = p.can[:1]
 	case s.onlyRunning, e.Automatic && p.notes.stuck(), p.drained:
 		// Nobody has looked at an automatic change, so a pod has to show first that the values are good.
 		// One whose node is being emptied comes back on another.
-		if s.now.Sub(e.StartedAt.Time) >= s.firstMost {
+		if waited {
 			s.fail(reasonIncomplete, "No pod could get the values. "+p.notes.first())
 		}
 	default:
@@ -730,11 +733,40 @@ func (s *stepper) progress(goals map[string]values) progress {
 		for _, r := range reasons {
 			out.notes.add(r, "", p.Name)
 		}
-		if len(next) > 0 && (ready(p) || !less) {
+		switch {
+		case len(next) == 0:
+		case len(s.memory.drained) > 0 && grows(p, next):
+			out.drained = true
+			out.notes.add(reasonDrained, "", p.Name)
+		case ready(p) || !less:
 			out.can = append(out.can, podWrite{pod: p, next: next})
 		}
 	}
+	s.spare(&out)
 	return out
+}
+
+// spare remembers until when a change had to wait for a drain. The notice is in the record, so that an
+// agent that has started since gives it time too.
+func (s *stepper) spare(p *progress) {
+	told := s.memory.spared.IsZero() && slices.ContainsFunc(s.decision.entry.Notices, func(n autoscalingv1alpha1.AppliedNotice) bool { return n.Reason == reasonDrained })
+	if p.drained || told {
+		s.memory.spared = s.now
+	}
+}
+
+// grows reports whether a pod would ask for more.
+func grows(p *corev1.Pod, next map[string]values) bool {
+	have := podValues(p)
+	for name, v := range next {
+		before := requirements(have[name]).Requests
+		for name, q := range requirements(v).Requests {
+			if was := before[name]; q.Cmp(was) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // takeBack asks for what the pod has, so that a change doesn't happen later.
@@ -1142,7 +1174,7 @@ var noteTexts = map[string]string{
 	reasonNoRoom:       "The node has no room for more. The values come with the next new pod, or when there is room.",
 	reasonNoAnswer:     "The node hasn't made the change in time.",
 	reasonOldNode:      "The node can't change a running pod.",
-	reasonDrained:      "Sartor is emptying the node of the pod, so it leaves the pod as it is. The pod that replaces it gets the values.",
+	reasonDrained:      "Sartor is emptying a node. Until that is over, the pods there stay as they are, and no other pod gets more, because those from that node need the room.",
 	reasonStays:        "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
 	reasonNotRunning:   "The pod isn't running, so it can't be changed.",
 	reasonOthers:       "Somebody else has changed the resources of the pod, so Sartor leaves it as it is.",
@@ -1168,10 +1200,10 @@ func (n *notes) list() []autoscalingv1alpha1.AppliedNotice {
 }
 
 // stuck reports whether pods lack the values for another reason than that they wait for a restart,
-// which is how memory is taken away.
+// which is how memory is taken away, or for a node that is being emptied.
 func (n *notes) stuck() bool {
 	return slices.ContainsFunc(n.all, func(x autoscalingv1alpha1.AppliedNotice) bool {
-		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart
+		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart && x.Reason != reasonDrained
 	})
 }
 

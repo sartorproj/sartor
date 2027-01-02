@@ -469,6 +469,13 @@ func Replaced(records []autoscalingv1alpha1.AppliedResources) func(kind, name st
 	entries := map[string]autoscalingv1alpha1.AppliedWorkload{}
 	for _, r := range records {
 		for k, e := range r.Workloads {
+			if e.Phase == autoscalingv1alpha1.AppliedSuperseded && e.Live == 0 {
+				continue // All its pods have what the workload has now.
+			}
+			if r.Stopped {
+				e = *e.DeepCopy()
+				deactivate(&e)
+			}
 			entries[r.Namespace+"/"+k] = e
 		}
 	}
@@ -484,7 +491,11 @@ func Replaced(records []autoscalingv1alpha1.AppliedResources) func(kind, name st
 			if !ok {
 				continue
 			}
-			for _, v := range []values{change.Template, *cmp.Or(change.NewPods, &change.Template)} {
+			asks := []values{change.Template, *cmp.Or(change.NewPods, &change.Template)}
+			if !final(e.Phase) && e.Phase != autoscalingv1alpha1.AppliedUndoing {
+				asks = append(asks, change.To) // New pods can get that before the node is empty.
+			}
+			for _, v := range asks {
 				for resource, q := range requirements(v).Requests {
 					if have := c.Resources.Requests[resource]; have.Cmp(q) < 0 {
 						if c.Resources.Requests == nil {

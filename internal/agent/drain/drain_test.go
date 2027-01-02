@@ -1374,4 +1374,15 @@ func TestSpare(t *testing.T) {
 		return nil
 	})
 	assert.ErrorIs(t, a.Spare(t.Context(), func(map[string]bool) error { t.Error("it isn't known"); return nil }), errDead)
+
+	// Nor is anything planned while it isn't known what the next pods ask for.
+	a.Applies = true
+	a.setBefore(func(what string) error {
+		if what == "list" {
+			return errDead
+		}
+		return nil
+	})
+	_, err := a.drains(t.Context(), consolidation.DrainOptions{Running: "d2"})
+	assert.ErrorContains(t, err, "what new pods get")
 }

@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -544,22 +545,32 @@ func TestStep_Drained(t *testing.T) {
 	}
 	moved := func(s *sim) { s.newPod(); s.m.drained = nil }
 
+	// The others don't get more either, because the pods of the node need the room.
 	s := newSim(t, 3, git, to)
 	on(s, 0)
-	s.until(waiting)
-	assert.Equal(t, map[string]int32{reasonDrained: 1}, s.notices())
-	assert.Equal(t, git, s.have()[0])
-	assert.Equal(t, 2, s.count(to), "the others get it")
+	s.run(20 * time.Minute)
+	assert.Equal(t, map[string]int32{reasonDrained: 3}, s.notices())
+	assert.Equal(t, 3, s.count(git))
+	assert.Zero(t, s.writes)
 	moved(s)
 	s.until(watching)
 	assert.Equal(t, 3, s.count(to))
 
 	s = newSim(t, 3, git, to)
+	s.until(batches)
+	had := s.count(to)
 	on(s, 0)
-	s.until(waiting)
+	s.run(20 * time.Minute)
+	assert.Equal(t, had, s.count(to))
 	s.m.drained = nil // The drain was taken back.
 	s.until(watching)
 	assert.Equal(t, 3, s.count(to))
+
+	// Limits take no room.
+	s = newSim(t, 2, "200m/500m/256Mi/256Mi", "200m/1/256Mi/256Mi")
+	on(s, 0)
+	s.until(waiting)
+	assert.Equal(t, []string{"200m/500m/256Mi/256Mi", "200m/1/256Mi/256Mi"}, s.have())
 
 	// No other pod can show whether the values are good, so new ones don't get them yet.
 	for _, running := range []bool{false, true} {
@@ -575,11 +586,37 @@ func TestStep_Drained(t *testing.T) {
 		assert.Equal(t, 1, s.count(to))
 		s.until(done)
 	}
+
+	// Waiting for a drain doesn't count, however long it is.
 	s = newSim(t, 1, git, to)
 	on(s, 0)
-	s.until(failed)
-	assert.Contains(t, s.e.Message, "Sartor is emptying the node")
-	assert.Zero(t, s.undone)
+	s.run(3 * time.Hour)
+	assert.Equal(t, first, s.e.Phase)
+	moved(s)
+	s.until(done)
+	assert.Equal(t, 1, s.count(to))
+
+	s = newSim(t, 1, git, to)
+	on(s, 0)
+	s.run(3 * time.Hour)
+	moved(s)
+	s.m.spared = time.Time{} // The agent has started again.
+	s.until(done)
+	assert.Equal(t, 1, s.count(to))
+
+	// An automatic change doesn't give up because of a drain.
+	s = newSim(t, 3, git, to)
+	s.e.Automatic = true
+	s.until(batches)
+	s.paused, s.every = true, time.Minute
+	s.run(25 * time.Hour)
+	s.paused, s.every = false, 5*time.Second
+	on(s, 2)
+	s.run(10 * time.Minute)
+	assert.Equal(t, waiting, s.e.Phase)
+	s.m.drained = nil
+	s.until(watching)
+	assert.Equal(t, 3, s.count(to))
 
 	// Undoing waits for it too.
 	s = newSim(t, 2, git, to)
@@ -597,13 +634,63 @@ func TestStep_Drained(t *testing.T) {
 	assert.Equal(t, 2, s.count(git))
 }
 
+// drainsOf says which nodes are emptied, each time somebody asks.
+type drainsOf func() (map[string]bool, error)
+
+func (d drainsOf) Spare(_ context.Context, fn func(map[string]bool) error) error {
+	drained, err := d()
+	if err != nil {
+		return err
+	}
+	return fn(drained)
+}
+
+// A drain that begins after the agent has decided to change a pod comes first, and nothing is changed
+// while it isn't known what is emptied.
+func TestApplier_DrainedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	a := w.applier(w.client())
+	var away, over atomic.Bool
+	var node atomic.Value
+	node.Store("n")
+	away.Store(true)
+	asked := 0
+	a.Drains = drainsOf(func() (map[string]bool, error) {
+		if away.Load() {
+			return nil, errAway
+		}
+		asked++
+		if over.Load() || asked%2 != 0 {
+			return nil, nil
+		}
+		return map[string]bool{node.Load().(string): true}, nil
+	})
+	w.run(a)
+	const git, to = "200m//256Mi/256Mi", "300m//256Mi/256Mi"
+	d := w.deploy("shop", "cart", 2, git)
+	require.NoError(t, a.Apply(t.Context(), change(d, 1, git, to)))
+	time.Sleep(time.Second)
+	assert.Equal(t, checking, w.entry("cart").Phase)
+	away.Store(false)
+	w.until("cart", first)
+	time.Sleep(time.Second)
+	assert.Equal(t, []string{git, git}, w.values("cart"))
+	assert.Equal(t, first, w.entry("cart").Phase)
+	node.Store("another") // Its pods need the room here.
+	time.Sleep(time.Second)
+	assert.Equal(t, []string{git, git}, w.values("cart"))
+	over.Store(true)
+	w.until("cart", done)
+	assert.Equal(t, []string{to, to}, w.values("cart"))
+}
+
 func TestReplaced(t *testing.T) {
 	entry := func(active string) autoscalingv1alpha1.AppliedWorkload {
 		c := autoscalingv1alpha1.AppliedContainer{Template: parsed("200m//1Gi/1Gi"), From: parsed("200m//1Gi/1Gi"), To: parsed("100m//2Gi/2Gi")}
 		if active != "" {
 			c.NewPods = new(parsed(active))
 		}
-		return autoscalingv1alpha1.AppliedWorkload{Active: active != "", Containers: containers{"app": c}}
+		return autoscalingv1alpha1.AppliedWorkload{Phase: done, Active: active != "", Containers: containers{"app": c}}
 	}
 	replaced := func(e autoscalingv1alpha1.AppliedWorkload) func(string, string, *corev1.Pod) *corev1.Pod {
 		r := autoscalingv1alpha1.AppliedResources{ObjectMeta: metav1.ObjectMeta{Namespace: "shop"}}
@@ -617,6 +704,9 @@ func TestReplaced(t *testing.T) {
 		{"", "///", "200m//1Gi/"},
 	} {
 		p := podOf("shop", "StatefulSet", "cart", "app="+r.have, "proxy=50m//64Mi/")
+		if r.have == "///" {
+			p.Spec.Containers[0].Resources.Requests = nil
+		}
 		before := p.DeepCopy()
 		next := replaced(entry(r.active))("StatefulSet", "cart", p)
 		require.NotNil(t, next)
@@ -626,4 +716,27 @@ func TestReplaced(t *testing.T) {
 		p.Namespace = "other"
 		assert.Nil(t, replaced(entry(""))("StatefulSet", "cart", p))
 	}
+
+	p := podOf("shop", "StatefulSet", "cart", "app=100m//1Gi/1Gi")
+	asks := func(e autoscalingv1alpha1.AppliedWorkload, stopped bool) string {
+		r := autoscalingv1alpha1.AppliedResources{ObjectMeta: metav1.ObjectMeta{Namespace: "shop"}, Stopped: stopped}
+		r.Workloads = map[string]autoscalingv1alpha1.AppliedWorkload{"StatefulSet/cart": e}
+		next := Replaced([]autoscalingv1alpha1.AppliedResources{r})("StatefulSet", "cart", p)
+		if next == nil {
+			return ""
+		}
+		return brief(valuesOf(next.Spec.Containers[0].Resources))
+	}
+	e := entry("100m//2Gi/2Gi")
+	assert.Equal(t, "200m//1Gi/1Gi", asks(e, true), "nothing is given to new pods after a stop")
+	assert.NotNil(t, e.Containers["app"].NewPods, "the record isn't ours")
+	e = entry("")
+	e.Phase = first
+	assert.Equal(t, "200m//2Gi/1Gi", asks(e, false), "it can become what new pods get")
+	e.Phase = undoing
+	assert.Equal(t, "200m//1Gi/1Gi", asks(e, false))
+	e.Phase, e.Live = superseded, 1
+	assert.Equal(t, "200m//1Gi/1Gi", asks(e, false))
+	e.Live = 0
+	assert.Empty(t, asks(e, false), "the workload has other values now")
 }
