@@ -51,7 +51,7 @@ function Change({ of: { summary } }: { of: Place }) {
 
 function Requests({ amount, unit }: { amount: Amount | undefined; unit: string }) {
   if (!amount) return <span className="text-muted-foreground">{DASH}</span>;
-  const { requested, recommended, used = 0 } = amount;
+  const { requested, recommended, used } = amount;
   return (
     <p className="flex min-w-0 flex-col items-end gap-1">
       <FitGauge used={used} requested={requested} recommended={recommended} className="hidden w-full max-w-28 md:block" />

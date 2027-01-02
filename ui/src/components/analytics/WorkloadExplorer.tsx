@@ -6,7 +6,8 @@ import { cn } from '@/lib/utils';
 import { withClusters } from '@/lib/paths';
 import { useSelectedClusters, useServer } from '@/lib/server';
 import { rangeText } from '@/lib/workloadDisplay';
-import { activeFilterCount, isFilterableValue, PAGE_SIZES, toggleValue, WORKLOAD_SORT_KEYS } from '@/lib/workloadQuery';
+import { matchesWorkloadFilters } from '@/lib/workloadFacets';
+import { activeFilterCount, filtersOf, isFilterableValue, PAGE_SIZES, toggleValue, WORKLOAD_SORT_KEYS } from '@/lib/workloadQuery';
 import { ApiProblem } from '../ApiProblem';
 import { Panel } from '../Page';
 import { PricingNote } from '../PricingNote';
@@ -17,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { ClusterBars } from './ClusterBars';
 import { ConvertedTotals } from './ConvertedTotals';
 import { SavingsHeadline } from './SavingsHeadline';
+import { SavingsFitChart } from './SavingsFitChart';
 import { SavingsMap } from './SavingsMap';
 import type { WorkloadExplorer } from './useWorkloadExplorer';
 import { WorkloadTable } from './WorkloadTable';
@@ -198,13 +200,18 @@ function AttentionNote({ explorer }: { explorer: WorkloadExplorer }) {
 
 /** The totals of all workloads that match, at today's prices. */
 export function MatchingTotals({ explorer }: { explorer: WorkloadExplorer }) {
-  const { report } = explorer;
+  const { report, page, state } = explorer;
+  const filters = filtersOf(state);
+  const fitRows = page.data?.rows.filter((r) => matchesWorkloadFilters(r, filters)) ?? [];
   // The list of the workloads says why.
   if (!report && explorer.page.error) return null;
   return (
     <Panel title="Still possible" note="If all recommendations of the workloads that match the filters are applied" flush className="overflow-hidden">
       <SavingsHeadline report={report} loading={!report} />
       <ConvertedTotals totals={explorer.convertedTotals} normal={report?.totals} currency={report?.pricing?.currency} />
+      <div className="border-t border-border px-4 py-4">
+        <SavingsFitChart rows={fitRows} loading={page.isLoading} />
+      </div>
       <AttentionNote explorer={explorer} />
       <PricingNote pricing={report?.pricing} className="px-4 py-2.5" />
     </Panel>

@@ -1,6 +1,17 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
+import { ApprovalPanel } from '@/components/changes/ApprovalPanel';
+import type { Tailoring } from '@/lib/api';
+import { isOther } from '@/lib/approval';
+import { differences } from '@/lib/approvalContent';
+import { changeHistory } from '@/lib/changeHistory';
+import { changeRecord } from '@/lib/v2/adapters';
+import { isMissing } from '@/lib/v2/client';
+import { changeQuery, changesQuery } from '@/lib/v2/queries';
+import { errorMessage } from '@/components/detail/usageQueries';
+import { Loading } from '@/components/State';
 import { TailoringAutoscalers } from '@/components/AutoscalerIndicator';
 import { GitOpsCell } from '@/components/GitOps';
 import { Facts } from '@/components/Page';
@@ -22,18 +33,63 @@ import { FitGauge } from './FitGauge';
 
 function GaugeFacts({ label, amount, unit }: { label: string; amount: FollowedRow['cpu']; unit: string }) {
   if (!amount) return null;
-  const used = amount.used ?? 0;
   const req = amount.requested;
   const rec = amount.recommended;
   return (
     <div className="grid gap-1">
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <FitGauge used={used} requested={req} recommended={rec} className="max-w-48" />
+      <FitGauge used={amount.used} requested={req} recommended={rec} className="max-w-48" />
       <p className="font-mono text-xs tabular-nums text-muted-foreground">
-        {used > 0 && <span>{used.toFixed(2)} used · </span>}
+        {amount.used !== undefined && <span>{amount.used.toFixed(2)} used · </span>}
+        {amount.used === undefined && <span className="text-muted-foreground">Used unknown · </span>}
         {req.toFixed(2)} → {rec.toFixed(2)} {unit}
       </p>
     </div>
+  );
+}
+
+function DrawerApproval({ place }: { place: Place }) {
+  const client = useQueryClient();
+  const { workload: w } = place;
+  const ref = { cluster: w.cluster, namespace: w.namespace, kind: w.kind, name: w.name };
+  const list = useInfiniteQuery(changesQuery(ref));
+  const pending = list.data?.pages.flatMap((p) => p.items).find((c) => c.approval?.state === 'pending');
+  const { data: latest, error, refetch, isFetchedAfterMount } = useQuery({ ...changeQuery(pending?.id ?? ''), enabled: !!pending });
+  const [shown, setShown] = useState(latest);
+  const [version, setVersion] = useState(0);
+  const [compared, setCompared] = useState(false);
+  const [askedAgain, setAskedAgain] = useState(false);
+  if (!pending) return null;
+  const other = !!latest && isOther(shown, latest);
+  if (latest && latest !== shown && !other) {
+    setShown(latest);
+    if (latest.approval?.state !== 'pending') setAskedAgain(false);
+    else if (shown?.approval?.state === 'approved' && shown.id === latest.id) setAskedAgain(true);
+  }
+  if (isFetchedAfterMount && !error && !compared) setCompared(true);
+  const change = shown ?? latest;
+  if (!change?.approval) return list.isPending ? <Loading what="the open change" rows={2} /> : null;
+  const [view] = changeHistory({ status: { changes: [changeRecord(change)] } } as unknown as Pick<Tailoring, 'status'>);
+  return (
+    <section aria-label="Approval" className="border-t border-border pt-4">
+      <ApprovalPanel
+        key={`${change.approval.digest}-${version}`}
+        change={change}
+        approval={change.approval}
+        total={view.total}
+        outdated={other || isMissing(error)}
+        differences={other && latest && !isMissing(error) ? differences(change, latest) : []}
+        checking={!compared}
+        uncheckedBecause={!compared && error && !isMissing(error) ? errorMessage(error) : undefined}
+        askedAgain={askedAgain}
+        onNewest={() => {
+          if (isMissing(error)) client.resetQueries({ queryKey: changeQuery(pending.id).queryKey });
+          setShown(isMissing(error) ? undefined : latest);
+          setVersion((v) => v + 1);
+        }}
+        onStale={refetch}
+      />
+    </section>
   );
 }
 
@@ -71,6 +127,7 @@ function DrawerPlace({ place, row, alone }: { place: Place; row: FollowedRow; al
             : []),
         ]}
       />
+      <DrawerApproval place={place} />
       <Button asChild className="w-full sm:w-auto">
         <Link to={withClusters(path, selected)}>Open the workload</Link>
       </Button>
