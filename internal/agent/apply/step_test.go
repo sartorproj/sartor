@@ -1739,6 +1739,23 @@ func TestStep_KubeletErrorThenRollout(t *testing.T) {
 	assert.Equal(t, 2, s.count(trialFrom), "the pending request is taken back: %v", s.have())
 }
 
+// A pending request is taken back when a change ends in Checking with a final obstacle.
+func TestStep_FinalObstacleTakesBack(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	s.full = true
+	s.settle()
+	s.w.rolling = true
+	s.run(time.Minute)
+	require.Equal(t, checking, s.e.Phase, s.e.Message)
+	s.w.obstacle = &obstacle{final: true, reason: "OptedOut", message: "The workload has the annotation."}
+	s.run(time.Minute)
+	assert.Equal(t, failed, s.e.Phase, s.e.Message)
+	assert.Equal(t, "OptedOut", s.e.Reason)
+	assert.Equal(t, 2, s.count(trialFrom), "the pending request is taken back: %v", s.have())
+}
+
 // A rollout begins after a pod was asked and got the values, before this agent saw it done.
 func TestStep_RanBeforeRollout(t *testing.T) {
 	s := newSim(t, 2, trialFrom, "120m//256Mi/256Mi")

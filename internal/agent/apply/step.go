@@ -432,7 +432,12 @@ func (s *stepper) checking() {
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.Containers)) {
 		if err := s.limits.Check(e.Containers[name].From, e.Containers[name].To); err != nil {
-			s.fail(reasonLimits, fmt.Sprintf("The agent doesn't allow this for the container %s any more: %v", name, err))
+			message := fmt.Sprintf("The agent doesn't allow this for the container %s any more: %v", name, err)
+			if s.takePending() {
+				s.set(e.Phase, reasonLimits, message)
+			} else {
+				s.fail(reasonLimits, message)
+			}
 			return
 		}
 	}
@@ -442,24 +447,13 @@ func (s *stepper) checking() {
 	}
 	switch {
 	case o != nil && o.final:
-		s.fail(o.reason, o.message)
-	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
-		took := false
-		for i := range s.workload.pods {
-			p := &s.workload.pods[i]
-			if own, _ := resizedAt(p); own.IsZero() {
-				continue
-			}
-			if b, known := s.memory.blocked[p.UID]; known && s.now.Before(b.until) {
-				continue
-			}
-			if is, _ := resizing(p); is != resizeDone {
-				reason, message := notDone(p, is)
-				s.takeBack(p, reason, message)
-				took = true
-			}
+		if s.takePending() {
+			s.set(e.Phase, o.reason, o.message)
+		} else {
+			s.fail(o.reason, o.message)
 		}
-		if took {
+	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
+		if s.takePending() {
 			s.set(e.Phase, o.reason, o.message)
 		} else {
 			s.fail(reasonIncomplete, noneTried(e, o.message))
@@ -478,6 +472,30 @@ func (s *stepper) checking() {
 		}
 		s.set(autoscalingv1alpha1.AppliedFirst, "", "")
 	}
+}
+
+// takePending takes back requests that are still pending on pods this change asked, so that a
+// change that ends in Checking doesn't leave one behind. It reports whether it took one back.
+func (s *stepper) takePending() bool {
+	if s.memory == nil {
+		return false
+	}
+	took := false
+	for i := range s.workload.pods {
+		p := &s.workload.pods[i]
+		if own, _ := resizedAt(p); own.IsZero() {
+			continue
+		}
+		if b, known := s.memory.blocked[p.UID]; known && s.now.Before(b.until) {
+			continue
+		}
+		if is, _ := resizing(p); is != resizeDone {
+			reason, message := notDone(p, is)
+			s.takeBack(p, reason, message)
+			took = true
+		}
+	}
+	return took
 }
 
 // held returns why nothing may go on now. What has to be undone still is.
@@ -946,6 +964,10 @@ func (s *stepper) noteRan() {
 		p := &s.workload.pods[i]
 		own, _ := resizedAt(p)
 		if own.IsZero() || !s.got(p) {
+			if s.memory != nil {
+				b, known := s.memory.blocked[p.UID]
+				s.clearAsked(p, false, known, b)
+			}
 			continue
 		}
 		if is, _ := resizing(p); is == resizeDone && reached(p, goals) {

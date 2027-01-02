@@ -77,13 +77,12 @@ func triedSameBefore(changes []autoscalingv1alpha1.ChangeRecord, i int) bool {
 	return false
 }
 
-// neverBegan are reasons of a change that ended before a pod could be asked. They also read as
-// tried (untried=false) in records of agents from before that field existed.
+// neverBegan are reasons set only before a change began: Expired only while StartedAt is nil, and
+// Refused only by the server. All other reasons trust Untried, which the agent reports correctly
+// since this version. Older records with those reasons block a pull request until they leave the
+// last changes, which is the safe direction.
 var neverBegan = map[string]bool{
-	reasonExpired: true, "Refused": true, "AgentLimits": true, "NeedsNewPods": true, "Quota": true,
-	"LimitRange": true, "HorizontalPodAutoscaler": true, "OtherAutoscaler": true, "OptedOut": true,
-	"PodResources": true, "Windows": true, "OtherValues": true, "TemplateChanged": true,
-	"WorkloadGone": true, "NoPods": true, "NotHealthy": true, "Rollout": true, "Paused": true, "OtherChanges": true,
+	reasonExpired: true, "Refused": true,
 }
 
 const reasonExpired = "Expired"
