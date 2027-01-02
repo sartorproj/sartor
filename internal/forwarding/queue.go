@@ -60,12 +60,13 @@ func (d *destination) settle(ctx context.Context, lease *jobs.Lease) error {
 	})
 }
 
-// worsen lets the service know at once of an alert that is worse than it was told.
+// worsen lets the service know at once of an alert that is worse than it was told. The updates begin
+// again, so that this is tried more than once.
 func (d *destination) worsen(ctx context.Context, tx pgx.Tx) error {
 	if !d.canUpdate() {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE alert_forwards f SET severity = a.severity, update_at = now() FROM alerts a
+	_, err := tx.Exec(ctx, `UPDATE alert_forwards f SET severity = a.severity, update_at = now(), updates = 0 FROM alerts a
 		WHERE f.integration = $1 AND f.state = 'sent' AND a.id = f.alert_id AND a.generation = f.generation AND a.state = 'firing'
 			AND array_position($2::text[], a.severity) < array_position($2::text[], f.severity)`, d.id, severities)
 	return err

@@ -65,6 +65,9 @@ type accounts struct {
 	hooks             []hook
 	private           bool
 	requests          int
+	// broken is when nobody can be told which alerts an incident has.
+	broken  bool
+	refused int
 }
 
 // hook is an event of a service.
@@ -90,7 +93,7 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		one, event := a.alerts[key], "alert_resolved_v1"
 		switch {
 		case one == nil && body["status"] == "firing":
-			one = object{"id": fmt.Sprintf("ALERT%d", len(a.alerts)+1), "deduplication_key": key, "created_at": now}
+			one = object{"id": fmt.Sprintf("ALERT%d", len(a.alerts)+1), "alert_source_id": ioSource, "deduplication_key": key, "created_at": now}
 			a.alerts[key], event = one, "alert_created_v1"
 			a.hooks = append(a.hooks, hook{"incidentio", "public_incident.incident_created_v2", a.incidentOf(one, now)})
 		case one == nil:
@@ -126,6 +129,11 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(http.StatusOK, object{"alerts": list})
 	case r.Header.Get("Authorization") == "Bearer "+readKey && path == "api.incident.io/v2/incident_alerts":
+		if a.broken {
+			a.refused++
+			answer(http.StatusInternalServerError, object{})
+			return
+		}
 		list := []object{}
 		for _, one := range a.alerts {
 			if "INC"+one["id"].(string) == r.URL.Query().Get("incident_id") {
@@ -307,6 +315,25 @@ func TestNoLoop_Others(t *testing.T) {
 	foreign := object{"id": "FOREIGN", "title": "From elsewhere", "status": "firing", "deduplication_key": "sartor-alt_elsewhere-1", "created_at": now, "updated_at": now}
 	a.hooks = []hook{{"incidentio", "public_alert.alert_created_v1", foreign}}
 	w.told(a)
+	assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
+}
+
+// Without an answer only the link is missing. The incident is kept, and is still no alert.
+func TestNoLoop_LookupFails(t *testing.T) {
+	w, a := newAccounts(t)
+	a.broken = true
+	w.fire("Checkout")
+	w.run()
+	w.told(a)
+	go w.alerts.Run(t.Context())
+	asked := func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.refused > 0 }
+	require.Eventually(t, asked, 20*time.Second, 50*time.Millisecond)
+	w.due()
+	w.run()
+	require.Len(t, w.incidents(), 2)
+	assert.Empty(t, w.incidents()[0].AlertID)
+	assert.Equal(t, "firing", w.incidents()[0].State)
+	assert.Empty(t, a.events())
 	assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"))
 }
 

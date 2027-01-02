@@ -310,8 +310,8 @@ func (d *destination) canUpdate() bool {
 }
 
 // update tells more about an alert that was sent. Only a service that can say whether the alert still
-// fires there gets any, because somebody can have resolved it, and this would open it again. Nothing
-// is missing without it, so it isn't tried again.
+// fires there gets any, because somebody can have resolved it, and this would open it again. What
+// fails is only tried again when the next update is due.
 func (d *destination) update(ctx context.Context, lease *jobs.Lease) (sent, more bool, err error) {
 	if !d.canUpdate() {
 		return false, false, nil

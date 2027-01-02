@@ -748,6 +748,25 @@ func TestUpdate_RetryAfterFailure(t *testing.T) {
 	assert.Equal(t, "more", w.io.last.Message.Text)
 }
 
+// An alert that gets worse after its last update is tried again like a new one.
+func TestWorse_RetryAfterLastUpdate(t *testing.T) {
+	w := newWorld(t)
+	w.fire("A")
+	w.run()
+	w.io.sent()
+	w.exec("UPDATE alert_forwards SET updates = 3, update_at = NULL")
+	w.fires("A", "critical")
+	w.io.fail(integration.ErrUnavailable)
+	w.run()
+	w.io.sent()
+	w.io.fail(nil)
+	w.exec("UPDATE forward_destinations SET paused_until = NULL")
+	w.exec("UPDATE alert_forwards SET update_at = now() WHERE update_at IS NOT NULL")
+	w.run()
+	assert.Equal(t, []string{"firing A 1"}, w.io.sent())
+	assert.Equal(t, integration.Critical, w.io.last.Message.Severity)
+}
+
 func TestUpdate_Unreadable(t *testing.T) {
 	w := newWorld(t)
 	w.fire("A")
@@ -843,6 +862,62 @@ func TestLogs(t *testing.T) {
 	w.end("A")
 	w.run()
 	assert.Empty(t, w.io.last.Logs)
+}
+
+// An alert can end while it is read what is known about it.
+func TestEndsMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	meanwhile := func(do func()) {
+		w.queue.Summary = func(ctx context.Context, id string) (*troubleshoot.Summary, error) {
+			s, err := w.summary(ctx, id)
+			if do != nil {
+				f := do
+				do = nil
+				f()
+			}
+			return s, err
+		}
+	}
+	w.with(provider("io", w.io))
+	w.fire("A")
+	meanwhile(func() { w.end("A") })
+	w.run()
+	w.nothing()
+
+	w.fire("B")
+	w.run()
+	assert.Equal(t, []string{"firing B 1"}, w.io.sent())
+	w.text = "more"
+	w.due()
+	meanwhile(func() { w.end("B") })
+	w.run()
+	assert.Equal(t, []string{"resolved B 1"}, w.io.sent(), "no update comes before or after it")
+}
+
+// People have to hear of an alert also when its logs can't be read.
+func TestLogs_Unreadable(t *testing.T) {
+	w := newWorld(t)
+	w.queue.Logs = func(context.Context, string, int) (alertlogs.Excerpt, bool, error) {
+		return nil, false, errors.New("the database is slow")
+	}
+	w.fire("A")
+	w.run()
+	w.expect("firing A 1")
+	assert.Empty(t, w.io.last.Logs)
+}
+
+func TestLabels_ManyValues(t *testing.T) {
+	w := newWorld(t)
+	signals := make([]map[string]any, 0, maxValues+2)
+	for n := range maxValues + 2 {
+		signals = append(signals, w.signal(fmt.Sprintf("web-%02d", n), "A", "warning", "firing"))
+	}
+	w.deliver("A", signals...)
+	w.run()
+	labels := w.io.last.Labels
+	assert.Equal(t, "A", labels["alertname"])
+	assert.True(t, strings.HasSuffix(labels["instance"], ", …"), labels["instance"])
+	assert.Equal(t, maxValues, strings.Count(labels["instance"], "web-"))
 }
 
 func TestClean(t *testing.T) {
