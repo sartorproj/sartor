@@ -167,8 +167,8 @@ func (q *asker) traceOnce(ctx context.Context, t integration.Tracer, incident st
 		return err
 	}
 	key, err := t.SentTo(ctx, incident)
-	// What the service refuses for this one incident is an answer too.
-	if err != nil && !errors.Is(err, integration.ErrRejected) {
+	// Only an incident that the service says is gone is a final answer.
+	if err != nil && !errors.Is(err, integration.ErrGone) {
 		return err
 	}
 	return q.alerts.DB.InTx(ctx, func(tx pgx.Tx) error {
