@@ -129,6 +129,8 @@ type update struct {
 	receiver string
 	// listed means that the signals are from a list, in which most have nothing new.
 	listed bool
+	// account is the one that the list is from, or empty if nobody knows.
+	account string
 	// now is by the clock of the database, which is the same for all servers.
 	now time.Time
 
@@ -574,16 +576,18 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 	// What is listed again and again is only saved when it has news, or so that it isn't
 	// stale.
 	_, err := u.tx.Exec(ctx, `INSERT INTO incidents AS i (id, receiver, external_id, state, severity, title, source_url, restricted,
-			started_at, ended_at, state_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			started_at, ended_at, state_at, last_seen_at, account)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $16)
 		ON CONFLICT (receiver, external_id) DO UPDATE SET
 			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
 			started_at = least(i.started_at, $9), state_at = $11, last_seen_at = $12,
-			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END
+			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END,
+			account = CASE $16 WHEN '' THEN i.account ELSE $16 END
 		WHERE (i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted))
 			AND NOT ($14 AND (i.state, i.severity, i.title, i.source_url, i.restricted, i.state_at) IS NOT DISTINCT FROM ($4, $5, $6, $7, $8, $11)
+				AND $16 IN ('', i.account)
 				AND i.last_seen_at > $12::timestamptz - $15::interval)`,
 		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
-		started, ended, at, u.now, keep, u.listed, staleAfter/2)
+		started, ended, at, u.now, keep, u.listed, staleAfter/2, u.account)
 	return err
 }

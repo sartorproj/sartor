@@ -17,6 +17,7 @@ limitations under the License.
 package alerts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -75,6 +76,8 @@ type pollState struct {
 	next     *time.Time
 	cursor   string
 	failures int
+	// account is the one that the incidents are from, or empty if nobody knows.
+	account string
 	// What was on these pages.
 	readable, unreadable int
 	cutOff               bool
@@ -94,6 +97,7 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 	if err != nil {
 		return 0, err
 	}
+	moved := false
 	for time.Since(started) < pollFor {
 		if d := a.asking[receiver].held(); d > 0 {
 			return d, nil
@@ -108,6 +112,16 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 		if problem != nil {
 			return a.pollFailed(ctx, receiver, state, problem, do)
 		}
+		if page.Account != "" && state.account != "" && page.Account != state.account {
+			if moved {
+				return a.pollFailed(ctx, receiver, state, fmt.Errorf("%w: its incidents are from several accounts", integration.ErrUnavailable), do)
+			}
+			a.Log.Info("The API key is for another account than before, so its incidents are read from the beginning", "receiver", receiver)
+			// The page is thrown away, because it begins where one of the other account ended.
+			moved, state.account = true, page.Account
+			state.since, state.cursor = state.now.Add(-service.Polling().Lookback), ""
+			continue
+		}
 		a.unreadable(receiver, page.Unreadable)
 		if state.cursor == "" {
 			state.readable, state.unreadable, state.cutOff = 0, 0, false
@@ -120,6 +134,7 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 		if page.Next != "" && page.Next == state.cursor {
 			return a.pollFailed(ctx, receiver, state, fmt.Errorf("%w: its pages don't end", integration.ErrUnavailable), do)
 		}
+		state.account = cmp.Or(page.Account, state.account)
 		state.readable += len(page.Signals) + len(page.Changed)
 		state.unreadable += page.Unreadable
 		state.cutOff = state.cutOff || page.CutOff
@@ -195,9 +210,9 @@ func askPage(ctx context.Context, service integration.Poller, state pollState) (
 func (a *Alerts) pollState(ctx context.Context, receiver string, lookback time.Duration) (s pollState, err error) {
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		return rows.Scan(&s.now, &s.since, &s.next, &s.cursor, &s.failures,
-			&s.readable, &s.unreadable, &s.cutOff, &s.missing, &s.missingAt)
+			&s.account, &s.readable, &s.unreadable, &s.cutOff, &s.missing, &s.missingAt)
 	}, `SELECT n.now, CASE WHEN p.complete OR p.cursor <> '' THEN p.since ELSE n.now - $2::interval END, p.next_since, coalesce(p.cursor, ''), coalesce(p.failures, 0),
-			coalesce(p.readable, 0), coalesce(p.unreadable, 0), coalesce(p.cut_off, false),
+			coalesce(p.account, ''), coalesce(p.readable, 0), coalesce(p.unreadable, 0), coalesce(p.cut_off, false),
 			coalesce(p.missing, ''), p.missing_at
 		FROM (SELECT clock_timestamp() AS now) n LEFT JOIN incident_polls p ON p.receiver = $1`, receiver, lookback)
 	// After a very long time, what ended first isn't kept any more. Keep a day of slack for
@@ -218,7 +233,7 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 		if err != nil {
 			return err
 		}
-		u.listed = true
+		u.listed, u.account = true, page.Account
 		if err := u.take(ctx, list); err != nil {
 			return err
 		}
@@ -246,12 +261,12 @@ func (a *Alerts) savePage(ctx context.Context, receiver string, page integration
 
 func (s pollState) save(ctx context.Context, tx pgx.Tx, receiver string, complete bool) error {
 	_, err := tx.Exec(ctx, `INSERT INTO incident_polls AS p (receiver, since, next_since, cursor, failures, complete,
-			readable, unreadable, cut_off, missing, missing_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			account, readable, unreadable, cut_off, missing, missing_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (receiver) DO UPDATE SET since = $2, next_since = $3, cursor = $4, failures = $5, complete = p.complete OR $6,
-			readable = $7, unreadable = $8, cut_off = $9, missing = $10, missing_at = $11`,
+			account = $7, readable = $8, unreadable = $9, cut_off = $10, missing = $11, missing_at = $12`,
 		receiver, s.since, s.next, s.cursor, s.failures, complete,
-		s.readable, s.unreadable, s.cutOff, s.missing, s.missingAt)
+		s.account, s.readable, s.unreadable, s.cutOff, s.missing, s.missingAt)
 	return err
 }
 

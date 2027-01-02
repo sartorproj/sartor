@@ -44,8 +44,9 @@ The server has to reach `api.incident.io` on port 443.
 - **Nobody gets a message** because of an incident that is read.
 - **When incident.io doesn't answer**, Sartor waits 30 seconds, then longer each time up to 10 minutes, and as long as incident.io says after too many requests. `state` is `failed` after 3 failures in a row, or at once when the key is refused, with the reason in `message`. Everything else in Sartor goes on.
 - **When an incident can't be read**, or is larger than 8 MiB, Sartor leaves it out and goes on with the next one. For a day, `message` says how many that were and when. `state` stays `connected`, unless none of the incidents can be read. Then it is `failed`, and Sartor reads the same time again until it can.
+- **With a key for another account**, Sartor begins again as for the first time. What it has from the other account stays as it was last, because the new key can't say what became of it. An incident that was open there stays open. With a new key for the same account, it goes on as before.
 
-**Requests.** incident.io allows 60 lists of incidents a minute for everybody who has a key. Sartor needs one each time, so one a minute by default for all replicas together. incident.io documents its filter for changes only with whole days. So each answer has all incidents that changed since the beginning of the day in UTC, and there is another request for every further 100 of them. When incidents are so large that fewer fit in an answer of 1 MiB, it takes more requests. Sartor only saves what is new. It never lists more often than every 2 seconds, after a first 10. In addition, it [asks for single incidents](#asking-again) once an hour, if they are open and weren't listed.
+**Requests.** incident.io allows 60 lists of incidents a minute for everybody who has a key. Sartor needs one each time, so one a minute by default for all replicas together. incident.io documents its filter for changes only with whole days. So each answer has all incidents that changed since the beginning of the day in UTC, and there is another request for every further 100 of them. When incidents are so large that fewer fit in an answer of 1 MiB, it takes more requests. After a start, one more request asks which account the key is for. Sartor only saves what is new. It never lists more often than every 2 seconds, after a first 10. In addition, it [asks for single incidents](#asking-again) once an hour, if they are open and weren't listed.
 
 **If Sartor already has an API key and a signing secret**, it starts polling with the update to the version that can. Webhooks go on as before. Nothing is there twice, and an older answer never replaces something newer. Set `SARTOR_INCIDENTIO_POLL_INTERVAL` to `0` if you don't want that.
 
@@ -133,7 +134,7 @@ If neither an event nor an answer says that it became private, Sartor can't know
 
 Private alerts work the same, except that incident.io says when they are resolved. Until then they are `firing`. If that event never arrives, they stay so.
 
-An incident that was deleted looks to an API key like one it may not see. So do all of them to a key of another account, when Sartor only polls. It is shown as private too, and an alert as `lost` and without its text. The [audit log](webhooks.md#audit-events) keeps the title that the alert had when it began.
+An incident that was deleted looks to an API key like one it may not see. So can those that Sartor only knows from webhooks, or from before it noticed the account, to a key of another account. It is shown as private too, and an alert as `lost` and without its text. The [audit log](webhooks.md#audit-events) keeps the title that the alert had when it began.
 
 ## What the receiver accepts
 

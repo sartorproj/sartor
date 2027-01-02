@@ -103,6 +103,7 @@ func TestPoll(t *testing.T) {
 	assert.Equal(t, "PEXINC1", page.Signals[0].Fingerprint)
 	assert.Equal(t, "shop/web", page.Signals[0].Key)
 	assert.Equal(t, *at("2026-03-04T05:06:07Z"), page.At)
+	assert.Equal(t, "pagerduty.example.com", page.Account)
 
 	page, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: page.Next})
 	require.NoError(t, err)

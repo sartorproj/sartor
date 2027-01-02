@@ -127,6 +127,9 @@ func add(page *integration.PollPage, c incident) {
 		page.Unreadable++
 		return
 	}
+	if u, err := url.Parse(s.SourceURL); err == nil && page.Account == "" {
+		page.Account = strings.ToLower(u.Host) // Each account has its own.
+	}
 	page.Signals = append(page.Signals, s)
 }
 

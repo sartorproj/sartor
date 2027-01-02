@@ -63,7 +63,32 @@ func (i *instance) Poll(ctx context.Context, from integration.PollFrom) (integra
 	if err != nil {
 		return page, err
 	}
+	if page.Account, err = i.accountOf(ctx); err != nil {
+		return page, err
+	}
 	return page, nil
+}
+
+// accountOf asks only once which account the key is for, because that never changes. It can
+// also be that nobody knows, because the incidents matter more.
+func (i *instance) accountOf(ctx context.Context) (string, error) {
+	if known := i.account.Load(); known != nil {
+		return *known, nil
+	}
+	var answer struct {
+		Identity struct {
+			URL string `json:"dashboard_url"`
+		} `json:"identity"`
+	}
+	var limited *integration.RateLimited
+	switch err := i.api.Get(ctx, "/v1/identity", &answer); {
+	case errors.As(err, &limited):
+		return "", err
+	case err != nil:
+		return "", nil
+	}
+	i.account.Store(&answer.Identity.URL)
+	return answer.Identity.URL, nil
 }
 
 func (i *instance) list(ctx context.Context, query url.Values) (page integration.PollPage, err error) {

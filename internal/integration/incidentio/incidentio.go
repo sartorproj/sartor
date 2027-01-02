@@ -32,6 +32,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -104,6 +105,8 @@ type instance struct {
 	// listing is how often incidents are listed, for which incident.io has its own limit.
 	listing *rate.Limiter
 	pages   *hosted.Pages
+	// account is where the dashboard is, once incident.io has said that.
+	account atomic.Pointer[string]
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {

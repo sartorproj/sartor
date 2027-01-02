@@ -36,6 +36,8 @@ import (
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/integration/incidentio"
+	"github.com/sartorproj/sartor/internal/integration/integrationtest"
 )
 
 // incidentList is the list of incidents of incident.io, as its documentation describes it:
@@ -668,6 +670,85 @@ func TestPoll_LaterPageUnreadable(t *testing.T) {
 	h.polled()
 	assert.Equal(t, " ", l.requests()[0], "it begins again")
 	assert.Contains(t, h.states(), "NEW")
+}
+
+// With the key of another account, its incidents are read from the beginning. Those of the
+// first one stay as they are, and nothing that is private becomes public.
+func TestPoll_AnotherAccount(t *testing.T) {
+	h, l := polling(t, false)
+	use := func(account string, set func()) {
+		t.Helper()
+		fake := integrationtest.NewFake(t, h).Deps()
+		fake.Clock, fake.Log = time.Now, logr.Discard()
+		h.Integrations = integration.Load([]integration.Provider{incidentio.Provider}, func(name string) (string, bool) {
+			v, ok := map[string]string{keyVariable: inventedAPIKey}[name]
+			return v, ok
+		}, fake)
+		h.account, l.incidents = "https://app.example.com/"+account, nil
+		set()
+	}
+	one := func() {
+		l.set("PUBLIC", "live", 9*24*time.Hour, 8*24*time.Hour)
+		l.set("PRIVATE", "live", 9*24*time.Hour, 8*24*time.Hour)
+		l.incidents[1]["visibility"] = "private"
+	}
+	use("one", one)
+	h.polled()
+	use("one", one)
+	h.polled()
+	var since time.Time
+	read := func() time.Time {
+		require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&since) }, "SELECT since FROM incident_polls"))
+		return since
+	}
+	h.exec("UPDATE incident_polls SET since = now() - interval '1 hour'")
+	h.polled()
+	assert.Equal(t, []string{" ", " ", " "}, l.requests(), "another key of the same account changes nothing")
+	assert.WithinDuration(t, time.Now(), read(), time.Minute)
+
+	use("two", func() { l.set("OTHER", "closed", 9*24*time.Hour, 8*24*time.Hour) })
+	h.polled()
+	assert.Equal(t, map[string]string{"PUBLIC": "firing", "PRIVATE": "unknown", "OTHER": "resolved"}, h.states())
+	require.True(t, h.asking[incidentIO].proven.Load())
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours'")
+	h.asking[incidentIO].addStale(t.Context())
+	assert.Equal(t, []string{"/v2/incidents/PUBLIC"}, h.questions(incidentIO))
+	assert.False(t, h.incidents()["PUBLIC"].Restricted, "another account can't know it")
+
+	use("one", one)
+	h.polled()
+	assert.Equal(t, "INC-1 Checkout is down", h.incidents()["PUBLIC"].Title)
+	assert.True(t, h.incidents()["PRIVATE"].Restricted)
+	assert.Equal(t, "Restricted incident", h.incidents()["PRIVATE"].Title)
+	var news int
+	require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&news) },
+		"SELECT (SELECT count(*) FROM audit_events WHERE action LIKE 'alert%') + (SELECT count(*) FROM messages)"))
+	assert.Zero(t, news, "nobody hears of what is old")
+
+	// What it doesn't have any more in its own account is private.
+	h.exec("UPDATE incidents SET last_seen_at = now() - interval '2 hours'")
+	h.asking[incidentIO].addStale(t.Context())
+	h.questions(incidentIO)
+	assert.True(t, h.incidents()["PUBLIC"].Restricted)
+}
+
+// A service whose pages are from several accounts can't be read, but that has an end.
+func TestPoll_SeveralAccounts(t *testing.T) {
+	h, _ := polling(t, false)
+	s := &several{}
+	_, err := h.poll(t.Context(), incidentIO, s, h.db.InTx)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, s.asked, 3)
+}
+
+type several struct {
+	endless
+	asked int
+}
+
+func (s *several) Poll(context.Context, integration.PollFrom) (integration.PollPage, error) {
+	s.asked++
+	return integration.PollPage{Account: strconv.Itoa(s.asked), Next: strconv.Itoa(s.asked)}, nil
 }
 
 type cutOff struct{ endless }
