@@ -632,11 +632,8 @@ func TestPoll_LargeLastIncident(t *testing.T) {
 	}
 	l.incidents[2]["summary"] = strings.Repeat("x", 9<<20)
 	h.objects["/v2/incidents/I2"] = answerOf("incident", l.incidents[2])
-	h.polled()
-	h.exec("UPDATE incident_polls SET since = now() - interval '3 days'")
-	for range 6 {
-		h.polled()
-	}
+	assert.Equal(t, time.Minute, h.polled())
+	assert.Len(t, h.states(), 2)
 	assert.NotNil(t, h.result().LastPollAt, "it gets to the end")
 	assert.Empty(t, h.result().PollCode)
 	assert.Contains(t, h.result().PollMessage, "can't be read")

@@ -350,8 +350,8 @@ func (a *Alerts) stale(ctx context.Context, receiver string) (list []question, e
 // read from another account than the last ones.
 func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wanted, elsewhere bool, link string, err error) {
 	// An incident read by polling knows its account. One that only came by webhook doesn't, but
-	// its link does when the account is the host of it, as with PagerDuty. incident.io warns
-	// nobody: its accounts have one host.
+	// its link does when the account is the host of it, as with PagerDuty. All accounts of
+	// incident.io have the same host, so there nothing tells.
 	what, from := "s.source_url, EXISTS (SELECT FROM incident_polls p WHERE p.receiver = s.receiver AND p.account NOT IN ('', s.account) AND (s.account <> '' OR p.account NOT LIKE '%/%' AND s.source_url <> '' AND lower(split_part(s.source_url, '/', 3)) <> p.account))", askableIncidents+" AND s.external_id = $3"
 	if n.kind == integration.AlertSignal {
 		what, from = "'', false", askableAlerts+" AND s.fingerprint = $3"
@@ -395,8 +395,8 @@ func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.S
 	})
 }
 
-// heard notes that the service still knows one that is open, with the key that it has now. If same, it is one with this
-// state since this time instead. It tells whether there is one.
+// heard notes that the service still knows one that is open, with the key that it has now. If
+// same, it is one with this state since this time instead. It tells whether there is one.
 func (u *update) heard(ctx context.Context, s integration.Signal, same bool) (bool, error) {
 	sql := `UPDATE incidents SET last_seen_at = $3,
 			account = coalesce((SELECT nullif(p.account, '') FROM incident_polls p WHERE p.receiver = $1), account)
