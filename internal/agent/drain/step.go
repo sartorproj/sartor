@@ -352,6 +352,19 @@ func (d *Drainer) move(ctx context.Context, r *run, p consolidation.DrainPod) *e
 	if before.pod == nil {
 		return d.vanished(ctx, r, p, nil, before)
 	}
+	// A pod that got ready in place of an earlier one can have failed since.
+	most := max(r.most[p.Workload], before.ready)
+	enough, err := d.enough(ctx, before, p.Workload, most)
+	if err != nil {
+		return d.hold(ctx, r, err.Error())
+	}
+	if !enough {
+		return d.hold(ctx, r, fmt.Sprintf("%s has fewer ready pods than before.", p.Workload))
+	}
+	if r.most == nil {
+		r.most = map[consolidation.Object]int{}
+	}
+	r.most[p.Workload] = most
 	owed := &Owed{Workload: p.Workload, Ready: before.ready}
 	if e := d.persist(ctx, r, setPod(p.UID, PodEvicting, owed)); e != nil {
 		return e

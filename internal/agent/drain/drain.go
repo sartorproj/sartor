@@ -133,6 +133,8 @@ type run struct {
 	blockedSince   time.Time
 	// planned are the pods of the plan by their UID.
 	planned map[string]consolidation.DrainPod
+	// most is how many ready pods each workload had before one was evicted.
+	most map[consolidation.Object]int
 }
 
 // New returns a Drainer.

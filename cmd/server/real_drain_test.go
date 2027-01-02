@@ -616,6 +616,75 @@ func TestReal_Drain(t *testing.T) { //nolint:gocyclo // One step after the other
 	})
 	back()
 
+	step("a new pod keeps enough memory during a drain", true, func(t *testing.T) {
+		for _, file := range []string{"nodes_role.yaml", "apply_policy.yaml", "apply_role.yaml"} {
+			e.apply(file)
+		}
+		e.agent.kill()
+		e.agentArgs = []string{"--drain-nodes", "--apply-namespaces=shop", "--collect-nodes"}
+		startAgent()
+		e.waits("the agent may apply changes", func() bool {
+			applied := &autoscalingv1alpha1.AppliedResources{ObjectMeta: inShop("applied")}
+			return client.IgnoreNotFound(e.kube.Get(t.Context(), client.ObjectKeyFromObject(applied), applied)) == nil
+		})
+		slow()
+		name := "memlift"
+		e.place(a, deployed(name, 0, func(p *corev1.PodTemplateSpec) {
+			p.Spec.Containers[0].Resources = corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{"cpu": resource.MustParse("20m"), "memory": resource.MustParse("64Mi")},
+				Limits:   corev1.ResourceList{"memory": resource.MustParse("64Mi")},
+			}
+		}))
+		dep := &appsv1.Deployment{ObjectMeta: inShop(name)}
+		require.NoError(t, e.kube.Get(t.Context(), client.ObjectKeyFromObject(dep), dep))
+		applied := &autoscalingv1alpha1.AppliedResources{ObjectMeta: inShop("applied")}
+		read := func() error { return e.kube.Get(t.Context(), client.ObjectKeyFromObject(applied), applied) }
+		small := autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("20m")), MemoryRequest: new(resource.MustParse("64Mi")), MemoryLimit: new(resource.MustParse("64Mi"))}
+		large := autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("20m")), MemoryRequest: new(resource.MustParse("128Mi")), MemoryLimit: new(resource.MustParse("128Mi"))}
+		now := metav1.Now()
+		require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			require.NoError(t, read())
+			applied.Workloads = map[string]autoscalingv1alpha1.AppliedWorkload{"Deployment/" + name: {
+				UID: string(dep.UID), Change: "chg_mem", Revision: 1, Active: true, Phase: autoscalingv1alpha1.AppliedDone, Since: now, StartBefore: metav1.NewTime(time.Now().Add(time.Hour)),
+				StartedAt: &now, Containers: map[string]autoscalingv1alpha1.AppliedContainer{"app": {Template: small, From: small, To: large, NewPods: &large}},
+			}}
+			return e.kube.Update(t.Context(), applied)
+		}))
+		mem := func(p corev1.Pod) string {
+			if len(p.Spec.Containers) == 0 {
+				return ""
+			}
+			return p.Spec.Containers[0].Resources.Requests.Memory().String()
+		}
+		podOnOther := func() corev1.Pod {
+			var list corev1.PodList
+			require.NoError(t, e.kube.List(t.Context(), &list, client.InNamespace("shop"), client.MatchingLabels{"app": name}))
+			list.Items = slices.DeleteFunc(list.Items, func(p corev1.Pod) bool { return p.DeletionTimestamp != nil })
+			for _, p := range list.Items {
+				if p.Spec.NodeName != "" && p.Spec.NodeName != a {
+					return p
+				}
+			}
+			return corev1.Pod{}
+		}
+		d := e.begin(a)
+		e.evicted(name, a)
+		e.waits("the replacement keeps enough memory during the drain", func() bool {
+			p := podOnOther()
+			return p.Name != "" && mem(p) == "128Mi"
+		})
+		assert.True(t, e.node(a).Spec.Unschedulable, "the drain is still going")
+		e.scaleDown(a)
+		assert.Equal(t, "removed", deref(e.ended(d.ID).Result))
+		e.agent.kill()
+		e.agentArgs = []string{"--drain-nodes"}
+		startAgent()
+		e.waits("the agent can empty nodes again", func() bool {
+			rec := e.alice.Send(http.MethodGet, draining, "")
+			return rec.Code == http.StatusOK && e.draining().CanDrain
+		})
+	})
+
 	step("the agent is killed while it empties a node", false, func(t *testing.T) {
 		slow()
 		d := e.begin(a)

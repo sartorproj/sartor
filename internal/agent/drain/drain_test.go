@@ -1351,6 +1351,43 @@ func TestPodsResizedToo(t *testing.T) {
 	assert.Equal(t, "100m", cpu("api"))
 }
 
+// A replacement gets ready and fails right after, before the next pod of the same workload goes.
+func TestReview_ReplacementFailsAfterReady(t *testing.T) {
+	w := newWorld(t)
+	w.deployment("web", "a", "a", "a")
+	a := w.agent("one")
+	var failed atomic.Bool
+	a.setBefore(func(what string) error {
+		if what != "list" || failed.Load() {
+			return nil
+		}
+		s := w.stored("d1")
+		if s == nil || len(s.Pods) == 0 || s.Pods[0].State != PodReady || !failed.CompareAndSwap(false, true) {
+			return nil
+		}
+		w.unready.Store(true)
+		for _, p := range w.pods() {
+			if p.Labels["app"] == "web" && !strings.Contains(p.Name, "-first") {
+				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+				assert.NoError(t, w.admin.Status().Update(t.Context(), &p))
+			}
+		}
+		return nil
+	})
+	require.NoError(t, a.Begin(t.Context(), a.order("d1")))
+	w.eventually(func() bool { s := w.stored("d1"); return s != nil && s.Phase == Ended }, "it goes on")
+	r := w.stored("d1")
+	require.True(t, failed.Load())
+	ready := 0
+	for _, p := range w.pods() {
+		if p.Labels["app"] == "web" && p.DeletionTimestamp == nil && isReady(&p) {
+			ready++
+		}
+	}
+	t.Logf("result %s, reason %s, %q, ready %d of 3", r.Result, r.Reason, r.Message, ready)
+	assert.Equal(t, PodWaiting, r.Pods[1].State, "the second pod must stay: the first replacement isn't ready")
+}
+
 // While a pod is changed, its node can't be cordoned.
 func TestSpare(t *testing.T) {
 	w := newWorld(t)

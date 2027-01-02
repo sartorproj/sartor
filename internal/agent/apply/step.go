@@ -150,6 +150,8 @@ type podWrite struct {
 	next map[string]values
 	// back is true for a change that is taken back.
 	back bool
+	// promised is true for a new pod that only gets what new pods get.
+	promised bool
 }
 
 // decision is what a step wants. undone is true when it takes a change back that nobody
@@ -456,7 +458,7 @@ func (s *stepper) checking() {
 		} else {
 			s.fail(o.reason, o.message)
 		}
-	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
+	case o != nil && s.held() == nil && s.trialOver(e):
 		if s.takePending() {
 			s.set(e.Phase, o.reason, o.message)
 		} else {
@@ -490,10 +492,15 @@ func (s *stepper) takePending() bool {
 		if own, _ := resizedAt(p); own.IsZero() {
 			continue
 		}
+		is, _ := resizing(p)
+		if is != resizeDone && s.memory.drained[p.Spec.NodeName] {
+			took = true // It waits until the pod is gone, or its node isn't emptied any more.
+			continue
+		}
 		if b, known := s.memory.blocked[p.UID]; known && s.now.Before(b.until) {
 			continue
 		}
-		if is, _ := resizing(p); is != resizeDone {
+		if is != resizeDone {
 			reason, message := notDone(p, is)
 			s.takeBack(p, reason, message)
 			took = true
@@ -962,7 +969,7 @@ func (s *stepper) classifyPod(out *progress, p *corev1.Pod, next map[string]valu
 		out.drained = true
 		out.notes.add(reasonDrained, "", p.Name)
 	case len(next) > 0 && (ready(p) || !less):
-		out.can = append(out.can, podWrite{pod: p, next: next})
+		out.can = append(out.can, podWrite{pod: p, next: next, promised: s.promised(p)})
 		out.unasked = out.unasked || !known
 	case !ready(p):
 		out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
@@ -991,7 +998,13 @@ func (s *stepper) onDrainedNode(p *corev1.Pod, is resize, next map[string]values
 }
 
 func (s *stepper) sparedByDrain(p *corev1.Pod, next map[string]values) bool {
-	return len(next) > 0 && len(s.memory.drained) > 0 && grows(p, next)
+	return len(next) > 0 && len(s.memory.drained) > 0 && !s.promised(p) && grows(p, next)
+}
+
+// promised reports whether a pod is new and only waits for what new pods get. The plan of a drain has
+// made room for that.
+func (s *stepper) promised(p *corev1.Pod) bool {
+	return s.onlyRunning && s.decision.entry.Active && s.changedAt(p).IsZero()
 }
 
 // grows reports whether a pod would ask for more.

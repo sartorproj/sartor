@@ -767,3 +767,78 @@ func TestReplaced(t *testing.T) {
 	e.Live = 0
 	assert.Empty(t, asks(e, false), "the workload has other values now")
 }
+
+func TestReview_DrainThenNoPod(t *testing.T) {
+	const git, to = "200m//256Mi/256Mi", "400m//256Mi/256Mi"
+	for _, wait := range []time.Duration{30 * time.Minute, 90 * time.Minute} {
+		s := newSim(t, 1, git, to)
+		s.w.kind = kindStatefulSet
+		s.w.pods[0].Spec.NodeName, s.m.drained = "drained", map[string]bool{"drained": true}
+		s.run(wait)
+		require.Equal(t, first, s.e.Phase)
+		require.Equal(t, map[string]int32{reasonDrained: 1}, s.notices())
+		s.w.pods = nil
+		s.run(20 * time.Second)
+		if assert.NotEqual(t, failed, s.e.Phase, "waited %s", wait) {
+			s.start("v1")
+			s.m.drained = nil
+			s.until(done)
+		}
+	}
+}
+
+func TestReview_DrainThenRollout(t *testing.T) {
+	const git, to = "200m//256Mi/256Mi", "400m//256Mi/256Mi"
+	for _, paused := range []bool{true, false} {
+		s := newSim(t, 3, git, to)
+		s.until(first)
+		if paused {
+			s.paused = true
+		} else {
+			s.m.drained = map[string]bool{"another": true}
+		}
+		s.run(90 * time.Minute)
+		s.paused, s.m.drained = false, nil
+		s.w.rolling = true
+		s.run(20 * time.Second)
+		assert.Equal(t, checking, s.e.Phase, "paused=%v", paused)
+	}
+}
+
+func TestReview_TakeBackOnDrainedNode(t *testing.T) {
+	const git, to = "200m//256Mi/256Mi", "400m//256Mi/256Mi"
+	s := newSim(t, 2, git, to)
+	s.until(first)
+	s.step()
+	s.full = true
+	s.settle()
+	s.w.rolling = true
+	s.now = s.now.Add(5 * time.Second)
+	s.step()
+	require.Equal(t, checking, s.e.Phase)
+	s.w.obstacle = &obstacle{final: true, reason: "OptedOut", message: "x"}
+	s.m.drained = map[string]bool{"n": true}
+	d := step(defaultTiming, state{now: s.now, entry: s.e, workload: s.w, memory: s.m, slot: true, limits: s.limits})
+	for _, w := range d.pods {
+		assert.False(t, s.m.drained[w.pod.Spec.NodeName], "Applier.spare skips this write: %s", w.pod.Name)
+	}
+	s.e = d.entry
+	d = step(defaultTiming, state{now: s.now.Add(5 * time.Second), entry: s.e, workload: s.w, memory: s.m, slot: true, limits: s.limits})
+	assert.NotEqual(t, failed, d.entry.Phase)
+}
+
+func TestReview_ReplacementKeepsLess(t *testing.T) {
+	const git, to = "200m//256Mi/256Mi", "200m//512Mi/512Mi"
+	s := newSim(t, 2, git, to)
+	s.onlyRunning = true
+	s.until(done)
+	require.Equal(t, 2, s.count(to))
+	s.newPod()
+	s.run(5 * time.Minute)
+	s.m.drained = map[string]bool{"drained": true}
+	s.newPod()
+	s.run(90 * time.Minute)
+	s.restart(&s.w.pods[1], reasonOOM)
+	s.run(5 * time.Minute)
+	assert.Equal(t, 2, s.count(to))
+}

@@ -298,7 +298,7 @@ func (a *Applier) write(ctx context.Context, namespace, k string, e *autoscaling
 				continue
 			}
 		}
-		if err := a.spare(ctx, w, undoing || w.back, func() error { return a.writePod(ctx, k, e, w, m) }); err != nil {
+		if err := a.spare(ctx, w, undoing || w.back || w.promised, func() error { return a.writePod(ctx, k, e, w, m) }); err != nil {
 			return err
 		}
 	}

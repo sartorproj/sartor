@@ -127,7 +127,7 @@ Saving the settings withdraws a plan that waits. With another mode than `on`, it
 
 A budget that allows no eviction at the moment is waited for, as long as `readyTimeoutSeconds`.
 
-**If the agent also [changes running pods](policies.md#changes-without-git),** it leaves those on the node as they are until the node is gone or uncordoned. Until then it also gives no other pod a higher request, because the evicted pods need the room. Changes wait and say so, and no change fails because of the wait. One thing doesn't wait: when a change is undone, pods on other nodes get back what they had. A pod that was changed before can ask for less than its replacement will, or a change can still be under way, so the plan makes room for the largest of them.
+**If the agent also [changes running pods](policies.md#changes-without-git),** it leaves those on the node as they are until the node is gone or uncordoned. Until then it also gives no other **running** pod a higher request, because the evicted pods need the room. **New pods** of a change that is already active still get what that change gives new pods, because the plan has made room for them. Changes wait and say so, and no change fails because of the wait. Time spent waiting for a drain doesn't count towards the hour of the trial. One thing doesn't wait: when a change is undone, pods on other nodes get back what they had. A pod that was changed before can ask for less than its replacement will, or a change can still be under way, so the plan makes room for the largest of them.
 
 ### What rolling back does
 
