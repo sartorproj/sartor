@@ -43,7 +43,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
@@ -464,17 +463,16 @@ func (a *Applier) pauseAfterUndoing(ctx context.Context) {
 	}
 }
 
-// Replaced returns what makes a pod as its workload would make it again, as far as that can ask for
+// Replaced returns what makes a pod of a workload as that would make it again, as far as that can ask for
 // more than the pod does now. It is nil for a pod that none of the records is about.
-func Replaced(records []autoscalingv1alpha1.AppliedResources) func(p *corev1.Pod) *corev1.Pod {
+func Replaced(records []autoscalingv1alpha1.AppliedResources) func(kind, name string, p *corev1.Pod) *corev1.Pod {
 	entries := map[string]autoscalingv1alpha1.AppliedWorkload{}
 	for _, r := range records {
 		for k, e := range r.Workloads {
 			entries[r.Namespace+"/"+k] = e
 		}
 	}
-	return func(p *corev1.Pod) *corev1.Pod {
-		_, kind, name := collect.WorkloadOf(p)
+	return func(kind, name string, p *corev1.Pod) *corev1.Pod {
 		e, ok := entries[p.Namespace+"/"+key(kind, name)]
 		if !ok {
 			return nil

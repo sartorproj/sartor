@@ -605,7 +605,7 @@ func TestReplaced(t *testing.T) {
 		}
 		return autoscalingv1alpha1.AppliedWorkload{Active: active != "", Containers: containers{"app": c}}
 	}
-	replaced := func(e autoscalingv1alpha1.AppliedWorkload) func(*corev1.Pod) *corev1.Pod {
+	replaced := func(e autoscalingv1alpha1.AppliedWorkload) func(string, string, *corev1.Pod) *corev1.Pod {
 		r := autoscalingv1alpha1.AppliedResources{ObjectMeta: metav1.ObjectMeta{Namespace: "shop"}}
 		r.Workloads = map[string]autoscalingv1alpha1.AppliedWorkload{"StatefulSet/cart": e}
 		return Replaced([]autoscalingv1alpha1.AppliedResources{r})
@@ -617,14 +617,13 @@ func TestReplaced(t *testing.T) {
 		{"", "///", "200m//1Gi/"},
 	} {
 		p := podOf("shop", "StatefulSet", "cart", "app="+r.have, "proxy=50m//64Mi/")
-		p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "cart", Controller: new(true)}}
 		before := p.DeepCopy()
-		next := replaced(entry(r.active))(p)
+		next := replaced(entry(r.active))("StatefulSet", "cart", p)
 		require.NotNil(t, next)
 		assert.Equal(t, r.want, brief(valuesOf(next.Spec.Containers[0].Resources)), r.have)
 		assert.Equal(t, before.Spec.Containers[1].Resources, next.Spec.Containers[1].Resources)
 		assert.Equal(t, before, p)
 		p.Namespace = "other"
-		assert.Nil(t, replaced(entry(""))(p))
+		assert.Nil(t, replaced(entry(""))("StatefulSet", "cart", p))
 	}
 }

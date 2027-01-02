@@ -208,7 +208,11 @@ func (d *Drainer) drains(ctx context.Context, o consolidation.DrainOptions) (*co
 		if err := d.Client.List(ctx, &records); err != nil {
 			return nil, fmt.Errorf("reading what new pods get: %w", err)
 		}
-		reader.Replaced = apply.Replaced(records.Items)
+		replaced := apply.Replaced(records.Items)
+		reader.Replaced = func(p *corev1.Pod) *corev1.Pod {
+			_, kind, name := collect.WorkloadOf(p)
+			return replaced(kind, name, p)
+		}
 	}
 	snapshot, err := reader.Read(ctx, reader.Check(ctx))
 	if err != nil {
