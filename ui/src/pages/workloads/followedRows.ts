@@ -32,6 +32,8 @@ export interface FollowedRow {
 export interface Amount {
   requested: number;
   recommended: number;
+  /** Typical use across replicas, when metrics exist. */
+  used?: number;
 }
 
 const ATTENTION = 'attention';
@@ -171,17 +173,26 @@ export function filterOptions(places: Place[], view: FollowedView, partial = fal
 
 function sum(places: Place[], part: 'cpu' | 'memory'): Amount | undefined {
   let found = false;
-  const total = { requested: 0, recommended: 0 };
+  const total = { requested: 0, recommended: 0, used: 0 };
+  let hasUsed = false;
   for (const { workload } of places) {
     if (!workload.savings.included) continue;
     const { cpu, memory } = workload.savings;
-    const [requested, recommended] = part === 'cpu' ? [cpu?.totalRequestedCores, cpu?.totalRecommendedCores] : [memory?.totalRequestedGiB, memory?.totalRecommendedGiB];
+    const [requested, recommended, perPod] =
+      part === 'cpu'
+        ? [cpu?.totalRequestedCores, cpu?.totalRecommendedCores, cpu?.currentPerPodCores]
+        : [memory?.totalRequestedGiB, memory?.totalRecommendedGiB, memory?.currentPerPodGiB];
     if (requested == null || recommended == null) continue;
     found = true;
     total.requested += requested;
     total.recommended += recommended;
+    const replicas = workload.replicas ?? 1;
+    if (perPod != null && replicas > 0) {
+      hasUsed = true;
+      total.used += perPod * replicas;
+    }
   }
-  return found ? total : undefined;
+  return found ? { ...total, used: hasUsed ? total.used : undefined } : undefined;
 }
 
 export function rowsOf(places: Place[]): FollowedRow[] {

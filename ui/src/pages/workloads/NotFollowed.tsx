@@ -16,7 +16,7 @@ import { withParams } from '@/lib/params';
 import { FollowAction } from './FollowAction';
 import { NotFollowedTable } from './NotFollowedTable';
 import { MissingScans, ScanPanel } from './ScanPanel';
-import { WorkloadTabs } from './Tabs';
+import { WorkloadChips } from './WorkloadChips';
 import { useDiscovered, type Discovered } from './useDiscovered';
 
 /** How a list of the scans looks until there is one. */
@@ -66,7 +66,7 @@ export function DiscoveryPage({ sentence, actions, children }: { sentence: (data
     );
   }
   return (
-    <Page title="Workloads" sentence={data && data.reports.length > 0 ? sentence(data) : undefined} clusters="switch" actions={actions} tabs={<WorkloadTabs />}>
+    <Page title="Workloads" sentence={data && data.reports.length > 0 ? sentence(data) : undefined} clusters="switch" actions={actions} tabs={<WorkloadChips />}>
       {body}
     </Page>
   );

@@ -20,7 +20,10 @@ import { workloadsQuery } from '@/lib/v2/queries';
 import { defaultOrder, filterOptions, FILTERS, localFilters, matchingPlaces, parseFollowedView, placesOf, rowsOf, serverFilters, sortFollowed, type Place, type Sort } from './followedRows';
 import { FollowedTable } from './FollowedTable';
 import { NothingFollowed } from './NothingFollowed';
-import { WorkloadTabs } from './Tabs';
+import { chipFromParam, rowMatchesChip } from './chipFilters';
+import { WorkloadChips } from './WorkloadChips';
+import { WorkloadDrawer } from '@/components/workloads/WorkloadDrawer';
+import { FitGaugeLegend } from '@/components/workloads/FitGauge';
 
 const VISIBLE = 2;
 
@@ -37,7 +40,7 @@ function sentenceOf(places: Place[], selected: string[]): ReactNode {
       {reasons.map(({ id, count }, i) => (
         <Fragment key={id}>
           {i > 0 && ', '}
-          <Link to={withClusters(`/workloads?state=${id}`, selected)} className="text-primary underline underline-offset-2">
+          <Link to={withClusters(`/workloads?state=${id}`, selected)} className="text-link underline underline-offset-2">
             {formatCount(count)} {ATTENTION_TEXT[id]![count === 1 ? 'one' : 'many']}
           </Link>
         </Fragment>
@@ -63,7 +66,9 @@ export default function Followed() {
 
   const places = useMemo(() => scan && placesOf(scan.items.filter((w) => inClusters(selected, w.cluster))), [scan, selected]);
   const matching = useMemo(() => places && matchingPlaces(places, view), [places, view]);
-  const rows = useMemo(() => matching && sortFollowed(rowsOf(matching), view.sort, view.order), [matching, view.sort, view.order]);
+  const chip = useMemo(() => chipFromParam(params.get('chip')), [params]);
+  const sorted = useMemo(() => matching && sortFollowed(rowsOf(matching), view.sort, view.order), [matching, view.sort, view.order]);
+  const rows = useMemo(() => sorted && (chip === 'all' ? sorted : sorted.filter((r) => rowMatchesChip(r, chip))), [sorted, chip]);
   const listed = useMemo(() => (partial && all.data ? placesOf(all.data.items.filter((w) => inClusters(selected, w.cluster))) : places), [partial, all.data, selected, places]);
   const options = useMemo(() => filterOptions(listed ?? [], view, partial), [listed, view, partial]);
 
@@ -108,7 +113,12 @@ export default function Followed() {
             </State>
           )}
           {rows.length > 0 ? (
-            <FollowedTable key={params.toString()} rows={rows} sort={view.sort} order={view.order} onSort={onSort} currency={scan?.pricing?.currency} />
+            <>
+              <FollowedTable key={params.toString()} rows={rows} sort={view.sort} order={view.order} onSort={onSort} currency={scan?.pricing?.currency} />
+              <footer className="border-t border-border px-4 py-2.5">
+                <FitGaugeLegend />
+              </footer>
+            </>
           ) : (
             <State
               kind="noMatch"
@@ -131,9 +141,10 @@ export default function Followed() {
   const whole = partial && selected.length === 0 && all.data ? `Sartor follows ${pluralCount(all.data.total, 'workload')}.` : undefined;
   const sentence = partial ? whole : places && places.length > 0 ? sentenceOf(places, selected) : undefined;
   return (
-    <Page title="Workloads" sentence={sentence} clusters="switch" tabs={<WorkloadTabs />}>
+    <Page title="Workloads" sentence={sentence} clusters="switch" tabs={<WorkloadChips />}>
       <ComingWorkloads />
       {body}
+      {rows && rows.length > 0 && <WorkloadDrawer rows={rows} />}
     </Page>
   );
 }
