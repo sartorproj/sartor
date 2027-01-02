@@ -26,6 +26,8 @@ CREATE TABLE alert_forwards (
     -- deleted.
     alert_id        text COLLATE "C" NOT NULL,
     integration     text COLLATE "C" NOT NULL,
+    -- The receiver of what the same service sends to Sartor.
+    receiver        text COLLATE "C" NOT NULL DEFAULT '',
     generation      integer NOT NULL,
     -- What the service knows it by.
     key             text NOT NULL,
@@ -60,6 +62,7 @@ CREATE TABLE alert_forwards (
 );
 CREATE INDEX alert_forwards_due ON alert_forwards (integration, next_attempt_at) WHERE state = 'waiting';
 CREATE INDEX alert_forwards_live ON alert_forwards (integration, state) WHERE state IN ('filtered', 'waiting', 'sent', 'lost', 'failed');
+CREATE INDEX alert_forwards_receiver ON alert_forwards (receiver);
 CREATE INDEX alert_forwards_finished ON alert_forwards (finished_at) WHERE finished_at IS NOT NULL;
 
 -- The alert that the service made an incident of, if Sartor sent it there.

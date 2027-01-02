@@ -146,7 +146,7 @@ func TestTrace(t *testing.T) {
 	q.add(question{kind: integration.IncidentSignal, fingerprint: "I"})
 	assert.Empty(t, poll(incident))
 	assert.Empty(t, service.questions())
-	q.quiet = time.Time{}
+	q.quiet, q.untraced = time.Time{}, time.Time{}
 
 	// Nobody waits for a link that the service has no answer for.
 	s.err = integration.ErrUnavailable
@@ -202,19 +202,139 @@ func TestTrace_Many(t *testing.T) {
 	f.forwards()
 	f.exec("UPDATE forward_destinations SET since = now() - interval '2 days'")
 	list := make(page, 0, 50)
-	for n := range 50 {
+	now := time.Now()
+	list = append(list, integration.Signal{Type: integration.IncidentSignal, Fingerprint: "new", State: integration.Firing, StartsAt: &now, At: now})
+	for n := range 49 {
 		started := time.Now().Add(-time.Duration(n+10) * time.Minute)
 		list = append(list, integration.Signal{Type: integration.IncidentSignal, Fingerprint: fmt.Sprint(n), State: integration.Firing, StartsAt: &started, At: started})
 	}
-	for _, want := range []int{20, 20, 10, 0} {
+	// The new one is asked for each time.
+	for _, want := range []int{20, 20, 12, 1} {
 		_, err := f.poll(t.Context(), signed, list, f.db.InTx)
 		require.NoError(t, err)
 		q.all(t.Context())
 		assert.Len(t, s.traced, want)
 		if want == 20 && len(s.traced) > 0 {
-			assert.NotContains(t, s.traced, "49", "the newest come first")
+			assert.Contains(t, s.traced, "new", "one that just began comes first")
 		}
 		s.traced = nil
 	}
 	assert.Equal(t, 50, f.number("SELECT count(*) FROM incidents WHERE alerts_asked_at IS NOT NULL"))
+}
+
+// perIncident answers differently for each incident.
+type perIncident struct {
+	*asked
+	keys   map[string]string
+	errs   map[string]error
+	traced []string
+}
+
+func (s *perIncident) SentTo(_ context.Context, id string) (string, error) {
+	s.traced = append(s.traced, id)
+	return s.keys[id], s.errs[id]
+}
+
+func endedAgo(id string, ago time.Duration) integration.Signal {
+	at := time.Now().Add(-ago)
+	return integration.Signal{Type: integration.IncidentSignal, Fingerprint: id, State: integration.Resolved, StartsAt: &at, At: at, Title: id}
+}
+
+// An incident that there is no answer for doesn't keep the others from their links.
+func TestTrace_OneRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  error
+		most int
+	}{
+		"gone":         {integration.ErrGone, 1},
+		"rejected":     {integration.ErrRejected, 1},
+		"unauthorized": {integration.ErrUnauthorized, 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, service, q := asking(t)
+			s := &perIncident{asked: service, keys: map[string]string{}, errs: map[string]error{"newer": c.err}}
+			q.service = s
+			alert := f.forwards()
+			f.exec("UPDATE forward_destinations SET since = now() - interval '1 day'")
+			s.keys["older"] = integration.ForwardKey(alert, 1)
+			for range 200 {
+				q.untraced = time.Time{}
+				_, err := f.poll(t.Context(), signed, page{endedAgo("older", 2*time.Hour), endedAgo("newer", time.Hour)}, f.db.InTx)
+				require.NoError(t, err)
+				q.all(t.Context())
+				if f.incidents()["older"].AlertID != "" {
+					break
+				}
+			}
+			assert.Equal(t, alert, f.incidents()["older"].AlertID)
+			refused := 0
+			for _, id := range s.traced {
+				if id == "newer" {
+					refused++
+				}
+			}
+			assert.LessOrEqual(t, refused, c.most)
+		})
+	}
+}
+
+// After too many requests there are no more of these, and everything else goes on first.
+func TestTrace_Limited(t *testing.T) {
+	f, service, q := asking(t)
+	s := &perIncident{asked: service, errs: map[string]error{}}
+	q.service = s
+	f.forwards()
+	f.exec("UPDATE forward_destinations SET since = now() - interval '1 day'")
+	list := make(page, 0, 20)
+	for n := range 20 {
+		id := fmt.Sprint(n)
+		s.errs[id] = &integration.RateLimited{After: 50 * time.Millisecond}
+		list = append(list, endedAgo(id, time.Duration(n+10)*time.Minute))
+	}
+	for range 2 {
+		_, err := f.poll(t.Context(), signed, list, f.db.InTx)
+		require.NoError(t, err)
+		q.all(t.Context())
+		assert.Len(t, s.traced, 1)
+		time.Sleep(60 * time.Millisecond)
+	}
+}
+
+// Another service that gets alerts for longer says nothing about this one.
+func TestTrace_SinceOfAnother(t *testing.T) {
+	f, service, q := asking(t)
+	s := &perIncident{asked: service}
+	q.service = s
+	f.forwards()
+	f.exec("INSERT INTO forward_destinations (integration, filter, since) VALUES ('another', '', now() - interval '80 days')")
+	_, err := f.poll(t.Context(), signed, page{endedAgo("old", 20*24*time.Hour)}, f.db.InTx)
+	require.NoError(t, err)
+	q.all(t.Context())
+	assert.Empty(t, s.traced)
+}
+
+// A private alert that Sartor sent can end after nothing is sent there any more.
+func TestPrivate_TurnedOff(t *testing.T) {
+	f := newFixture(t)
+	alert := f.forwards()
+	private := func(id string, state integration.State) {
+		t.Helper()
+		f.signed(id+string(state), integration.Signal{Type: integration.AlertSignal, Fingerprint: id, State: state, Restricted: true, At: time.Now()})
+	}
+	count := func() int { t.Helper(); return f.number("SELECT count(*) FROM alerts WHERE receiver = $1", signed) }
+	f.exec("INSERT INTO alert_forwards (alert_id, integration, receiver, generation, key, title, severity, state) VALUES ($1, 'sender', $2, 1, 'k', '', '', 'sent')", alert, signed)
+	private("own", integration.Firing)
+	assert.Zero(t, count())
+	f.Integrations = integration.Load(nil, nil, integration.Deps{})
+	private("own", integration.Resolved)
+	assert.Zero(t, count())
+	// New ones of others are taken again, with their ends.
+	private("other", integration.Firing)
+	private("other", integration.Resolved)
+	assert.Equal(t, 1, count())
+	assert.Equal(t, 1, f.number("SELECT count(*) FROM alerts WHERE receiver = $1 AND state = 'resolved'", signed))
+	// Where nothing was ever sent, an end alone is kept as before.
+	f.exec("DELETE FROM alert_forwards")
+	private("late", integration.Resolved)
+	assert.Equal(t, 2, count())
 }

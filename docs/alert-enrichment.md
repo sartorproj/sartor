@@ -130,7 +130,7 @@ Sartor can also show which incidents are open. That is set up on its own. It rea
 - Every alert that Sartor sends has a key that begins with `sartor-alt_`. Alerts with such a key are ignored on the way in, whether they are read or come as a webhook, also those of another Sartor. So no alert goes in a circle.
 - An incident that the service opens for such an alert is shown in `/incidents`, with a link to the alert it is about. It never becomes an alert and is never sent.
 - PagerDuty sends the key with the incident. incident.io doesn't, so Sartor asks for the alerts of each new incident with `SARTOR_INCIDENTIO_API_KEY`, which needs **View on-call resources** for that. The link is there a few seconds after the incident. Without that right only the link is missing, and while incident.io doesn't answer, Sartor tries again. PagerDuty may also leave the key out when it groups alerts.
-- For a **private alert**, incident.io only sends an id, which doesn't say whose alert it is. While Sartor sends alerts to incident.io, it takes no new private alerts from there.
+- For a **private alert**, incident.io only sends an id, which doesn't say whose alert it is. While Sartor sends alerts to incident.io, it takes no new private alerts from there. After that is turned off, it still ignores the end of a private alert that it doesn't know.
 
 ## See whether it works
 

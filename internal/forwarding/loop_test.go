@@ -385,7 +385,7 @@ func TestNoLoop_Polling(t *testing.T) {
 	assert.Equal(t, sent, len(a.alerts))
 	a.mu.Unlock()
 	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alerts"), "nothing came back")
-	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards"))
+	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards WHERE receiver = 'incidentio'"))
 
 	w.end("Checkout")
 	w.run()
