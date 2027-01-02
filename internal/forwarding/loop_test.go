@@ -158,11 +158,11 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer(http.StatusOK, object{"incident_alerts": list})
-	case path == "api.incident.io/v1/identity":
-		answer(http.StatusOK, object{"identity": object{"dashboard_url": "https://app.example.com/one"}})
-	case r.Header.Get("Authorization") == "Token token="+readKey && (path == "api.pagerduty.com/incidents" || path == "api.pagerduty.com/log_entries"):
-		answer(http.StatusOK, a.listed(path == "api.pagerduty.com/incidents"))
 	default:
+		if all := a.polled(path, r.Header.Get("Authorization")); all != nil {
+			answer(http.StatusOK, all)
+			return
+		}
 		for _, one := range a.alerts {
 			switch path {
 			case "api.incident.io/v2/alerts/" + one["id"].(string):
@@ -183,19 +183,30 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listed is a list of PagerDuty: the open incidents, or what happened with each.
-func (a *accounts) listed(open bool) object {
-	incidents, entries := []object{}, []object{}
+// polled answers what only polling asks for: the account of incident.io, and the lists of PagerDuty,
+// which are the open incidents and what happened with each.
+func (a *accounts) polled(path, credential string) object {
+	switch {
+	case path == "api.incident.io/v1/identity":
+		return object{"identity": object{"dashboard_url": "https://app.example.com/one"}}
+	case credential != "Token token="+readKey:
+		return nil
+	}
+	list := make([]object, 0, len(a.incidents))
 	for _, one := range a.incidents {
-		if one["status"] == "triggered" {
-			incidents = append(incidents, one)
+		if path == "api.pagerduty.com/log_entries" {
+			list = append(list, object{"created_at": one["last_status_change_at"], "incident": one})
+		} else if one["status"] == "triggered" {
+			list = append(list, one)
 		}
-		entries = append(entries, object{"created_at": one["last_status_change_at"], "incident": one})
 	}
-	if open {
-		return object{"incidents": incidents, "more": false}
+	switch path {
+	case "api.pagerduty.com/log_entries":
+		return object{"log_entries": list, "more": false}
+	case "api.pagerduty.com/incidents":
+		return object{"incidents": list, "more": false}
 	}
-	return object{"log_entries": entries, "more": false}
+	return nil
 }
 
 func (a *accounts) incidentOf(alert object, now string) object {
