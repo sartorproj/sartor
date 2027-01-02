@@ -94,7 +94,7 @@ function Metrics({ agent, now }: { agent: Agent; now: number }) {
 
 function Workloads({ cluster: c, currency }: { cluster: ClusterView; currency?: string }) {
   const link = (to: string, label: ReactNode) => (
-    <Link to={withClusters(to, [c.name])} className="text-primary hover:underline">
+    <Link to={withClusters(to, [c.name])} className="text-link hover:underline">
       {label}
     </Link>
   );

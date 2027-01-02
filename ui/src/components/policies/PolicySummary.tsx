@@ -10,7 +10,7 @@ function Names({ policies }: { policies: Policy[] }) {
     <ul>
       {policies.map((p) => (
         <li key={p.name}>
-          <Link to={policyPath(p.name)} target="_blank" className="text-primary hover:underline">
+          <Link to={policyPath(p.name)} target="_blank" className="text-link hover:underline">
             {p.name}
           </Link>{' '}
           ({p.priority})

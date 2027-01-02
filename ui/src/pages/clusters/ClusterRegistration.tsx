@@ -111,7 +111,7 @@ export function RegistrationResult({ registration: r, onAnother, first, metrics 
             {r.servers.length === 0 && <p className="text-warn">The server doesn&apos;t know its own address, so there is an example address below. Replace it with one that the agent can reach.</p>}
             <div role="group" aria-label="How to install it" className="flex flex-wrap gap-2">
               {(['kubectl', 'helm'] as const).map((w) => (
-                <Button key={w} type="button" size="sm" variant="outline" aria-pressed={way === w} className="aria-pressed:border-primary aria-pressed:text-primary" onClick={() => setWay(w)}>
+                <Button key={w} type="button" size="sm" variant="outline" aria-pressed={way === w} className="aria-pressed:border-primary aria-pressed:text-link" onClick={() => setWay(w)}>
                   With {w === 'helm' ? 'Helm' : 'kubectl'}
                 </Button>
               ))}
@@ -246,7 +246,7 @@ function NewClusterForm() {
             <TextField label="Name" value={name} onChange={setName} error={checked && !cluster ? 'The cluster needs a name' : refused} placeholder="production-west" hint="Lower case letters, digits, - and . It can't be changed later." />
           </div>
           <details>
-            <summary className="w-fit cursor-pointer select-none py-1 font-medium text-primary hover:underline">Metrics and token</summary>
+            <summary className="w-fit cursor-pointer select-none py-1 font-medium text-link hover:underline">Metrics and token</summary>
             <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
               <SelectField label="Usage metrics" value={metricsSource} onChange={setMetricsSource} options={SOURCES} />
               {metricsSource !== 'agent' && <TextField label="Cluster label in the central metrics" value={metricsLabel} onChange={setMetricsLabel} placeholder={cluster || 'Same as the name'} hint="Only when the metrics call the cluster something else" />}

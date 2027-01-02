@@ -92,7 +92,7 @@ function OpenPullRequest({ fix, offered, proposal, panel }: { fix: Fix; offered:
     return (
       <p role="status" className="px-4 pb-4">
         {sent.waitingFor?.code === 'approval' ? 'Somebody has to approve it before there is a pull request.' : 'The change is on its way.'}{' '}
-        <Link to={changePath(sent.id)} className="font-medium text-primary hover:underline">See what becomes of it</Link>
+        <Link to={changePath(sent.id)} className="font-medium text-link hover:underline">See what becomes of it</Link>
       </p>
     );
   }
@@ -146,7 +146,7 @@ export function FixPanel({ alert, className }: { alert: Schemas['AlertDetail']; 
       <Panel title="Proposed fix" note={fix.state === 'blocked' && <Pill tone="warn">Blocked</Pill>} flush>
         {failure && failure.kind !== 'refused' && (
           <p role={failure.kind === 'sending' ? 'status' : 'alert'} className="mx-4 mb-3 rounded-md border border-warn/30 bg-warn/10 p-3 [overflow-wrap:anywhere]">
-            {failure.text}{failure.kind !== 'gone' && <> <Link to="/changes" className="font-medium text-primary hover:underline">See the changes</Link></>}
+            {failure.text}{failure.kind !== 'gone' && <> <Link to="/changes" className="font-medium text-link hover:underline">See the changes</Link></>}
           </p>
         )}
         {fix.state === 'pending' && <><p className="px-4 pb-3 text-muted-foreground [overflow-wrap:anywhere]">{reason ?? 'Being worked out…'}</p>{!fix.after && <Loading what="the proposed fix" rows={3} />}</>}
@@ -156,13 +156,13 @@ export function FixPanel({ alert, className }: { alert: Schemas['AlertDetail']; 
         {fix.state === 'alreadyOpen' && (
           <p className="border-t border-border px-4 py-3">
             {!fixWaits(fix) && 'There is a pull request with these values already. '}
-            {fix.change && <Link to={changePath(fix.change)} className="font-medium text-primary hover:underline">Open the change</Link>}
+            {fix.change && <Link to={changePath(fix.change)} className="font-medium text-link hover:underline">Open the change</Link>}
           </p>
         )}
         {none && (fix.change || (fix.recommendation && alert.workload)) && (
           <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-4 py-3">
-            {fix.change && <Link to={changePath(fix.change)} className="font-medium text-primary hover:underline">Open the change</Link>}
-            {fix.recommendation && alert.workload && <Link to={workloadPath(alert.workload)} className="font-medium text-primary hover:underline">See the usual recommendation</Link>}
+            {fix.change && <Link to={changePath(fix.change)} className="font-medium text-link hover:underline">Open the change</Link>}
+            {fix.recommendation && alert.workload && <Link to={workloadPath(alert.workload)} className="font-medium text-link hover:underline">See the usual recommendation</Link>}
           </p>
         )}
         {allowed && <OpenPullRequest fix={fix} offered={fix.state === 'ready' && !!fix.version} proposal={proposal} panel={panel} />}

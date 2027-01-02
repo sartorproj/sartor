@@ -29,7 +29,7 @@ export function FleetOverview() {
           </h2>
           <p className="text-muted-foreground">
             {view.namespaces.length > 0 ? `Only ${listed(view.namespaces)}. ` : ''}The filters for clusters and namespaces apply here, the others don&apos;t.{' '}
-            <Link to={withClusters('/changes', selected)} className="text-primary underline underline-offset-2">
+            <Link to={withClusters('/changes', selected)} className="text-link underline underline-offset-2">
               All changes
             </Link>
           </p>

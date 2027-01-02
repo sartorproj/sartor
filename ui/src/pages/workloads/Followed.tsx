@@ -37,7 +37,7 @@ function sentenceOf(places: Place[], selected: string[]): ReactNode {
       {reasons.map(({ id, count }, i) => (
         <Fragment key={id}>
           {i > 0 && ', '}
-          <Link to={withClusters(`/workloads?state=${id}`, selected)} className="text-primary underline underline-offset-2">
+          <Link to={withClusters(`/workloads?state=${id}`, selected)} className="text-link underline underline-offset-2">
             {formatCount(count)} {ATTENTION_TEXT[id]![count === 1 ? 'one' : 'many']}
           </Link>
         </Fragment>

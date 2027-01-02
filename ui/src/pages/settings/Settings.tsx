@@ -64,7 +64,7 @@ function Connections({ rows, now }: { rows: Row[]; now: number }) {
             {clusters && state === 'works' && (
               <p>
                 It works in {formatCount(clusters.working)} of {pluralCount(clusters.all, 'cluster')}.{' '}
-                <Link to="/clusters" className="text-primary underline underline-offset-2">
+                <Link to="/clusters" className="text-link underline underline-offset-2">
                   See the clusters
                 </Link>
               </p>
@@ -104,7 +104,7 @@ function Sizing({ settings: { analysisWindow, safetyRails: rails = {} } }: { set
       note={
         <>
           For all workloads.{' '}
-          <Link to="/policies" className="text-primary underline underline-offset-2">
+          <Link to="/policies" className="text-link underline underline-offset-2">
             Policies
           </Link>{' '}
           set something else for some of them.
@@ -170,7 +170,7 @@ function HowToChange() {
         <CodeBlock text="helm upgrade sartor oci://ghcr.io/sartorproj/charts/sartor -n sartor-system -f values.yaml --wait" what="the command for Helm" />
         <p className="text-muted-foreground">
           Without Helm, the{' '}
-          <Link to="/generator?kind=atelier" className="text-primary underline underline-offset-2">
+          <Link to="/generator?kind=atelier" className="text-link underline underline-offset-2">
             YAML generator
           </Link>{' '}
           writes an Atelier. Tokens and passwords belong into Secrets, never into this UI. After you replace a token in its Secret, Sartor checks it again by itself.

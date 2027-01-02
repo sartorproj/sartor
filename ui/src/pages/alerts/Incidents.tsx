@@ -42,7 +42,7 @@ function IncidentRow({ incident, now }: { incident: Schemas['Incident']; now: nu
         </div>
         {incident.restricted && <p className="mt-0.5 text-13 text-muted-foreground">Private in {serviceName(incident.receiver)}, so Sartor knows no more than this.</p>}
         {incident.alertId && (
-          <Link to={withClusters(alertPath(incident.alertId), selected)} className="mt-0.5 inline-block text-13 font-medium text-primary hover:underline">
+          <Link to={withClusters(alertPath(incident.alertId), selected)} className="mt-0.5 inline-block text-13 font-medium text-link hover:underline">
             Alert in Sartor
           </Link>
         )}

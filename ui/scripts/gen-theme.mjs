@@ -110,10 +110,12 @@ ${lines(dark, '')}
   --color-busiest: #e79af5;
 }
 
-* {
-  border-color: var(--color-border);
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-line) transparent;
+@layer base {
+  * {
+    border-color: var(--color-border);
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line) transparent;
+  }
 }
 
 body {

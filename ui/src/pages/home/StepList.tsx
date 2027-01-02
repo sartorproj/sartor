@@ -18,7 +18,7 @@ function Step({ step, number, now, main }: { step: StartStep; number: number; no
       </div>
       {run && (
         <details open={now} className="mt-2">
-          <summary className="w-fit cursor-pointer select-none py-1 text-13 font-medium text-primary hover:underline">{run.label}</summary>
+          <summary className="w-fit cursor-pointer select-none py-1 text-13 font-medium text-link hover:underline">{run.label}</summary>
           <div className="mt-2 grid gap-2">
             {run.commands.map((command, i) => (
               <CodeBlock key={i} text={command} what={`${run.label}, command ${i + 1}`} />

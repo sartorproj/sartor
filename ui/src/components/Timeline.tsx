@@ -46,7 +46,7 @@ function useWidth(initial: number) {
 }
 
 function EventLink({ event }: { event: TimelineEvent }) {
-  const className = 'font-medium text-primary hover:underline';
+  const className = 'font-medium text-link hover:underline';
   if (event.to) return <Link to={event.to} className={className}>{event.label}</Link>;
   if (event.href) {
     return (
@@ -109,7 +109,7 @@ function Chart({ chart, from, to, width, focus }: { chart: TimelineChart; from: 
         </span>
       )}
       {request.last !== undefined && !same && (
-        <span aria-hidden className="absolute right-1 whitespace-nowrap rounded bg-panel px-1 text-xs font-medium text-primary" style={{ top: Math.min(CHART_HEIGHT - 16, y(request.last) + 3) }}>
+        <span aria-hidden className="absolute right-1 whitespace-nowrap rounded bg-panel px-1 text-xs font-medium text-link" style={{ top: Math.min(CHART_HEIGHT - 16, y(request.last) + 3) }}>
           Request {chart.format(request.last)}
         </span>
       )}
@@ -275,7 +275,7 @@ export function EventList({ from, to, rows, limit = 50 }: { from: number; to: nu
         })}
       </ol>
       {entries.length > shown.length && (
-        <button type="button" onClick={() => setCount((n) => n + MORE_EVENTS)} className="w-full border-t border-border px-4 py-2.5 text-left font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11">
+        <button type="button" onClick={() => setCount((n) => n + MORE_EVENTS)} className="w-full border-t border-border px-4 py-2.5 text-left font-medium text-link hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11">
           {entries.length - shown.length <= MORE_EVENTS ? `Show all ${entries.length}` : `Show ${MORE_EVENTS} more of ${entries.length}`}
         </button>
       )}

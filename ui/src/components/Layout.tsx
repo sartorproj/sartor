@@ -206,7 +206,7 @@ export function PhoneBar({ areas, counts, current }: { areas: NavArea[]; counts:
         <DialogContent aria-describedby={undefined}>
           <DialogTitle>All pages</DialogTitle>
           <nav aria-label="All pages">
-            <NavTop areas={areas} counts={counts} current={current} collapsed={false} onPick={() => setOpen(false)} />
+            <NavTop areas={areas.filter((a) => a.id !== 'settings')} counts={counts} current={current} collapsed={false} onPick={() => setOpen(false)} />
             <NavList areas={areas} counts={counts} current={current} onPick={() => setOpen(false)} />
           </nav>
           <NavFoot collapsed={false} settings={areas.find((a) => a.id === 'settings')} current={current} onPick={() => setOpen(false)} />

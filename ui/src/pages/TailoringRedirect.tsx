@@ -48,7 +48,7 @@ export default function TailoringRedirect() {
               <ul className="mt-2 space-y-1">
                 {data.map((w) => (
                   <li key={workloadPath(w)}>
-                    <Link to={withClusters(workloadPath(w), selected)} className="font-mono text-primary hover:underline [overflow-wrap:anywhere]">
+                    <Link to={withClusters(workloadPath(w), selected)} className="font-mono text-link hover:underline [overflow-wrap:anywhere]">
                       {w.cluster}
                     </Link>
                   </li>

@@ -7,8 +7,8 @@ export type StepState = 'done' | 'next' | 'running' | 'problem' | 'later' | 'wai
 
 const LOOK: Record<StepState, { icon: LucideIcon; tone: string; word: string }> = {
   done: { icon: Check, tone: 'text-good', word: 'Done' },
-  next: { icon: Circle, tone: 'text-primary', word: 'Next' },
-  running: { icon: LoaderCircle, tone: 'text-primary', word: 'Running' },
+  next: { icon: Circle, tone: 'text-link', word: 'Next' },
+  running: { icon: LoaderCircle, tone: 'text-link', word: 'Running' },
   problem: { icon: TriangleAlert, tone: 'text-bad', word: 'Needs you' },
   later: { icon: CircleDashed, tone: 'text-muted-foreground', word: 'Optional' },
   waiting: { icon: CircleDashed, tone: 'text-muted-foreground', word: 'Not yet' },

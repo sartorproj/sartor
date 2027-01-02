@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import { Pill } from '../ops';
 import type { SetFilters } from './AuditFilterBar';
 
-const link = 'text-primary hover:underline';
+const link = 'text-link hover:underline';
 
 function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (

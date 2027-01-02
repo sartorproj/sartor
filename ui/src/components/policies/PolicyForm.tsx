@@ -189,7 +189,7 @@ export function PolicyForm({ policy }: { policy?: Policy }) {
         </StepPanel>
         <StepPanel number={4} title="More settings" state="later" word={settingsSet > 0 ? `${settingsSet} set` : undefined}>
           <details open={openSettings || undefined}>
-            <summary className="w-fit cursor-pointer select-none py-1 font-medium text-primary hover:underline">Strategy, usage and limits</summary>
+            <summary className="w-fit cursor-pointer select-none py-1 font-medium text-link hover:underline">Strategy, usage and limits</summary>
             <p className="mb-3 mt-2 text-13 text-muted-foreground">What isn&apos;t set is decided by the next policy, or the Atelier. A Tailoring and an override win over policies.</p>
             <SizingFields fields={MORE_FIELDS} drafts={draft.settings} onChange={(settings) => set({ settings })} errors={shown.settings} preset={preset?.settings} />
           </details>

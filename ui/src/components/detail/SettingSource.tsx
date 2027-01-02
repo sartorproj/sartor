@@ -7,7 +7,7 @@ export function SettingSource({ source }: { source: Schemas['SettingSource'] }) 
   const text = sourceText(source);
   if (source.type !== 'policy' || !source.name) return <>{text}</>;
   return (
-    <Link to={`/policies/${encodeURIComponent(source.name)}`} className="text-primary underline underline-offset-2 [overflow-wrap:anywhere]">
+    <Link to={`/policies/${encodeURIComponent(source.name)}`} className="text-link underline underline-offset-2 [overflow-wrap:anywhere]">
       {text}
     </Link>
   );

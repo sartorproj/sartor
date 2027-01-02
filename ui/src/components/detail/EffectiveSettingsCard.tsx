@@ -60,7 +60,7 @@ export function EffectiveSettingsCard({ settings }: { settings: Schemas['Effecti
             {settings.policies.map((p, i) => (
               <span key={p.name} className="[overflow-wrap:anywhere]">
                 {i > 0 && ', '}
-                <Link to={`/policies/${encodeURIComponent(p.name)}`} className="text-primary underline underline-offset-2">
+                <Link to={`/policies/${encodeURIComponent(p.name)}`} className="text-link underline underline-offset-2">
                   {p.name}
                 </Link>{' '}
                 <span className="text-muted-foreground">({p.priority})</span>

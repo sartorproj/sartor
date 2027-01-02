@@ -68,7 +68,7 @@ export function SartorChangeRow({ change, start }: { change: Schemas['Change']; 
     <li className={row}>
       <When time={change.rolledOutAt ?? change.mergedAt ?? change.createdAt} start={start} />
       <div className="min-w-0 [overflow-wrap:anywhere]">
-        <Link to={`/changes/${encodeURIComponent(change.id)}`} className="font-medium text-primary hover:underline">
+        <Link to={`/changes/${encodeURIComponent(change.id)}`} className="font-medium text-link hover:underline">
           {change.rolledOutAt ? 'Sartor’s change rolled out' : change.mergedAt ? 'Sartor’s change merged' : 'Sartor opened a change'}
           {change.number !== undefined && `, #${change.number}`}
         </Link>

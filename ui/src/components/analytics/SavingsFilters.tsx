@@ -149,7 +149,7 @@ function ValueFacet({
       })}
       {q && matching.length === 0 && <p className="px-1.5 py-1 text-xs text-muted-foreground">No {noun} match</p>}
       {(hidden > 0 || (expanded && !q && known.length > COLLAPSED_VALUES)) && (
-        <button type="button" className="px-1.5 pt-1 text-xs text-primary hover:underline" onClick={() => setExpanded((e) => !e)}>
+        <button type="button" className="px-1.5 pt-1 text-xs text-link hover:underline" onClick={() => setExpanded((e) => !e)}>
           {hidden > 0 ? `Show ${formatCount(hidden)} more` : 'Show fewer'}
         </button>
       )}

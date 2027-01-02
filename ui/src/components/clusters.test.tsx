@@ -52,7 +52,7 @@ const two = [cluster('example-east'), cluster('example-west')];
 describe('ClusterSwitch', () => {
   test('is there from two clusters on', () => {
     expect(html(<ClusterSwitch />)).toBe('');
-    expect(html(<ClusterSwitch />, { clusters: [two[0]] })).toBe('');
+    expect(text(<ClusterSwitch />, { clusters: [two[0]] })).toContain('Sartor');
     expect(text(<ClusterSwitch />, { clusters: two })).toContain('All clusters (2)');
   });
 

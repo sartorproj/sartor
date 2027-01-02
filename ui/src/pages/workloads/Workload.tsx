@@ -74,7 +74,7 @@ function PullRequest({ status }: { status: WorkloadView['tailoring']['status'] }
   );
   if (!url) return pill;
   return (
-    <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+    <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
       {pill}
       <ExternalLink aria-hidden className="size-3.5" />
       <span className="sr-only"> (opens in a new tab)</span>
@@ -182,7 +182,7 @@ function WorkloadProblem({ error, workload, onRetry }: { error: unknown; workloa
           <ul className="mt-1 grid gap-1">
             {error.choices.map((choice) => (
               <li key={choice}>
-                <Link to={withClusters(pathOf(choice), selected)} className="font-mono text-13 text-primary hover:underline">
+                <Link to={withClusters(pathOf(choice), selected)} className="font-mono text-13 text-link hover:underline">
                   {choice}
                 </Link>
               </li>
@@ -230,7 +230,7 @@ function NotFollowed({ workload, settings }: { workload: WorkloadRef; settings: 
       {open.map((c) => (
         <State key={c.id} kind="partial" title={`${changeRequestLabel({ provider: c.provider ?? '', number: c.number ?? 0 })} was open when Sartor last looked`}>
           {coming ? 'Sartor goes on with it once it analyzes the workload.' : "Sartor doesn't follow it any more, so merge or close it yourself."}{' '}
-          <Link to={withClusters(`/changes/${encodeURIComponent(c.id)}`, selected)} className="text-primary hover:underline">
+          <Link to={withClusters(`/changes/${encodeURIComponent(c.id)}`, selected)} className="text-link hover:underline">
             Show the change
           </Link>
         </State>

@@ -23,7 +23,7 @@ export function GPUCard({ report, tailoring }: { report?: DiscoveryReport; tailo
       description="From the last scan. Sartor only reports this: it doesn't change GPU requests, and pull requests don't contain them."
       bodyClassName="p-0"
       actions={
-        <Link to="/discovery" className="text-xs text-primary hover:underline">
+        <Link to="/discovery" className="text-xs text-link hover:underline">
           All GPU workloads
         </Link>
       }
