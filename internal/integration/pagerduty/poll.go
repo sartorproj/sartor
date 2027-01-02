@@ -103,7 +103,9 @@ func (i *instance) pollOpen(ctx context.Context, offset, size int) (page integra
 	}
 	size = min(size, maxOffset-offset)
 	query := url.Values{
+		"date_range": {"all"},
 		"statuses[]": {"triggered", "acknowledged"},
+		"sort_by":    {"created_at:asc"},
 		"limit":      {strconv.Itoa(size)},
 		"offset":     {strconv.Itoa(offset)},
 	}
@@ -181,7 +183,10 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset, size i
 		if entry.CreatedAt.Time != nil && (oldest.IsZero() || entry.CreatedAt.Before(oldest)) {
 			oldest = *entry.CreatedAt.Time
 		}
-		if entry.Incident == nil {
+		if entry.Incident == nil || entry.Incident.Status == "" {
+			if entry.Incident != nil {
+				page.Unreadable++
+			}
 			continue
 		}
 		s, ok := apiSignal(*entry.Incident)
@@ -198,9 +203,6 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset, size i
 		seen[s.Fingerprint] = len(page.Signals)
 		page.Signals = append(page.Signals, s)
 	}
-	if page.Unreadable > 0 && page.Unreadable == len(*answer.Entries) {
-		return page, hosted.ErrAnswer
-	}
 	if !answer.More || len(*answer.Entries) == 0 {
 		return page, nil
 	}
@@ -213,7 +215,7 @@ func (i *instance) pollLogs(ctx context.Context, since time.Time, offset, size i
 		return page, nil
 	}
 	if !oldest.IsZero() {
-		nextUntil := oldest.UTC().Format(time.RFC3339)
+		nextUntil := oldest.Add(time.Second).UTC().Format(time.RFC3339)
 		if nextUntil != until {
 			page.Next = "log:0@" + nextUntil
 		}

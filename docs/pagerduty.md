@@ -40,7 +40,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "https://sartor.example.com/api/
 
 The server has to reach `api.pagerduty.com` (or `api.eu.pagerduty.com` for EU) on port 443.
 
-- **How old, long-open incidents and changes are noticed.** PagerDuty's `/incidents` endpoint filters only by creation time. Each poll therefore lists all currently open incidents (`triggered` and `acknowledged`) from `/incidents`, and then lists overview log entries with embedded incidents from `/log_entries?since=…&is_overview=true&include[]=incidents`. That way, long-open incidents are always seen, and resolutions, merges, reopens, and priority changes on older incidents are caught without re-reading the entire history.
+- **How old, long-open incidents and changes are noticed.** PagerDuty's `/incidents` endpoint filters only by creation time and defaults to one month. Each poll therefore lists all currently open incidents (`triggered` and `acknowledged`) from `/incidents?date_range=all`, and then lists overview log entries with embedded incidents from `/log_entries?since=…&is_overview=true&include[]=incidents`. That way, long-open incidents (including priority updates on them) are always seen, and resolutions, merges, and reopens on older incidents are caught without re-reading the entire history.
 - **The first time**, Sartor reads open incidents and changes from the last 30 days. Set `SARTOR_PAGERDUTY_POLL_LOOKBACK` for more, up to 90 days.
 - **After that**, it reads open incidents and changes since the last poll, page by page. Where it stopped is in the database. After a restart it goes on there, and after an outage it catches up up to 90 days.
 - **With several replicas**, only one of them reads at a time.

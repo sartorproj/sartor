@@ -111,6 +111,8 @@ func TestPoll(t *testing.T) {
 
 	sent := fake.Requests()
 	require.Len(t, sent, 2)
+	assert.Equal(t, "all", sent[0].URL.Query().Get("date_range"))
+	assert.Equal(t, "created_at:asc", sent[0].URL.Query().Get("sort_by"))
 	assert.Equal(t, []string{"triggered", "acknowledged"}, sent[0].URL.Query()["statuses[]"])
 	assert.Equal(t, "true", sent[1].URL.Query().Get("is_overview"))
 	assert.Equal(t, []string{"incidents"}, sent[1].URL.Query()["include[]"])
