@@ -94,7 +94,7 @@ Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working ne
 | Role | Can |
 |------|-----|
 | `viewer` | Read everything except [logs for alerts](agent.md#logs-for-alerts) |
-| `operator` | Also read [logs for alerts](agent.md#logs-for-alerts), and start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), syncs and refreshes of Argo CD applications, and undo, pause or stop [changes without Git](policies.md#changes-without-git) |
+| `operator` | Also read [logs for alerts](agent.md#logs-for-alerts), and start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), syncs and refreshes of Argo CD applications, undo, pause or stop [changes without Git](policies.md#changes-without-git), ask for the plan of a [node to empty](consolidation.md#emptying-nodes) and stop it, and open pull requests for blockers |
 | `admin` | Also change [policies](policies.md), read the [audit events](webhooks.md#audit-events), manage [webhooks](webhooks.md), clusters and [access rules](#access-rules) |
 
 The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):

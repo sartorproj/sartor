@@ -119,6 +119,17 @@ SARTOR_TEST_KUBECONFIG=/tmp/kubeconfig go test -v -run TestReal ./internal/agent
 
 Without `SARTOR_TEST_KUBECONFIG` they are skipped. CI runs them with the oldest and the newest version that kind has.
 
+### Emptying Nodes
+
+The tests in `internal/consolidation`, `internal/agent/drain` and `cmd/server` cover each reason that keeps a node, and every step of a drain, with envtest. `TestReal_Drain` starts the real server and agent for a cluster with several nodes. It empties a node, kills the agent and the server on the way, adds pods, changes budgets, and runs a second server with its own agent. It removes node objects and deletes the namespaces `shop`, `sartor-agent` and `sartor-test-other`, so only use a cluster that can be thrown away. It also needs a database, as above:
+
+```bash
+kind create cluster --config test/drain/kind.yaml --kubeconfig /tmp/kubeconfig
+SARTOR_TEST_KUBECONFIG=/tmp/kubeconfig go test -v -timeout 40m -run TestReal_Drain ./cmd/server
+```
+
+With `-short` it leaves out what takes several minutes. Pull requests run it that way, and `main` runs all of it. The autoscaler and the GPU are simulated: the test writes the status of the Cluster Autoscaler, deletes the node object when it is empty, and adds a GPU to the status of a node. So is Karpenter: the test makes a NodePool without a Karpenter.
+
 ### Target Kind Presets
 
 The tests in `internal/targetkind` compare the presets with the operators' own CRDs. `make upstream-crds` downloads the releases pinned in `hack/crds/sources.json` to `bin/crds`; without them these tests are skipped, and `SARTOR_REQUIRE_UPSTREAM_CRDS=1` makes them fail instead. `TestCluster` also needs envtest: it creates the resources in `testdata/samples.yaml` on an API server with those CRDs.
@@ -361,7 +372,7 @@ for _, tt := range tests {
 | Only documentation or the skill | The tests that read them |
 | Only `ui/` | Lint, types, unit and browser tests, and the image of the UI |
 | Only Go tests | Generated files, lint, unit tests and builds |
-| Code, or a file that no rule knows | Also the images, the real tools and the security scans, and the real cluster if `internal/agent/apply` uses the code |
+| Code, or a file that no rule knows | Also the images, the real tools and the security scans, the real cluster if `internal/agent/apply` uses the code, and a cluster with several nodes if it is about emptying nodes |
 | `ci.yml`, and the scripts and actions that several workflows share | Everything |
 
 On `main`, CI compares with the last commit that passed. When several commits wait, only the newest is checked, together with the changes of the others. `test/workflows` tests these rules. To see what your branch runs:

@@ -32,7 +32,7 @@ Sartor looks at how much CPU and memory your workloads really use, recommends re
 - **CPU and memory** for Deployments, StatefulSets, DaemonSets and the [resources of common operators](docs/target-kinds.md), such as Argo Rollouts, CloudNativePG and Strimzi. Choose a [strategy](docs/recommendation-strategies.md): percentile, or a forecast with DSP or ARIMA.
 - **[Jobs](docs/target-kinds.md#jobs)**: CronJobs, Jobs and KEDA ScaledJobs are sized from the highest usage of their last runs.
 - **[GPUs](docs/gpu.md)**: how NVIDIA GPUs are used, and which nodes could go or be smaller. Report only.
-- **[Nodes that can't be removed](docs/consolidation.md)**: what keeps Karpenter or the Cluster Autoscaler from removing a node, and what the node costs. Report only.
+- **[Nodes that can't be removed](docs/consolidation.md)**: what keeps Karpenter or the Cluster Autoscaler from removing a node, and what the node costs. If you turn it on, Sartor [empties such nodes](docs/consolidation.md#emptying-nodes) after an approval.
 - **Careful by design**: workloads with OOM kills or CPU throttling are never made smaller, each recommendation has a [confidence](docs/configuration.md#confidence), and values respect runtime heap limits, LimitRanges and your own [limits](docs/policies.md#guardrails).
 - **[Forecast for KEDA](docs/configuration.md#forecasting-the-load)**: shows whether starting pods before a daily or weekly peak would help. If you want, a pull request adds a trigger, and KEDA [scales ahead](docs/configuration.md#scaling-on-the-forecast) of the CPU load. It can only add pods.
 

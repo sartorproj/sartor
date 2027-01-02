@@ -19,7 +19,7 @@ resources:
 #- config_role.yaml
 # Uncomment this together with --allow-pod-logs.
 #- logs_role.yaml
-# --collect-nodes needs nodes_role.yaml, and --apply-namespaces needs apply_policy.yaml and
+# --collect-nodes needs nodes_role.yaml, --drain-nodes needs drain_role.yaml too, and --apply-namespaces needs apply_policy.yaml and
 # apply_role.yaml. They have to be applied by themselves.
 images:
 - name: agent

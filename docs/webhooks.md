@@ -80,6 +80,11 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `change.failed`, `change.superseded` | The agent refused it or doesn't go on, or the workload got other values |
 | `change.undo`, `change.undone` | Somebody asked to undo a change, or Sartor did because the workload got worse, and it is done |
 | `changes.pause`, `changes.stop`, `changes.resume` | All changes of the agent in a cluster or a namespace were paused, stopped, or go on. Also when the agent paused them by itself after it had to undo several, and when somebody did it in the cluster. `details.inCluster` is true then |
+| `drain.settings` | An admin changed whether and how nodes of a cluster are [emptied](consolidation.md#emptying-nodes). `details` has the settings, and `was` the mode before |
+| `drain.request` | Somebody asked for the plan of a node |
+| `drain.starting` | The agent is about to be asked to empty a node. `details.approvedBy` says who approved it, and `digest` which plan. The result is `started`, and webhooks don't get it |
+| `drain.started`, `drain.ended` | The agent has begun, and it is over. `details` has the `result`, the `reason` and how many pods were `evicted` |
+| `drain.stop` | Somebody stopped it or withdrew the plan, or Sartor did because changes are paused |
 | `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later or changes, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP or for an alert, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.

@@ -28,6 +28,8 @@ export interface Scenario {
   recommends?: boolean;
   /** The clusters whose agents may apply changes without Git. */
   applies?: string[];
+  /** What happens to the nodes of a cluster. In all others nothing is emptied. */
+  drains?: Record<string, 'waits' | 'runs' | 'away' | 'dryRun' | 'held'>;
   /** Each cluster has something else that goes wrong only in a large installation. */
   trouble?: boolean;
   /** From before it said what it can do: no alerts and no integrations. */
@@ -92,6 +94,9 @@ export const SCENARIOS = {
   nodb: { ...full, description: 'A server without a database', clusters: ['prod-east'], database: 'none' },
   applying: { ...person, description: 'Two agents apply changes without Git, and one waits for an approval', applies: ['prod-east', 'staging'] },
   'applying-viewer': { ...person, description: 'The same, for someone who may only look', applies: ['prod-east', 'staging'], caller: session([{ role: 'viewer' }], [SHOP]) },
+  draining: { ...person, description: 'A plan to empty a node waits for an approval, a node is being emptied, and one cluster only shows plans', drains: { 'prod-east': 'waits', 'prod-west': 'runs', staging: 'dryRun' } },
+  'draining-viewer': { ...person, description: 'The same, for someone who may only look', drains: { 'prod-east': 'waits', 'prod-west': 'runs', staging: 'dryRun' }, caller: session([{ role: 'viewer' }], [SHOP]) },
+  'draining-trouble': { ...person, description: 'The agent is away while it empties a node, and another cluster is paused after pods did not get ready', drains: { 'prod-west': 'away', 'prod-east': 'held' } },
   viewer: { ...full, description: 'Someone who may only look', caller: caller('viewer') },
   limited: { ...full, description: 'A key for one of the clusters', clusters: ['prod-west'], caller: caller('admin', ['prod-west']) },
   namespace: { ...full, description: 'A key for one namespace', clusters: ['prod-east'], namespaces: ['shop'], caller: caller('operator', ['prod-east'], ['shop']) },

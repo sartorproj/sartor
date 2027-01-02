@@ -1,0 +1,59 @@
+# What --drain-nodes needs besides the permissions in nodes_role.yaml, and nothing else does.
+# With it the agent can cordon a node and ask Kubernetes to evict a pod, which respects every
+# PodDisruptionBudget. It can't delete a pod or a node. Apply it with "kubectl apply -f".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent-drain
+rules:
+# For the cordon, and the label that says that it is from Sartor.
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [patch]
+- apiGroups: [""]
+  resources: [pods/eviction]
+  verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sartor-agent-drain
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent-drain
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent
+---
+# The Lease sees to it that only one agent of the cluster drains, also if there are several
+# servers, and has what the next agent needs to take a drain back.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sartor-agent-drain
+  namespace: kube-system
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  resourceNames: [sartor-consolidation]
+  verbs: [get, update]
+# A permission to create can't be limited to a name.
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-agent-drain
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sartor-agent-drain
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent

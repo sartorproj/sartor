@@ -305,6 +305,9 @@ func Ask(ctx context.Context, tx pgx.Tx, c *history.Change, content Content, by 
 	return r, r.record(ctx, tx, c, audit.ApprovalRequested, details)
 }
 
+// detailDigest is in the details of events.
+const detailDigest = "digest"
+
 // ApproveItself approves r, which is pending, for a policy that lets the agent apply what Sartor
 // recommends automatically. again is when it is tried again, if this try doesn't use it.
 func (r *Request) ApproveItself(ctx context.Context, tx pgx.Tx, again time.Duration) error {
@@ -333,7 +336,7 @@ func (r *Request) details() map[string]any {
 	}
 	c := r.Content
 	details := map[string]any{
-		"digest": r.Digest, "applyWith": c.ApplyWith,
+		detailDigest: r.Digest, "applyWith": c.ApplyWith,
 		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names, "ruleChanges": c.Edits,
 	}
 	if c.Edits == nil {
@@ -465,7 +468,7 @@ func (r *Request) Use(ctx context.Context, tx pgx.Tx, job history.JobRef) error 
 		return ErrDecided
 	}
 	r.State = Used
-	return history.Release(ctx, tx, job, map[string]any{"approvedBy": r.DecidedBy, "digest": r.Digest})
+	return history.Release(ctx, tx, job, map[string]any{"approvedBy": r.DecidedBy, detailDigest: r.Digest})
 }
 
 // Moved gives the used approvals of a change to the one whose open pull request got the values.
@@ -601,7 +604,7 @@ func Sweep(ctx context.Context, db *database.DB) error {
 		err := rows.Scan(&id)
 		changes = append(changes, id)
 		return err
-	}, `SELECT change_id FROM approvals a WHERE state IN ('pending', 'approved') AND (expires_at <= now()
+	}, `SELECT change_id FROM approvals a WHERE workload_id IS NOT NULL AND state IN ('pending', 'approved') AND (expires_at <= now()
 			OR NOT EXISTS (SELECT FROM change_proposals WHERE id = a.change_id)
 			OR state = 'approved' AND decided_at <= (SELECT approvals_ended_at FROM sign_in))
 		ORDER BY id LIMIT 500`)

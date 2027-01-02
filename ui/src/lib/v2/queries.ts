@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, queryOptions, skipToken } from '@tanstack/react-query';
 import { agentIsAsked } from '../applying';
+import { isMoving } from '../draining';
 import type { WorkloadRef } from '../paths';
 import type { WorkloadFilters } from '../workloadQuery';
 import { apiV2, type AlertFilters, type AuditFilters, type BlockerFilters, type ChangeFilters, type IncidentFilters, type NodeFilters, type RecordedFilters } from './api';
@@ -254,6 +255,14 @@ export const nodesQuery = (filters: NodeFilters) =>
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextPageToken,
     refetchInterval: SERVER_MS,
+    retry: retryUnlessFinal,
+  });
+
+export const drainingQuery = (cluster: string) =>
+  queryOptions({
+    queryKey: ['v2', 'draining', cluster],
+    queryFn: () => apiV2.getDraining(cluster),
+    refetchInterval: (query) => (query.state.data && isMoving(query.state.data) ? AGENT_MS : REFRESH_MS),
     retry: retryUnlessFinal,
   });
 

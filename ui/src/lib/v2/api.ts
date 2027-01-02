@@ -415,6 +415,23 @@ export const apiV2 = {
 
   listNodes: (filters: NodeFilters, pageToken?: string) => unwrap(v2.GET('/consolidation/nodes', { params: { query: { ...filters, pageSize: 50, pageToken } } })),
 
+  /** What is emptied in a cluster, what would be, and the settings of that. */
+  getDraining: (cluster: string) => unwrap(v2.GET('/clusters/{cluster}/draining', { params: { path: { cluster } } })),
+
+  putDraining: (cluster: string, body: Schemas['DrainingSettings']) => unwrap(v2.PUT('/clusters/{cluster}/draining', { params: { path: { cluster } }, body })),
+
+  /** Asks for the plan of one node. Without somebody who approves it, nothing happens. */
+  requestDrain: (cluster: string, node: string) => unwrap(v2.POST('/clusters/{cluster}/drains', { params: { path: { cluster } }, body: { node } })),
+
+  approveDrain: (cluster: string, drain: string, body: { digest: string; comment?: string }) => unwrap(v2.POST('/clusters/{cluster}/drains/{drain}/approve', { params: { path: { cluster, drain } }, body })),
+
+  rejectDrain: (cluster: string, drain: string, body: { digest: string; comment: string }) => unwrap(v2.POST('/clusters/{cluster}/drains/{drain}/reject', { params: { path: { cluster, drain } }, body })),
+
+  stopDrain: (cluster: string, drain: string, message?: string) => unwrap(v2.POST('/clusters/{cluster}/drains/{drain}/stop', { params: { path: { cluster, drain } }, body: message ? { message } : {} })),
+
+  /** Opens a pull request that ends a blocker, or returns the one that is open for that. */
+  proposeBlockerFix: (cluster: string, body: Schemas['BlockerFixRequest']) => unwrap(v2.POST('/clusters/{cluster}/blocker-fixes', { params: { path: { cluster } }, body })),
+
   listFitProfiles: (clusters: string[] = [], namespaces: string[] = []) =>
     unwrap(v2.GET('/fit-profiles', { params: { query: { cluster: clusters, namespace: namespaces } } })),
 

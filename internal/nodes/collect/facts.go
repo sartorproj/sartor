@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -98,6 +99,9 @@ type builder struct {
 	allSelectors []podSelector
 
 	budgets []budget
+	// identify also keeps the UIDs and versions of nodes and pods.
+	identify bool
+	replaced func(*corev1.Pod) *corev1.Pod
 }
 
 type ownerKey struct{ namespace, group, kind, name string }
@@ -263,6 +267,9 @@ func (b *builder) addPod(p *corev1.Pod) {
 		Gated: len(p.Spec.SchedulingGates) > 0, Static: p.Annotations[corev1.MirrorPodAnnotationKey] != "",
 		LabelGroup: group, Budgets: b.allGroups[group-1].budgets,
 	}
+	if b.identify {
+		out.Uid, out.ResourceVersion = string(p.UID), p.ResourceVersion
+	}
 	switch p.Status.Phase {
 	case corev1.PodPending:
 		out.Phase = agentv1.PodPhase_POD_PHASE_PENDING
@@ -285,14 +292,35 @@ func (b *builder) addPod(p *corev1.Pod) {
 		}
 	}
 	shape := b.shape(p, controller)
-	data, _ := nodes.Marshal(shape) // It can only fail because of a string.
-	key := sha256.Sum256(data)
-	if out.Shape = b.shapes[key]; out.Shape == 0 {
-		out.Shape = int32(len(b.shapes) + 1)
-		b.shapes[key] = out.Shape
-		b.piece.Shapes = append(b.piece.Shapes, shape)
+	out.Shape = b.number(shape)
+	if b.replaced != nil {
+		if next := b.replaced(p); next != nil {
+			other := proto.CloneOf(shape)
+			other.Requests = requests(next)
+			if out.Replacement = b.number(other); out.Replacement == out.Shape {
+				out.Replacement = 0
+			}
+		}
 	}
 	b.piece.Pods = append(b.piece.Pods, out)
+}
+
+func (b *builder) number(shape *agentv1.PodShape) int32 {
+	data, _ := nodes.Marshal(shape) // It can only fail because of a string.
+	key := sha256.Sum256(data)
+	n := b.shapes[key]
+	if n == 0 {
+		n = int32(len(b.shapes) + 1)
+		b.shapes[key] = n
+		b.piece.Shapes = append(b.piece.Shapes, shape)
+	}
+	return n
+}
+
+func requests(p *corev1.Pod) map[string]int64 {
+	return quantities(resource.PodRequests(p, resource.PodResourcesOptions{
+		UseStatusResources: true, InPlacePodLevelResourcesVerticalScalingEnabled: true,
+	}))
 }
 
 func (b *builder) node(name string) int32 {
@@ -336,14 +364,34 @@ func (b *builder) owner(p *corev1.Pod, controller *metav1.OwnerReference) int32 
 	if n := b.owners[key]; n > 0 {
 		return n
 	}
-	out := &agentv1.PodOwner{
-		Group: group, Kind: controller.Kind, Name: controller.Name,
-		WorkloadGroup: group, WorkloadKind: controller.Kind, WorkloadName: controller.Name,
+	out := &agentv1.PodOwner{Group: group, Kind: controller.Kind, Name: controller.Name}
+	out.WorkloadGroup, out.WorkloadKind, out.WorkloadName = workloadOf(p, controller)
+	n := int32(len(b.owners) + 1)
+	b.owners[key] = n
+	b.piece.Owners = append(b.piece.Owners, out)
+	return n
+}
+
+// WorkloadOf returns what a user would change to change a pod, such as the Deployment of its
+// ReplicaSet, or nothing for one without a controller.
+func WorkloadOf(p *corev1.Pod) (group, kind, name string) {
+	controller := metav1.GetControllerOf(p)
+	if controller == nil {
+		return "", "", ""
 	}
-	made := func(hashLabel, group, kind string) {
+	return workloadOf(p, controller)
+}
+
+func workloadOf(p *corev1.Pod, controller *metav1.OwnerReference) (group, kind, name string) {
+	group, _, found := strings.Cut(controller.APIVersion, "/")
+	if !found {
+		group = ""
+	}
+	kind, name = controller.Kind, controller.Name
+	made := func(hashLabel, madeGroup, madeKind string) {
 		if hash := p.Labels[hashLabel]; hash != "" {
-			if name, ok := strings.CutSuffix(controller.Name, "-"+hash); ok && name != "" {
-				out.WorkloadGroup, out.WorkloadKind, out.WorkloadName = group, kind, name
+			if of, ok := strings.CutSuffix(controller.Name, "-"+hash); ok && of != "" {
+				group, kind, name = madeGroup, madeKind, of
 			}
 		}
 	}
@@ -352,14 +400,11 @@ func (b *builder) owner(p *corev1.Pod, controller *metav1.OwnerReference) int32 
 		made(appsv1.DefaultDeploymentUniqueLabelKey, groupApps, "Deployment")
 		made("rollouts-pod-template-hash", groupArgo, "Rollout")
 	case group == groupBatch && controller.Kind == "Job":
-		if name := cronJobOf(controller.Name, p.CreationTimestamp.Time); name != "" {
-			out.WorkloadKind, out.WorkloadName = "CronJob", name
+		if of := cronJobOf(controller.Name, p.CreationTimestamp.Time); of != "" {
+			kind, name = "CronJob", of
 		}
 	}
-	n := int32(len(b.owners) + 1)
-	b.owners[key] = n
-	b.piece.Owners = append(b.piece.Owners, out)
-	return n
+	return group, kind, name
 }
 
 // cronJobOf returns the CronJob that made a Job, or an empty string. The name of
@@ -383,9 +428,7 @@ func cronJobOf(job string, created time.Time) string {
 func (b *builder) shape(p *corev1.Pod, controller *metav1.OwnerReference) *agentv1.PodShape {
 	spec := &p.Spec
 	out := &agentv1.PodShape{
-		Requests: quantities(resource.PodRequests(p, resource.PodResourcesOptions{
-			UseStatusResources: true, InPlacePodLevelResourcesVerticalScalingEnabled: true,
-		})),
+		Requests:     requests(p),
 		NodeSelector: spec.NodeSelector, Scheduler: spec.SchedulerName, Priority: spec.Priority,
 		ResourceClaims: len(spec.ResourceClaims) > 0, Annotations: keep(p.Annotations, podAnnotations),
 	}
@@ -676,6 +719,9 @@ func (b *builder) addNode(n *corev1.Node) {
 		Name: n.Name, Labels: map[string]string{}, Allocatable: quantities(n.Status.Allocatable),
 		Cordoned: n.Spec.Unschedulable, Created: unix(n.CreationTimestamp), Deleting: n.DeletionTimestamp != nil,
 		VolumeLimits: b.limits[n.Name], Annotations: keep(n.Annotations, nodeAnnotations), Provider: provider,
+	}
+	if b.identify {
+		out.Uid, out.ResourceVersion = string(n.UID), n.ResourceVersion
 	}
 	b.allNodes[b.node(n.Name)-1] = out
 	for k, v := range n.Labels {

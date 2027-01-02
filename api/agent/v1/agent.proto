@@ -10,10 +10,13 @@ syntax = "proto3";
 // Three messages make an agent change pods: ApplyChange, UndoChange and SetBrake. An
 // agent only follows them where that was turned on in its cluster, within its own
 // limits, and never changes anything but the cpu and memory of pods.
+//
+// Two more make it empty a node, StartDrain and StopDrain. See drain.proto.
 package sartor.agent.v1;
 
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "v1/drain.proto";
 import "v1/nodes.proto";
 
 option go_package = "github.com/sartorproj/sartor/api/agent/v1;agentv1";
@@ -77,6 +80,8 @@ message ConnectRequest {
     // Only for a server with the capability recorder.changes/v1. Others don't
     // acknowledge it.
     ChangeBatch change_batch = 12;
+    // It has no number, so a server that doesn't know it ignores it.
+    DrainReport drain_report = 20;
   }
 }
 
@@ -100,6 +105,9 @@ message ConnectResponse {
     UndoChange undo_change = 15;
     SetBrake set_brake = 16;
     Forecasts forecasts = 17;
+    // Only for an agent with the capability drain/v1.
+    StartDrain start_drain = 25;
+    StopDrain stop_drain = 26;
   }
 }
 
@@ -379,6 +387,7 @@ message Query {
     PromQLQuery promql = 2;
     ClickHouseQuery clickhouse = 4;
     PodLogsQuery pod_logs = 5;
+    DrainPlanQuery drain_plan = 10;
   }
   // timeout is how long the server waits.
   google.protobuf.Duration timeout = 3;

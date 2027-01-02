@@ -137,8 +137,12 @@ func TestAttack_NoEvent(t *testing.T) {
 	// It needs a Git server. TestFix_NoEvent has it.
 	tried["proposeAlertFix"] = true
 	// TestAttack_SignIn_NoEvent in cmd/server has the first one and those for signing in, and
-	// TestApprovals_NoEvent there those for approvals. Those of a pull request are tested in internal/fleet.
-	elsewhere := map[string]bool{"endUserSessions": true, "approveChange": true, "rejectChange": true, "openPullRequest": true}
+	// TestApprovals_NoEvent there those for approvals, and TestDraining_NoEvent those for nodes. Those of a
+	// pull request are tested in internal/fleet.
+	elsewhere := map[string]bool{
+		"putDraining": true, "requestDrain": true, "approveDrain": true, "rejectDrain": true, "stopDrain": true, "proposeBlockerFix": true,
+		"endUserSessions": true, "approveChange": true, "rejectChange": true, "openPullRequest": true,
+	}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
 			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || elsewhere[op.OperationID] || tried[op.OperationID],

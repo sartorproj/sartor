@@ -130,6 +130,8 @@ type Place struct {
 	CanMark bool
 	// CanApply tells whether the agent can change the pods of the cluster.
 	CanApply bool
+	// CanDrain tells whether the agent can empty nodes.
+	CanDrain bool
 	// Resize is what the API of the cluster lets the agent do with pods.
 	Resize Resize
 	// ApplyLimits are what the agent allows for a change, or nil if it hasn't said.
@@ -153,6 +155,7 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 			p.ForecastAddress = ""
 		}
 		p.CanMark, p.CanApply = slices.Contains(capabilities, agentlink.CapabilityMark), slices.Contains(capabilities, agentlink.CapabilityApply)
+		p.CanDrain = slices.Contains(capabilities, agentlink.CapabilityDrain)
 		p.Resize = ResizeOf(capabilities)
 		p.CanQuery, p.ClickHouse = canQuery(capabilities), slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 		p.Source = MetricsOf(p.Source, capabilities)

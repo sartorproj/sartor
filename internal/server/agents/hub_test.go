@@ -47,14 +47,17 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/drains"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -111,7 +114,7 @@ func newFixture(t *testing.T, databaseURL string) *fixture {
 
 func (f *fixture) replica(timing timing) *replica {
 	f.t.Helper()
-	h := newHub(Options{Store: f.store, Authority: f.ca, Name: "test", Version: "1.4.0", Log: f.logs.logger()}, timing)
+	h := newHub(Options{Store: f.store, Drains: &drains.Store{DB: f.db}, Authority: f.ca, Name: "test", Version: "1.4.0", Log: f.logs.logger()}, timing)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(f.t, err)
 	ws := tunnel.NewListener()
@@ -1158,6 +1161,71 @@ func TestHub_ChangesWithoutGit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An agent that wasn't installed for it is never asked to empty a node. What one says about its drains
+// is stored.
+func TestHub_Drains(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	a := f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityApply))
+	a.welcome()
+	require.ErrorIs(t, r.hub.StartDrain(t.Context(), "shop", &agentv1.StartDrain{}), ErrNoCapability)
+	require.ErrorIs(t, r.hub.StopDrain(t.Context(), "shop", &agentv1.StopDrain{}), ErrNoCapability)
+	_, err := r.hub.DrainPlan(t.Context(), "shop", &agentv1.DrainPlanQuery{})
+	require.ErrorIs(t, err, ErrNoCapability)
+
+	a = f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityDrain))
+	a.welcome()
+	require.ErrorIs(t, r.hub.ApplyChange(t.Context(), "shop", &agentv1.ApplyChange{}), ErrNoCapability)
+	done := make(chan error, 1)
+	go func() { done <- r.hub.StartDrain(t.Context(), "shop", &agentv1.StartDrain{Drain: "d1"}) }()
+	start := a.receive().GetStartDrain()
+	assert.Equal(t, "d1", start.GetDrain())
+	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: &agentv1.CommandResult{Id: start.GetId(), Error: "no", Refused: true}}})
+	var refused *RefusedError
+	require.ErrorAs(t, <-done, &refused)
+	go func() { done <- r.hub.StopDrain(t.Context(), "shop", &agentv1.StopDrain{Drain: "d1"}) }()
+	stop := a.receive().GetStopDrain()
+	assert.Equal(t, "d1", stop.GetDrain())
+	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: &agentv1.CommandResult{Id: stop.GetId()}}})
+	require.NoError(t, <-done)
+
+	for data, ok := range map[string]bool{`{"nodes": 3, "blocked": []}`: true, `[`: false} {
+		answers := make(chan *consolidation.DrainAnswer, 1)
+		go func() {
+			answer, err := r.hub.DrainPlan(t.Context(), "shop", &agentv1.DrainPlanQuery{})
+			done <- err
+			answers <- answer
+		}()
+		a.answer(a.receive().GetQuery().GetId(), &agentv1.QueryResult{Status: 200, Data: []byte(data), Last: true})
+		err, answer := <-done, <-answers
+		assert.Equal(t, ok, err == nil)
+		if ok {
+			assert.Equal(t, 3, answer.Nodes)
+		}
+	}
+
+	_, err = f.db.Exec(t.Context(), `INSERT INTO node_drains (id, cluster_id, node, state, plan, dry_run, sent_at)
+		SELECT 'd1', id, 'a', 'running', '{"node": "a", "evict": [], "stay": [], "blockers": []}', false, now() FROM clusters`)
+	require.NoError(t, err)
+	now := timestamppb.Now()
+	// PostgreSQL can't keep this one, which mustn't end the connection.
+	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: &agentv1.DrainReport{Drains: []*agentv1.Drain{
+		{Drain: "d1", Node: "a", NodeUid: "uid-a", Digest: "digest", Phase: agentv1.DrainPhase_DRAIN_PHASE_EVICTING, Message: "a\x00b", StartedAt: now, UpdatedAt: now},
+	}}}})
+	require.Eventually(t, func() bool {
+		return strings.Contains(f.logs.String(), "can't keep what the agent said about its drains")
+	}, 10*time.Second, 20*time.Millisecond)
+	a.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_DrainReport{DrainReport: &agentv1.DrainReport{Drains: []*agentv1.Drain{
+		{Drain: "d1", Node: "a", NodeUid: "uid-a", Digest: "digest", Phase: agentv1.DrainPhase_DRAIN_PHASE_ENDED, Result: agentv1.DrainResult_DRAIN_RESULT_REMOVED, StartedAt: now, UpdatedAt: now, EndedAt: now},
+	}}}})
+	store := &drains.Store{DB: f.db}
+	require.Eventually(t, func() bool {
+		d, err := store.Get(t.Context(), "shop", "d1")
+		return err == nil && d != nil && d.EndedAt != nil && d.Result == "removed"
+	}, 10*time.Second, 20*time.Millisecond)
 }
 
 // Forecasts are only for the connection they were made for: another one needs all of them.

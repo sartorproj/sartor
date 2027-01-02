@@ -21,6 +21,7 @@ package consolidation
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -240,6 +241,45 @@ type Fix struct {
 	Text string `json:"text"`
 	// Warning is what can go wrong with it.
 	Warning string `json:"warning,omitempty"`
+	// Git is what Sartor can offer as a pull request, or nil.
+	Git *GitFix `json:"git,omitempty"`
+}
+
+// GitFix is a change of the manifest of a workload, or of its PodDisruptionBudget.
+type GitFix struct {
+	// Annotation is one of the pods of the workload, which gets Value, or goes when that is empty.
+	Annotation string `json:"annotation,omitempty"`
+	Value      string `json:"value,omitempty"`
+	// OneAtATime gives the PodDisruptionBudget maxUnavailable: 1 in place of what it has.
+	OneAtATime bool `json:"oneAtATime,omitempty"`
+}
+
+// gitFix returns how the manifest of the workload of p has to change, or nil when
+// something else has to change.
+func gitFix(code Code, p *pod) *GitFix {
+	if p == nil || p.owner == nil {
+		return nil
+	}
+	switch code {
+	case CodePDBNeverAllows:
+		// Kubernetes needs to know how many replicas a workload wants for maxUnavailable.
+		if slices.Contains(replicated, p.owner.Kind) {
+			return &GitFix{OneAtATime: true}
+		}
+	case CodeDoNotDisrupt:
+		return &GitFix{Annotation: annotationDisrupt}
+	case CodeNotSafeToEvict:
+		return &GitFix{Annotation: annotationSafe}
+	case CodeCustomController, CodeGPU:
+		return &GitFix{Annotation: annotationSafe, Value: yes}
+	case CodeLocalStorage:
+		volumes := localVolumes(p.shape)
+		if listed := p.shape.Annotations[annotationVolumes]; listed != "" {
+			volumes = append(strings.Split(listed, ","), volumes...)
+		}
+		return &GitFix{Annotation: annotationVolumes, Value: strings.Join(volumes, ",")}
+	}
+	return nil
 }
 
 // Reason is why there is no amount.

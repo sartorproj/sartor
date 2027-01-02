@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -78,6 +79,14 @@ type Options struct {
 	Log               logr.Logger
 	// Discovery tells what the API of the cluster has. Without it, everything is there.
 	Discovery Discovery
+	// Drains are the nodes that this agent empties, or nil when it never does.
+	Drains Drains
+}
+
+// Drains knows the nodes that are being emptied. Their pods stay as they are, because they go anyway.
+type Drains interface {
+	// Spare calls fn with the names of these nodes, and no other node is cordoned before it returns.
+	Spare(ctx context.Context, fn func(drained map[string]bool) error) error
 }
 
 // Applier makes the changes. Only one of a cluster may run.
@@ -353,6 +362,11 @@ func (a *Applier) visitWorkload(ctx context.Context, record *autoscalingv1alpha1
 		return false, err
 	}
 	m := a.memory(record.Namespace+"/"+k, entry.Change)
+	if a.Drains != nil {
+		if err := a.Drains.Spare(ctx, func(drained map[string]bool) error { m.drained = drained; return nil }); err != nil {
+			return false, err
+		}
+	}
 	d := step(a.timing, state{
 		now: a.now(), entry: entry, workload: w, memory: m, paused: record.Paused, problem: a.problem(record.Namespace), slot: a.slot(record.Namespace), limits: a.Limits,
 		onlyRunning: a.onlyRunning(),
@@ -461,5 +475,52 @@ func (a *Applier) pauseAfterUndoing(ctx context.Context) {
 		if err != nil {
 			a.Log.Error(err, "Could not pause the changes", "namespace", namespace)
 		}
+	}
+}
+
+// Replaced returns what makes a pod of a workload as that would make it again, as far as that can ask for
+// more than the pod does now. It is nil for a pod that none of the records is about.
+func Replaced(records []autoscalingv1alpha1.AppliedResources) func(kind, name string, p *corev1.Pod) *corev1.Pod {
+	entries := map[string]autoscalingv1alpha1.AppliedWorkload{}
+	for _, r := range records {
+		for k, e := range r.Workloads {
+			if e.Phase == autoscalingv1alpha1.AppliedSuperseded && e.Live == 0 {
+				continue // All its pods have what the workload has now.
+			}
+			if r.Stopped {
+				e = *e.DeepCopy()
+				deactivate(&e)
+			}
+			entries[r.Namespace+"/"+k] = e
+		}
+	}
+	return func(kind, name string, p *corev1.Pod) *corev1.Pod {
+		e, ok := entries[p.Namespace+"/"+key(kind, name)]
+		if !ok {
+			return nil
+		}
+		p = &corev1.Pod{ObjectMeta: p.ObjectMeta, Spec: *p.Spec.DeepCopy()}
+		for i := range p.Spec.Containers {
+			c := &p.Spec.Containers[i]
+			change, ok := e.Containers[c.Name]
+			if !ok {
+				continue
+			}
+			asks := []values{change.Template, *cmp.Or(change.NewPods, &change.Template)}
+			if !final(e.Phase) && e.Phase != autoscalingv1alpha1.AppliedUndoing {
+				asks = append(asks, change.To) // New pods can get that before the node is empty.
+			}
+			for _, v := range asks {
+				for resource, q := range requirements(v).Requests {
+					if have := c.Resources.Requests[resource]; have.Cmp(q) < 0 {
+						if c.Resources.Requests == nil {
+							c.Resources.Requests = corev1.ResourceList{}
+						}
+						c.Resources.Requests[resource] = q
+					}
+				}
+			}
+		}
+		return p
 	}
 }

@@ -198,7 +198,7 @@ func (f *Fleet) withAnalysis(
 			return err
 		})
 		if errors.Is(err, jobs.ErrMissing) {
-			return errors.New("the Tailoring isn't analyzed yet; try again in a minute")
+			return errNotAnalyzed
 		}
 		if !errors.Is(err, jobs.ErrBusy) {
 			return err
@@ -243,6 +243,8 @@ func (f *Fleet) writing(
 
 // errNotSeen starts the error for a workload that is gone.
 var errNotSeen = errors.New("the agent sees no")
+
+var errNotAnalyzed = errors.New("the Tailoring isn't analyzed yet; try again in a minute")
 
 // target returns the workload of t for its annotations, or nil without an agent in its cluster.
 func (a *analysis) target(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (metav1.Object, error) {

@@ -681,6 +681,27 @@ func (e DiscoveryState) Valid() bool {
 	}
 }
 
+// Defines values for DrainMode.
+const (
+	DrainModeDryRun DrainMode = "dryRun"
+	DrainModeOff    DrainMode = "off"
+	DrainModeOn     DrainMode = "on"
+)
+
+// Valid indicates whether the value is a known member of the DrainMode enum.
+func (e DrainMode) Valid() bool {
+	switch e {
+	case DrainModeDryRun:
+		return true
+	case DrainModeOff:
+		return true
+	case DrainModeOn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EvidenceStatus.
 const (
 	EvidenceAgentTooOld  EvidenceStatus = "agentTooOld"
@@ -918,6 +939,30 @@ func (e MetricsSource) Valid() bool {
 	case MetricsAuto:
 		return true
 	case MetricsCentral:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeDrainState.
+const (
+	DrainEnded    NodeDrainState = "ended"
+	DrainPlanned  NodeDrainState = "planned"
+	DrainRunning  NodeDrainState = "running"
+	DrainStarting NodeDrainState = "starting"
+)
+
+// Valid indicates whether the value is a known member of the NodeDrainState enum.
+func (e NodeDrainState) Valid() bool {
+	switch e {
+	case DrainEnded:
+		return true
+	case DrainPlanned:
+		return true
+	case DrainRunning:
+		return true
+	case DrainStarting:
 		return true
 	default:
 		return false
@@ -2175,6 +2220,25 @@ type AutoscalingTargetState string
 // AutoscalingTargetValue One of the two is set.
 type AutoscalingTargetValue = autoscalingv1alpha1.TargetValue
 
+// BlockerFixPullRequest defines model for BlockerFixPullRequest.
+type BlockerFixPullRequest struct {
+	// Created False when it was open already.
+	Created bool   `json:"created"`
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+}
+
+// BlockerFixRequest defines model for BlockerFixRequest.
+type BlockerFixRequest struct {
+	Code   string              `json:"code"`
+	Object ConsolidationObject `json:"object"`
+
+	// Path The YAML file with the manifest, in the same repository. Without it, it is the file in which
+	// Sartor changes the workload. A PodDisruptionBudget is often in another one.
+	Path *string `json:"path,omitempty"`
+}
+
 // Brake A pause or stop.
 type Brake struct {
 	At time.Time `json:"at"`
@@ -3050,6 +3114,63 @@ type ClusterDiscovery struct {
 	Window *string `json:"window,omitempty"`
 }
 
+// ClusterDraining defines model for ClusterDraining.
+type ClusterDraining struct {
+	// CanDrain Whether the agent was installed with the right to empty nodes. Without it nothing is planned.
+	CanDrain bool `json:"canDrain"`
+
+	// CanStart Whether this server can change anything in clusters. Without it, `mode` can't be `on`.
+	CanStart bool   `json:"canStart"`
+	Cluster  string `json:"cluster"`
+
+	// Connected Whether the agent is connected at the moment.
+	Connected bool `json:"connected"`
+
+	// Current The plan that waits or that is being executed. Absent when there is none.
+	Current *NodeDrain `json:"current,omitempty"`
+
+	// Hold Why no node is emptied at the moment although `mode` is `on`. Absent when nothing is in the way.
+	Hold *DrainHold `json:"hold,omitempty"`
+
+	// Last The last ones that ended, the newest first.
+	Last []NodeDrain `json:"last"`
+
+	// Search What the agent said when it last looked for a node that can go.
+	Search     DrainSearch      `json:"search"`
+	Settings   DrainingSettings `json:"settings"`
+	SettingsAt *time.Time       `json:"settingsAt,omitempty"`
+
+	// SettingsBy Who saved the settings last. Absent when nobody has.
+	SettingsBy *AuditActor `json:"settingsBy,omitempty"`
+}
+
+// DrainHold Why no node is emptied at the moment although `mode` is `on`. Absent when nothing is in the way.
+type DrainHold struct {
+	// Code `budget` until fewer nodes were cordoned in the last 24 hours. `notReady` after pods
+	// didn't get ready, until somebody saves the settings. `brake` while the changes in the
+	// cluster, or in a namespace of the plan, are paused or stopped. There can be others.
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// DrainSearch What the agent said when it last looked for a node that can go.
+type DrainSearch struct {
+	// At Absent before the first time.
+	At *time.Time `json:"at,omitempty"`
+
+	// Blocked Nodes that can't go and why, the most expensive ones first, at most 20.
+	Blocked []DrainPlan `json:"blocked"`
+
+	// Error Why there is no answer.
+	Error *string `json:"error,omitempty"`
+
+	// Nodes How many nodes it looked at.
+	Nodes int `json:"nodes"`
+
+	// Wanted The node that somebody has asked for and that has no plan yet.
+	Wanted *string `json:"wanted,omitempty"`
+}
+
 // ClusterList defines model for ClusterList.
 type ClusterList struct {
 	// AgentsUnavailable True while the database is not available. Then no cluster has `agent`, and those without a workload with a Tailoring are missing. `GET /clusters/{cluster}` answers with `database_unavailable` meanwhile.
@@ -3146,6 +3267,9 @@ type ConsolidationBlockerRef = consolidation.BlockerRef
 // somebody seems to expect one.
 type ConsolidationEffect = consolidation.Effect
 
+// ConsolidationFix What somebody could do. Absent when it goes by itself.
+type ConsolidationFix = consolidation.Fix
+
 // ConsolidationNode defines model for ConsolidationNode.
 type ConsolidationNode = consolidation.Node
 
@@ -3159,6 +3283,9 @@ type ConsolidationNodeList struct {
 	// Total How many there are on all pages.
 	Total int `json:"total"`
 }
+
+// ConsolidationNodePrice What the node costs. Absent when that isn't known.
+type ConsolidationNodePrice = consolidation.NodePrice
 
 // ConsolidationObject defines model for ConsolidationObject.
 type ConsolidationObject = consolidation.Object
@@ -3467,6 +3594,103 @@ type DiscoveryState string
 // DiscoveryTotals The sums of the analyzed workloads. Requests that would go down although the
 // confidence is low are in `lowConfidence` only.
 type DiscoveryTotals = scan.Totals
+
+// DrainApproval defines model for DrainApproval.
+type DrainApproval struct {
+	AllowSelf bool              `json:"allowSelf"`
+	Decision  *ApprovalDecision `json:"decision,omitempty"`
+
+	// Digest Send it with the decision.
+	Digest string `json:"digest"`
+
+	// ExpiresAt Absent when it is over.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
+	// showing the right buttons, and everything is checked again.
+	MayDecide        *MayDecide `json:"mayDecide,omitempty"`
+	Message          *string    `json:"message,omitempty"`
+	RequestedAt      time.Time  `json:"requestedAt"`
+	RequesterUnknown bool       `json:"requesterUnknown"`
+
+	// State - `pending`: Somebody has to decide.
+	// - `approved`: Sartor applies it as soon as it can.
+	// - `used`: Sartor began to apply it.
+	// - `rejected`: Somebody decided against it.
+	// - `expired`: Nobody decided in time, or the approval wasn't used in time.
+	// - `ended`: Something else was in the way, and `message` says what: for example new
+	//   values, or that the one who approved can't do it there any more.
+	//
+	// There can be others.
+	State ApprovalState `json:"state"`
+}
+
+// DrainBlocker defines model for DrainBlocker.
+type DrainBlocker = consolidation.DrainBlocker
+
+// DrainMode - `off`: Nothing is planned.
+// - `dryRun`: Plans are only shown. They are what would be executed.
+// - `on`: A plan is executed after somebody has approved it.
+type DrainMode string
+
+// DrainPlan defines model for DrainPlan.
+type DrainPlan = consolidation.DrainPlan
+
+// DrainPod defines model for DrainPod.
+type DrainPod = consolidation.DrainPod
+
+// DrainProgress What the agent reported last.
+type DrainProgress struct {
+	// CordonedAt Absent when the node wasn't cordoned.
+	CordonedAt *time.Time `json:"cordonedAt,omitempty"`
+	Message    *string    `json:"message,omitempty"`
+
+	// Phase `checking`, `cordoning`, `evicting`, `waiting` for the autoscaler, `rollingBack` or `ended`. There can be others.
+	Phase     string             `json:"phase"`
+	Pods      []DrainProgressPod `json:"pods"`
+	StartedAt time.Time          `json:"startedAt"`
+	UpdatedAt time.Time          `json:"updatedAt"`
+}
+
+// DrainProgressPod defines model for DrainProgress.pods.
+type DrainProgressPod struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+
+	// State `waiting`, `evicting`, `gone`, or `ready` when its workload has all its pods again. There can be others.
+	State string `json:"state"`
+}
+
+// DrainRequest defines model for DrainRequest.
+type DrainRequest struct {
+	Node string `json:"node"`
+}
+
+// DrainStopInput defines model for DrainStopInput.
+type DrainStopInput struct {
+	// Message Why.
+	Message *string `json:"message,omitempty"`
+}
+
+// DrainingSettings defines model for DrainingSettings.
+type DrainingSettings struct {
+	// AllowSelfApproval Whether somebody can approve a plan that they asked for.
+	AllowSelfApproval bool `json:"allowSelfApproval"`
+
+	// MaxNodesPerDay How many nodes are cordoned in 24 hours at most. It is always one at a time.
+	MaxNodesPerDay int `json:"maxNodesPerDay"`
+
+	// Mode - `off`: Nothing is planned.
+	// - `dryRun`: Plans are only shown. They are what would be executed.
+	// - `on`: A plan is executed after somebody has approved it.
+	Mode DrainMode `json:"mode"`
+
+	// ReadyTimeoutSeconds How long the pods that replace an evicted one can take to get ready. After that, nothing more is evicted, and no other node is emptied until somebody saves the settings.
+	ReadyTimeoutSeconds int `json:"readyTimeoutSeconds"`
+
+	// RemovalTimeoutSeconds How long the autoscaler can take to remove the empty node. After that it is uncordoned.
+	RemovalTimeoutSeconds int `json:"removalTimeoutSeconds"`
+}
 
 // EffectiveSetting defines model for EffectiveSetting.
 type EffectiveSetting = policies.Setting
@@ -4170,7 +4394,7 @@ type MissingFeature struct {
 	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
 	// `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals`,
 	// `gitWriteback`, `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
-	// `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+	// `alertFixes`, `alertRoutes`, `clusterChanges`, `promotions` or `draining`. There can
 	// be others.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
@@ -4239,6 +4463,68 @@ type NodeCost struct {
 	Capacity ResourceAmounts `json:"capacity"`
 	Hourly   float64         `json:"hourly"`
 	Name     string          `json:"name"`
+}
+
+// NodeDrain defines model for NodeDrain.
+type NodeDrain struct {
+	Approval *DrainApproval `json:"approval,omitempty"`
+
+	// CheckedAt When the agent last found the same plan.
+	CheckedAt time.Time `json:"checkedAt"`
+
+	// DryRun True when it is only shown.
+	DryRun  bool       `json:"dryRun"`
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// Error Why the agent couldn't be asked the last time. It is tried again.
+	Error     *string   `json:"error,omitempty"`
+	ID        string    `json:"id"`
+	Message   *string   `json:"message,omitempty"`
+	Node      string    `json:"node"`
+	Plan      DrainPlan `json:"plan"`
+	PlannedAt time.Time `json:"plannedAt"`
+
+	// Price What the node costs. Absent when that isn't known.
+	Price *ConsolidationNodePrice `json:"price,omitempty"`
+
+	// Progress What the agent reported last.
+	Progress *DrainProgress `json:"progress,omitempty"`
+
+	// Reason Why it didn't get to the end: `changed`, `blocked`, `notReady`, `notRemoved`, `stopped`, `restarted`,
+	// `disconnected`, `takenOver` or `failed`. There can be others.
+	Reason *string `json:"reason,omitempty"`
+
+	// RequestedBy Absent when Sartor proposed it.
+	RequestedBy *AuditActor `json:"requestedBy,omitempty"`
+
+	// Result How it ended:
+	// - `removed`: The autoscaler has removed the node. With the `reason` `notReady`, a workload didn't get its pods back in time.
+	// - `notStarted`: The agent found a reason not to begin, and changed nothing.
+	// - `rolledBack`: The node was uncordoned. Pods that were evicted before stay where they are.
+	// - `left`: The node is as somebody else left it, who cordoned or uncordoned it meanwhile.
+	// - `withdrawn`, `rejected`, `blocked` and `refused`: Nothing was changed.
+	// - `unknown`: The agent doesn't know it any more.
+	//
+	// There can be others.
+	Result *string `json:"result,omitempty"`
+
+	// State `planned`, `starting` once the agent is asked to begin, `running`, or `ended`.
+	State NodeDrainState `json:"state"`
+
+	// Stop Absent unless somebody wants it to stop.
+	Stop *DrainStop `json:"stop,omitempty"`
+}
+
+// NodeDrainState `planned`, `starting` once the agent is asked to begin, `running`, or `ended`.
+type NodeDrainState string
+
+// DrainStop Absent unless somebody wants it to stop.
+type DrainStop struct {
+	At time.Time `json:"at"`
+
+	// By Who did it, as they were called at that time.
+	By      AuditActor `json:"by"`
+	Message *string    `json:"message,omitempty"`
 }
 
 // Override defines model for Override.
@@ -5472,6 +5758,9 @@ type ConsolidationAutoscalerFilter = []ConsolidationAutoscaler
 // ContainerQuery defines model for ContainerQuery.
 type ContainerQuery = string
 
+// DrainPath defines model for DrainPath.
+type DrainPath = string
+
 // IfMatch defines model for IfMatch.
 type IfMatch = string
 
@@ -6315,11 +6604,29 @@ type UndoChangeJSONRequestBody = ChangeUndoInput
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
+// ProposeBlockerFixJSONRequestBody defines body for ProposeBlockerFix for application/json ContentType.
+type ProposeBlockerFixJSONRequestBody = BlockerFixRequest
+
 // CreateBootstrapTokenJSONRequestBody defines body for CreateBootstrapToken for application/json ContentType.
 type CreateBootstrapTokenJSONRequestBody = NewBootstrapToken
 
 // SetBrakeJSONRequestBody defines body for SetBrake for application/json ContentType.
 type SetBrakeJSONRequestBody = BrakeInput
+
+// PutDrainingJSONRequestBody defines body for PutDraining for application/json ContentType.
+type PutDrainingJSONRequestBody = DrainingSettings
+
+// RequestDrainJSONRequestBody defines body for RequestDrain for application/json ContentType.
+type RequestDrainJSONRequestBody = DrainRequest
+
+// ApproveDrainJSONRequestBody defines body for ApproveDrain for application/json ContentType.
+type ApproveDrainJSONRequestBody = ChangeApprovalInput
+
+// RejectDrainJSONRequestBody defines body for RejectDrain for application/json ContentType.
+type RejectDrainJSONRequestBody = ChangeRejectionInput
+
+// StopDrainJSONRequestBody defines body for StopDrain for application/json ContentType.
+type StopDrainJSONRequestBody = DrainStopInput
 
 // PutOverrideJSONRequestBody defines body for PutOverride for application/json ContentType.
 type PutOverrideJSONRequestBody = OverrideInput
@@ -6458,6 +6765,9 @@ type ServerInterface interface {
 	// GetApplying What the agent of a cluster applies, and what holds it up
 	// (GET /clusters/{cluster}/applying)
 	GetApplying(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// ProposeBlockerFix Open a pull request that ends what keeps nodes
+	// (POST /clusters/{cluster}/blocker-fixes)
+	ProposeBlockerFix(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
 	// CreateBootstrapToken Get another bootstrap token for a cluster
 	// (POST /clusters/{cluster}/bootstrap-tokens)
 	CreateBootstrapToken(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
@@ -6467,6 +6777,27 @@ type ServerInterface interface {
 	// SetBrake Pause or stop all changes that the agent applies
 	// (PUT /clusters/{cluster}/brake)
 	SetBrake(w http.ResponseWriter, r *http.Request, cluster ClusterPath, params SetBrakeParams)
+	// GetDraining The nodes that Sartor empties in a cluster, and its settings for that
+	// (GET /clusters/{cluster}/draining)
+	GetDraining(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// PutDraining Change whether and how Sartor empties nodes in a cluster
+	// (PUT /clusters/{cluster}/draining)
+	PutDraining(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// RequestDrain Ask for a plan to empty a node
+	// (POST /clusters/{cluster}/drains)
+	RequestDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// GetDrain A plan to empty a node, and what became of it
+	// (GET /clusters/{cluster}/drains/{drain})
+	GetDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath)
+	// ApproveDrain Let Sartor empty the node
+	// (POST /clusters/{cluster}/drains/{drain}/approve)
+	ApproveDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath)
+	// RejectDrain Keep the node
+	// (POST /clusters/{cluster}/drains/{drain}/reject)
+	RejectDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath)
+	// StopDrain Stop emptying the node
+	// (POST /clusters/{cluster}/drains/{drain}/stop)
+	StopDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath)
 	// GetFitProfile One Fit Profile
 	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
 	GetFitProfile(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace string, name string)
@@ -8546,6 +8877,32 @@ func (siw *ServerInterfaceWrapper) GetApplying(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ProposeBlockerFix operation middleware
+func (siw *ServerInterfaceWrapper) ProposeBlockerFix(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ProposeBlockerFix(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateBootstrapToken operation middleware
 func (siw *ServerInterfaceWrapper) CreateBootstrapToken(w http.ResponseWriter, r *http.Request) {
 
@@ -8660,6 +9017,224 @@ func (siw *ServerInterfaceWrapper) SetBrake(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SetBrake(w, r, cluster, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDraining operation middleware
+func (siw *ServerInterfaceWrapper) GetDraining(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDraining(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDraining operation middleware
+func (siw *ServerInterfaceWrapper) PutDraining(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDraining(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RequestDrain operation middleware
+func (siw *ServerInterfaceWrapper) RequestDrain(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RequestDrain(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDrain operation middleware
+func (siw *ServerInterfaceWrapper) GetDrain(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "drain" -------------
+	var drain DrainPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "drain", r.PathValue("drain"), &drain, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "drain", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDrain(w, r, cluster, drain)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApproveDrain operation middleware
+func (siw *ServerInterfaceWrapper) ApproveDrain(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "drain" -------------
+	var drain DrainPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "drain", r.PathValue("drain"), &drain, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "drain", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApproveDrain(w, r, cluster, drain)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RejectDrain operation middleware
+func (siw *ServerInterfaceWrapper) RejectDrain(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "drain" -------------
+	var drain DrainPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "drain", r.PathValue("drain"), &drain, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "drain", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RejectDrain(w, r, cluster, drain)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StopDrain operation middleware
+func (siw *ServerInterfaceWrapper) StopDrain(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "drain" -------------
+	var drain DrainPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "drain", r.PathValue("drain"), &drain, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "drain", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StopDrain(w, r, cluster, drain)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11998,6 +12573,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/applying", wrapper.GetApplying)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clusters/{cluster}/brake", wrapper.EndBrake)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clusters/{cluster}/brake", wrapper.SetBrake)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/draining", wrapper.GetDraining)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clusters/{cluster}/draining", wrapper.PutDraining)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/drains", wrapper.RequestDrain)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/drains/{drain}", wrapper.GetDrain)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/drains/{drain}/approve", wrapper.ApproveDrain)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/drains/{drain}/reject", wrapper.RejectDrain)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/drains/{drain}/stop", wrapper.StopDrain)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/blocker-fixes", wrapper.ProposeBlockerFix)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workloads", wrapper.ListWorkloads)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}", wrapper.GetWorkload)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings", wrapper.GetEffectiveSettings)
@@ -13846,6 +14429,46 @@ func (response GetApplyingdefaultApplicationProblemPlusJSONResponse) VisitGetApp
 	return err
 }
 
+type ProposeBlockerFixRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Body    *ProposeBlockerFixJSONRequestBody
+}
+
+type ProposeBlockerFixResponseObject interface {
+	VisitProposeBlockerFixResponse(w http.ResponseWriter) error
+}
+
+type ProposeBlockerFix200JSONResponse BlockerFixPullRequest
+
+func (response ProposeBlockerFix200JSONResponse) VisitProposeBlockerFixResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ProposeBlockerFixdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ProposeBlockerFixdefaultApplicationProblemPlusJSONResponse) VisitProposeBlockerFixResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateBootstrapTokenRequestObject struct {
 	Cluster ClusterPath `json:"cluster"`
 	Body    *CreateBootstrapTokenJSONRequestBody
@@ -13956,6 +14579,288 @@ type SetBrakedefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response SetBrakedefaultApplicationProblemPlusJSONResponse) VisitSetBrakeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDrainingRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+}
+
+type GetDrainingResponseObject interface {
+	VisitGetDrainingResponse(w http.ResponseWriter) error
+}
+
+type GetDraining200JSONResponse ClusterDraining
+
+func (response GetDraining200JSONResponse) VisitGetDrainingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDrainingdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetDrainingdefaultApplicationProblemPlusJSONResponse) VisitGetDrainingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDrainingRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Body    *PutDrainingJSONRequestBody
+}
+
+type PutDrainingResponseObject interface {
+	VisitPutDrainingResponse(w http.ResponseWriter) error
+}
+
+type PutDraining200JSONResponse ClusterDraining
+
+func (response PutDraining200JSONResponse) VisitPutDrainingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDrainingdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutDrainingdefaultApplicationProblemPlusJSONResponse) VisitPutDrainingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestDrainRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Body    *RequestDrainJSONRequestBody
+}
+
+type RequestDrainResponseObject interface {
+	VisitRequestDrainResponse(w http.ResponseWriter) error
+}
+
+type RequestDrain202JSONResponse ClusterDraining
+
+func (response RequestDrain202JSONResponse) VisitRequestDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestDraindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RequestDraindefaultApplicationProblemPlusJSONResponse) VisitRequestDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDrainRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Drain   DrainPath   `json:"drain"`
+}
+
+type GetDrainResponseObject interface {
+	VisitGetDrainResponse(w http.ResponseWriter) error
+}
+
+type GetDrain200JSONResponse NodeDrain
+
+func (response GetDrain200JSONResponse) VisitGetDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDraindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetDraindefaultApplicationProblemPlusJSONResponse) VisitGetDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveDrainRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Drain   DrainPath   `json:"drain"`
+	Body    *ApproveDrainJSONRequestBody
+}
+
+type ApproveDrainResponseObject interface {
+	VisitApproveDrainResponse(w http.ResponseWriter) error
+}
+
+type ApproveDrain200JSONResponse ClusterDraining
+
+func (response ApproveDrain200JSONResponse) VisitApproveDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveDraindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ApproveDraindefaultApplicationProblemPlusJSONResponse) VisitApproveDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectDrainRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Drain   DrainPath   `json:"drain"`
+	Body    *RejectDrainJSONRequestBody
+}
+
+type RejectDrainResponseObject interface {
+	VisitRejectDrainResponse(w http.ResponseWriter) error
+}
+
+type RejectDrain200JSONResponse ClusterDraining
+
+func (response RejectDrain200JSONResponse) VisitRejectDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectDraindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RejectDraindefaultApplicationProblemPlusJSONResponse) VisitRejectDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StopDrainRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Drain   DrainPath   `json:"drain"`
+	Body    *StopDrainJSONRequestBody
+}
+
+type StopDrainResponseObject interface {
+	VisitStopDrainResponse(w http.ResponseWriter) error
+}
+
+type StopDrain200JSONResponse ClusterDraining
+
+func (response StopDrain200JSONResponse) VisitStopDrainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StopDraindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response StopDraindefaultApplicationProblemPlusJSONResponse) VisitStopDrainResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -16421,6 +17326,9 @@ type StrictServerInterface interface {
 	// GetApplying What the agent of a cluster applies, and what holds it up
 	// (GET /clusters/{cluster}/applying)
 	GetApplying(ctx context.Context, request GetApplyingRequestObject) (GetApplyingResponseObject, error)
+	// ProposeBlockerFix Open a pull request that ends what keeps nodes
+	// (POST /clusters/{cluster}/blocker-fixes)
+	ProposeBlockerFix(ctx context.Context, request ProposeBlockerFixRequestObject) (ProposeBlockerFixResponseObject, error)
 	// CreateBootstrapToken Get another bootstrap token for a cluster
 	// (POST /clusters/{cluster}/bootstrap-tokens)
 	CreateBootstrapToken(ctx context.Context, request CreateBootstrapTokenRequestObject) (CreateBootstrapTokenResponseObject, error)
@@ -16430,6 +17338,27 @@ type StrictServerInterface interface {
 	// SetBrake Pause or stop all changes that the agent applies
 	// (PUT /clusters/{cluster}/brake)
 	SetBrake(ctx context.Context, request SetBrakeRequestObject) (SetBrakeResponseObject, error)
+	// GetDraining The nodes that Sartor empties in a cluster, and its settings for that
+	// (GET /clusters/{cluster}/draining)
+	GetDraining(ctx context.Context, request GetDrainingRequestObject) (GetDrainingResponseObject, error)
+	// PutDraining Change whether and how Sartor empties nodes in a cluster
+	// (PUT /clusters/{cluster}/draining)
+	PutDraining(ctx context.Context, request PutDrainingRequestObject) (PutDrainingResponseObject, error)
+	// RequestDrain Ask for a plan to empty a node
+	// (POST /clusters/{cluster}/drains)
+	RequestDrain(ctx context.Context, request RequestDrainRequestObject) (RequestDrainResponseObject, error)
+	// GetDrain A plan to empty a node, and what became of it
+	// (GET /clusters/{cluster}/drains/{drain})
+	GetDrain(ctx context.Context, request GetDrainRequestObject) (GetDrainResponseObject, error)
+	// ApproveDrain Let Sartor empty the node
+	// (POST /clusters/{cluster}/drains/{drain}/approve)
+	ApproveDrain(ctx context.Context, request ApproveDrainRequestObject) (ApproveDrainResponseObject, error)
+	// RejectDrain Keep the node
+	// (POST /clusters/{cluster}/drains/{drain}/reject)
+	RejectDrain(ctx context.Context, request RejectDrainRequestObject) (RejectDrainResponseObject, error)
+	// StopDrain Stop emptying the node
+	// (POST /clusters/{cluster}/drains/{drain}/stop)
+	StopDrain(ctx context.Context, request StopDrainRequestObject) (StopDrainResponseObject, error)
 	// GetFitProfile One Fit Profile
 	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
 	GetFitProfile(ctx context.Context, request GetFitProfileRequestObject) (GetFitProfileResponseObject, error)
@@ -17726,6 +18655,39 @@ func (sh *strictHandler) GetApplying(w http.ResponseWriter, r *http.Request, clu
 	}
 }
 
+// ProposeBlockerFix operation middleware
+func (sh *strictHandler) ProposeBlockerFix(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
+	var request ProposeBlockerFixRequestObject
+
+	request.Cluster = cluster
+
+	var body ProposeBlockerFixJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ProposeBlockerFix(ctx, request.(ProposeBlockerFixRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ProposeBlockerFix")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ProposeBlockerFixResponseObject); ok {
+		if err := validResponse.VisitProposeBlockerFixResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // CreateBootstrapToken operation middleware
 func (sh *strictHandler) CreateBootstrapToken(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
 	var request CreateBootstrapTokenRequestObject
@@ -17813,6 +18775,227 @@ func (sh *strictHandler) SetBrake(w http.ResponseWriter, r *http.Request, cluste
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SetBrakeResponseObject); ok {
 		if err := validResponse.VisitSetBrakeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDraining operation middleware
+func (sh *strictHandler) GetDraining(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
+	var request GetDrainingRequestObject
+
+	request.Cluster = cluster
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetDraining(ctx, request.(GetDrainingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDraining")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDrainingResponseObject); ok {
+		if err := validResponse.VisitGetDrainingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutDraining operation middleware
+func (sh *strictHandler) PutDraining(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
+	var request PutDrainingRequestObject
+
+	request.Cluster = cluster
+
+	var body PutDrainingJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutDraining(ctx, request.(PutDrainingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutDraining")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutDrainingResponseObject); ok {
+		if err := validResponse.VisitPutDrainingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RequestDrain operation middleware
+func (sh *strictHandler) RequestDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
+	var request RequestDrainRequestObject
+
+	request.Cluster = cluster
+
+	var body RequestDrainJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RequestDrain(ctx, request.(RequestDrainRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RequestDrain")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RequestDrainResponseObject); ok {
+		if err := validResponse.VisitRequestDrainResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDrain operation middleware
+func (sh *strictHandler) GetDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath) {
+	var request GetDrainRequestObject
+
+	request.Cluster = cluster
+	request.Drain = drain
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetDrain(ctx, request.(GetDrainRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDrain")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDrainResponseObject); ok {
+		if err := validResponse.VisitGetDrainResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApproveDrain operation middleware
+func (sh *strictHandler) ApproveDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath) {
+	var request ApproveDrainRequestObject
+
+	request.Cluster = cluster
+	request.Drain = drain
+
+	var body ApproveDrainJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ApproveDrain(ctx, request.(ApproveDrainRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApproveDrain")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApproveDrainResponseObject); ok {
+		if err := validResponse.VisitApproveDrainResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RejectDrain operation middleware
+func (sh *strictHandler) RejectDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath) {
+	var request RejectDrainRequestObject
+
+	request.Cluster = cluster
+	request.Drain = drain
+
+	var body RejectDrainJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RejectDrain(ctx, request.(RejectDrainRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RejectDrain")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RejectDrainResponseObject); ok {
+		if err := validResponse.VisitRejectDrainResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StopDrain operation middleware
+func (sh *strictHandler) StopDrain(w http.ResponseWriter, r *http.Request, cluster ClusterPath, drain DrainPath) {
+	var request StopDrainRequestObject
+
+	request.Cluster = cluster
+	request.Drain = drain
+
+	var body StopDrainJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StopDrain(ctx, request.(StopDrainRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StopDrain")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StopDrainResponseObject); ok {
+		if err := validResponse.VisitStopDrainResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

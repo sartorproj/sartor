@@ -34,6 +34,8 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
 | `/discovery/workloads`, `/discovery/skipped` | The workloads of the [scans](api-reference.md#discovery-report) with their usage, and those that could not be analyzed |
 | `/consolidation`, `/consolidation/blockers`, `/consolidation/nodes` | [What keeps nodes from being removed](consolidation.md), and what they cost, for clusters whose agent has `--collect-nodes` |
+| `/clusters/{cluster}/draining`, `/clusters/{cluster}/drains/{drain}` | [Emptying nodes](consolidation.md#emptying-nodes): the settings, the plan, its progress and the last ones. `PUT` saves the settings, `POST` to `drains` asks for the plan of a node, and `…/approve`, `…/reject` and `…/stop` decide about it |
+| `POST /clusters/{cluster}/blocker-fixes` | Opens a pull request that ends a [blocker](consolidation.md#fixes-in-git) |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |

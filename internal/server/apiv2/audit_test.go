@@ -371,7 +371,7 @@ func TestViewerWrites(t *testing.T) {
 						path += "?id=x"
 					}
 					code := auth.CodeForbidden
-					if op.OperationID == "approveChange" || op.OperationID == "rejectChange" {
+					if slices.Contains([]string{"approveChange", "rejectChange", "approveDrain", "rejectDrain"}, op.OperationID) {
 						code = auth.CodeSessionRequired // No key can do that, whatever its role is.
 					}
 					c.problemOf(c.sendBody(method, path, body[method], key...), path, http.StatusForbidden, code)

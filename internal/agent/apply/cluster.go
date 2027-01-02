@@ -298,11 +298,27 @@ func (a *Applier) write(ctx context.Context, namespace, k string, e *autoscaling
 				continue
 			}
 		}
-		if err := a.writePod(ctx, k, e, w, m); err != nil {
+		if err := a.spare(ctx, w, undoing || w.back || w.promised, func() error { return a.writePod(ctx, k, e, w, m) }); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const reasonDrained = "NodeDrained"
+
+// spare calls fn, unless a node has begun to be emptied since the step and the pod is there, or
+// would take the room that the pods of that node need. What a pod gets back doesn't wait for that.
+func (a *Applier) spare(ctx context.Context, w podWrite, back bool, fn func() error) error {
+	if a.Drains == nil {
+		return fn()
+	}
+	return a.Drains.Spare(ctx, func(drained map[string]bool) error {
+		if drained[w.pod.Spec.NodeName] || !back && len(drained) > 0 && grows(w.pod, w.next) {
+			return nil // The next step finds that too.
+		}
+		return fn()
+	})
 }
 
 func (a *Applier) writePod(ctx context.Context, k string, e *autoscalingv1alpha1.AppliedWorkload, w podWrite, m *memory) error {

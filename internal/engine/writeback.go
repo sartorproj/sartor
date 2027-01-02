@@ -456,6 +456,22 @@ func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req w
 	recordWrittenChange(&tailoring.Status, req, result, e.Clock())
 }
 
+// PlaceOfObject returns where Git has the workload of a Tailoring, with a branch of its own for a change of
+// another object, or of something else than the resources of that workload. what says what changes.
+func PlaceOfObject(t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, cluster string, object writer.TargetName, what string) (writeback.Request, error) {
+	req, err := buildWriteBackRequest(t, atelier, cluster)
+	if err != nil {
+		return req, err
+	}
+	prefix := ""
+	if ps := atelier.Spec.PRSettings; ps != nil {
+		prefix = ps.BranchPrefix
+	}
+	object.Component = what
+	req.Branch = prefix + branchOf(cmp.Or(cluster, "cluster"), object)
+	return req, nil
+}
+
 // buildWriteBackRequest validates the Tailoring's writeBack spec without contacting
 // Git. cluster is Engine.ClusterName.
 func buildWriteBackRequest(

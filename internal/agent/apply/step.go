@@ -108,6 +108,10 @@ type memory struct {
 	// missing is since when there are too few pods.
 	missing time.Time
 	blocked map[types.UID]block
+	// drained are the nodes that this agent empties now.
+	drained map[string]bool
+	// spared is when a change last waited for that before its first pod.
+	spared time.Time
 	// batch is when pods of a change that is over got its values last.
 	batch time.Time
 	// shown is since when a pod is first seen running with all values that a running pod can get.
@@ -146,6 +150,8 @@ type podWrite struct {
 	next map[string]values
 	// back is true for a change that is taken back.
 	back bool
+	// promised is true for a new pod that only gets what new pods get.
+	promised bool
 }
 
 // decision is what a step wants. undone is true when it takes a change back that nobody
@@ -452,7 +458,7 @@ func (s *stepper) checking() {
 		} else {
 			s.fail(o.reason, o.message)
 		}
-	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
+	case o != nil && s.held() == nil && s.trialOver(e):
 		if s.takePending() {
 			s.set(e.Phase, o.reason, o.message)
 		} else {
@@ -486,10 +492,15 @@ func (s *stepper) takePending() bool {
 		if own, _ := resizedAt(p); own.IsZero() {
 			continue
 		}
+		is, _ := resizing(p)
+		if is != resizeDone && s.memory.drained[p.Spec.NodeName] {
+			took = true // It waits until the pod is gone, or its node isn't emptied any more.
+			continue
+		}
 		if b, known := s.memory.blocked[p.UID]; known && s.now.Before(b.until) {
 			continue
 		}
-		if is, _ := resizing(p); is != resizeDone {
+		if is != resizeDone {
 			reason, message := notDone(p, is)
 			s.takeBack(p, reason, message)
 			took = true
@@ -678,6 +689,8 @@ type progress struct {
 	full []*corev1.Pod
 	live int
 	busy bool
+	// drained is true when pods have to wait because a node is being emptied.
+	drained bool
 	// coming says which pod is missing or isn't ready yet, so that it can perhaps be changed soon.
 	coming string
 	// open is true when a pod is missing, or isn't ready and could perhaps get the values later.
@@ -790,7 +803,7 @@ func (s *stepper) group(can []podWrite) []podWrite {
 // first changes one pod, and lets new ones have the values when that went well.
 func (s *stepper) first(p *progress) {
 	e := &s.decision.entry
-	over := e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost
+	over := s.trialOver(e)
 	switch {
 	case p.busy:
 	case len(p.tried) > 0:
@@ -816,7 +829,7 @@ func (s *stepper) first(p *progress) {
 		}
 		s.pods = []podWrite{s.pick(p)}
 		e.AskedPod = string(s.pods[0].pod.UID)
-	case !s.onlyRunning && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
+	case !s.onlyRunning && !p.drained && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
 		s.activate() // A running pod can never get these values, so there is nothing to try.
 	case over:
 		s.untried(p)
@@ -907,6 +920,11 @@ func (s *stepper) progress(goals map[string]values) progress {
 			s.decision.entry.Untried, s.decision.entry.AskedPod = false, ""
 		}
 		s.noteShown(p, mine, is, next, goals)
+		if s.onDrainedNode(p, is, next) {
+			out.drained = true
+			out.notes.add(reasonDrained, "", p.Name)
+			continue
+		}
 		b, known := s.memory.blocked[p.UID]
 		blocked := known && s.now.Before(b.until)
 		switch {
@@ -939,16 +957,68 @@ func (s *stepper) progress(goals map[string]values) progress {
 			next = out.hold(b, blocked, p.Name, next)
 		}
 		out.notes.addAll(reasons, p.Name)
-		switch {
-		case len(next) > 0 && (ready(p) || !less):
-			out.can = append(out.can, podWrite{pod: p, next: next})
-			out.unasked = out.unasked || !known
-		case !ready(p):
-			out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
-			out.open = out.open || !anyNotPossible(append(reasons, b.reason))
+		s.classifyPod(&out, p, next, reasons, b, known, less)
+	}
+	s.spare(&out)
+	return out
+}
+
+func (s *stepper) classifyPod(out *progress, p *corev1.Pod, next map[string]values, reasons []string, b block, known, less bool) {
+	switch {
+	case s.sparedByDrain(p, next):
+		out.drained = true
+		out.notes.add(reasonDrained, "", p.Name)
+	case len(next) > 0 && (ready(p) || !less):
+		out.can = append(out.can, podWrite{pod: p, next: next, promised: s.promised(p)})
+		out.unasked = out.unasked || !known
+	case !ready(p):
+		out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
+		out.open = out.open || !anyNotPossible(append(reasons, b.reason))
+	}
+}
+
+// spare remembers until when a change had to wait for a drain. The notice is in the record, so that an
+// agent that has started since gives it time too.
+func (s *stepper) spare(p *progress) {
+	told := s.memory.spared.IsZero() && slices.ContainsFunc(s.decision.entry.Notices, func(n autoscalingv1alpha1.AppliedNotice) bool { return n.Reason == reasonDrained })
+	if p.drained || told {
+		s.memory.spared = s.now
+	}
+}
+
+func (s *stepper) trialOver(e *autoscalingv1alpha1.AppliedWorkload) bool {
+	if e.StartedAt == nil || s.trialElapsed(e) < s.firstMost {
+		return false
+	}
+	return s.memory == nil || s.now.Sub(s.memory.spared) >= s.firstMost
+}
+
+func (s *stepper) onDrainedNode(p *corev1.Pod, is resize, next map[string]values) bool {
+	return s.memory.drained[p.Spec.NodeName] && (is != resizeDone || len(next) > 0)
+}
+
+func (s *stepper) sparedByDrain(p *corev1.Pod, next map[string]values) bool {
+	return len(next) > 0 && len(s.memory.drained) > 0 && !s.promised(p) && grows(p, next)
+}
+
+// promised reports whether a pod is new and only waits for what new pods get. The plan of a drain has
+// made room for that.
+func (s *stepper) promised(p *corev1.Pod) bool {
+	return s.onlyRunning && s.decision.entry.Active && s.changedAt(p).IsZero()
+}
+
+// grows reports whether a pod would ask for more.
+func grows(p *corev1.Pod, next map[string]values) bool {
+	have := podValues(p)
+	for name, v := range next {
+		before := requirements(have[name]).Requests
+		for name, q := range requirements(v).Requests {
+			if was := before[name]; q.Cmp(was) > 0 {
+				return true
+			}
 		}
 	}
-	return out
+	return false
 }
 
 // noteRan clears Untried when a pod is known to have the values, in every phase. Checking never
@@ -1110,6 +1180,9 @@ func (s *stepper) undoing() {
 		is, _ := resizing(p)
 		own, _ := resizedAt(p)
 		switch {
+		case s.memory.drained[p.Spec.NodeName] && (is != resizeDone || len(next) > 0):
+			n.add(reasonDrained, "", p.Name)
+			busy = true // Until the pod is gone, or its node isn't emptied any more.
 		case len(next) > 0 && blocked && b.reason == reasonRefused && s.now.Before(b.until):
 			n.add(reasonRefused, b.message, p.Name)
 		case len(next) > 0:
@@ -1442,6 +1515,7 @@ var noteTexts = map[string]string{
 	reasonRefused:         "Kubernetes refused the values.", reasonResizeError: "The node couldn't change the pod.",
 	reasonNoAnswer:    "The node hasn't made the change in time.",
 	reasonOldNode:     "The node can't change a running pod.",
+	reasonDrained:     "Sartor is emptying a node. Until that is over, the pods there stay as they are, and no other pod gets more, because those from that node need the room.",
 	reasonStays:       "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
 	reasonNotRunning:  "The pod isn't running, so it can't be changed.",
 	reasonOthers:      "Somebody else has changed the resources of the pod, so Sartor leaves it as it is.",
@@ -1473,10 +1547,10 @@ func (n *notes) list() []autoscalingv1alpha1.AppliedNotice {
 }
 
 // stuck reports whether pods lack the values for another reason than that they wait for a restart,
-// which is how memory is taken away.
+// which is how memory is taken away, or for a node that is being emptied.
 func (n *notes) stuck() bool {
 	return slices.ContainsFunc(n.all, func(x autoscalingv1alpha1.AppliedNotice) bool {
-		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart
+		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart && x.Reason != reasonDrained
 	})
 }
 

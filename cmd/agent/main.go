@@ -24,6 +24,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"slices"
@@ -53,6 +54,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agent"
 	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/drain"
 	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agent/query"
@@ -85,6 +87,7 @@ type flags struct {
 	clickhouseConfig, clickhouseCreds            string
 	prometheusInsecure, oomPatching              bool
 	collectNodes, measurePodStarts, collectKargo bool
+	drainNodes                                   bool
 	forecastAddr, forecastURL                    string
 	applyNamespaces                              string
 	applyFloor, applyCeiling                     string
@@ -135,6 +138,10 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
+	fs.BoolVar(&f.drainNodes, "drain-nodes", false,
+		"If set, the server can ask the agent to empty a node whose pods fit on others: it cordons the node "+
+			"and evicts its pods one after the other, and the node autoscaler removes it. The agent checks everything itself "+
+			"before each step. Requires --collect-nodes and the permissions in drain_role.yaml.")
 	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
 		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
 			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
@@ -208,6 +215,9 @@ func (f *flags) options() (agent.Options, error) {
 	}
 	if f.identitySecret == "" {
 		return o, errors.New("--identity-secret is empty")
+	}
+	if f.drainNodes && !f.collectNodes {
+		return o, errors.New("--drain-nodes needs --collect-nodes")
 	}
 	if f.recordConfig && !f.recordChanges {
 		return o, errors.New("--record-config needs --record-changes")
@@ -395,12 +405,8 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		return s.Capabilities(), nil
 	}
 
-	if f.collectNodes {
-		reader, err := nodescollect.NewReader(cfg)
-		if err != nil {
-			return err
-		}
-		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+	if err := f.addNodes(mgr, cfg, namespace, applies, &applyOptions, &o); err != nil {
+		return err
 	}
 
 	if f.servesForecasts() {
@@ -497,6 +503,41 @@ func newApplier(
 	options.Client, options.Discovery, options.Log = c, disco, ctrl.Log.WithName("apply")
 	options.ClusterUID, options.KubernetesVersion = o.ClusterUID, o.KubernetesVersion
 	return apply.New(options), nil
+}
+
+// addNodes gives the drainer a client of its own too, because the Lease has to be renewed in time.
+func (f flags) addNodes(
+	mgr manager.Manager, cfg *rest.Config, namespace string, applies bool, a *apply.Options, o *agent.Options,
+) error {
+	if f.collectNodes {
+		reader, err := nodescollect.NewReader(cfg)
+		if err != nil {
+			return err
+		}
+		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+	}
+	if !f.drainNodes {
+		return nil
+	}
+	reader, err := nodescollect.NewReader(cfg)
+	if err != nil {
+		return err
+	}
+	reader.Identify = true
+	cfg = rest.CopyConfig(cfg)
+	cfg.QPS, cfg.Burst, cfg.Timeout = 20, 40, 30*time.Second
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	drainer := drain.New(drain.Options{
+		Client: c, Reader: reader, Applies: applies, ClusterUID: o.ClusterUID,
+		Namespace: namespace, Name: cmp.Or(os.Getenv("POD_NAME"), o.Instance),
+		ID: fmt.Sprintf("%s_%016x", o.Instance, rand.Uint64()), Log: ctrl.Log.WithName("drain"),
+	})
+	o.Drains, a.Drains = drainer, drainer
+	setupLog.Info("Nodes can be drained")
+	return mgr.Add(drainer)
 }
 
 // describeCluster finds out what doesn't change while the agent runs.

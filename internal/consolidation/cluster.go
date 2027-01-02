@@ -82,6 +82,8 @@ type pod struct {
 	owner               *agentv1.PodOwner
 	node                *node
 	amount              []int64
+	// replaced is the amount of the pod that its workload would make in its place, or nil.
+	replaced []int64
 	// movable pods need another place when the node goes.
 	movable bool
 	// expendable pods are placeholders that the Cluster Autoscaler ignores.
@@ -191,6 +193,12 @@ func newCluster(f *agentv1.NodeFacts) *cluster {
 			q.unsure = "its rules are missing in what the agent sent"
 		} else {
 			q.amount, q.shapeNumber = byShape[p.Shape-1], p.Shape
+			if r := at(byShape, p.Replacement); r != nil {
+				q.replaced = make([]int64, len(r))
+				for i := range r {
+					q.replaced[i] = max(r[i], q.amount[i])
+				}
+			}
 		}
 		if q.unsure == "" {
 			q.unsure = c.unsure(q)
@@ -226,6 +234,11 @@ func at[T any](list []T, number int32) T {
 
 // Taints of nodes that are about to go.
 var leaving = []string{"ToBeDeletedByClusterAutoscaler", "karpenter.sh/disrupted", "karpenter.sh/disruption"}
+
+// Leaving tells whether a node is being removed by its autoscaler.
+func Leaving(n *corev1.Node) bool {
+	return n.DeletionTimestamp != nil || slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return slices.Contains(leaving, t.Key) })
+}
 
 func isTarget(n *agentv1.Node) bool {
 	return !n.Unknown && n.Ready && !n.Cordoned && !n.Deleting && !isVirtual(n) &&

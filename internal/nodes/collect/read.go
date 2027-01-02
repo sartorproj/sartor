@@ -109,6 +109,10 @@ type Reader struct {
 	dynamic dynamic.Interface
 	// page is how many objects are asked for at once.
 	page int64
+	// Identify also reads the UIDs and versions of nodes and pods, for a drain.
+	Identify bool
+	// Replaced returns a pod as its workload would make it again, or nil if that is the same.
+	Replaced func(p *corev1.Pod) *corev1.Pod
 }
 
 const (
@@ -251,6 +255,7 @@ type round struct {
 // another attempt can help.
 func (r *Reader) Read(ctx context.Context, kinds []Kind) (*nodes.Snapshot, error) {
 	c := &round{Reader: r, builder: newBuilder(), kinds: kinds, out: nodes.NewWriter()}
+	c.identify, c.replaced = r.Identify, r.Replaced
 	core := r.client.CoreV1()
 	err := c.read(ctx, budgets, pages(r.client.PolicyV1().PodDisruptionBudgets("").List,
 		func(l *policyv1.PodDisruptionBudgetList) []policyv1.PodDisruptionBudget { return l.Items }, c.addBudget))

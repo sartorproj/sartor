@@ -303,3 +303,34 @@ func TestPrepare_FormerIDs(t *testing.T) {
 	assert.Equal(t, migrations(t), number(appliedMigrations))
 	assert.Equal(t, 2, number("SELECT count(*) FROM changes"))
 }
+
+// What a server of the version before has written still works once a drain can be approved too.
+func TestPrepare_ApprovalsBeforeDrains(t *testing.T) {
+	url := databasetest.URL(t)
+	pool, err := pgxpool.New(t.Context(), url)
+	require.NoError(t, err)
+	defer pool.Close()
+	before, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), os.DirFS("migrations"))
+	require.NoError(t, err)
+	_, err = before.UpTo(t.Context(), 24)
+	require.NoError(t, err)
+	const old = `INSERT INTO approvals (change_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
+		SELECT $1, id, 'sha256:1', '{}', '[]', false, false, '1 day', now() + interval '1 day' FROM workloads`
+	_, err = pool.Exec(t.Context(), `INSERT INTO clusters (name) VALUES ('east');
+		INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters`)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), old, "chg_before")
+	require.NoError(t, err)
+
+	db := databasetest.Connect(t, url)
+	assert.Equal(t, migrations(t), count(t, db, appliedMigrations))
+	assert.Equal(t, 1, count(t, db, "SELECT count(*) FROM approvals WHERE state = 'pending' AND workload_id IS NOT NULL AND cluster_id IS NULL"))
+	_, err = db.Exec(t.Context(), old, "chg_rollout")
+	require.NoError(t, err, "a server of the version before still runs during a rollout")
+	const drain = `INSERT INTO approvals (change_id, cluster_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
+		SELECT 'drn_1', cluster_id, %s, 'sha256:1', '{}', '[]', false, false, '1 day', now() + interval '1 day' FROM workloads`
+	_, err = db.Exec(t.Context(), strings.Replace(drain, "%s", "NULL", 1))
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), strings.NewReplacer("%s", "id", "drn_1", "drn_2").Replace(drain))
+	require.ErrorContains(t, err, "check constraint", "it is for a workload or a cluster")
+}

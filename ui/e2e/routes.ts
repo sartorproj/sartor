@@ -28,6 +28,7 @@ export const FOUNDATION_PAGES: Record<string, string> = {
   'left-out': '/workloads/left-out',
   'node-blockers': '/node-blockers',
   nodes: '/node-blockers/nodes',
+  emptying: '/node-blockers/emptying?cluster=prod-east',
   costs: '/savings/costs',
   generator: '/generator',
   access: '/access',
@@ -49,6 +50,7 @@ export const FOUNDATION_PAGES: Record<string, string> = {
 };
 
 export const FOUNDATION_SCENARIOS: Partial<Record<string, ScenarioName>> = {
+  emptying: 'draining',
   people: 'person',
   groups: 'person',
   'personal-tokens': 'person',

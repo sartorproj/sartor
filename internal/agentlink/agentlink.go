@@ -100,6 +100,9 @@ const (
 	CapabilityNewPods = "cluster.new-pods/v1"
 	// CapabilityForecast is that of an agent that answers KEDA with forecasts.
 	CapabilityForecast = "forecast.serve/v1"
+	// CapabilityDrain is that of an agent that can empty a node. It only has it where that
+	// was turned on.
+	CapabilityDrain = "drain/v1"
 )
 
 // PodLogsNotStarted is the message of an agent for a container that has no log, because

@@ -71,6 +71,10 @@ message Node {
   map<string, string> annotations = 11;
   // provider is how the provider ID begins, such as aws.
   string provider = 12;
+  // uid and resource_version are only there when the agent plans to drain a node. They
+  // are never sent.
+  string uid = 13;
+  string resource_version = 14;
 }
 
 message Taint {
@@ -112,6 +116,12 @@ message NodePod {
   // label_group is the same for pods of a namespace with the same labels.
   // PodSelector refers to it.
   int32 label_group = 15;
+  // uid and resource_version are like those of Node.
+  string uid = 16;
+  string resource_version = 17;
+  // replacement is like shape, for the pod that its workload would make in its place. It
+  // is 0 when that is the same, and it is never sent.
+  int32 replacement = 18;
 }
 
 // PodShape is what decides where a pod can run, which many pods have in common.

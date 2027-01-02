@@ -34,7 +34,27 @@ const CODES: Record<Schemas['ConsolidationBlockerCode'], string> = {
   outdatedAnnotation: 'Annotation without effect',
 };
 
-export const blockerTitle = (code: string) => known(CODES, code) ?? code;
+/** What also keeps Sartor from emptying a node, besides what holds it for its autoscaler. */
+const DRAIN_CODES: Record<string, string> = {
+  notReadable: 'Something can’t be read',
+  notManaged: 'No autoscaler would remove it',
+  nodeState: 'Node isn’t in use as usual',
+  otherNode: 'Another node is cordoned or not ready',
+  poolMinimum: 'Pool can’t get smaller',
+  tooBusy: 'Too busy for the autoscaler',
+  nothingToMove: 'Nothing to move',
+  job: 'Pod of a job',
+  localVolume: 'Data on the disk of the node',
+  gpu: 'Pod uses a GPU',
+  podNotReady: 'Pod isn’t ready',
+  podLeaving: 'Pod is being deleted',
+  toleratesCordon: 'Pod comes back to cordoned nodes',
+  agent: 'The agent runs here',
+  noRoom: 'No room on other nodes',
+  notSure: 'Can’t be judged',
+};
+
+export const blockerTitle = (code: string) => known(CODES, code) ?? known(DRAIN_CODES, code) ?? code;
 
 const AUTOSCALERS: Record<Schemas['ConsolidationAutoscaler'], string> = { karpenter: 'Karpenter', clusterAutoscaler: 'Cluster Autoscaler' };
 

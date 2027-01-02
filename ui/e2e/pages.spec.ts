@@ -10,7 +10,7 @@ const PAGES = {
 };
 
 /** Pages that have something to show only where people sign in. */
-const SCENARIOS = { ...FOUNDATION_SCENARIOS, approvals: 'person' } as Partial<Record<string, import('../src/mocks/scenarios').ScenarioName>>;
+const SCENARIOS = { ...FOUNDATION_SCENARIOS, emptying: 'draining', approvals: 'person' } as Partial<Record<string, import('../src/mocks/scenarios').ScenarioName>>;
 
 const VIEWS = (['light', 'dark'] as Theme[]).flatMap((theme) => (Object.keys(SIZES) as Array<keyof typeof SIZES>).map((size) => ({ theme, size })));
 
@@ -56,6 +56,12 @@ const STATES: Array<[name: string, path: string, view: View]> = [
   ['empty-node-blockers', '/node-blockers', { scenario: 'empty' }],
   ['filtered-node-blockers', '/node-blockers?search=nothing-like-this', {}],
   ['nodb-node-blockers', '/node-blockers', { scenario: 'nodb' }],
+  ['emptying-off', '/node-blockers/emptying?cluster=prod-east', {}],
+  ['emptying-runs', '/node-blockers/emptying?cluster=prod-west', { scenario: 'draining' }],
+  ['emptying-dry-run', '/node-blockers/emptying?cluster=staging', { scenario: 'draining' }],
+  ['emptying-clusters', '/node-blockers/emptying', { scenario: 'draining' }],
+  ['emptying-away', '/node-blockers/emptying?cluster=prod-west', { scenario: 'draining-trouble' }],
+  ['emptying-held', '/node-blockers/emptying?cluster=prod-east', { scenario: 'draining-trouble' }],
   ['nodb-policies', '/policies', { scenario: 'nodb' }],
   ['viewer-policies', '/policies', { scenario: 'viewer' }],
   ['viewer-access', '/access', { scenario: 'viewer' }],

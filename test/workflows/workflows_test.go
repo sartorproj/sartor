@@ -56,7 +56,7 @@ func areas(t *testing.T, files ...string) string {
 }
 
 func TestChanges(t *testing.T) {
-	const everything = "docs go product real_cluster ui"
+	const everything = "docs go product real_cluster real_drain ui"
 	// The unit tests have those of the documentation.
 	all := strings.TrimPrefix(everything, "docs ")
 	for _, test := range []struct {
@@ -79,7 +79,9 @@ func TestChanges(t *testing.T) {
 		{"the API", "go product", []string{"api/openapi/v2.yaml"}},
 		{"an image", "go product", []string{"Dockerfile.agent"}},
 		{"changes of pods", "go product real_cluster", []string{"internal/agent/apply/apply.go"}},
-		{"modules", "go product real_cluster", []string{"go.mod", "go.sum"}},
+		{"emptying nodes", "go product real_drain", []string{"internal/agent/drain/step.go", "internal/drains/work.go", "internal/consolidation/drain.go", "config/agent/drain_role.yaml"}},
+		{"a test that empties nodes", "go real_drain", []string{"cmd/server/real_drain_test.go", "test/drain/kind.yaml"}},
+		{"modules", "go product real_cluster real_drain", []string{"go.mod", "go.sum"}},
 		{"manifests", "go product real_cluster", []string{"config/rbac/role.yaml"}},
 		{"CRDs of operators", "go product real_cluster", []string{"hack/crds/sources.json"}},
 		{"make", "go product real_cluster", []string{"Makefile"}},
