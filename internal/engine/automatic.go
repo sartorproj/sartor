@@ -27,22 +27,41 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // AutomaticFailed tells whether the last change was one that the agent applied automatically, and
-// pods couldn't get its values although one pod had shown that they are good. The next one goes
-// to Git then, and doesn't wait for its cooldown. Without a pod that did well with them, Git
-// gets nothing: the agent tries again after the hold for a failure.
+// pods couldn't get its values: some of them, after one had shown that they are good, or all of them,
+// because a resize wasn't possible. The next one goes to Git then, and doesn't wait for its cooldown.
+// When a pod did badly with the values, or the trial was only interrupted, Git gets nothing: the
+// agent tries again after the hold for a failure.
 func AutomaticFailed(s *autoscalingv1alpha1.TailoringStatus) bool {
 	i := slices.IndexFunc(s.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool { return !c.OnlyTrigger() })
 	if i < 0 {
 		return false
 	}
 	a := s.Changes[i].Applied
-	return a != nil && a.Automatic && a.Phase == autoscalingv1alpha1.AppliedFailed && a.TriedAt != nil
+	return a != nil && a.Automatic && a.Phase == autoscalingv1alpha1.AppliedFailed &&
+		(a.TriedAt != nil || a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible)
+}
+
+// untriedWhy says why no pod could try what the next pull request has, or "". It looks past pull
+// requests that weren't merged, because those didn't change any pod either.
+func untriedWhy(s *autoscalingv1alpha1.TailoringStatus) string {
+	for i := range s.Changes {
+		c := &s.Changes[i]
+		if c.OnlyTrigger() || c.Applied == nil && c.State != provider.StateMerged {
+			continue
+		}
+		if a := c.Applied; a != nil && a.Phase == autoscalingv1alpha1.AppliedFailed && a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible {
+			return strings.Join(strings.Fields(strings.TrimPrefix(a.Message, autoscalingv1alpha1.AppliedNoneTried)), " ")
+		}
+		return ""
+	}
+	return ""
 }
 
 // decideForGit decides once more for a change that the agent can't apply automatically to running

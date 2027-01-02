@@ -312,6 +312,17 @@ spec:
                     the values of changes before. Running out of memory always does.
                   format: date-time
                   type: string
+                heldSeconds:
+                  description: |-
+                    HeldSeconds is how long it was held before that. Neither counts towards the time that it
+                    has to find a pod that does well.
+                  format: int64
+                  type: integer
+                heldSince:
+                  description: HeldSince is since when a begun change may not go on,
+                    for example because of a pause.
+                  format: date-time
+                  type: string
                 live:
                   format: int32
                   type: integer
@@ -392,6 +403,11 @@ spec:
                 uid:
                   description: UID is that of the workload.
                   type: string
+                untried:
+                  description: |-
+                    Untried is true from the beginning of a change until a pod runs with its values, however
+                    short that is.
+                  type: boolean
                 wanted:
                   description: |-
                     Wanted is how many pods there should be, and Live how many of them have the

@@ -337,6 +337,10 @@ func (in *AppliedWorkload) DeepCopyInto(out *AppliedWorkload) {
 		in, out := &in.TriedAt, &out.TriedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.HeldSince != nil {
+		in, out := &in.HeldSince, &out.HeldSince
+		*out = (*in).DeepCopy()
+	}
 	if in.EarlierUntil != nil {
 		in, out := &in.EarlierUntil, &out.EarlierUntil
 		*out = (*in).DeepCopy()

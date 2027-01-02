@@ -102,6 +102,13 @@ type AppliedNotice struct {
 	Pods []string `json:"pods,omitempty"`
 }
 
+// AppliedResizeNotPossible is the reason of a change that failed because nodes or Kubernetes didn't
+// let running pods have the values, and no pod ever ran with them.
+const AppliedResizeNotPossible = "ResizeNotPossible"
+
+// AppliedNoneTried begins the message of a change that no pod could try. The cause comes after it.
+const AppliedNoneTried = "No pod could try the values, so new pods don't get them. "
+
 // AppliedWorkload is the last change of a workload.
 type AppliedWorkload struct {
 	// UID is that of the workload.
@@ -121,6 +128,17 @@ type AppliedWorkload struct {
 	// ready. Values that only new pods can get are active before that.
 	// +optional
 	TriedAt *metav1.Time `json:"triedAt,omitempty"`
+	// Untried is true from the beginning of a change until a pod runs with its values, however
+	// short that is.
+	// +optional
+	Untried bool `json:"untried,omitempty"`
+	// HeldSince is since when a begun change may not go on, for example because of a pause.
+	// +optional
+	HeldSince *metav1.Time `json:"heldSince,omitempty"`
+	// HeldSeconds is how long it was held before that. Neither counts towards the time that it
+	// has to find a pod that does well.
+	// +optional
+	HeldSeconds int64 `json:"heldSeconds,omitempty"`
 	// EarlierChange is the id of the change before, as long as new pods still get the
 	// values of that one.
 	// +optional

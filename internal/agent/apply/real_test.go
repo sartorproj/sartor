@@ -640,6 +640,7 @@ func TestReal_FirstPodTrial(t *testing.T) {
 		r.reaches(key, autoscalingv1alpha1.AppliedFirst)
 		untried(r)
 		r.reaches(key, autoscalingv1alpha1.AppliedFailed)
+		assert.Equal(t, notPossibleP, entry(r).Reason)
 		assert.Contains(t, entry(r).Message, "no room")
 		assert.Nil(t, entry(r).ActiveAt)
 		require.NoError(t, r.admin.Delete(t.Context(), &r.running("cart", 1)[0]))

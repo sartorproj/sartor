@@ -162,6 +162,7 @@ func TestAutomaticFailed(t *testing.T) {
 		"no pod could try it":     {because("Incomplete", nil), false},
 		"no pod stayed":           {because("NoPodStayed", nil), false},
 		"the first isn't ready":   {because("NotReady", nil), false},
+		"no resize was possible":  {because(autoscalingv1alpha1.AppliedResizeNotPossible, nil), true},
 		"only some pods have it":  {because("Incomplete", &now), true},
 		"it couldn't begin":       {because("Expired", nil), false},
 		"a final obstacle":        {because("HorizontalPodAutoscaler", nil), false},

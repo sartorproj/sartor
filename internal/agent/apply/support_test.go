@@ -214,7 +214,7 @@ func TestStep_Stuck(t *testing.T) {
 		s.full = true
 		s.run(2 * time.Hour)
 		assert.Equal(t, failed, s.e.Phase)
-		assert.Equal(t, reasonIncomplete, s.e.Reason)
+		assert.Equal(t, notPossibleP, s.e.Reason)
 		assert.False(t, s.e.Active, "nobody has seen a pod with the values")
 		assert.Equal(t, 3, s.count(git))
 	})
@@ -223,7 +223,7 @@ func TestStep_Stuck(t *testing.T) {
 		s.e.Automatic, s.full, s.every = true, true, time.Minute
 		s.run(2 * time.Hour)
 		assert.Equal(t, failed, s.e.Phase)
-		assert.Equal(t, reasonIncomplete, s.e.Reason)
+		assert.Equal(t, notPossibleP, s.e.Reason)
 		assert.False(t, s.e.Active, "new pods don't get what no pod has shown to be good")
 		assert.Equal(t, git, s.fresh())
 	})

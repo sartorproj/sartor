@@ -226,7 +226,7 @@ func (a *Applier) visit(ctx context.Context, namespace string) (busy bool, err e
 		return true, err
 	}
 	if record.Stopped {
-		return false, nil
+		return false, a.hold(ctx, record)
 	}
 	var errs []error
 	for _, k := range inOrder(record.Workloads) {
@@ -240,6 +240,21 @@ func (a *Applier) visit(ctx context.Context, namespace string) (busy bool, err e
 		}
 	}
 	return busy, errors.Join(errs...)
+}
+
+// hold notes that begun changes may not go on while everything is stopped.
+func (a *Applier) hold(ctx context.Context, record *autoscalingv1alpha1.AppliedResources) error {
+	held := false
+	for k, e := range record.Workloads {
+		if e.StartedAt != nil && !final(e.Phase) && e.HeldSince == nil {
+			hold(&e, a.now())
+			record.Workloads[k], held = e, true
+		}
+	}
+	if !held {
+		return nil
+	}
+	return a.save(ctx, record)
 }
 
 // inOrder puts the change first that ends first.

@@ -105,6 +105,8 @@ const NOTICES: Record<string, string> = {
   MemoryWithNextPod: 'Less memory only with new pods',
   NeedsRestart: 'Only with a restart',
   NoRoom: 'No room on the node',
+  Infeasible: 'Never fits on the node',
+  ResizeError: 'The node failed to change the pod',
   NodesNotReadable: "The agent can't see how full the nodes are",
   ChangedByOthers: 'Somebody else changed these pods',
   Refused: 'Refused by the cluster',

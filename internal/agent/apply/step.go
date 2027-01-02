@@ -112,10 +112,6 @@ type memory struct {
 	batch time.Time
 	// shown is since when a pod is first seen running with all values that a running pod can get.
 	shown map[types.UID]time.Time
-	// heldFor is how long a begun change was held back (paused, waiting for a slot or a rollout),
-	// since heldSince when it still is. That time doesn't count towards the hour of the trial.
-	heldFor   time.Duration
-	heldSince time.Time
 }
 
 // block is why a pod isn't tried again until some time.
@@ -174,20 +170,25 @@ func step(t timing, s state) decision {
 	return x.decision
 }
 
-// accountHeld notes how long a begun change can't go on, so that it doesn't count towards its hour.
+// accountHeld notes how long a begun change may not go on, so that it doesn't count towards its
+// hour. A rollout does count: one that never ends would keep the change forever.
 func (s *stepper) accountHeld() {
-	if s.memory == nil {
+	e := &s.decision.entry
+	if s.workload == nil || e.StartedAt == nil || final(e.Phase) {
 		return
 	}
-	e := &s.decision.entry
-	held := e.StartedAt != nil && (s.held() != nil ||
-		e.Phase == autoscalingv1alpha1.AppliedChecking && (e.Reason == reasonBusy || e.Reason == reasonRollout))
-	switch {
-	case held && s.memory.heldSince.IsZero():
-		s.memory.heldSince = s.now
-	case !held && !s.memory.heldSince.IsZero():
-		s.memory.heldFor += s.now.Sub(s.memory.heldSince)
-		s.memory.heldSince = time.Time{}
+	if s.held() != nil || e.Phase == autoscalingv1alpha1.AppliedChecking && e.Reason == reasonBusy {
+		hold(e, s.now)
+	} else if e.HeldSince != nil {
+		e.HeldSeconds += int64(s.now.Sub(e.HeldSince.Time).Seconds())
+		e.HeldSince = nil
+	}
+}
+
+func hold(e *autoscalingv1alpha1.AppliedWorkload, now time.Time) {
+	if e.HeldSince == nil {
+		at := metav1.NewTime(now)
+		e.HeldSince = &at
 	}
 }
 
@@ -196,12 +197,9 @@ func (s *stepper) trialElapsed(e *autoscalingv1alpha1.AppliedWorkload) time.Dura
 	if e.StartedAt == nil {
 		return 0
 	}
-	var held time.Duration
-	if s.memory != nil {
-		held = s.memory.heldFor
-		if !s.memory.heldSince.IsZero() {
-			held += s.now.Sub(s.memory.heldSince)
-		}
+	held := time.Duration(e.HeldSeconds) * time.Second
+	if e.HeldSince != nil {
+		held += s.now.Sub(e.HeldSince.Time)
 	}
 	return max(s.now.Sub(e.StartedAt.Time)-held, 0)
 }
@@ -356,6 +354,9 @@ func (s *stepper) replaced() {
 // fail leaves everything as it is. New pods still get what they got before.
 func (s *stepper) fail(reason, message string) {
 	s.set(autoscalingv1alpha1.AppliedFailed, reason, message)
+	if s.decision.entry.Active {
+		return
+	}
 	s.decision.entry.Notices = slices.DeleteFunc(s.decision.entry.Notices, func(n autoscalingv1alpha1.AppliedNotice) bool {
 		return n.Reason == reasonNextPod || n.Reason == reasonNeedsRestart // New pods don't get them now.
 	})
@@ -440,7 +441,7 @@ func (s *stepper) checking() {
 	case o != nil && o.final:
 		s.fail(o.reason, o.message)
 	case o != nil && s.held() == nil && e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost:
-		s.untried(o.message)
+		s.fail(reasonIncomplete, autoscalingv1alpha1.AppliedNoneTried+o.message)
 	case o != nil:
 		s.set(e.Phase, o.reason, o.message)
 	case s.held() != nil:
@@ -451,7 +452,7 @@ func (s *stepper) checking() {
 		e.PodRevision = s.workload.revision()
 		if e.StartedAt == nil {
 			now := metav1.NewTime(s.now)
-			e.StartedAt = &now
+			e.StartedAt, e.Untried = &now, true
 		}
 		s.set(autoscalingv1alpha1.AppliedFirst, "", "")
 	}
@@ -639,7 +640,11 @@ type progress struct {
 	busy bool
 	// coming says which pod is missing or isn't ready yet, so that it can perhaps be changed soon.
 	coming string
-	notes  notes
+	// open is true when a pod is missing, or isn't ready and could perhaps get the values later.
+	open  bool
+	notes notes
+	// before are the reasons of pods that can be tried again.
+	before notes
 }
 
 // forward gives running pods the values, and watches them.
@@ -757,9 +762,9 @@ func (s *stepper) first(p *progress) {
 		case over && len(waited) > 0:
 			s.fail(reasonNotReady, fmt.Sprintf("The pod %s has the values, but isn't ready. New pods don't get them.", waited[0].Name))
 		}
-	case over && len(p.can) > 0 && p.notes.stuck() && p.notes.cause() != "":
-		s.untried(p.notes.cause())
-	case over && len(p.can) > 0:
+	case over && len(p.can) > 0 && (p.notes.stuck() || e.Untried && p.before.stuck()):
+		s.untried(p)
+	case over && len(p.can) > 0 && (!e.Untried || len(s.memory.blocked) > 0):
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
 		w := p.can[0]
@@ -773,13 +778,18 @@ func (s *stepper) first(p *progress) {
 	case !s.onlyRunning && p.coming == "" && len(p.notes.all) > 0 && !p.notes.stuck():
 		s.activate() // A running pod can never get these values, so there is nothing to try.
 	case over:
-		s.untried(cmp.Or(p.notes.cause(), p.coming, p.notes.first()))
+		s.untried(p)
 	}
 }
 
 // untried ends a change that no pod could try.
-func (s *stepper) untried(cause string) {
-	s.fail(reasonIncomplete, "No pod could try the values, so new pods don't get them. "+cause)
+func (s *stepper) untried(p *progress) {
+	all := notes{all: slices.Concat(p.notes.all, p.before.all)}
+	reason := reasonIncomplete
+	if s.decision.entry.Untried && !p.open && all.onlyNotPossible() {
+		reason = autoscalingv1alpha1.AppliedResizeNotPossible
+	}
+	s.fail(reason, autoscalingv1alpha1.AppliedNoneTried+cmp.Or(all.cause(), p.coming, all.first()))
 }
 
 // prove notes when a pod of this change has run with all values for long enough. A pod that
@@ -814,7 +824,7 @@ func (s *stepper) activate() {
 func (s *stepper) progress(goals map[string]values) progress {
 	var out progress
 	if have := len(s.workload.pods); have < int(s.workload.wanted) {
-		out.coming = fmt.Sprintf("The workload has %d of %d pods.", have, s.workload.wanted)
+		out.coming, out.open = fmt.Sprintf("The workload has %d of %d pods.", have, s.workload.wanted), true
 	}
 	less := lowers(s.decision.entry.Containers)
 	for i := range s.workload.pods {
@@ -825,10 +835,11 @@ func (s *stepper) progress(goals map[string]values) progress {
 		is, since := resizing(p)
 		if mine && is == resizeDone && len(next) == 0 {
 			out.tried = append(out.tried, p)
+			s.decision.entry.Untried = false
 		}
 		s.noteShown(p, mine, is, next, goals)
-		b, blocked := s.memory.blocked[p.UID]
-		blocked = blocked && s.now.Before(b.until)
+		b, known := s.memory.blocked[p.UID]
+		blocked := known && s.now.Before(b.until)
 		switch {
 		case !mine || is == resizeDone:
 			if is == resizeDone && len(next) == 0 && len(reasons) == 0 {
@@ -839,42 +850,76 @@ func (s *stepper) progress(goals map[string]values) progress {
 		case is == resizeImpossible, is == resizeDeferred && s.now.Sub(since) >= s.deferred, is == resizeFailed && s.now.Sub(since) >= s.unready:
 			next = nil
 			if blocked && b.reason == reasonRefused {
-				reasons = append(reasons, reasonStays)
-				break
+				b = block{reason: reasonStays}
+			} else {
+				b.reason, b.message = notDone(p, is)
+				s.takeBack(p, b.reason, b.message)
 			}
-			s.takeBack(p, reasonNoRoom)
-			reasons = append(reasons, reasonNoRoom)
+			out.notes.add(b.reason, b.message, p.Name)
 		case is == resizeGoing && s.now.Sub(own) >= s.starting:
 			reasons, next = append(reasons, reasonNoAnswer), nil
 			if !blocked {
-				s.takeBack(p, reasonNoAnswer)
+				s.takeBack(p, reasonNoAnswer, "")
 			}
 		default:
 			out.busy, next = true, nil
 		}
-		if blocked && len(next) > 0 {
-			out.notes.add(b.reason, b.message, p.Name)
-			next = nil
+		if known && len(next) > 0 {
+			next = out.hold(b, blocked, p.Name, next)
 		}
-		for _, r := range reasons {
-			out.notes.add(r, "", p.Name)
-		}
+		out.notes.addAll(reasons, p.Name)
 		switch {
 		case len(next) > 0 && (ready(p) || !less):
 			out.can = append(out.can, podWrite{pod: p, next: next})
 		case !ready(p):
 			out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
+			out.open = out.open || !anyNotPossible(append(reasons, b.reason))
 		}
 	}
 	return out
 }
 
+// hold notes why a pod couldn't get the values. It returns what it still can get now.
+func (p *progress) hold(b block, blocked bool, pod string, next map[string]values) map[string]values {
+	if blocked {
+		p.notes.add(b.reason, b.message, pod)
+		return nil
+	}
+	p.before.add(b.reason, b.message, pod)
+	return next
+}
+
+// notPossible are the reasons of nodes and of Kubernetes against a change of a running pod. Others, like
+// a node that doesn't answer, can be over the next time.
+var notPossible = map[string]bool{
+	reasonNoRoom: true, reasonInfeasible: true, reasonResizeError: true, reasonStays: true, reasonRefused: true,
+	reasonOldNode: true, reasonNodesHidden: true,
+}
+
+func anyNotPossible(reasons []string) bool {
+	return slices.ContainsFunc(reasons, func(r string) bool { return notPossible[r] })
+}
+
+// notDone returns why the kubelet hasn't made a change.
+func notDone(p *corev1.Pod, is resize) (reason, message string) {
+	switch reason = reasonNoRoom; is {
+	case resizeImpossible:
+		reason = reasonInfeasible
+	case resizeFailed:
+		reason = reasonResizeError
+	}
+	if said := resizeMessage(p); said != "" {
+		message = noteTexts[reason] + " It says: " + said
+	}
+	return reason, message
+}
+
 // takeBack asks for what the pod has, so that a change doesn't happen later.
-func (s *stepper) takeBack(p *corev1.Pod, reason string) {
+func (s *stepper) takeBack(p *corev1.Pod, reason, message string) {
 	if back := actual(p, s.decision.entry.Containers); len(back) > 0 {
 		s.pods = append(s.pods, podWrite{pod: p, next: back, back: true})
 	}
-	s.memory.block(p, reason, "", s.now.Add(s.blocked))
+	s.memory.block(p, reason, message, s.now.Add(s.blocked))
 }
 
 func (m *memory) block(p *corev1.Pod, reason, message string, until time.Time) {
@@ -1173,7 +1218,8 @@ func (s *stepper) podWorse(p *corev1.Pod, since time.Time) *signal {
 	if s.workload.failing[p.Spec.NodeName] {
 		return nil
 	}
-	if is, at := resizing(p); is == resizeFailed && s.now.Sub(at) >= s.unready {
+	// The first pod doesn't have the values then, so there is only the request to take back.
+	if is, at := resizing(p); is == resizeFailed && s.now.Sub(at) >= s.unready && e.Phase != autoscalingv1alpha1.AppliedFirst {
 		return bad(reasonResizeError, fmt.Sprintf("The node can't change the resources of the pod %s.", p.Name))
 	}
 	c := condition(p, corev1.PodReady)
@@ -1269,6 +1315,8 @@ var noteTexts = map[string]string{
 	reasonNextPod:      "Less memory comes with the next new pod, because taking it from a running one can end it.",
 	reasonNeedsRestart: "These values can't be changed without a restart. They come with the next new pod.",
 	reasonNoRoom:       "The node has no room for more.",
+	reasonInfeasible:   "The node can never give the pod the values.",
+	reasonResizeError:  "The node couldn't change the pod.",
 	reasonNoAnswer:     "The node hasn't made the change in time.",
 	reasonOldNode:      "The node can't change a running pod.",
 	reasonStays:        "The node has no room for more, and Kubernetes doesn't let Sartor withdraw the request. The pod gets the values if there is room later.",
@@ -1290,6 +1338,12 @@ func (n *notes) add(reason, message, pod string) {
 	}
 }
 
+func (n *notes) addAll(reasons []string, pod string) {
+	for _, r := range reasons {
+		n.add(r, "", pod)
+	}
+}
+
 func (n *notes) list() []autoscalingv1alpha1.AppliedNotice {
 	slices.SortFunc(n.all, func(a, b autoscalingv1alpha1.AppliedNotice) int { return cmp.Compare(a.Reason, b.Reason) })
 	return n.all
@@ -1300,6 +1354,13 @@ func (n *notes) list() []autoscalingv1alpha1.AppliedNotice {
 func (n *notes) stuck() bool {
 	return slices.ContainsFunc(n.all, func(x autoscalingv1alpha1.AppliedNotice) bool {
 		return x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart
+	})
+}
+
+// onlyNotPossible reports whether pods lack the values only because nodes or Kubernetes don't allow it.
+func (n *notes) onlyNotPossible() bool {
+	return n.stuck() && !slices.ContainsFunc(n.all, func(x autoscalingv1alpha1.AppliedNotice) bool {
+		return !notPossible[x.Reason] && x.Reason != reasonNextPod && x.Reason != reasonNeedsRestart
 	})
 }
 

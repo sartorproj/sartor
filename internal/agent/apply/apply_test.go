@@ -767,6 +767,7 @@ func TestApplier_Stop(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	assert.True(t, w.record("shop").Stopped)
 	assert.Equal(t, n, changed())
+	assert.NotNil(t, w.entry("cart").HeldSince, "the time of the stop counts towards the trial")
 
 	// While both the agent and the server are down.
 	w.patch(theRecord(), `{"stopped":false,"paused":false}`)
@@ -782,6 +783,8 @@ func TestApplier_Stop(t *testing.T) {
 	w.until("cart", done)
 	assert.Equal(t, 12, changed())
 	created(t, w.admin, w.newPod(d), []string{"150m//256Mi/256Mi"}, "c1")
+	assert.Nil(t, w.entry("cart").HeldSince)
+	assert.NotZero(t, w.entry("cart").HeldSeconds)
 
 	// The server can end what it began.
 	assert.NoError(t, a.Brake(t.Context(), brake(agentv1.Brake_BRAKE_STOP, "b2")))
