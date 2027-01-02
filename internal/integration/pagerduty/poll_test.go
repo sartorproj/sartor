@@ -167,3 +167,52 @@ func TestPoll_LargeIncidents(t *testing.T) {
 	_, err = i.Poll(t.Context(), integration.PollFrom{})
 	require.ErrorIs(t, err, integration.ErrRejected)
 }
+
+func TestPoll_PaginationAndCursors(t *testing.T) {
+	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/incidents":
+			_, _ = io.WriteString(w, `{"incidents": [{"id": "P1", "title": "Open", "status": "triggered", "created_at": "2026-03-04T04:00:00Z"}], "more": true}`)
+		case "/log_entries":
+			switch r.URL.Query().Get("offset") {
+			case "0":
+				_, _ = io.WriteString(w, `{"log_entries": [
+					{"created_at": "2026-03-04T05:00:00Z", "incident": {"id": "P2", "title": "Two", "status": "resolved", "created_at": "2026-03-04T04:00:00Z", "last_status_change_at": "2026-03-04T05:00:00Z"}},
+					{"created_at": "2026-03-04T04:59:00Z", "incident": {"id": "P3"}},
+					{"created_at": "2026-03-04T04:58:00Z"},
+					7
+				], "more": true}`)
+			case "9999":
+				_, _ = io.WriteString(w, `{"log_entries": [
+					{"created_at": "2026-03-04T04:30:00Z", "incident": {"id": "P4", "title": "Four", "status": "resolved", "created_at": "2026-03-04T04:00:00Z", "last_status_change_at": "2026-03-04T04:30:00Z"}}
+				], "more": true}`)
+			default:
+				_, _ = io.WriteString(w, `{}`)
+			}
+		}
+	})
+	i.listing.SetLimit(1000)
+	since := *at("2026-03-04T04:00:00Z")
+
+	for _, bad := range []string{"bad", "open:-1", "open:10000", "log:abc", "log:0@not-a-time"} {
+		_, err := i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: bad})
+		require.ErrorIs(t, err, integration.ErrRejected, bad)
+	}
+
+	page, err := i.Poll(t.Context(), integration.PollFrom{Since: since})
+	require.NoError(t, err)
+	assert.Equal(t, "open:1", page.Next)
+
+	page, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: "log:0@2026-03-04T05:05:00Z"})
+	require.NoError(t, err)
+	assert.Equal(t, "log:4@2026-03-04T05:05:00Z", page.Next)
+	assert.Equal(t, 2, page.Unreadable)
+	assert.Len(t, page.Signals, 1)
+
+	page, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: "log:9999"})
+	require.NoError(t, err)
+	assert.Equal(t, "log:0@2026-03-04T04:30:01Z", page.Next)
+
+	_, err = i.Poll(t.Context(), integration.PollFrom{Since: since, Cursor: "log:5"})
+	require.ErrorIs(t, err, integration.ErrUnavailable)
+}
