@@ -73,7 +73,7 @@ Addresses from the deployment keep the rules they have.
 
 **Nobody gets locked out:**
 
-- The one before is kept, and *Go back* turns it on again.
+- The one before is kept, and *Restore the previous version* turns it on again.
 - Whoever turned it on keeps their session, also when they were signed in with the setup code.
 - The setup code works, whatever the provider says. If there is none, step 4 asks for a check that there is another way in: an API key with the role `admin`.
 - Two providers can be on at the same time, for a move from one to the other.

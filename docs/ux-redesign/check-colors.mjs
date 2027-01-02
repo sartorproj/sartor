@@ -48,23 +48,22 @@ function ciede2000([L1, a1, b1], [L2, a2, b2]) {
   return Math.sqrt(l * l + c * c + hh * hh + RT * c * hh);
 }
 
-const TEXT = ['foreground', 'muted-foreground', 'link', 'success', 'warning', 'danger', 'info', 'frees', 'adds'];
-const SURFACES = ['background', 'nav', 'panel', 'popover', 'sunk', 'hover', 'accent', 'primary-soft'];
-const SOFT = ['primary-soft', 'success-soft', 'warning-soft', 'danger-soft', 'info-soft'];
+const TEXT = ['foreground', 'muted-foreground', 'link', 'success', 'warning', 'danger', 'frees', 'adds'];
+const SURFACES = ['background', 'nav', 'panel', 'popover', 'sunk', 'hover', 'accent', 'selected'];
+const SOFT = ['selected', 'success-soft', 'warning-soft', 'danger-soft'];
 const ON_COLOR = [
   ...['primary', 'primary-hover', 'primary-active'].map((b) => ['primary-foreground', b]),
   ...['danger-solid', 'danger-solid-hover'].map((b) => ['danger-foreground', b]),
   ['inverse-foreground', 'inverse'],
-  ['foreground', 'frees-fill'], ['foreground', 'adds-fill'],
-  ...['success', 'warning', 'danger', 'info'].map((t) => [t, `${t}-soft`]),
+  ...['success', 'warning', 'danger'].map((t) => [t, `${t}-soft`]),
   ...SOFT.flatMap((b) => [['foreground', b], ['muted-foreground', b], ['link', b]]),
 ];
 const UI_SURFACES = ['background', 'panel', 'popover', 'sunk'];
-const UI = ['input', 'ring', 'chart-usage', 'chart-now', 'chart-limit', 'chart-bar', 'chart-frees', 'chart-adds', 'success', 'warning', 'danger', 'info'];
-const DECORATION = ['border', 'line', 'chart-grid', 'chart-area', 'frees-fill', 'adds-fill', 'disabled-foreground'];
+const UI = ['input', 'ring', 'chart-usage', 'chart-requested', 'chart-limit', 'chart-bar', 'chart-frees', 'chart-adds', 'success-mark', 'warning-mark', 'danger-mark'];
+const DECORATION = ['border', 'line', 'chart-grid', 'chart-area', 'chart-track', 'disabled-foreground'];
 // Areas and lines that only their colour and a label tell apart, and pairs that always have an icon and a word too.
-const APART = [['chart-frees', 'chart-adds'], ['frees', 'adds'], ['frees-fill', 'adds-fill'], ['chart-usage', 'chart-now'], ['chart-usage', 'frees'], ['chart-usage', 'adds'], ['chart-now', 'frees'], ['chart-now', 'adds'], ['chart-bar', 'chart-now'], ['chart-bar', 'chart-frees'], ['chart-bar', 'chart-adds'], ['chart-usage', 'chart-frees'], ['chart-usage', 'chart-bar']];
-const WITH_ICON = [['success', 'danger'], ['success', 'warning'], ['warning', 'danger'], ['warning', 'adds'], ['link', 'success'], ['link', 'info'], ['chart-now', 'chart-limit'], ['success-soft', 'danger-soft'], ['success-soft', 'warning-soft'], ['warning-soft', 'danger-soft'], ['primary-soft', 'info-soft']];
+const APART = [['chart-frees', 'chart-adds'], ['frees', 'adds'], ['chart-usage', 'chart-requested'], ['chart-usage', 'frees'], ['chart-usage', 'adds'], ['chart-requested', 'frees'], ['chart-requested', 'adds'], ['chart-bar', 'chart-requested'], ['chart-bar', 'chart-frees'], ['chart-bar', 'chart-adds'], ['chart-usage', 'chart-frees'], ['chart-usage', 'chart-bar']];
+const WITH_ICON = [['success', 'danger'], ['success', 'warning'], ['warning', 'danger'], ['warning', 'adds'], ['warning-mark', 'chart-adds'], ['success-mark', 'danger-mark'], ['success-mark', 'warning-mark'], ['warning-mark', 'danger-mark'], ['link', 'success'], ['chart-requested', 'chart-limit'], ['success-soft', 'danger-soft'], ['success-soft', 'warning-soft'], ['warning-soft', 'danger-soft'], ['selected', 'success-soft']];
 const MINIMUM = { text: 4.5, ui: 3, apart: 11 };
 
 let failed = 0;

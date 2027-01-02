@@ -35,15 +35,15 @@ Seen in the running UI with its mock data.
 
 | Journey | Clicks now | new | Words now | new |
 |---------|-----------:|----:|----------:|----:|
-| 1. On-call: why does it fire, and is there a fix? | 1 | 1 | 800 | 250 |
-| 2. Service owner: is it the right size? | 4 | 2 | 1,780 | 610 |
-| 3. Service owner: how was it calculated? | 4 | 4 | 1,780 | 950 |
-| 4. Approver: what changes? | 2 | 2 | 1,690 | 380 |
-| 5. Platform: what saves most in a namespace? | 2 | 2 | 3,180 | 380 |
-| 6. Platform: which fix frees a node? | 1 | 2 | 980 | 260 |
-| 7. Platform: follow more workloads | 3 | 2 | 1,660 | 680 |
-| 8. Admin: connect GitHub | Not in the UI | 2 and the form | | 180 |
-| 9. Admin: turn on sign-in | Not in the UI | 5 and the form | | 470 |
+| 1. On-call: why does it fire, and is there a fix? | 1 | 0 | 798 | 331 |
+| 2. Service owner: is it the right size? | 4 | 2 | 1,786 | 691 |
+| 3. Service owner: how was it calculated? | 4 | 4 | 1,786 | 1,126 |
+| 4. Approver: what changes? | 2 | 1 | 1,694 | 868 |
+| 5. Platform: what saves most in a namespace? | 2 | 2 | 3,205 | 609 |
+| 6. Platform: which fix frees a node? | 1 | 2 | 978 | 548 |
+| 7. Platform: follow more workloads | 3 | 2 | 1,664 | 781 |
+| 8. Admin: connect GitHub | 1, a read-only status | 2 and the form | 575 | 187 |
+| 9. Admin: turn on sign-in | Not in the UI | 5 and the form | | 417 |
 
 Journey 6 needs one click more. In exchange the list shows only what to do, and the panel has the change and the button for the pull request.
 
@@ -51,7 +51,7 @@ Journey 6 needs one click more. In exchange the list shows only what to do, and 
 
 | Step | Page | What it has to answer |
 |------|------|-----------------------|
-| Opens the link in the message | Alert (`20-alert`) | Likely cause and fix, side by side, before anything else |
+| Opens the link in the message, or Home | Alert (`20-alert`), or the same beside the list on Home (`01-home`) | Likely cause and fix, side by side, before anything else |
 | Checks the cause | Same page | Usage, deploys and the alert on one axis |
 | Decides | *Open pull request*, or what to do when it isn't about the size (`27-alert-no-fix`) | What the fix costs, and that an open change should wait |
 
@@ -71,16 +71,16 @@ Journey 6 needs one click more. In exchange the list shows only what to do, and 
 
 | Step | Page | What it has to answer |
 |------|------|-----------------------|
-| Home says that two wait | Home, then Changes | Which ones |
-| Reads one | Change (`17-approval`) | Old and new values next to the use at peak |
-| Checks for surprises | Same page, *Check before you decide* | An alert that is firing, an autoscaler that would act earlier, another workload that changes too |
+| Home says that two wait | Home | Which ones |
+| Reads one | Beside the list (`79-home-approval`), or its page (`17-approval`) | Old and new values next to the use at peak |
+| Checks for surprises | Same page, *Before you decide* | An alert that is firing, an autoscaler that would act earlier, another workload that changes too |
 | Approves | Bar at the bottom | That exactly these values are approved |
 
 **Fails today:** in the list of changes, the name in a row opens the workload and not the change. Only the state leads to the page with the button. That page is 2,038 px high, with the values, their limits and the targets as text.
 
 ### 5. Platform engineer: where is the money?
 
-Savings (`11-savings`), then a tile, then Workloads with that namespace and cluster as the filter. Each number on Savings is such a link, and the list adds up to the same number.
+Savings (`11-savings`), then a namespace in the ranked list, then Workloads with that namespace and cluster as the filter. Each number on Savings is such a link, and the list adds up to the same number.
 
 **Fails today:** the tile filters a table further down on the same page, which the reader has to find.
 
@@ -113,11 +113,11 @@ Workloads, *Follow more* opens a policy for everything that isn't followed (`26-
 
 | Case | What changes | Mockup |
 |------|--------------|--------|
-| One cluster | No switch, no cluster names, no cluster bars | |
-| Many clusters | Problems first, lists with pages, one row for a workload in several clusters | `50`, `51`, `52` |
+| One cluster | No choice of clusters, no cluster names, no list of clusters in Savings | |
+| Many clusters | Problems first, lists that load more when they are scrolled, one row for a workload in several clusters | `50`, `51`, `52` |
 | One namespace | No Nodes, Clusters, Policies or Settings. Totals say what they cover | `53`, `54` |
 | No database | One line on Home. The pages say what they need it for | `55`, `56`, `57` |
 | No alert source | The page offers to connect one | `58` |
 | Nodes, or changes of running pods, not possible | The cluster's page says what is missing | `23-cluster-offline` |
-| Thousands of workloads | The server filters, counts and sorts. The UI loads one page | `50` |
+| Thousands of workloads | The server filters, counts and sorts. The UI loads what is in sight | `50` |
 | Phone | Lists instead of tables, the panel fills the screen | `60` to `65` |

@@ -6,17 +6,16 @@ Made by [`check-colors.mjs`](check-colors.mjs) from [`tokens.json`](tokens.json)
 
 WCAG 2.2 AA for text of any size: at least 4.5.
 
-| Text | `background` | `nav` | `panel` | `popover` | `sunk` | `hover` | `accent` | `primary-soft` |
+| Text | `background` | `nav` | `panel` | `popover` | `sunk` | `hover` | `accent` | `selected` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `foreground` | 14.90 | 14.25 | 16.11 | 16.11 | 14.25 | 14.90 | 13.62 | 14.85 |
-| `muted-foreground` | 5.57 | 5.33 | 6.02 | 6.02 | 5.33 | 5.57 | 5.09 | 5.56 |
-| `link` | 5.01 | 4.79 | 5.41 | 5.41 | 4.79 | 5.01 | 4.58 | 4.99 |
-| `success` | 6.35 | 6.07 | 6.87 | 6.87 | 6.07 | 6.35 | 5.80 | 6.33 |
-| `warning` | 6.26 | 5.99 | 6.77 | 6.77 | 5.99 | 6.26 | 5.72 | 6.24 |
-| `danger` | 6.88 | 6.59 | 7.44 | 7.44 | 6.59 | 6.88 | 6.29 | 6.86 |
-| `info` | 6.47 | 6.19 | 7.00 | 7.00 | 6.19 | 6.47 | 5.92 | 6.45 |
-| `frees` | 6.35 | 6.07 | 6.87 | 6.87 | 6.07 | 6.35 | 5.80 | 6.33 |
-| `adds` | 6.47 | 6.19 | 7.00 | 7.00 | 6.19 | 6.47 | 5.91 | 6.45 |
+| `foreground` | 17.61 | 16.88 | 17.61 | 17.61 | 16.26 | 16.26 | 15.46 | 16.23 |
+| `muted-foreground` | 6.01 | 5.77 | 6.01 | 6.01 | 5.55 | 5.55 | 5.28 | 5.54 |
+| `link` | 5.88 | 5.64 | 5.88 | 5.88 | 5.43 | 5.43 | 5.16 | 5.42 |
+| `success` | 7.26 | 6.96 | 7.26 | 7.26 | 6.70 | 6.70 | 6.37 | 6.69 |
+| `warning` | 6.69 | 6.41 | 6.69 | 6.69 | 6.18 | 6.18 | 5.87 | 6.17 |
+| `danger` | 7.20 | 6.90 | 7.20 | 7.20 | 6.65 | 6.65 | 6.32 | 6.64 |
+| `frees` | 7.26 | 6.96 | 7.26 | 7.26 | 6.70 | 6.70 | 6.37 | 6.69 |
+| `adds` | 5.15 | 4.94 | 5.15 | 5.15 | 4.76 | 4.76 | 4.52 | 4.75 |
 
 ## Light: text on colour
 
@@ -24,33 +23,27 @@ At least 4.5.
 
 | Text | On | Contrast |
 |---|---:|---:|
-| `primary-foreground` | `primary` | 5.41 |
-| `primary-foreground` | `primary-hover` | 7.43 |
-| `primary-foreground` | `primary-active` | 9.93 |
-| `danger-foreground` | `danger-solid` | 5.46 |
-| `danger-foreground` | `danger-solid-hover` | 7.44 |
-| `inverse-foreground` | `inverse` | 16.11 |
-| `foreground` | `frees-fill` | 11.75 |
-| `foreground` | `adds-fill` | 8.83 |
-| `success` | `success-soft` | 5.90 |
-| `warning` | `warning-soft` | 5.74 |
-| `danger` | `danger-soft` | 6.30 |
-| `info` | `info-soft` | 6.00 |
-| `foreground` | `primary-soft` | 14.85 |
-| `muted-foreground` | `primary-soft` | 5.56 |
-| `link` | `primary-soft` | 4.99 |
-| `foreground` | `success-soft` | 13.83 |
-| `muted-foreground` | `success-soft` | 5.17 |
-| `link` | `success-soft` | 4.65 |
-| `foreground` | `warning-soft` | 13.66 |
-| `muted-foreground` | `warning-soft` | 5.11 |
-| `link` | `warning-soft` | 4.59 |
-| `foreground` | `danger-soft` | 13.63 |
-| `muted-foreground` | `danger-soft` | 5.10 |
-| `link` | `danger-soft` | 4.58 |
-| `foreground` | `info-soft` | 13.81 |
-| `muted-foreground` | `info-soft` | 5.16 |
-| `link` | `info-soft` | 4.64 |
+| `primary-foreground` | `primary` | 17.61 |
+| `primary-foreground` | `primary-hover` | 11.07 |
+| `primary-foreground` | `primary-active` | 20.15 |
+| `danger-foreground` | `danger-solid` | 6.55 |
+| `danger-foreground` | `danger-solid-hover` | 7.20 |
+| `inverse-foreground` | `inverse` | 17.61 |
+| `success` | `success-soft` | 6.25 |
+| `warning` | `warning-soft` | 5.68 |
+| `danger` | `danger-soft` | 6.09 |
+| `foreground` | `selected` | 16.23 |
+| `muted-foreground` | `selected` | 5.54 |
+| `link` | `selected` | 5.42 |
+| `foreground` | `success-soft` | 15.16 |
+| `muted-foreground` | `success-soft` | 5.18 |
+| `link` | `success-soft` | 5.06 |
+| `foreground` | `warning-soft` | 14.94 |
+| `muted-foreground` | `warning-soft` | 5.10 |
+| `link` | `warning-soft` | 4.99 |
+| `foreground` | `danger-soft` | 14.89 |
+| `muted-foreground` | `danger-soft` | 5.09 |
+| `link` | `danger-soft` | 4.97 |
 
 ## Light: controls, icons and lines of charts
 
@@ -58,18 +51,17 @@ WCAG 2.2 AA for what isn't text: at least 3.
 
 | Colour | `background` | `panel` | `popover` | `sunk` |
 |---|---:|---:|---:|---:|
-| `input` | 3.20 | 3.46 | 3.46 | 3.06 |
-| `ring` | 5.01 | 5.41 | 5.41 | 4.79 |
-| `chart-usage` | 5.01 | 5.41 | 5.41 | 4.79 |
-| `chart-now` | 8.49 | 9.18 | 9.18 | 8.12 |
-| `chart-limit` | 3.20 | 3.46 | 3.46 | 3.06 |
-| `chart-bar` | 3.20 | 3.46 | 3.46 | 3.06 |
-| `chart-frees` | 3.17 | 3.43 | 3.43 | 3.03 |
-| `chart-adds` | 3.38 | 3.65 | 3.65 | 3.23 |
-| `success` | 6.35 | 6.87 | 6.87 | 6.07 |
-| `warning` | 6.26 | 6.77 | 6.77 | 5.99 |
-| `danger` | 6.88 | 7.44 | 7.44 | 6.59 |
-| `info` | 6.47 | 7.00 | 7.00 | 6.19 |
+| `input` | 3.41 | 3.41 | 3.41 | 3.15 |
+| `ring` | 3.55 | 3.55 | 3.55 | 3.28 |
+| `chart-usage` | 3.55 | 3.55 | 3.55 | 3.28 |
+| `chart-requested` | 17.61 | 17.61 | 17.61 | 16.26 |
+| `chart-limit` | 3.41 | 3.41 | 3.41 | 3.15 |
+| `chart-bar` | 3.41 | 3.41 | 3.41 | 3.15 |
+| `chart-frees` | 5.20 | 5.20 | 5.20 | 4.80 |
+| `chart-adds` | 3.35 | 3.35 | 3.35 | 3.10 |
+| `success-mark` | 5.69 | 5.69 | 5.69 | 5.25 |
+| `warning-mark` | 3.46 | 3.46 | 3.46 | 3.19 |
+| `danger-mark` | 4.00 | 4.00 | 4.00 | 3.70 |
 
 ## Light: without a minimum
 
@@ -77,13 +69,12 @@ Lines and areas that only group things, areas that always have a label on or nex
 
 | Colour | `background` | `panel` | `popover` | `sunk` |
 |---|---:|---:|---:|---:|
-| `border` | 1.09 | 1.18 | 1.18 | 1.05 |
-| `line` | 1.43 | 1.54 | 1.54 | 1.37 |
-| `chart-grid` | 1.09 | 1.18 | 1.18 | 1.05 |
-| `chart-area` | 1.09 | 1.18 | 1.18 | 1.04 |
-| `frees-fill` | 1.27 | 1.37 | 1.37 | 1.21 |
-| `adds-fill` | 1.69 | 1.82 | 1.82 | 1.61 |
-| `disabled-foreground` | 2.18 | 2.35 | 2.35 | 2.08 |
+| `border` | 1.22 | 1.22 | 1.22 | 1.13 |
+| `line` | 1.51 | 1.51 | 1.51 | 1.40 |
+| `chart-grid` | 1.22 | 1.22 | 1.22 | 1.13 |
+| `chart-area` | 1.08 | 1.08 | 1.08 | 1.00 |
+| `chart-track` | 1.14 | 1.14 | 1.14 | 1.05 |
+| `disabled-foreground` | 2.52 | 2.52 | 2.52 | 2.33 |
 
 ## Light: colours that have to be told apart
 
@@ -91,19 +82,18 @@ The distance (CIEDE2000) as people with each kind of colour blindness see it, si
 
 | Pair | normal | protanopia | deuteranopia | tritanopia |
 |---|---:|---:|---:|---:|
-| `chart-frees` and `chart-adds` | 52.76 | 14.82 | 17.27 | 61.60 |
-| `frees` and `adds` | 45.47 | 11.23 | 15.83 | 51.99 |
-| `frees-fill` and `adds-fill` | 35.82 | 14.56 | 16.25 | 43.27 |
-| `chart-usage` and `chart-now` | 25.14 | 28.86 | 26.62 | 24.12 |
-| `chart-usage` and `frees` | 44.98 | 45.50 | 41.29 | 16.55 |
-| `chart-usage` and `adds` | 49.70 | 56.94 | 59.75 | 57.87 |
-| `chart-now` and `frees` | 25.44 | 18.88 | 14.10 | 19.80 |
-| `chart-now` and `adds` | 28.74 | 25.43 | 28.56 | 23.29 |
-| `chart-bar` and `chart-now` | 25.09 | 25.15 | 25.05 | 25.11 |
-| `chart-bar` and `chart-frees` | 26.56 | 20.06 | 15.25 | 21.37 |
-| `chart-bar` and `chart-adds` | 30.29 | 29.82 | 30.09 | 24.35 |
-| `chart-usage` and `chart-frees` | 48.95 | 49.05 | 44.90 | 17.18 |
-| `chart-usage` and `chart-bar` | 25.65 | 24.84 | 26.99 | 19.27 |
+| `chart-frees` and `chart-adds` | 52.96 | 11.05 | 23.55 | 59.74 |
+| `frees` and `adds` | 48.51 | 11.09 | 20.69 | 54.54 |
+| `chart-usage` and `chart-requested` | 44.43 | 46.60 | 42.49 | 47.40 |
+| `chart-usage` and `frees` | 38.89 | 41.00 | 37.61 | 23.02 |
+| `chart-usage` and `adds` | 50.61 | 49.51 | 50.60 | 57.31 |
+| `chart-requested` and `frees` | 30.13 | 25.01 | 20.88 | 29.57 |
+| `chart-requested` and `adds` | 38.51 | 31.95 | 38.86 | 38.09 |
+| `chart-bar` and `chart-requested` | 39.56 | 39.49 | 39.61 | 39.55 |
+| `chart-bar` and `chart-frees` | 26.29 | 16.60 | 16.31 | 26.69 |
+| `chart-bar` and `chart-adds` | 26.65 | 22.83 | 23.90 | 26.26 |
+| `chart-usage` and `chart-frees` | 37.20 | 38.67 | 36.17 | 14.23 |
+| `chart-usage` and `chart-bar` | 23.39 | 21.31 | 23.96 | 24.57 |
 
 ## Light: colours that always come with an icon and a word, or with another kind of line
 
@@ -111,33 +101,35 @@ Some of these look alike to some people, or to everybody. That is why none of th
 
 | Pair | normal | protanopia | deuteranopia | tritanopia |
 |---|---:|---:|---:|---:|
-| `success` and `danger` | 59.31 | 9.96 | 12.87 | 55.59 |
-| `success` and `warning` | 31.05 | 10.90 | 15.10 | 42.40 |
-| `warning` and `danger` | 31.27 | 11.76 | 2.63 | 15.09 |
-| `warning` and `adds` | 15.65 | 3.18 | 0.91 | 10.11 |
-| `link` and `success` | 44.98 | 45.50 | 41.29 | 16.55 |
-| `link` and `info` | 14.55 | 15.26 | 12.62 | 11.90 |
-| `chart-now` and `chart-limit` | 25.09 | 25.15 | 25.05 | 25.11 |
-| `success-soft` and `danger-soft` | 22.20 | 2.24 | 1.79 | 23.88 |
-| `success-soft` and `warning-soft` | 14.02 | 5.65 | 7.76 | 22.25 |
-| `warning-soft` and `danger-soft` | 11.97 | 7.37 | 6.01 | 2.07 |
-| `primary-soft` and `info-soft` | 6.64 | 2.26 | 3.31 | 8.23 |
+| `success` and `danger` | 59.80 | 8.32 | 13.60 | 55.30 |
+| `success` and `warning` | 34.38 | 10.10 | 15.28 | 44.77 |
+| `warning` and `danger` | 27.78 | 10.92 | 2.38 | 13.34 |
+| `warning` and `adds` | 15.08 | 3.72 | 8.46 | 11.41 |
+| `warning-mark` and `chart-adds` | 14.92 | 2.82 | 2.30 | 7.17 |
+| `success-mark` and `danger-mark` | 65.07 | 1.30 | 20.51 | 62.95 |
+| `success-mark` and `warning-mark` | 41.07 | 15.43 | 24.98 | 51.65 |
+| `warning-mark` and `danger-mark` | 31.76 | 15.73 | 5.87 | 12.33 |
+| `link` and `success` | 32.27 | 33.21 | 31.13 | 8.69 |
+| `chart-requested` and `chart-limit` | 39.56 | 39.49 | 39.61 | 39.55 |
+| `success-soft` and `danger-soft` | 23.54 | 2.87 | 1.32 | 25.16 |
+| `success-soft` and `warning-soft` | 16.74 | 4.58 | 7.10 | 24.13 |
+| `warning-soft` and `danger-soft` | 10.03 | 6.91 | 5.82 | 1.57 |
+| `selected` and `success-soft` | 12.11 | 9.00 | 7.63 | 5.84 |
 
 ## Dark: text on surfaces
 
 WCAG 2.2 AA for text of any size: at least 4.5.
 
-| Text | `background` | `nav` | `panel` | `popover` | `sunk` | `hover` | `accent` | `primary-soft` |
+| Text | `background` | `nav` | `panel` | `popover` | `sunk` | `hover` | `accent` | `selected` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `foreground` | 16.72 | 15.42 | 15.42 | 14.25 | 16.72 | 14.25 | 12.71 | 14.20 |
-| `muted-foreground` | 8.03 | 7.40 | 7.40 | 6.84 | 8.03 | 6.84 | 6.10 | 6.82 |
-| `link` | 10.57 | 9.75 | 9.75 | 9.01 | 10.57 | 9.01 | 8.03 | 8.98 |
-| `success` | 11.03 | 10.17 | 10.17 | 9.40 | 11.03 | 9.40 | 8.38 | 9.37 |
-| `warning` | 10.61 | 9.79 | 9.79 | 9.05 | 10.61 | 9.05 | 8.06 | 9.01 |
-| `danger` | 10.23 | 9.43 | 9.43 | 8.72 | 10.23 | 8.72 | 7.77 | 8.69 |
-| `info` | 10.85 | 10.00 | 10.00 | 9.25 | 10.85 | 9.25 | 8.24 | 9.21 |
-| `frees` | 11.03 | 10.17 | 10.17 | 9.40 | 11.03 | 9.40 | 8.38 | 9.37 |
-| `adds` | 7.54 | 6.95 | 6.95 | 6.43 | 7.54 | 6.43 | 5.73 | 6.40 |
+| `foreground` | 15.97 | 16.46 | 15.41 | 14.38 | 14.90 | 14.90 | 12.38 | 13.19 |
+| `muted-foreground` | 7.74 | 7.98 | 7.47 | 6.97 | 7.23 | 7.23 | 6.01 | 6.40 |
+| `link` | 10.65 | 10.98 | 10.28 | 9.59 | 9.94 | 9.94 | 8.26 | 8.80 |
+| `success` | 12.44 | 12.82 | 12.00 | 11.20 | 11.61 | 11.61 | 9.64 | 10.27 |
+| `warning` | 10.88 | 11.22 | 10.51 | 9.80 | 10.16 | 10.16 | 8.44 | 8.99 |
+| `danger` | 10.58 | 10.90 | 10.21 | 9.52 | 9.87 | 9.87 | 8.20 | 8.73 |
+| `frees` | 12.44 | 12.82 | 12.00 | 11.20 | 11.61 | 11.61 | 9.64 | 10.27 |
+| `adds` | 9.48 | 9.77 | 9.15 | 8.54 | 8.85 | 8.85 | 7.35 | 7.83 |
 
 ## Dark: text on colour
 
@@ -145,33 +137,27 @@ At least 4.5.
 
 | Text | On | Contrast |
 |---|---:|---:|
-| `primary-foreground` | `primary` | 5.41 |
-| `primary-foreground` | `primary-hover` | 7.43 |
-| `primary-foreground` | `primary-active` | 9.93 |
-| `danger-foreground` | `danger-solid` | 5.46 |
-| `danger-foreground` | `danger-solid-hover` | 7.44 |
-| `inverse-foreground` | `inverse` | 14.25 |
-| `foreground` | `frees-fill` | 8.31 |
-| `foreground` | `adds-fill` | 6.19 |
-| `success` | `success-soft` | 9.28 |
-| `warning` | `warning-soft` | 9.01 |
-| `danger` | `danger-soft` | 8.82 |
-| `info` | `info-soft` | 9.15 |
-| `foreground` | `primary-soft` | 14.20 |
-| `muted-foreground` | `primary-soft` | 6.82 |
-| `link` | `primary-soft` | 8.98 |
-| `foreground` | `success-soft` | 14.06 |
-| `muted-foreground` | `success-soft` | 6.75 |
-| `link` | `success-soft` | 8.89 |
-| `foreground` | `warning-soft` | 14.19 |
-| `muted-foreground` | `warning-soft` | 6.81 |
-| `link` | `warning-soft` | 8.97 |
-| `foreground` | `danger-soft` | 14.42 |
-| `muted-foreground` | `danger-soft` | 6.93 |
-| `link` | `danger-soft` | 9.12 |
-| `foreground` | `info-soft` | 14.10 |
-| `muted-foreground` | `info-soft` | 6.77 |
-| `link` | `info-soft` | 8.92 |
+| `primary-foreground` | `primary` | 16.57 |
+| `primary-foreground` | `primary-hover` | 18.87 |
+| `primary-foreground` | `primary-active` | 12.46 |
+| `danger-foreground` | `danger-solid` | 6.55 |
+| `danger-foreground` | `danger-solid-hover` | 7.20 |
+| `inverse-foreground` | `inverse` | 14.38 |
+| `success` | `success-soft` | 10.04 |
+| `warning` | `warning-soft` | 8.91 |
+| `danger` | `danger-soft` | 8.78 |
+| `foreground` | `selected` | 13.19 |
+| `muted-foreground` | `selected` | 6.40 |
+| `link` | `selected` | 8.80 |
+| `foreground` | `success-soft` | 12.90 |
+| `muted-foreground` | `success-soft` | 6.25 |
+| `link` | `success-soft` | 8.60 |
+| `foreground` | `warning-soft` | 13.07 |
+| `muted-foreground` | `warning-soft` | 6.34 |
+| `link` | `warning-soft` | 8.72 |
+| `foreground` | `danger-soft` | 13.26 |
+| `muted-foreground` | `danger-soft` | 6.43 |
+| `link` | `danger-soft` | 8.85 |
 
 ## Dark: controls, icons and lines of charts
 
@@ -179,18 +165,17 @@ WCAG 2.2 AA for what isn't text: at least 3.
 
 | Colour | `background` | `panel` | `popover` | `sunk` |
 |---|---:|---:|---:|---:|
-| `input` | 5.46 | 5.03 | 4.65 | 5.46 |
-| `ring` | 7.80 | 7.19 | 6.65 | 7.80 |
-| `chart-usage` | 7.80 | 7.19 | 6.65 | 7.80 |
-| `chart-now` | 12.24 | 11.28 | 10.43 | 12.24 |
-| `chart-limit` | 5.46 | 5.03 | 4.65 | 5.46 |
-| `chart-bar` | 5.46 | 5.03 | 4.65 | 5.46 |
-| `chart-frees` | 10.11 | 9.32 | 8.62 | 10.11 |
-| `chart-adds` | 7.54 | 6.95 | 6.43 | 7.54 |
-| `success` | 11.03 | 10.17 | 9.40 | 11.03 |
-| `warning` | 10.61 | 9.79 | 9.05 | 10.61 |
-| `danger` | 10.23 | 9.43 | 8.72 | 10.23 |
-| `info` | 10.85 | 10.00 | 9.25 | 10.85 |
+| `input` | 4.18 | 4.04 | 3.77 | 3.90 |
+| `ring` | 7.73 | 7.47 | 6.97 | 7.22 |
+| `chart-usage` | 7.73 | 7.47 | 6.97 | 7.22 |
+| `chart-requested` | 17.17 | 16.57 | 15.46 | 16.02 |
+| `chart-limit` | 5.73 | 5.53 | 5.16 | 5.35 |
+| `chart-bar` | 4.18 | 4.04 | 3.77 | 3.90 |
+| `chart-frees` | 12.44 | 12.00 | 11.20 | 11.61 |
+| `chart-adds` | 7.53 | 7.26 | 6.78 | 7.02 |
+| `success-mark` | 9.66 | 9.33 | 8.70 | 9.02 |
+| `warning-mark` | 9.91 | 9.56 | 8.92 | 9.25 |
+| `danger-mark` | 6.73 | 6.49 | 6.06 | 6.28 |
 
 ## Dark: without a minimum
 
@@ -198,13 +183,12 @@ Lines and areas that only group things, areas that always have a label on or nex
 
 | Colour | `background` | `panel` | `popover` | `sunk` |
 |---|---:|---:|---:|---:|
-| `border` | 1.32 | 1.21 | 1.12 | 1.32 |
-| `line` | 2.06 | 1.90 | 1.75 | 2.06 |
-| `chart-grid` | 1.32 | 1.21 | 1.12 | 1.32 |
-| `chart-area` | 1.18 | 1.09 | 1.00 | 1.18 |
-| `frees-fill` | 2.01 | 1.85 | 1.71 | 2.01 |
-| `adds-fill` | 2.70 | 2.49 | 2.30 | 2.70 |
-| `disabled-foreground` | 3.14 | 2.89 | 2.67 | 3.14 |
+| `border` | 1.29 | 1.24 | 1.16 | 1.20 |
+| `line` | 1.77 | 1.71 | 1.59 | 1.65 |
+| `chart-grid` | 1.20 | 1.16 | 1.08 | 1.12 |
+| `chart-area` | 1.21 | 1.17 | 1.09 | 1.13 |
+| `chart-track` | 1.20 | 1.16 | 1.08 | 1.12 |
+| `disabled-foreground` | 4.18 | 4.04 | 3.77 | 3.90 |
 
 ## Dark: colours that have to be told apart
 
@@ -212,19 +196,18 @@ The distance (CIEDE2000) as people with each kind of colour blindness see it, si
 
 | Pair | normal | protanopia | deuteranopia | tritanopia |
 |---|---:|---:|---:|---:|
-| `chart-frees` and `chart-adds` | 49.38 | 15.74 | 15.90 | 60.44 |
-| `frees` and `adds` | 45.64 | 18.72 | 18.39 | 55.24 |
-| `frees-fill` and `adds-fill` | 41.73 | 12.59 | 20.09 | 49.20 |
-| `chart-usage` and `chart-now` | 22.67 | 21.77 | 24.13 | 22.31 |
-| `chart-usage` and `frees` | 39.39 | 38.46 | 35.59 | 11.80 |
-| `chart-usage` and `adds` | 45.90 | 50.16 | 54.14 | 66.12 |
-| `chart-now` and `frees` | 23.97 | 16.30 | 12.64 | 19.25 |
-| `chart-now` and `adds` | 30.79 | 31.00 | 29.90 | 26.31 |
-| `chart-bar` and `chart-now` | 20.04 | 19.99 | 20.07 | 20.03 |
-| `chart-bar` and `chart-frees` | 30.06 | 25.32 | 20.26 | 26.44 |
-| `chart-bar` and `chart-adds` | 29.54 | 26.45 | 30.17 | 23.96 |
-| `chart-usage` and `chart-frees` | 41.89 | 41.35 | 37.61 | 11.32 |
-| `chart-usage` and `chart-bar` | 21.76 | 22.72 | 22.45 | 21.98 |
+| `chart-frees` and `chart-adds` | 48.45 | 20.17 | 18.01 | 57.82 |
+| `frees` and `adds` | 42.89 | 11.59 | 11.97 | 52.26 |
+| `chart-usage` and `chart-requested` | 28.69 | 25.03 | 29.71 | 30.66 |
+| `chart-usage` and `frees` | 34.30 | 35.24 | 34.08 | 11.96 |
+| `chart-usage` and `adds` | 44.48 | 38.03 | 44.56 | 53.61 |
+| `chart-requested` and `frees` | 24.14 | 14.29 | 12.18 | 24.81 |
+| `chart-requested` and `adds` | 26.27 | 23.83 | 22.74 | 27.68 |
+| `chart-bar` and `chart-requested` | 34.82 | 34.86 | 34.79 | 34.83 |
+| `chart-bar` and `chart-frees` | 35.67 | 31.39 | 27.91 | 36.48 |
+| `chart-bar` and `chart-adds` | 29.55 | 23.22 | 28.64 | 29.49 |
+| `chart-usage` and `chart-frees` | 34.30 | 35.24 | 34.08 | 11.96 |
+| `chart-usage` and `chart-bar` | 27.50 | 27.19 | 26.48 | 30.72 |
 
 ## Dark: colours that always come with an icon and a word, or with another kind of line
 
@@ -232,16 +215,19 @@ Some of these look alike to some people, or to everybody. That is why none of th
 
 | Pair | normal | protanopia | deuteranopia | tritanopia |
 |---|---:|---:|---:|---:|
-| `success` and `danger` | 47.64 | 6.75 | 6.26 | 49.83 |
-| `success` and `warning` | 28.59 | 12.86 | 16.10 | 43.31 |
-| `warning` and `danger` | 27.99 | 15.52 | 10.40 | 7.13 |
-| `warning` and `adds` | 20.16 | 11.14 | 7.13 | 13.85 |
-| `link` and `success` | 33.97 | 32.95 | 29.61 | 8.10 |
-| `link` and `info` | 11.54 | 4.65 | 3.16 | 6.85 |
-| `chart-now` and `chart-limit` | 20.04 | 19.99 | 20.07 | 20.03 |
-| `success-soft` and `danger-soft` | 29.84 | 2.26 | 4.51 | 32.95 |
-| `success-soft` and `warning-soft` | 16.35 | 6.31 | 8.44 | 23.87 |
-| `warning-soft` and `danger-soft` | 15.48 | 6.87 | 4.01 | 8.04 |
-| `primary-soft` and `info-soft` | 9.89 | 5.66 | 5.21 | 1.89 |
+| `success` and `danger` | 49.25 | 9.29 | 5.04 | 51.35 |
+| `success` and `warning` | 32.98 | 11.53 | 14.24 | 47.33 |
+| `warning` and `danger` | 23.27 | 14.09 | 9.69 | 4.84 |
+| `warning` and `adds` | 12.89 | 6.78 | 4.26 | 5.49 |
+| `warning-mark` and `chart-adds` | 16.37 | 10.58 | 7.03 | 8.40 |
+| `success-mark` and `danger-mark` | 66.05 | 17.74 | 10.28 | 67.86 |
+| `success-mark` and `warning-mark` | 39.83 | 12.87 | 17.00 | 54.89 |
+| `warning-mark` and `danger-mark` | 32.38 | 20.25 | 11.11 | 14.77 |
+| `link` and `success` | 29.57 | 30.66 | 28.77 | 6.16 |
+| `chart-requested` and `chart-limit` | 26.65 | 26.69 | 26.62 | 26.64 |
+| `success-soft` and `danger-soft` | 31.67 | 2.73 | 3.94 | 34.53 |
+| `success-soft` and `warning-soft` | 19.99 | 5.05 | 7.67 | 27.86 |
+| `warning-soft` and `danger-soft` | 12.83 | 6.33 | 3.79 | 6.17 |
+| `selected` and `success-soft` | 14.00 | 12.92 | 12.10 | 2.19 |
 
 No pair misses its minimum.

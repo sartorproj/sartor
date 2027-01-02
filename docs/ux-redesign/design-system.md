@@ -2,28 +2,72 @@
 
 Back to the [overview](README.md). Mockups: `70-colours-light`, `71-colours-dark`, `72-components`, `73-components-dark`.
 
-It builds on what the UI has: Tailwind and its tokens in `ui/src/index.css`, and the components on shadcn and Radix. Every mockup uses only these tokens, read from [`tokens.json`](tokens.json).
+It can be built with what the UI has: Tailwind and its tokens in `ui/src/index.css`, and components on shadcn and Radix. Every mockup uses only these tokens, read from [`tokens.json`](tokens.json).
 
-## The look
+## Where the design comes from
 
-Calm, dense and easy to read. What does that:
+People do three things in Sartor: **judge a number, decide about a change, and trust something that runs by itself.** The design gives each of them one answer.
 
-1. **Weight shows what matters.** One filled button on a page. Other actions have a light edge, or are links in a row that line up on the right.
-2. **Space and surfaces group things, not boxes.** The page is light grey, a card is white with a hairline and a small shadow. No line below the title of a card, and no box inside a box: a block inside a card is `sunk`.
-3. **Tints are small, and mean that somebody should look.** *Out of memory* and *Too small* have one. *Too large* and *Right size* are an icon and a word. So a table with 20 rows shows its three problems at once.
-4. **Things that belong together are in one place.** Search and filters of a table are in the card of the table. The figures of a panel are in one block.
-5. **Columns line up.** Figures stand on the right, or on the same arrow. Icons of states stand below each other, with and without a tint.
-6. **A field is as wide as its value needs.** A form is at most 720 px wide.
-7. **Figures are in the font of the text.** Inter has figures of equal width. A monospace font is only for code.
+| To | The design has |
+|-|-|
+| Judge | The **fit gauge**. One drawing for "does the size fit", the same in a row, in a panel and on a page |
+| Decide | A **workbench**. The list stays, the evidence is beside it, and the button is always at the same place below the evidence |
+| Trust | The reason, the risk and what happens next stand where the decision is. Nothing is behind a tooltip |
+
+Two directions were drawn for Home and Workloads. The other one read like a report: no menu at the side, a statement on top, sections below, and details in a sheet from the bottom. It is calmer, and good for somebody who looks once a month. It lost, because the work came after the statement, the sheet covered the list, and a third as many workloads fitted on a screen. Its map of how well sizes fit was taken over, for Savings.
+
+## The choices and their reasons
+
+| Choice | The problem | What was rejected, and why |
+|-|-|-|
+| **Home is a queue with the case beside it** | Home listed problems, and every one of them needed another page to decide | A page of tiles with totals: it looks full, and nobody can act on it. A feed: the important things scroll away |
+| **The fit gauge** | "2 → 0.63 cores" says what changes, but not whether it is safe. The use was missing | Two bars with percentages: the reader has to compare them. A small line chart in each row: thousands of queries, and no answer |
+| **Frame is requested, fill is used, a dark mark is recommended** | Three values need three looks that also work without colour | Three colours: they can't be told apart by everybody, and the table gets loud |
+| **Rows of 36 px with one line** | Rows with two lines and a tint showed about 13 workloads. Comparing needs many | Rows of 28 px: too small to hit. A switch for density: one more thing to maintain |
+| **The unit stands in the head of the column** | `4000m → 2100m` in every row repeats the unit 40 times, and the figures don't line up | Units in each cell. `m` and `Gi` for some figures and cores and GiB for others: people have to convert |
+| **The panel has its place beside the list** | A panel on top of the list hides what it should be compared with | A panel that lies on top, a sheet from the bottom, a new page |
+| **The button that decides is black, or white in the dark theme** | A coloured button competes with states and with charts, where colour has a meaning | A blue button: blue then means usage, a link and an action |
+| **The frame of the page has no colour** | Everything was a bit blue, so nothing was | A tinted menu, a coloured logo tile |
+| **One petrol blue, for usage and for what is chosen** | It has to differ from green, amber and red for people with colour blindness too | Violet, which looks like every other product. Green as the main colour: it means *freed* |
+| **The shape of a mark says the state** | A tinted tile on every row made all rows equally important | Badges with a tint for each state |
+| **Edges of fields stay clearly visible** | Many products draw them so pale that people can't see where to type. WCAG asks for 3 to 1 | Pale edges, which look lighter |
+| **Lines instead of cards** | Cards in a grey page need an edge, a shadow and two paddings each. That was the empty space | A grid of cards |
+| **One shadow, only for what floats** | Four levels of shadow made the page look soft and slow | Shadows for cards |
+| **Settings replace the menu** | Settings have nine pages of their own, and a second menu beside the first takes 200 px from a form | A second column. Tabs: nine don't fit |
+| **Forms in one column of 680 px, in the middle, without a card** | A card with wide fields on the left left half of the screen empty | Two columns: the order to fill them in is unclear |
+| **Verified savings as steps** | Each step is one change that was verified. Bars for each month hid that, and were the loudest thing on the page | Bars, a smooth curve that suggests values between changes |
+| **Ranked lists and a map of fit** | A map of tiles showed sizes that nobody can compare, in pale green over half of the page | The map of tiles, a ring |
+| **One small tank for each node** | "4 of 13" is a count, so it is shown as things to count. How full each one is says why it could go | A bar with parts. Plain squares, which say nothing more than the figure |
+| **The dark theme has its own surfaces** | Turning light into dark made grey boxes on grey | Turning it around by a rule |
+
+## What is measurably different
+
+Targets, taken from measuring well-made tools for technical teams, and what this design has.
+
+| | Target | Before this pass | Now |
+|-|-|-|-|
+| Entry of the menu | 28 px high, text 13, gap to the icon 6 to 8 | 32 px, 14 | 28 px, 13 |
+| Buttons, tabs and filters | 28 px | 32 px | 28 px |
+| Row of a table | 32 to 40 px, one line | 44 to 57 px, two lines | 36 px, one line |
+| Workloads on a screen of 900 px | At least 18 | 13 | 20 |
+| Text in lists | 13 px, 400 | 14 px, 500 | 13 px, 400. Names have 500 |
+| Shadows on a page at rest | None | One for each card | None |
+| Coloured areas in the frame of the page | None | Menu, icons, buttons | None |
+| Line in a chart | 1.5 px | 2 px, thick bars | 1.5 px |
+| Lines of the grid | At most 4 | 5 | 3 or 4 |
+| Lines between rows, contrast to the page | 1.15 to 1.3 | 1.18, and an edge around each card | 1.22, and nothing around |
+| Kinds of corners | At most 3 | 5 | 3: 4, 6 and 8 px |
+| Sizes of text | At most 6 | 7 | 6 |
 
 ## Colour
 
 ### Rules
 
-1. **A colour has one meaning.** Blue is for what you can click or have chosen, and for usage in a chart. Green, amber and red are for states.
-2. **A figure gets its colour from what it means, not from its sign.** See [below](#figures-freed-and-added).
-3. **Never colour alone.** A state has an icon and a word. A figure has an arrow. An area has a pattern or a label. A line has its own stroke.
-4. **The amount of something is its size or its number,** not a shade.
+1. **A colour has one meaning.** Petrol blue is usage in a chart, a link, and what is chosen. Green, amber and red are states. Orange-brown is *needs more*.
+2. **Black is for deciding.** One black button in a view.
+3. **A figure gets its colour from what it means, not from its sign.** See [below](#figures-freed-and-added).
+4. **Never colour alone.** A state has a mark with its own shape, and a word. A figure has an arrow. A line has its own stroke.
+5. **Tints are only for messages and the chosen row.**
 
 ### Palette
 
@@ -31,12 +75,11 @@ There are two layers. The palette has ramps from light to dark with even steps (
 
 | Ramp | Steps | For |
 |-|-|-|
-| `neutral` | 0, 25, 50, 100, 150, 200, 300, 400, 500, 600, 700, 800, 850, 900, 925, 950 | Surfaces, text, lines. Very slightly blue |
-| `blue` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | What can be clicked or is chosen, and usage in charts |
-| `green` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Success, freed |
-| `amber` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Warning |
-| `red` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Danger |
-| `sky` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Info |
+| `neutral` | 0, 25, 50, 100, 150, 200, 300, 400, 500, 550, 600, 700, 750, 800, 825, 850, 875, 900, 925, 950, 975 | Surfaces, text, lines. Very slightly warm |
+| `tape` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Petrol blue: usage, links, what is chosen |
+| `green` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Works, freed |
+| `amber` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Needs a look |
+| `red` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Broken |
 | `orange` | 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950 | Added |
 
 ### Tokens
@@ -47,97 +90,105 @@ Components use only these. A theme is a list of references into the palette, so 
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `background` | The page | `neutral.50` `#f5f6f8` | `neutral.950` `#0f1115` |
-| `nav` | Menu at the side | `neutral.100` `#f0f1f3` | `neutral.925` `#181a1e` |
-| `panel` | Cards, tables, fields | `neutral.0` `#ffffff` | `neutral.925` `#181a1e` |
-| `popover` | Panel at the side, menus, dialogs | `neutral.0` `#ffffff` | `neutral.900` `#1f2126` |
-| `sunk` | A block inside a card, code, a locked field, track of a bar | `neutral.100` `#f0f1f3` | `neutral.950` `#0f1115` |
-| `hover` | Row or button under the pointer | `neutral.50` `#f5f6f8` | `neutral.900` `#1f2126` |
-| `accent` | Pressed, chosen in a menu, search, track of a switch, neutral badge and icon tile | `neutral.150` `#ebeced` | `neutral.850` `#282a2f` |
-| `inverse` | Tooltip | `neutral.900` `#1f2126` | `neutral.100` `#f0f1f3` |
+| `background` | The page | `neutral.0` `#ffffff` | `neutral.950` `#0d0c0a` |
+| `nav` | Menu | `neutral.25` `#fbfaf8` | `neutral.975` `#070706` |
+| `panel` | Panel beside a list, lists on the page | `neutral.0` `#ffffff` | `neutral.925` `#12110f` |
+| `popover` | Menus, dialogs, search | `neutral.0` `#ffffff` | `neutral.875` `#191917` |
+| `sunk` | Code, a locked field, a neutral message | `neutral.50` `#f6f6f3` | `neutral.900` `#161513` |
+| `hover` | Row or button under the pointer | `neutral.50` `#f6f6f3` | `neutral.900` `#161513` |
+| `accent` | Chosen in the menu, in tabs and in a switch, pressed | `neutral.100` `#f1f0ee` | `neutral.825` `#262624` |
+| `selected` | Chosen row, next step | `tape.50` `#eef7fd` | `tape.950` `#11232c` |
+| `inverse` | Tooltip | `neutral.875` `#191917` | `neutral.150` `#e9e8e6` |
+| `veil` | Over the page while a dialog is open | `neutral.975` `#070706` | `neutral.975` `#070706` |
 
 **Text**
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `foreground` | Text | `neutral.900` `#1f2126` | `neutral.100` `#f0f1f3` |
-| `muted-foreground` | Labels, second lines | `neutral.600` `#606369` | `neutral.400` `#a6a9b0` |
-| `disabled-foreground` | A control that is off | `neutral.400` `#a6a9b0` | `neutral.600` `#606369` |
-| `inverse-foreground` | Text on `inverse` | `neutral.0` `#ffffff` | `neutral.900` `#1f2126` |
-| `link` | Links, actions in a row, chosen filter | `blue.600` `#2c60e2` | `blue.300` `#a5c2fe` |
+| `foreground` | Text, and the recommended line in a chart | `neutral.875` `#191917` | `neutral.150` `#e9e8e6` |
+| `muted-foreground` | Labels, second lines | `neutral.600` `#64635f` | `neutral.400` `#a4a39f` |
+| `disabled-foreground` | A control that is off | `neutral.400` `#a4a39f` | `neutral.550` `#757471` |
+| `inverse-foreground` | Text on `inverse` | `neutral.0` `#ffffff` | `neutral.875` `#191917` |
+| `link` | Links | `tape.600` `#046c93` | `tape.300` `#84c8eb` |
 
 **Lines**
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `border` | Between rows and groups | `neutral.150` `#ebeced` | `neutral.850` `#282a2f` |
-| `line` | Edge of a button and of a choice | `neutral.300` `#cdd0d7` | `neutral.700` `#45484d` |
-| `input` | Edge of a field, a checkbox, a switch | `neutral.500` `#878a90` | `neutral.500` `#878a90` |
-| `ring` | Keyboard focus | `blue.600` `#2c60e2` | `blue.400` `#7ba5ff` |
+| `border` | Between rows and areas | `neutral.150` `#e9e8e6` | `neutral.825` `#262624` |
+| `line` | Edge of a button | `neutral.300` `#d3d2cd` | `neutral.750` `#3c3c39` |
+| `input` | Edge of a field, a checkbox, a switch | `neutral.500` `#8c8b87` | `neutral.550` `#757471` |
+| `ring` | Keyboard focus | `tape.500` `#0892c4` | `tape.400` `#4caddb` |
 
-**Main action and selection**
+**The button that decides**
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `primary` | Filled button, chosen step | `blue.600` `#2c60e2` | `blue.600` `#2c60e2` |
-| `primary-hover` | Under the pointer | `blue.700` `#1f4cbd` | `blue.700` `#1f4cbd` |
-| `primary-active` | Pressed | `blue.800` `#24407f` | `blue.800` `#24407f` |
-| `primary-foreground` | Text on them | `neutral.0` `#ffffff` | `neutral.0` `#ffffff` |
-| `primary-soft` | Selected row, next step, chosen filter | `blue.50` `#f1f6ff` | `blue.950` `#152139` |
+| `primary` | The button | `neutral.875` `#191917` | `neutral.100` `#f1f0ee` |
+| `primary-hover` | Under the pointer | `neutral.750` `#3c3c39` | `neutral.0` `#ffffff` |
+| `primary-active` | Pressed | `neutral.975` `#070706` | `neutral.300` `#d3d2cd` |
+| `primary-foreground` | Text on it | `neutral.0` `#ffffff` | `neutral.925` `#12110f` |
 
 **States**
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `success` | Works, verified | `green.700` `#006842` | `green.300` `#8dd5ae` |
-| `success-soft` | Behind it | `green.100` `#ddf3e6` | `green.950` `#13261c` |
-| `warning` | Needs a look | `amber.700` `#765600` | `amber.300` `#e4bd6c` |
-| `warning-soft` | Behind it | `amber.100` `#f8ebd3` | `amber.950` `#2a200a` |
-| `danger` | Broken, lost | `red.700` `#a61d23` | `red.300` `#ffa8a1` |
-| `danger-soft` | Behind it | `red.100` `#fee7e4` | `red.950` `#341816` |
-| `info` | A note, waits | `sky.700` `#046082` | `sky.300` `#89cdf0` |
-| `info-soft` | Behind it | `sky.100` `#dbf1fc` | `sky.950` `#12242e` |
-| `danger-solid` | Button that deletes | `red.600` `#c72d31` | `red.600` `#c72d31` |
-| `danger-solid-hover` | Under the pointer, pressed | `red.700` `#a61d23` | `red.700` `#a61d23` |
+| `success` | Text: works, verified | `green.700` `#03643d` | `green.300` `#8fdfb1` |
+| `success-mark` | Its mark | `green.600` `#037649` | `green.400` `#5acb90` |
+| `success-soft` | Behind a message | `green.100` `#dbf4e5` | `green.950` `#11271b` |
+| `warning` | Text: needs a look | `amber.700` `#7f5300` | `amber.300` `#edb870` |
+| `warning-mark` | Its mark | `amber.500` `#bc7d00` | `amber.400` `#f1ab40` |
+| `warning-soft` | Behind a message | `amber.100` `#fbead4` | `amber.950` `#2d1f0b` |
+| `danger` | Text: broken, lost | `red.700` `#ac1922` | `red.300` `#ffa8a0` |
+| `danger-mark` | Its mark | `red.500` `#e64343` | `red.400` `#fa6863` |
+| `danger-soft` | Behind a message | `red.100` `#fee7e4` | `red.950` `#351816` |
+| `danger-solid` | Button that deletes | `red.600` `#bc0b20` | `red.600` `#bc0b20` |
+| `danger-solid-hover` | Under the pointer, pressed | `red.700` `#ac1922` | `red.700` `#ac1922` |
 | `danger-foreground` | Text on them | `neutral.0` `#ffffff` | `neutral.0` `#ffffff` |
 
 **Meaning of a change**
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `frees` | Figure: gives something back | `green.700` `#006842` | `green.300` `#8dd5ae` |
-| `adds` | Figure: needs more | `orange.700` `#924200` | `orange.400` `#ee8a4d` |
-| `frees-fill` | Area for it | `green.200` `#bbe6cd` | `green.800` `#165036` |
-| `adds-fill` | Area for it, always striped | `orange.300` `#fcae82` | `orange.700` `#924200` |
+| `frees` | Figure: gives something back | `green.700` `#03643d` | `green.300` `#8fdfb1` |
+| `adds` | Figure: needs more | `orange.700` `#b2510e` | `orange.300` `#f1a279` |
 
 **Charts**
 
 | Token | For | Light | Dark |
 |-|-|-|-|
-| `chart-usage` | Usage, solid line | `blue.600` `#2c60e2` | `blue.400` `#7ba5ff` |
-| `chart-area` | Below that line | `blue.100` `#e4edfe` | `blue.950` `#152139` |
-| `chart-now` | Request today, solid. Recommended total | `neutral.700` `#45484d` | `neutral.300` `#cdd0d7` |
-| `chart-limit` | Limit, dotted | `neutral.500` `#878a90` | `neutral.500` `#878a90` |
-| `chart-bar` | Bar for what is requested or needed | `neutral.500` `#878a90` | `neutral.500` `#878a90` |
-| `chart-frees` | Bar for what can be freed | `green.500` `#159e69` | `green.400` `#6bd19e` |
-| `chart-adds` | Bar for what has to be added, always striped | `orange.500` `#d46717` | `orange.400` `#ee8a4d` |
-| `chart-grid` | Grid | `neutral.150` `#ebeced` | `neutral.850` `#282a2f` |
+| `chart-usage` | Usage | `tape.500` `#0892c4` | `tape.400` `#4caddb` |
+| `chart-area` | Below its line | `tape.50` `#eef7fd` | `tape.950` `#11232c` |
+| `chart-requested` | Requested now in charts and bars, event markers | `neutral.875` `#191917` | `neutral.100` `#f1f0ee` |
+| `chart-limit` | Limit, dotted | `neutral.500` `#8c8b87` | `neutral.500` `#8c8b87` |
+| `chart-bar` | What is requested | `neutral.500` `#8c8b87` | `neutral.550` `#757471` |
+| `chart-frees` | What can be freed | `green.500` `#007d4d` | `green.300` `#8fdfb1` |
+| `chart-adds` | What has to be added | `orange.500` `#dc6d27` | `orange.400` `#ec864d` |
+| `chart-track` | Free room in a bar | `neutral.100` `#f1f0ee` | `neutral.850` `#21201e` |
+| `chart-grid` | Grid | `neutral.150` `#e9e8e6` | `neutral.850` `#21201e` |
 
-In the dark theme a surface gets lighter the higher it lies, because a shadow is hard to see there. Filled buttons keep the same blue in both themes. Text and lines get a lighter one.
+### The dark theme
+
+It is not the light theme turned around:
+
+- The page is nearly black, and the menu is darker than the page. In the light theme the page is the brightest surface.
+- What floats is lighter than the page and has a light edge, because a shadow can't be seen there.
+- Text is not pure white, and tints are dark and have little colour. So marks and lines of charts are the brightest colours.
+- The button that decides turns white. It stays the strongest thing in the view.
 
 ### From today's tokens
 
 | Today | New |
 |-|-|
-| `good`, `warn`, `bad` | `success`, `warning`, `danger`, each with a `-soft` |
-| `primary` for buttons and links | `primary` for buttons, `link` for text. In the dark theme they need different blues |
+| `good`, `warn`, `bad` | `success`, `warning`, `danger`, each with a `-mark` for its icon and a `-soft` for a message |
+| `primary`, blue | `primary` is black or white. `link` is blue text, `ring` is focus, `selected` is a chosen row |
 | `destructive`, `destructive-foreground` | `danger-solid`, `danger-foreground` |
 | `card`, `muted`, `secondary`, and the text on them | `panel`, `sunk`, `foreground`. They are copies today |
-| `info`, the same blue as `primary` | A blue-green of its own. A note looked like something to click |
+| `info` | It goes. A note has no colour |
 | `hpa`, `vpa`, `keda`, `chart-4` | They go. An autoscaler is a word, not a colour |
-| `busiest`, `chart-1` | `chart-usage`. The average has the same colour, thinner and dashed |
+| `busiest`, `chart-1` | `chart-usage` |
 | `sunk` for the menu at the side | `nav` |
-| None | `hover`, `primary-hover`, `primary-active`, `primary-soft`, `disabled-foreground`, `frees`, `adds`, the rest of the charts |
+| None | `hover`, `primary-hover`, `primary-active`, `disabled-foreground`, `frees`, `adds`, the rest of the charts |
 
 ### Figures: freed and added
 
@@ -147,114 +198,126 @@ Today `changeTone()` colours by sign: less is green like "works", more is amber 
 |-|-|-|
 | Less is requested, or it costs less | Green, `good` | `frees`, arrow down |
 | More is requested, or it costs more | Amber, `warn` | `adds`, arrow up, orange-brown |
-| The workload is too small | The same amber as the figure | The **state** has `warning`, an icon and the words *Too small* |
+| The workload is too small | The same amber as the figure | The **state** has a triangle in `warning-mark` and the words *Too small* |
 | A change made it worse | | The **state** has `danger` |
-| About the same | Grey | Grey, "about the same" |
+| About the same | Grey | Grey, "about 0" |
 | Not known | Grey | Grey, a dash |
 
 - **Each figure keeps its own direction,** as in #172. Money can go down while memory goes up.
-- **Only changes are coloured.** A price, a request or a total is plain text. In a row of tiles, at most the one that counts most has a colour.
+- **Only changes are coloured.** A price, a request or a total is plain text.
 - `frees` has the same value as `success`. It has a name of its own, so that one can change without the other.
 
 ### Checks
 
-[`check-colors.mjs`](check-colors.mjs) calculates the contrast of every pair that the components use, in both themes: text on each surface and each tint, the states of buttons, edges of fields, icons, lines and bars of charts. It also calculates how far colours are apart for three kinds of colour blindness. The result is in [Colour checks](color-checks.md): **no pair misses its minimum.**
+[`check-colors.mjs`](check-colors.mjs) calculates the contrast of every pair that the components use, in both themes, and how far colours are apart for three kinds of colour blindness. The result is in [Colour checks](color-checks.md): **no pair misses its minimum.**
 
 | Checked | Minimum | From |
 |-|-|-|
 | Text | 4.5 to 1 | WCAG 2.2 AA, 1.4.3 |
-| Edges of fields, focus, icons, lines and bars in a chart | 3 to 1 | WCAG 2.2 AA, 1.4.11 |
+| Edges of fields, focus, marks, lines and bars in a chart | 3 to 1 | WCAG 2.2 AA, 1.4.11 |
 | Two colours that only colour, stroke and place tell apart | Distance 11 (CIEDE2000) | Our own number. There is no standard for it |
 
-- **Without a minimum:** `border`, `line`, `chart-grid`, `chart-area`, and the text of controls that are off. WCAG asks for none there: they group things, or their word says what they are. `frees-fill` and `adds-fill` always have a label on or next to them.
-- **Some pairs stay close,** for example `warning` and `adds`, or the tints of success and danger with red-green blindness. The result lists them. That is why rule 3 has no exception.
+- **Without a minimum:** `border`, `line`, `chart-grid`, `chart-area`, `chart-track`, and the text of controls that are off. WCAG asks for none there: they group things, or their word says what they are.
+- **Some pairs stay close,** for example `warning-mark` and `chart-adds`. The result lists them. That is why rule 4 has no exception.
 - The script runs by itself, so it can become a test when the tokens are in the UI.
 
 ## Type
 
-Inter for everything, JetBrains Mono for code. Both are in the UI today, are served by Sartor itself, and may be shipped (SIL Open Font License 1.1). Inter needs its version with optical sizes (`@fontsource-variable/inter/opsz.css`, in the same package), which makes titles tighter and small text wider.
+**Instrument Sans** for everything, JetBrains Mono for code.
+
+- **Why:** the UI has Inter today, as many products do. Instrument Sans is as easy to read at 13 px, is a little narrower, so more fits in a column, and its figures have a shape of their own at large sizes, where Savings needs it. It has figures of equal width.
+- **Rejected:** Inter, which was good but looked like everything else. A wide or geometric font, which needs more room in tables. A monospace font for figures, which is a third wider.
+- **Licence:** SIL Open Font License 1.1. It may be shipped with Sartor. The package is `@fontsource-variable/instrument-sans`. Sartor serves the file itself, 400 to 700 in one file, and loads nothing from elsewhere.
 
 | Token | Size / line | Weight | For |
 |-|-|-|-|
-| `caption` | 12 / 16 | 500 | Heads of tables, labels, axes, badges |
-| `small` | 13 / 20 | 400, 500 | Tables, buttons, fields, second lines |
-| `body` | 14 / 20 | 400, 500 | Text, names in lists |
-| `heading` | 15 / 24 | 600 | Title of a card |
-| `subtitle` | 17 / 24 | 600 | Title of the panel at the side |
-| `title` | 22 / 28 | 600 | Title of a page |
-| `figure` | 26 / 32 | 600 | The number of a tile |
+| `caption` | 12 / 16 | 400 | Heads of tables, axes, second lines |
+| `body` | 13 / 20 | 400, 500 | Everything else |
+| `heading` | 15 / 20 | 600 | Title of a bar, of a case, of a panel |
+| `title` | 20 / 28 | 600 | Title of a page of one thing |
+| `figure` | 28 / 32 | 600 | The figures of a page |
+| `display` | 40 / 44 | 600 | The one figure of Savings and Nodes |
 
 - Three weights: 400 for text, 500 for names, labels and buttons, 600 for titles and the one figure that counts.
 - Nothing is smaller than 12 px. In the UI all sizes are in `rem`, so the browser's setting counts.
-- Figures have equal widths (`tabular-nums`) where they are compared. Names don't, because it makes their hyphens wide.
-- One unit in a row: `4000m → 2100m`, not `4 → 2100m`.
+- Figures have equal widths (`tabular-nums`) where they are compared.
+- The unit stands in the head of a column, or behind a single figure. CPU is in cores and memory in GiB. `m` and `Gi` are only in code and diffs.
+- In a column, the decimal points stand below each other.
 
 ## Space, size, corners
 
 | | |
 |-|-|
-| `space` | 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48 px. Each is named after its size |
-| Between cards | 16 |
-| In a card | 20 at the sides, 16 above and below. 16 on phones |
-| `size.control` | 32 for buttons and filters, 28 (`control-sm`) in rows |
-| `size.field` | 36 for fields of a form |
-| `size.row` | A row of a table, at least 44 |
+| `space` | 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 64 px. Each is named after its size |
+| Between sections | 32 to 40. In a section 12 to 16 |
+| `size.control` | 28 for buttons, tabs and filters |
+| `size.field` | 32 for fields of a form |
+| `size.row` | 36 for a row of a table |
+| `size.bar` | 48 for the bar on top and the row of tabs |
 | `size.touch` | 44 for everything that can be tapped on a touch screen, as today |
-| `size.nav`, `drawer`, `form`, `page` | 232, 480, 720, 1,240 at most |
-| `radius` | `sm` 4 checkbox, `md` 6 small button, `lg` 8 button, field, message, `xl` 12 card, panel, dialog, `full` badge |
+| `size.nav`, `nav-small`, `panel`, `form`, `page` | 232, 52, 480, 680, 1,200 at most |
+| `size.mark`, `icon` | 14 for a state, 16 for everything else |
+| `radius` | `bar` 2 for bars, `sm` 4 checkbox, `md` 6 button, field, entry of the menu, `lg` 8 message, menu, dialog, `full` badge |
 
-There is one density. About 17 workloads fit on a screen of 1,080 px.
+There is one density. Lists fill the width of the window. Text and forms don't.
 
-## Elevation
+**Elevation:** one token, `float`, for menus, dialogs and the search. Everything else lies on the page and is separated by a line.
 
-Each level is a hairline and a shadow in one token, so nothing needs a border as well.
+## Marks and icons
 
-| Level | For | Light | Dark |
-|-|-|-|-|
-| 0 | The page, a block inside a card | No shadow | No shadow |
-| `1` | Card | Almost none | Hairline |
-| `2` | The chosen part of a switch | Small | Small |
-| `3` | Menu, bar for a decision | Soft | Darker |
-| `4` | Panel at the side, dialog | Wide | Darkest |
+A mark says the state. Its shape is enough to know it, in black and white too:
 
-## Icons
-
-Lucide, 16 px, as today. An icon always has a word, except in a button with a known meaning, which then has a label for screen readers and a tooltip. One icon for one meaning:
-
-| Meaning | Icon | Colour |
+| State | Mark | Colour |
 |-|-|-|
-| Broken, out of memory | `OctagonAlert` | `danger` |
-| Needs a look, too small | `TriangleAlert` | `warning` |
-| Works, right size | `CircleCheck` | `success` |
-| Note | `Info` | `info` |
-| Set by the deployment | `Lock` | `muted-foreground` |
+| Out of memory, broken | Filled circle with `!` | `danger-mark` |
+| Too small, needs a look | Filled triangle | `warning-mark` |
+| Too large | Circle, half filled | `muted-foreground` |
+| Right size, works, verified | Filled circle with a tick | `success-mark` |
+| Not followed | Dashed circle | `muted-foreground` |
+| No recommendation | Circle with a dash | `muted-foreground` |
+| Waits for you | Ring with a dot | `link` |
+| In progress | Ring that fills | `link` |
+| Made it worse | Filled circle with a cross | `danger-mark` |
+| Offline | Circle with a stroke through it | `warning-mark` |
 
-The shape differs too: an octagon, a triangle, a circle. In a list each row may start with an icon on a tile of 32 px. The tile has a tint only if somebody should act.
+Other icons are Lucide, as today: in the menu, and in front of a word where it helps to find something. A button with only an icon has a label for screen readers and a tooltip.
 
-Going somewhere is a link with an arrow (*See them*). Doing something is a button (*Connect*).
+**Logos of other products:** the list of integrations uses neutral icons. Real logos are easier to find, but each has rules of its own about use. That has to be checked first, for every one.
 
 ## Motion
 
 | | |
 |-|-|
-| `fast`, 120 ms | Hover, switch |
-| `panel`, 180 ms | Panel slides in |
+| `fast`, 100 ms | Hover, switch |
+| `panel`, 180 ms | The panel comes in, the menu gets narrow |
 | A new value in the page | No motion. What changes while you read it is announced, not moved |
 | `prefers-reduced-motion` | None of these |
+
+## Keyboard
+
+| Key | Does |
+|-|-|
+| `⌘ K`, `Ctrl K` | Search for workloads, pages and things to do |
+| `J`, `K` | Next and previous in the queue on Home |
+| `[` | Menu narrow or wide |
+| `Esc` | Closes what is on top, then the panel. The focus goes back |
+| `Tab`, `Enter` | Everything else. The focus is always visible |
+
+Single letters do nothing while somebody types, and can be turned off in *Account* (WCAG 2.1.4). Each of them also has a button.
 
 ## States of every component
 
 | State | Looks like |
 |-|-|
-| Hover | One step darker: `hover`, `accent`, or `primary-hover`. An edge gets darker too |
-| Focus by keyboard | A ring of 2 px in `ring`, 2 px away. A field has it directly on its edge |
+| Hover | `hover`, or `primary-hover`. Actions of a row don't appear only then |
+| Focus by keyboard | A ring of 2 px in `ring`. A field has it directly on its edge |
 | Pressed | `accent`, `primary-active` |
-| Chosen | `primary-soft` and `link`, and an edge, a tick or a bar at the side. Never the colour alone |
+| Chosen | In the menu and in tabs `accent` and weight 500. In a list `selected` |
 | Not possible | `sunk` and `disabled-foreground`. The reason stands next to it |
 | Working | A spinner before the word. The word and the width stay |
-| Error | Edge in `danger`, and a sentence with an icon below |
-| Loading | Grey bars with the shape of what comes |
-| Empty | Icon, one title, one sentence, one button |
+| Error | Edge in `danger`, and a sentence below |
+| Loading | Grey bars with the shape of what comes, `77-loading` |
+| Empty | A small drawing, one title, one sentence, one button, `78-nothing-found` |
 | Failed | The same form as empty, with *Try again* |
 
 ## Components
@@ -263,46 +326,49 @@ Going somewhere is a link with an arrow (*See them*). Doing something is a butto
 
 | Component today | Change of its look | Change of what it does |
 |-|-|-|
-| Button (`ui/button`) | 32 high, corners 8, weight 500. Light edge instead of a dark one. Hover, pressed and working for each kind | Six kinds: main, second, quiet, link, risky, deletes. One main button on a page |
-| `Page`, `AreaTabs`, `ui/tabs` | Title 22. Tabs with a line of 2 px, counts in a soft badge | Room for one line of explanation, not for a paragraph |
-| `Layout` | Menu on `nav`, over the whole height. The chosen entry is a white tile (a lighter one in the dark theme) with a blue icon. Counts are soft | Groups with names |
-| `NavBadge` | Blue on `primary-soft` | |
-| `DataTable`, `ui/table` | No line around. Head 12 px. Rows of 44 with two lines, tint for hover and selected | No rows that expand. A row can be selected, and opens the panel. On phones a list |
-| `FilterBar`, `FilterSelect`, `SearchField` | In the card of the table, one row | The state filter comes first. The rest is in *More filters* |
-| `Pill`, `ui/badge` | 12 px, round. Tint only when somebody should act | Always icon and word. Neutral, success, warning, danger, info. Autoscalers and GPU become neutral |
-| `StatTile`, `StatStrip` | One card with thin lines between the figures, instead of one card each | Label, number, unit, one line below |
-| `Banner`, `Urgent` | One component, *Message*: a white card with the icon on a tinted tile, and a small button on the right. Inside of a card it has an edge instead of a shadow | Four tones and neutral, at most one button, except in a summary |
-| `State` | Icon on a tile, one title, one sentence, one button | Keeps its eight kinds |
-| `FormField`, `TextField`, `ui/input`, `ui/select` | 36 high, corners 8, label above, help below | Gets *secret*, *locked*, *tested*, *unit* |
-| `Choice`, `SettingRow` | The whole card can be clicked. Chosen: blue edge and tint | One sentence each |
-| `ui/switch`, checkbox, radio | 16 px boxes, switch of 32 by 20, tick and dot | |
-| `Steps` | Four short bars with words | Also for the progress of a change, in a row of a table |
+| Button (`ui/button`) | 28 high, corners 6, weight 500. The main one is black | Five kinds: decision, second, quiet, risky, deletes. One decision in a view |
+| `Layout` | Menu of 232 or 52 px, entries of 28, the chosen one on `accent` | Groups with names. Can be made narrow. The cluster is chosen at the top, and counts on every page |
+| `Page` | A bar of 48 with the title, the search and the buttons of the page. It stays when the page scrolls | The path stands there on a page below another |
+| `AreaTabs`, `ui/tabs`, state filter | One component, *Views*: words with a count, the chosen one on `accent` | |
+| `NavBadge` | A figure without a badge | |
+| `DataTable`, `ui/table` | From edge to edge, head of 12 px that stays, rows of 36 | No rows that expand. A row can be selected, and opens the panel. On phones a list |
+| `FilterBar`, `FilterSelect`, `SearchField` | In the row of the views | The state comes first. The rest is in *Filter* |
+| `Pill`, `ui/badge` | For a state a mark and a word. A badge only for what is set or chosen | Autoscalers and GPU become words |
+| `StatTile`, `StatStrip` | A label and a figure on the page, no tile | At most one large figure on a page |
+| `Banner`, `Urgent` | One component, *Message*: one line with a tint, at most one button | Good, check, failed, and neutral |
+| `State` | A small drawing, one title, one sentence, one button | Keeps its eight kinds |
+| `FormField`, `TextField`, `ui/input`, `ui/select` | 32 high, corners 6, label above, help below | Gets *secret*, *locked*, *tested*, *unit* |
+| `Choice`, `SettingRow` | One group with lines between. The whole row can be clicked | One sentence each |
+| `Steps` | A ring that fills, and the words | Also for the progress of a change |
 | `Timeline` | Its rows become tracks below the chart for usage | |
 | `NetSavings`, `ValueChange` | Use *Figure* | |
-| `ui/dialog`, `ui/dropdown-menu`, `ui/popover`, `ui/tooltip` | `elevation` instead of borders, corners 12, 8 and 6 | A tooltip never has anything that is needed for a decision |
-| `SearchDialog` | Its button is a quiet field at the top left | |
+| `ui/dialog`, `ui/dropdown-menu`, `ui/popover`, `ui/tooltip` | `float`, corners 8 | A tooltip never has anything that is needed for a decision |
+| `SearchDialog` | Opens over the page, the results in groups | Finds pages and actions too |
 
 ### Add
 
 | Component | For | Variants | States |
 |-|-|-|-|
-| **Panel at the side** | Details beside a list | Full width on phones | Open, loading, failed, not there any more. Focus moves in, Tab stays in, Esc closes, focus goes back |
-| **Icon tile** | Start of a row in a list, of an empty page | 32, 44. Neutral and five tints | |
-| **State filter** | One state out of several, with counts | | Chosen, zero (stays visible, can't be chosen), count not known |
+| **Fit gauge** | Requested, used, recommended | In a row, with a scale | Too large, fits, too small, out of memory, nothing to change, no figures |
+| **Queue and case** | Home | | Nothing to do, not allowed, a decision is being sent. On phones the case is a page |
+| **Bar for a decision** | Approve, save | | Ready, not allowed (says who can), values changed |
+| **Panel** | Details beside a list | Full width on phones | Open, loading, failed, not there any more. Focus moves in, Esc closes, focus goes back. The list stays usable, so Tab is not kept inside, except on phones |
+| **Choice of clusters** | One cluster or all | | Search from eight clusters on, offline |
 | **Switch of parts** | CPU or memory, 7 or 30 days | 2 to 4 parts | Hover, chosen, focus |
 | **Figure** | A change of a value | Frees, adds | Same, not known |
-| **Now and recommended** | Two values with an arrow and a bar | In a row, in a panel | Same, no recommendation |
-| **Chart for usage** | Usage with both requests and events. One measured line at a time, and a switch for the rest | CPU, memory | Loading, no data, gap (striped), nobody recorded (striped, with words) |
+| **Chart for usage** | Usage with both requests and events | CPU, memory | Loading, no data, gap (striped) |
 | **Event track** | What happened, on the axis of the chart | Single, group | Selected. Arrow keys go through the events |
+| **Steps of savings** | What was verified, and when | | Made it worse, no data |
 | **From now to recommended** | Requested, freed, added, recommended | Money, CPU, memory | No prices |
-| **Map of savings** | Where the money is | | Chosen. The rest is one tile, *Other*. A table for screen readers |
-| **Chain** | How a value was calculated | | A step without effect is grey, and says so |
-| **Order** | Defaults, policies, exceptions | | One is highlighted |
+| **Map of fit** | Every workload by how well its size fits | CPU, memory | Hover, focus. Above 300 workloads, areas with a count. A table for screen readers |
+| **Ranked list** | Where the money is | | The last row is *Other* |
+| **Tanks** | Nodes, and how much of each is requested. Up to 20. Above that a bar with counts | | Not reported |
+| **Chain** | How a value was calculated | | Steps without effect are one line below |
+| **Order** | Defaults, policies, exceptions | | |
 | **Secret field** | A value that is only entered | | Empty, saved, replacing, must be entered again |
 | **Locked value** | Set by the deployment | Value, secret | With and without the right to move it |
 | **Test result** | Connection, sign-in | | Running, worked, one of the fixed reasons, out of date after a change |
-| **Bar for a decision** | Approve, save | | Ready, not allowed (says who can), values changed |
-| **Placeholder while loading** | Rows, tiles, text | | |
+| **Placeholder while loading** | Rows, figures, text | | |
 
 ### Remove
 
@@ -312,7 +378,10 @@ Going somewhere is a link with an arrow (*See them*). Doing something is a butto
 | Rows that expand in `WorkloadTable`, `FollowedTable`, `NotFollowedTable`, `GPUTables`, `AuditEvents` | The panel |
 | Boxes that open in `PolicyForm`, `PolicyPreview`, `EvidencePanels`, `SignalsPanel`, `ScalingForecastCard` | Shown, or behind a button with its own page or panel |
 | `NetSavings` in its long form, `AnalyticsNotes`, `PricingNote`, `RunningTimeNote` | One line with a link to the documentation |
+| `ui/card` around lists, charts and forms | Lines and space do it |
 | `TailoringStatusCell` | Nothing uses it today, except its own test |
+
+From the version of this proposal before: icon tiles, the map of tiles, four levels of shadow, and `info`, `primary-soft`, `frees-fill` and `adds-fill`.
 
 Two places keep something that opens: the long original text of an error, and a menu. Neither hides what a decision needs.
 

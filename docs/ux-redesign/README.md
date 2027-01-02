@@ -16,7 +16,7 @@ Names such as `07-workload` are mockups. They are attached to the pull request, 
 ## The idea
 
 1. **One page, one question.** Savings says how much and where. Workloads says which, and why.
-2. **The answer first, the reason one click away.** A click on a row opens a panel beside the list. Nothing expands inside a table.
+2. **Decide where you read it.** Home has the list on one side and the case on the other, with the evidence and the button. Lists open a panel beside them. Nothing expands inside a table.
 3. **Say it once.** A number has one home, and other pages link to it.
 4. **Set it up where you see it.** Connections and sign-in get forms with a test. Commands are in the documentation.
 
@@ -24,7 +24,7 @@ Names such as `07-workload` are mockups. They are attached to the pull request, 
 
 | Group | Page | Answers |
 |-------|------|---------|
-| | **Home** | What needs me now? |
+| | **Home** | What needs me now, and what do I decide? |
 | Optimise | **Workloads** | Which workloads have the wrong size, and what should they have? |
 | | **Savings** | How much is saved, how much is possible, and where? |
 | | **Nodes** | Which nodes could go, and what do I do for that? |
@@ -32,36 +32,51 @@ Names such as `07-workload` are mockups. They are attached to the pull request, 
 | | **Alerts** | What is wrong right now, and what changed before it? |
 | Manage | **Clusters** | Is each cluster connected, and what works there? |
 | | **Policies** | What may Sartor do, and for which workloads? |
-| | **Settings** | How is Sartor connected, and who may use it? |
+| At the foot | **Settings** | How is Sartor connected, and who may use it? |
 
 Nine entries instead of eleven. People see only what they have rights for: somebody with one namespace gets Home, Workloads, Savings, Changes and Alerts (`53-restricted-home`).
 
-On a phone, the bar at the bottom has Home, Workloads, Changes and More.
+- **The cluster** is chosen at the top of the menu, and counts on every page (`76-cluster-switcher`). Today the choice is in the bar on top of most pages, and moves with what else is there.
+- **The menu can be narrow** (`74-menu-collapsed`). Then it shows icons, and still how many things wait.
+- **Settings** replace the menu while they are open, with a way back. They have nine pages, and no room for a second column.
+- **Search** is on every page, and opens with `⌘ K` or `Ctrl K`. It finds workloads, pages and things to do (`75-find`).
+
+On a phone, the bar at the bottom has Home, Workloads, Changes, Alerts and More, and the cluster is chosen in the bar on top.
 
 ## Where everything went
 
-| Today | New place |
-|-------|-----------|
-| Workloads: *Followed*, *Not followed yet*, *Left out* | One list. *Not followed* is a state to filter by. *Left out* is one of the reasons for *No recommendation* |
-| Workloads: rows that expand | A panel beside the list |
-| Workload: *Timeline*, *Sizing*, *Usage* | *Summary*, with usage and events on one axis |
-| Workload: how it was calculated | *Calculation* |
-| Workload: *Recorded changes* | The track *Deploys*, and the list of all events |
-| Workload: *Scaling*, *Settings* | Stay |
-| Savings: table of all workloads | Workloads, opened with the matching filter |
-| Savings: three blocks that explain the numbers | Three numbers and one line |
-| Savings: *Costs* | Stays as a tab |
-| GPU summary and tables in *Not followed yet* | Nodes, *GPUs* |
-| Node blockers | Nodes, *What to fix*. *All nodes* stays |
-| Alerts, *Incidents* | Stays as a tab |
-| Changes, *Without Git* | In the list of changes, with *How* as a column. Pause and stop are a button there and on the cluster |
-| Overrides | Policies, *Exceptions*, and the workload's *Settings* |
-| Fit Profiles | Policies, *Fit Profiles* |
-| Integrations, Alert routes | Settings, *Connections* |
-| Access, People, Groups | Settings, *People* |
-| Audit log | Settings, *System* |
-| Personal tokens | Account, at the bottom of the menu |
-| YAML generator | Its form for the Atelier, the configuration in the cluster, becomes Settings. The rest opens from *New Fit Profile*, and from *Show as YAML* in a workload's *Settings* |
+The last column is the number of clicks from Home, before and after. Counted in the running UI with its mock data, and in the mockup. Two numbers mean that it depends on which part.
+
+| Today | New place | Clicks |
+|-------|-----------|-------:|
+| Home: list of what needs somebody, each with a link to its page | The list on Home, with the case beside it. The link is *Full page* | 1 → 0 |
+| Alert: cause, fix, usage, and *Open pull request* | In the case on Home too. The page stays | 1 → 0 |
+| Approve or reject a change | In the case on Home too. The page stays | 2 → 1 |
+| Home: last changes, saved and possible, clusters | Below in the same list, and at its foot | 0 → 0 |
+| Filter for the cluster, in the bar on top | At the top of the menu | 2 → 2 |
+| Search | In the bar on top of each page, and by key | 1 → 1 |
+| Workloads: *Followed*, *Not followed yet*, *Left out* | One list. *Not followed* is a state to filter by. *Left out* is one of the reasons for *No recommendation* | 1 or 2 → 1 or 2 |
+| Workloads: rows that expand | A panel beside the list | 2 → 2 |
+| Workload: *Timeline*, *Sizing*, *Usage* | *Summary*, with usage and events on one axis | 3 or 4 → 3 |
+| Workload: how it was calculated | *Calculation* | 4 → 4 |
+| Workload: *Recorded changes* | The track *Deploys*, and the list of all events | 4 → 3 |
+| Workload: *Scaling*, *Settings* | Stay | 4 → 4 |
+| Savings: table of all workloads | Workloads, opened with the matching filter | 1 → 1 |
+| Savings: three blocks that explain the numbers | Saved and possible, and one line | 1 → 1 |
+| Savings: *Costs* | Stays as a tab | 2 → 2 |
+| GPU summary and tables in *Not followed yet* | Nodes, *GPUs* | 2 → 2 |
+| Node blockers | Nodes, *What to fix*. *All nodes* stays | 1 → 1 |
+| Alerts, *Incidents* | Stays as a tab | 2 → 2 |
+| Changes, *Without Git* | In the list of changes, with *How* as a column. Pause and stop are a button there and on the cluster | 1 → 1 |
+| Overrides | Policies, *Exceptions*, and the workload's *Settings* | 2 → 2 |
+| Fit Profiles | Policies, *Fit Profiles* | 2 → 2 |
+| Integrations, Alert routes | Settings, *Connections* | 1 or 2 → 2 |
+| Access, People, Groups | Settings, *People* | 1 or 2 → 2 |
+| Audit log | Settings, *System* | 2 → 2 |
+| Personal tokens | Account, at the bottom of the menu | Not counted: the mock data have nobody signed in |
+| YAML generator | Its form for the Atelier, the configuration in the cluster, becomes Settings. The rest opens from *New Fit Profile*, and from *Show as YAML* in a workload's *Settings* | 2 → 1 or 3 |
+
+**Nothing is lost.** Two things need one click more: Integrations and access rules, because they are in Settings now. They are set up rarely, and a shorter menu helps every day. With `⌘ K`, each page is one step from everywhere. A third is in the [journeys](journeys.md#the-journeys): the fix for a node.
 
 Every old address keeps working and leads to the new place.
 
@@ -101,14 +116,14 @@ Each pull request can be merged alone, and leaves a UI that works. The two track
 
 | | Pull request | Needs from the API |
 |-|--------------|--------------------|
-| A1 | The new look: tokens and the basic components (buttons, fields, tables, cards, badges, menu). Figures coloured by meaning, panel, state filter | Nothing |
-| A2 | New navigation and redirects. Pages keep their content | Nothing |
+| A1 | The new look: tokens and the basic components (buttons, fields, tables, marks, gauge, menu). Figures coloured by meaning, panel, state filter | Nothing |
+| A2 | New navigation with the choice of clusters, search for pages and actions, and redirects. Pages keep their content | Nothing |
 | A3 | Workloads: one list and the panel | State, counts and grouping in `/workloads` |
 | A4 | Workload page: summary, events on the axis, calculation | Nothing |
 | A5 | Savings without the table, GPUs to Nodes | Nothing |
 | A6 | Nodes: what to fix | Blockers grouped by what frees a node. After [#177](https://github.com/sartorproj/sartor/pull/177) |
 | A7 | Changes and approval | Counts. After [#176](https://github.com/sartorproj/sartor/pull/176) |
-| A8 | Alerts, clusters, policies, Home | Cause and fix in the list of alerts |
+| A8 | Alerts, clusters, policies. Then Home, which shows parts of them beside its list | Cause and fix in the list of alerts |
 | A9 | Remove unused components, update the documentation and its pictures | Nothing |
 
 **Settings**
@@ -131,6 +146,7 @@ B1, B2, B5 and B6 each need a security review of their own.
 |------------|-----|
 | A small usage chart in each row of Workloads | Thousands of queries or a new stored series, and the panel shows the chart. Later, if people miss it |
 | Pause or apply for many workloads at once | See decision 6. Pausing everything in a namespace or cluster exists |
+| A start page with charts and totals | It looks full, and nobody can act on it |
 | Cards that open on hover | They don't work by touch. Everything in them would have to be elsewhere too, and the panel is that place |
 | Long texts in tooltips | Same reason. The reason why a workload has no recommendation stands in the row |
 | *Copy values.yaml* | See decision 5 |
