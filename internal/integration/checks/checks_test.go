@@ -192,7 +192,7 @@ func TestPolled(t *testing.T) {
 	}}, func(string) (string, bool) { return "x", true }, integration.Deps{}), db, logr.Discard())
 	polled := func(problem error) Result {
 		t.Helper()
-		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return Polled(t.Context(), tx, "a", problem) }))
+		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return Polled(t.Context(), tx, "a", "", problem) }))
 		all, err := c.Results(t.Context())
 		require.NoError(t, err)
 		return all["a"]

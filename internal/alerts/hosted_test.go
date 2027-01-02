@@ -55,11 +55,15 @@ type hostedFixture struct {
 	objects map[string]string // by path
 	// lister answers for lists of incidents.
 	lister http.Handler
-	asked  []string
+	// account is where the dashboard of incident.io is.
+	account string
+	asked   []string
+	// polls is the service that is polled.
+	polls string
 }
 
 func newHosted(t *testing.T, settings map[string]string) *hostedFixture {
-	h := &hostedFixture{objects: map[string]string{}}
+	h := &hostedFixture{objects: map[string]string{}, polls: incidentIO}
 	deps := integrationtest.NewFake(t, h).Deps()
 	deps.Clock, deps.Log = time.Now, logr.Discard()
 	set := integration.Load([]integration.Provider{incidentio.Provider, pagerduty.Provider},
@@ -79,9 +83,15 @@ func newHosted(t *testing.T, settings map[string]string) *hostedFixture {
 func (h *hostedFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.lister != nil && r.URL.Path == "/v2/incidents" {
-		h.lister.ServeHTTP(w, r)
+	switch r.URL.Path {
+	case "/v1/identity":
+		_, _ = fmt.Fprintf(w, `{"identity": {"dashboard_url": %q}}`, h.account)
 		return
+	case "/v2/incidents", "/incidents", "/log_entries":
+		if h.lister != nil {
+			h.lister.ServeHTTP(w, r)
+			return
+		}
 	}
 	h.asked = append(h.asked, r.URL.Path)
 	if object, ok := h.objects[r.URL.Path]; ok {

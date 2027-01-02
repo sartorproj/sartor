@@ -177,7 +177,7 @@ func (a *Applier) apply(ctx context.Context, m *agentv1.ApplyChange) error {
 	entry := autoscalingv1alpha1.AppliedWorkload{
 		UID: ref.GetUid(), Change: m.GetChange(), Revision: m.GetRevision(),
 		Phase: autoscalingv1alpha1.AppliedChecking, Since: metav1.NewTime(now), StartBefore: metav1.NewTime(m.GetStartBefore().AsTime()),
-		Containers: cs, Automatic: m.GetAutomatic(),
+		Containers: cs, Automatic: m.GetAutomatic(), Untried: true,
 	}
 	if o, err := a.readObstacle(ctx, w, &entry); err != nil {
 		return err

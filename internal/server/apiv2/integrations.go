@@ -31,6 +31,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/forwarding"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -168,11 +169,23 @@ func (h *handler) integrations(ctx context.Context) ([]integrationEntry, error) 
 	if err != nil {
 		return nil, err
 	}
+	forwards := map[string]forwarding.Status{}
+	if h.Database != nil {
+		if forwards, err = forwarding.Statuses(ctx, h.Database); err != nil {
+			return nil, err
+		}
+	}
 	var all []integrationEntry
 	for _, c := range h.Integrations.All() {
 		i := configured(c, results[c.Descriptor.ID])
 		if err := h.checkReceiver(ctx, &i); err != nil {
 			return nil, err
+		}
+		if _, ok := c.Instance.(integration.Forwarder); ok {
+			i.Forwarding = forwardingOf(forwards[i.ID], h.Database != nil)
+			if h.Database == nil {
+				i.State, i.Message = IntegrationFailed, optional("Alerts are only sent on with a database")
+			}
 		}
 		all = append(all, integrationEntry{own: &i})
 	}
@@ -207,6 +220,16 @@ func (h *handler) integrations(ctx context.Context) ([]integrationEntry, error) 
 		return cmp.Or(strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)), strings.Compare(x.ID, y.ID))
 	})
 	return all, nil
+}
+
+func forwardingOf(s forwarding.Status, known bool) *ForwardingStatus {
+	if !known {
+		return nil
+	}
+	return &ForwardingStatus{
+		Waiting: s.Waiting, Failed: s.Failed, LastSentAt: utcOf(s.LastSentAt), LastError: optional(s.LastError), LastErrorAt: utcOf(s.LastErrorAt),
+		PausedUntil: utcOf(s.PausedUntil),
+	}
 }
 
 // checkReceiver adds what only the database knows about the settings of a receiver.
@@ -257,6 +280,9 @@ func show(i *IntegrationStatus, r checks.Result, checkable bool) {
 		if r.PollCode != "" && i.State != IntegrationFailed {
 			i.State, i.Message = IntegrationFailed, optional(r.PollMessage)
 		}
+		if i.State == IntegrationConnected && i.Message == nil {
+			i.Message = optional(r.PollMessage)
+		}
 	}()
 	switch {
 	case r.CheckedAt != nil:
@@ -269,6 +295,8 @@ func show(i *IntegrationStatus, r checks.Result, checkable bool) {
 	case checkable:
 	case r.LastSignalAt != nil:
 		i.State = IntegrationConnected
+	case slices.Contains(i.Kinds, IntegrationForwarding):
+		i.Message = optional("Nothing was sent yet")
 	case !slices.Contains(i.Kinds, IntegrationMessaging):
 		i.Message = optional("Nothing was received yet")
 	case !slices.Contains(i.Kinds, IntegrationAlerts):

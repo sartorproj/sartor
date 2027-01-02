@@ -23,6 +23,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,10 @@ type sim struct {
 	problem *autoscalingv1alpha1.AppliedNotice
 	// full makes the kubelet put off every raise.
 	full bool
+	// kubelet is what it says about every change instead of making it.
+	kubelet *corev1.PodCondition
+	// refuse is why no change even gets to the kubelet.
+	refuse string
 	// onlyRunning is a cluster without the admission policy.
 	onlyRunning bool
 	next        int
@@ -130,8 +135,20 @@ func (s *sim) restart(p *corev1.Pod, reason string) {
 func (s *sim) settle() {
 	for i := range s.w.pods {
 		p := &s.w.pods[i]
-		want, have := valuesOf(p.Spec.Containers[0].Resources), valuesOf(*p.Status.ContainerStatuses[0].Resources)
 		p.Status.ObservedGeneration = p.Generation
+		if p.Status.ContainerStatuses[0].Resources == nil {
+			continue // This one can't change running pods.
+		}
+		want, have := valuesOf(p.Spec.Containers[0].Resources), valuesOf(*p.Status.ContainerStatuses[0].Resources)
+		if s.kubelet != nil {
+			if !equal(want, have) {
+				c := *s.kubelet
+				c.Status, c.LastTransitionTime = corev1.ConditionTrue, metav1.NewTime(s.now)
+				setCondition(p, c)
+				continue
+			}
+			dropCondition(p, corev1.PodResizeInProgress)
+		}
 		if s.full && (lessRequest(have.CPURequest, want.CPURequest) || lessRequest(have.MemoryRequest, want.MemoryRequest)) {
 			setCondition(p, corev1.PodCondition{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonDeferred, LastTransitionTime: metav1.NewTime(s.now)})
 			continue
@@ -166,6 +183,10 @@ func (s *sim) step() {
 	}
 	for _, w := range d.pods {
 		s.writes++
+		if s.refuse != "" {
+			s.m.block(w.pod, s.refuse, "", s.now.Add(defaultTiming.blocked))
+			continue
+		}
 		s.resizeBy(w.pod, fieldManager, w.next["app"])
 	}
 }
@@ -186,10 +207,17 @@ func (s *sim) check(d *decision) {
 		if s.onlyRunning && e.Active {
 			phases = append(phases, done, failed)
 		}
+		if !slices.ContainsFunc(d.pods, func(w podWrite) bool { return !w.back }) {
+			phases = append(phases, checking) // Taking a request back is always allowed.
+		}
 		assert.Contains(s.t, phases, e.Phase)
 	}
 	if s.onlyRunning {
 		assert.False(s.t, e.Active && (e.Phase == undoing || e.Phase == undoneP), "nothing gives new pods these values")
+	}
+	if s.w == nil {
+		assert.Empty(s.t, d.pods)
+		return
 	}
 	assert.LessOrEqual(s.t, len(d.pods), max(maxBatch, len(s.w.pods)))
 	for _, w := range d.pods {
@@ -288,6 +316,8 @@ const (
 	undoneP    = autoscalingv1alpha1.AppliedUndone
 	failed     = autoscalingv1alpha1.AppliedFailed
 	superseded = autoscalingv1alpha1.AppliedSuperseded
+
+	notPossibleP = autoscalingv1alpha1.AppliedResizeNotPossible
 )
 
 func TestStep_CPU(t *testing.T) {
@@ -341,16 +371,242 @@ func TestStep_NothingInPlace(t *testing.T) {
 		"less memory": {from: "200m//256Mi/256Mi", to: "200m//160Mi/160Mi", reason: reasonNextPod},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newSim(t, 2, tt.from, tt.to)
-			for i := range s.w.pods {
-				s.w.pods[i].Spec.Containers[0].ResizePolicy = tt.policy
+			for _, automatic := range []bool{false, true} {
+				s := newSim(t, 2, tt.from, tt.to)
+				s.e.Automatic = automatic
+				for i := range s.w.pods {
+					s.w.pods[i].Spec.Containers[0].ResizePolicy = tt.policy
+				}
+				s.run(5 * time.Minute)
+				assert.Equal(t, waiting, s.e.Phase, "there is nothing to try, so new pods get the values at once")
+				assert.True(t, s.e.Active)
+				assert.Zero(t, s.writes)
+				assert.Equal(t, map[string]int32{tt.reason: 2}, s.notices())
 			}
-			s.run(5 * time.Minute)
-			assert.Equal(t, waiting, s.e.Phase, "there is nothing to try, so new pods get the values at once")
-			assert.True(t, s.e.Active)
-			assert.Zero(t, s.writes)
-			assert.Equal(t, map[string]int32{tt.reason: 2}, s.notices())
 		})
+	}
+}
+
+// The pod that replaces the first one is tried before new pods get the values,
+// for both approved and automatic changes.
+func TestStep_FirstPodEvicted(t *testing.T) {
+	const git = "200m//256Mi/256Mi"
+	for _, automatic := range []bool{false, true} {
+		for _, to := range []string{"400m//256Mi/256Mi", "100m//256Mi/256Mi", "400m//128Mi/128Mi"} {
+			for _, starts := range []corev1.PodPhase{corev1.PodPending, corev1.PodRunning} {
+				evicted := func() (*sim, *corev1.Pod) {
+					s := newSim(t, 1, git, to)
+					s.e.Automatic = automatic
+					s.until(first)
+					s.run(time.Minute)
+					require.NotEqual(t, []string{git}, s.have())
+					p := s.newPod()
+					p.Status.Phase = starts
+					s.setReady(p, false)
+					return s, p
+				}
+				s, p := evicted()
+				if starts == corev1.PodPending || lowers(s.e.Containers) {
+					s.run(20 * time.Minute)
+					assert.Equal(t, first, s.e.Phase)
+					assert.Equal(t, []string{git}, s.have())
+				}
+				assert.False(t, s.e.Active)
+				p.Status.Phase = corev1.PodRunning
+				s.setReady(p, true)
+				s.run(time.Minute)
+				assert.NotEqual(t, []string{git}, s.have())
+				assert.False(t, s.e.Active)
+				s.until(batches)
+				assert.True(t, s.e.Active)
+
+				if starts == corev1.PodPending || lowers(s.e.Containers) {
+					s, _ = evicted()
+					s.until(failed) // It doesn't wait forever.
+					assert.False(t, s.e.Active)
+					assert.Nil(t, s.e.ActiveAt)
+					assert.Equal(t, reasonIncomplete, s.e.Reason)
+					if starts == corev1.PodPending {
+						assert.Contains(t, s.e.Message, "isn't running")
+					} else {
+						assert.Contains(t, s.e.Message, "isn't ready")
+					}
+				}
+			}
+		}
+	}
+
+	// Node drain while lowering: the tried pod is gone and the remaining pod isn't ready yet.
+	for _, automatic := range []bool{false, true} {
+		s := newSim(t, 2, "400m//256Mi/256Mi", "200m//256Mi/256Mi")
+		s.e.Automatic = automatic
+		s.until(first)
+		s.run(time.Minute)
+		s.w.pods = slices.DeleteFunc(s.w.pods, func(p corev1.Pod) bool { own, _ := resizedAt(&p); return !own.IsZero() })
+		require.Len(t, s.w.pods, 1)
+		s.setReady(&s.w.pods[0], false)
+		s.run(15 * time.Minute)
+		assert.Equal(t, first, s.e.Phase)
+		assert.False(t, s.e.Active)
+		assert.Nil(t, s.e.ActiveAt)
+		s.setReady(&s.w.pods[0], true)
+		s.run(time.Minute)
+		assert.False(t, s.e.Active)
+		s.until(batches)
+		assert.True(t, s.e.Active)
+	}
+
+	// One can't be changed, and the other isn't there yet.
+	s := newSim(t, 2, git, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.w.pods = slices.DeleteFunc(s.w.pods, func(p corev1.Pod) bool { own, _ := resizedAt(&p); return !own.IsZero() })
+	require.Len(t, s.w.pods, 1)
+	s.m.block(&s.w.pods[0], reasonNoRoom, "", s.now.Add(time.Hour))
+	s.run(5 * time.Minute)
+	assert.Equal(t, first, s.e.Phase)
+	assert.False(t, s.e.Active)
+	s.start("v1")
+	s.run(time.Minute)
+	assert.False(t, s.e.Active)
+	assert.Equal(t, 1, s.count("400m//256Mi/256Mi"))
+	s.until(batches)
+}
+
+// Less memory can only come with new pods, which running pods that are ready have to show. Nobody
+// knows before a new one has run that it is good.
+func TestStep_TriedByNewPod(t *testing.T) {
+	for _, to := range []string{"200m//160Mi/160Mi", "400m//160Mi/160Mi"} {
+		s := newSim(t, 2, "200m//256Mi/256Mi", to)
+		s.e.Automatic = true
+		s.until(first)
+		if to == "200m//160Mi/160Mi" {
+			s.e.Phase, s.e.Active, s.e.ActiveAt = first, false, nil
+			for name, c := range s.e.Containers {
+				c.NewPods = nil
+				s.e.Containers[name] = c
+			}
+			s.setReady(&s.w.pods[0], false)
+			s.run(5 * time.Minute)
+			assert.Equal(t, first, s.e.Phase, "only pods that are ready show it")
+			assert.False(t, s.e.Active)
+			s.setReady(&s.w.pods[0], true)
+		}
+		s.until(waiting)
+		s.run(time.Hour)
+		assert.True(t, s.e.Active)
+		assert.Nil(t, s.e.TriedAt, "no pod has had the lower memory")
+		p := s.newPod()
+		began := s.now
+		s.run(8 * time.Minute)
+		s.setReady(p, false)
+		s.run(time.Minute)
+		s.setReady(p, true)
+		assert.Nil(t, s.e.TriedAt)
+		s.run(2 * time.Minute)
+		require.NotNil(t, s.e.TriedAt)
+		assert.GreaterOrEqual(t, s.e.TriedAt.Sub(began), defaultTiming.first)
+	}
+}
+
+// Without a pod, nothing has shown that the values are good, and the change isn't over.
+func TestStep_NoPodsLater(t *testing.T) {
+	s := newSim(t, 2, "200m//256Mi/256Mi", "200m//160Mi/160Mi")
+	s.until(waiting)
+	s.w.pods, s.w.wanted = nil, 0
+	s.run(100 * time.Hour)
+	assert.Equal(t, waiting, s.e.Phase)
+	assert.Nil(t, s.e.RolledOutAt)
+	assert.Nil(t, s.e.TriedAt)
+	s.w.wanted = 1
+	s.start("v1")
+	s.until(watching)
+	s.until(autoscalingv1alpha1.AppliedDone)
+	assert.NotNil(t, s.e.TriedAt)
+}
+
+// When the workload has nothing that could try a change that has begun, it ends as well.
+func TestStep_NothingLeftToTry(t *testing.T) {
+	s := newSim(t, 1, "400m//256Mi/256Mi", "200m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.w.pods = nil
+	s.run(50 * time.Minute)
+	assert.Equal(t, checking, s.e.Phase)
+	s.paused = true
+	s.run(20 * time.Minute)
+	assert.Equal(t, checking, s.e.Phase, "a pause isn't the fault of the change")
+	s.paused = false
+	s.until(failed)
+	assert.Equal(t, reasonIncomplete, s.e.Reason)
+	assert.Contains(t, s.e.Message, "has no pods")
+	assert.False(t, s.e.Active)
+}
+
+// Another agent goes on with what is in the record and in the pods.
+func TestStep_AgentUpdated(t *testing.T) {
+	const from, to = "200m//256Mi/256Mi", "400m//256Mi/256Mi"
+	s := newSim(t, 2, from, to)
+	s.until(first)
+	began := s.now
+	s.run(5 * time.Minute)
+	s.m = &memory{}
+	s.run(4 * time.Minute)
+	assert.Equal(t, first, s.e.Phase)
+	assert.Equal(t, 1, s.count(to), "no second pod is tried")
+	s.until(batches)
+	assert.GreaterOrEqual(t, s.now.Sub(began), defaultTiming.first)
+	assert.NotNil(t, s.e.TriedAt)
+
+	// One of an earlier version has let new pods have the values, and none has shown that they are good.
+	s = newSim(t, 2, from, to)
+	s.full = true
+	s.until(first)
+	now := metav1.NewTime(s.now)
+	s.e.Phase, s.e.Active, s.e.ActiveAt = batches, true, &now
+	for name, c := range s.e.Containers {
+		c.NewPods = c.To.DeepCopy()
+		s.e.Containers[name] = c
+	}
+	s.run(20 * time.Minute)
+	assert.True(t, s.e.Active)
+	assert.Nil(t, s.e.TriedAt)
+	s.newPod()
+	s.run(11 * time.Minute)
+	assert.NotNil(t, s.e.TriedAt)
+}
+
+// The first pod must be ready when its trial ends.
+func TestStep_FirstPodNotReady(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		for _, onlyRunning := range []bool{false, true} {
+			s := newSim(t, 2, "200m//256Mi/256Mi", "400m//256Mi/256Mi")
+			s.e.Automatic, s.onlyRunning = automatic, onlyRunning
+			s.until(first)
+			s.run(9 * time.Minute)
+			s.setReady(&s.w.pods[0], false)
+			s.run(5 * time.Minute)
+			assert.Equal(t, first, s.e.Phase)
+			assert.False(t, s.e.Active)
+			assert.Nil(t, s.e.ActiveAt)
+
+			// Becoming ready lets it activate.
+			s.setReady(&s.w.pods[0], true)
+			s.run(time.Minute)
+			assert.Equal(t, batches, s.e.Phase)
+			assert.True(t, s.e.Active)
+
+			// Staying not ready until firstMost fails without activating.
+			s = newSim(t, 2, "200m//256Mi/256Mi", "400m//256Mi/256Mi")
+			s.e.Automatic, s.onlyRunning = automatic, onlyRunning
+			s.until(first)
+			s.run(9 * time.Minute)
+			s.setReady(&s.w.pods[0], false)
+			s.until(failed)
+			assert.Equal(t, reasonNotReady, s.e.Reason)
+			assert.False(t, s.e.Active)
+			assert.Nil(t, s.e.ActiveAt)
+		}
 	}
 }
 
@@ -586,19 +842,35 @@ func TestStep_RaiseRejected(t *testing.T) {
 }
 
 func TestStep_NoRoom(t *testing.T) {
-	s := newSim(t, 3, "200m//256Mi/256Mi", "400m//256Mi/256Mi")
-	s.full = true
-	s.run(2 * time.Minute)
-	assert.Equal(t, 3, s.count("200m//256Mi/256Mi"), "what can't be given is taken back: %v", s.have())
-	s.until(waiting)
-	assert.Equal(t, map[string]int32{reasonNoRoom: 3}, s.notices())
-	writes := s.writes
-	s.run(10 * time.Minute)
-	assert.Equal(t, writes, s.writes, "it isn't tried again all the time")
-	s.full = false
-	s.run(40 * time.Minute)
-	assert.Equal(t, watching, s.e.Phase)
-	assert.Equal(t, 3, s.count("400m//256Mi/256Mi"))
+	for _, automatic := range []bool{false, true} {
+		// When no pod has room during the trial, it waits without activating and retries when room opens.
+		s := newSim(t, 3, "200m//256Mi/256Mi", "400m//256Mi/256Mi")
+		s.e.Automatic = automatic
+		s.full = true
+		s.run(2 * time.Minute)
+		assert.Equal(t, 3, s.count("200m//256Mi/256Mi"), "what can't be given is taken back: %v", s.have())
+		assert.Equal(t, first, s.e.Phase)
+		assert.False(t, s.e.Active)
+		assert.Equal(t, map[string]int32{reasonNoRoom: 3}, s.notices())
+		writes := s.writes
+		s.run(10 * time.Minute)
+		assert.Equal(t, writes, s.writes, "it isn't tried again all the time")
+		assert.False(t, s.e.Active)
+		s.full = false
+		s.run(40 * time.Minute)
+		assert.Equal(t, watching, s.e.Phase)
+		assert.Equal(t, 3, s.count("400m//256Mi/256Mi"))
+
+		// If the node stays full past firstMost, it fails with a clear reason without activating.
+		s = newSim(t, 3, "200m//256Mi/256Mi", "400m//256Mi/256Mi")
+		s.e.Automatic = automatic
+		s.full = true
+		s.until(failed)
+		assert.Equal(t, notPossibleP, s.e.Reason)
+		assert.Contains(t, s.e.Message, "no room")
+		assert.False(t, s.e.Active)
+		assert.Nil(t, s.e.ActiveAt)
+	}
 }
 
 func TestStep_UndoWithoutRoom(t *testing.T) {
@@ -1229,4 +1501,425 @@ func TestStep_Random(t *testing.T) {
 			t.Fatalf("seed %d: %v", seed, slices.Collect(maps.Keys(s.notices())))
 		}
 	}
+}
+
+const trialFrom = "200m//256Mi/256Mi"
+
+// A new pod waits for a node, and has run for some seconds only.
+func TestStep_PendingNoTrial(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "200m//160Mi/160Mi")
+	s.e.Automatic = true
+	s.until(waiting)
+	p := s.newPod()
+	p.Status.Phase, p.Spec.NodeName = corev1.PodPending, ""
+	s.setReady(p, false)
+	s.run(11 * time.Minute)
+	p.Status.Phase, p.Spec.NodeName = corev1.PodRunning, "n"
+	s.setReady(p, true)
+	s.run(5 * time.Second)
+	assert.Nil(t, s.e.TriedAt, "it has run for 5 seconds")
+}
+
+// The kubelet is done with the change 9:50 after the request.
+func TestStep_SlowResize(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	p := &s.w.pods[0]
+	for began := s.now; s.now.Sub(began) < 9*time.Minute+50*time.Second; s.now = s.now.Add(s.every) {
+		setCondition(p, corev1.PodCondition{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(s.now)})
+		s.step()
+	}
+	dropCondition(p, corev1.PodResizeInProgress)
+	s.settle()
+	s.run(15 * time.Second)
+	assert.False(t, s.e.Active, "the pod has had the values for 15 seconds")
+	assert.Nil(t, s.e.TriedAt)
+}
+
+// A request that can't be taken back is granted after 20 minutes.
+func TestStep_LateGrant(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.full = true
+	s.step()
+	s.settle()
+	p := &s.w.pods[0]
+	s.m.block(p, reasonRefused, "", s.now.Add(time.Hour))
+	s.run(20 * time.Minute)
+	require.Contains(t, s.notices(), reasonStays)
+	s.full = false
+	s.settle()
+	s.run(5 * time.Second)
+	assert.False(t, s.e.Active, "the pod has had the values for 5 seconds")
+	assert.Nil(t, s.e.TriedAt)
+}
+
+// A failed change left a pod with the cpu of the next one, but not with its memory.
+func TestStep_PartTried(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(9 * time.Minute)
+	i := 0
+	if own, _ := resizedAt(&s.w.pods[0]); own.IsZero() {
+		i = 1
+	}
+	s.setReady(&s.w.pods[i], false)
+	s.until(failed)
+	s.setReady(&s.w.pods[i], true)
+	s.run(2 * time.Hour)
+	s.second(trialFrom, "400m//512Mi/512Mi")
+	s.until(batches)
+	assert.NotZero(t, s.count("400m//512Mi/512Mi"), "no pod has had all values: %v", s.have())
+}
+
+// The change before is active, and a pod still has what this one wants.
+func TestStep_TriedOnlyWhenActive(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "200m//128Mi/128Mi")
+	s.until(waiting)
+	s.newPod()
+	s.run(time.Hour)
+	s.second("200m//128Mi/128Mi", trialFrom)
+	s.e.Automatic = true
+	s.full = true
+	s.until(failed)
+	assert.Nil(t, s.e.ActiveAt)
+	assert.Nil(t, s.e.TriedAt, "AutomaticFailed is true with it, so a pull request opens after a failed trial")
+}
+
+// One pod isn't ready from the start. The other could be tried.
+func TestStep_ReadyFirst(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.setReady(&s.w.pods[0], false)
+	s.run(75 * time.Minute)
+	assert.NotEqual(t, failed, s.e.Phase, s.e.Message)
+}
+
+// The time in a pause, or while others are changed, isn't time of the trial.
+func TestStep_HeldTime(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.paused = true
+	s.newPod()
+	s.run(time.Hour)
+	s.paused = false
+	s.run(10 * time.Second)
+	assert.Equal(t, first, s.e.Phase, s.e.Message)
+
+	s = newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.w.pods = nil
+	s.start("v2")
+	s.busy = true
+	s.run(65 * time.Minute)
+	require.Equal(t, reasonBusy, s.e.Reason)
+	s.busy = false
+	s.run(20 * time.Second)
+	assert.Equal(t, first, s.e.Phase, s.e.Message)
+}
+
+// The pause began before this agent did, and its time is in the record.
+func TestStep_HeldBeforeRestart(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.run(time.Minute)
+	s.paused = true
+	s.run(2 * time.Hour)
+	s.m = &memory{}
+	s.run(time.Hour)
+	s.paused = false
+	s.full = true
+	s.newPod()
+	s.run(50 * time.Minute)
+	assert.Equal(t, first, s.e.Phase, s.e.Message)
+	s.until(failed)
+	assert.InDelta(t, 3*time.Hour.Seconds(), s.e.HeldSeconds, 30)
+}
+
+// A rollout that never ends doesn't keep the change, which would keep all later ones from coming.
+func TestStep_RolloutForever(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.e.Automatic = true
+	s.until(first)
+	s.w.rolling = true
+	s.run(61 * time.Minute)
+	assert.Equal(t, failed, s.e.Phase)
+	assert.Equal(t, reasonIncomplete, s.e.Reason)
+	assert.Contains(t, s.e.Message, "being rolled out")
+}
+
+// Somebody deletes the workload in any phase.
+func TestStep_Gone(t *testing.T) {
+	for _, phase := range []autoscalingv1alpha1.AppliedPhase{first, batches, watching, done} {
+		t.Run(string(phase), func(t *testing.T) {
+			s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+			s.until(phase)
+			s.w = nil
+			s.step()
+			assert.Equal(t, superseded, s.e.Phase)
+			assert.Equal(t, reasonWorkloadGone, s.e.Reason)
+			assert.False(t, s.e.Active)
+		})
+	}
+}
+
+// New pods still get less memory from a change that failed while it was active, and the record says so.
+func TestStep_FailedActiveNotices(t *testing.T) {
+	s := newSim(t, 3, trialFrom, "200m//160Mi/160Mi")
+	s.until(waiting)
+	s.run(time.Minute)
+	require.Contains(t, s.notices(), reasonNextPod)
+	s.resizeBy(&s.w.pods[0], "kubectl", parsed("250m//256Mi/256Mi"))
+	s.settle()
+	s.until(failed)
+	require.True(t, s.e.Active)
+	assert.Contains(t, s.notices(), reasonNextPod)
+}
+
+// The pod that was asked is gone before this agent saw it with the values, so it may have had
+// them, and nodes are full now. That is no pull request, and the message doesn't say otherwise.
+func TestStep_AskedPodGone(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	require.NotEmpty(t, s.e.AskedPod)
+	s.w.pods = s.w.pods[1:]
+	s.full = true
+	s.until(failed)
+	assert.Equal(t, reasonIncomplete, s.e.Reason, s.e.Message)
+	assert.False(t, s.e.Untried)
+	assert.False(t, strings.HasPrefix(s.e.Message, autoscalingv1alpha1.AppliedNoneTried), s.e.Message)
+}
+
+// After the hour, a pod is asked once more. When that doesn't get through, the trial ends
+// instead of asking for ever.
+func TestStep_LateAskOnlyOnce(t *testing.T) {
+	s := newSim(t, 1, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.now = s.e.StartedAt.Add(61 * time.Minute)
+	s.step()
+	require.Equal(t, first, s.e.Phase)
+	p := &s.w.pods[0]
+	p.Spec.Containers[0].Resources = requirements(parsed(trialFrom))
+	p.Generation--
+	s.settle()
+	s.step()
+	assert.Equal(t, failed, s.e.Phase, s.e.Message)
+	assert.Equal(t, reasonIncomplete, s.e.Reason)
+}
+
+// After a restart past the hour, one blocked pod does not show that no pod can be tried.
+func TestStep_OneBlockedLate(t *testing.T) {
+	s := newSim(t, 10, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.now = s.e.StartedAt.Add(61 * time.Minute)
+	s.m.block(&s.w.pods[0], reasonNoRoom, "", s.now.Add(time.Hour))
+	s.step()
+	assert.Equal(t, failed, s.e.Phase)
+	assert.Equal(t, reasonIncomplete, s.e.Reason, s.e.Message)
+}
+
+// The node says no, and a rollout begins. The change ends with that reason, not undone.
+func TestStep_KubeletErrorThenRollout(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "120m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	s.kubelet = &corev1.PodCondition{Type: corev1.PodResizeInProgress, Reason: corev1.PodReasonError, Message: "runtime says no"}
+	s.settle()
+	s.w.rolling = true
+	s.run(3 * time.Minute)
+	assert.Equal(t, checking, s.e.Phase, s.e.Message)
+	s.run(65 * time.Minute)
+	assert.Equal(t, failed, s.e.Phase, s.e.Message)
+	assert.Equal(t, reasonIncomplete, s.e.Reason)
+	assert.Zero(t, s.undone)
+	assert.True(t, s.e.Untried)
+	assert.Equal(t, 2, s.count(trialFrom), "the pending request is taken back: %v", s.have())
+}
+
+// A pending request is taken back when a change ends in Checking with a final obstacle.
+func TestStep_FinalObstacleTakesBack(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	s.full = true
+	s.settle()
+	s.w.rolling = true
+	s.run(time.Minute)
+	require.Equal(t, checking, s.e.Phase, s.e.Message)
+	s.w.obstacle = &obstacle{final: true, reason: "OptedOut", message: "The workload has the annotation."}
+	s.run(time.Minute)
+	assert.Equal(t, failed, s.e.Phase, s.e.Message)
+	assert.Equal(t, "OptedOut", s.e.Reason)
+	assert.Equal(t, 2, s.count(trialFrom), "the pending request is taken back: %v", s.have())
+}
+
+// A rollout begins after a pod was asked and got the values, before this agent saw it done.
+func TestStep_RanBeforeRollout(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "120m//256Mi/256Mi")
+	s.until(first)
+	s.step()
+	s.settle()
+	s.restart(&s.w.pods[0], "Error")
+	s.w.rolling = true
+	s.run(time.Minute)
+	assert.False(t, s.e.Untried)
+	assert.Equal(t, undoneP, s.e.Phase, s.e.Message)
+	assert.Equal(t, reasonRestarts, s.e.Reason)
+}
+
+// A pod that was never changed (no room before) doesn't clear Untried when it is replaced.
+func TestStep_RefusedPodReplaced(t *testing.T) {
+	s := newSim(t, 2, trialFrom, "400m//256Mi/256Mi")
+	s.refuse = reasonNoRoom
+	s.until(first)
+	s.step()
+	asked := s.e.AskedPod
+	require.NotEmpty(t, asked)
+	s.step()
+	assert.NotEqual(t, asked, s.e.AskedPod)
+	s.newPod()
+	s.until(failed)
+	assert.Equal(t, notPossibleP, s.e.Reason, s.e.Message)
+}
+
+// With many pods and Deferred on every node, expired blocks don't prevent ResizeNotPossible.
+func TestStep_ManyPodsDeferred(t *testing.T) {
+	s := newSim(t, 130, trialFrom, "400m//256Mi/256Mi")
+	s.full = true
+	s.until(failed)
+	assert.Equal(t, notPossibleP, s.e.Reason, s.e.Message)
+}
+
+// With many pods, some can always be tried again.
+func TestStep_ManyPodsCause(t *testing.T) {
+	s := newSim(t, 130, trialFrom, "400m//256Mi/256Mi")
+	s.full = true
+	s.until(failed)
+	assert.Contains(t, s.e.Message, "no room")
+}
+
+// The change ended while it was active, and all new pods do well.
+func TestStep_TriedAfterFailed(t *testing.T) {
+	s := newSim(t, 3, trialFrom, "200m//160Mi/160Mi")
+	s.e.Automatic = true
+	s.until(waiting)
+	s.resizeBy(&s.w.pods[0], "kubectl", parsed("250m//256Mi/256Mi"))
+	s.settle()
+	s.until(failed)
+	require.True(t, s.e.Active)
+	for range 3 {
+		s.newPod()
+	}
+	s.run(time.Hour)
+	require.Equal(t, 3, s.count("200m//160Mi/160Mi"))
+	assert.NotNil(t, s.e.TriedAt, "Git never gets the values that all pods have")
+}
+
+// Only what nodes and Kubernetes don't allow is a reason to propose untried values in Git.
+func TestStep_NotPossible(t *testing.T) {
+	const more, less = "400m//256Mi/256Mi", "100m//256Mi/256Mi"
+	kubelet := func(kind corev1.PodConditionType, reason, message string) func(*sim) {
+		return func(s *sim) { s.kubelet = &corev1.PodCondition{Type: kind, Reason: reason, Message: message} }
+	}
+	for name, tt := range map[string]struct {
+		to    string
+		set   func(*sim)
+		cause string
+	}{
+		"deferred":              {more, kubelet(corev1.PodResizePending, corev1.PodReasonDeferred, "Node didn't have enough cpu"), "didn't have enough cpu"},
+		"infeasible":            {more, kubelet(corev1.PodResizePending, corev1.PodReasonInfeasible, "static\npolicy"), "static policy"},
+		"error":                 {more, kubelet(corev1.PodResizeInProgress, corev1.PodReasonError, "runtime says no"), "runtime says no"},
+		"error with less":       {less, kubelet(corev1.PodResizeInProgress, corev1.PodReasonError, "runtime says no"), "runtime says no"},
+		"refused by Kubernetes": {more, func(s *sim) { s.refuse = reasonRefused }, ""},
+		"no room before":        {more, func(s *sim) { s.refuse = reasonNoRoom }, "no room"},
+		"nodes can't be read":   {more, func(s *sim) { s.refuse = reasonNodesHidden }, ""},
+		"node is too old": {more, func(s *sim) {
+			for i := range s.w.pods {
+				c := &s.w.pods[i].Status.ContainerStatuses[0]
+				c.State.Running, c.Resources, c.AllocatedResources = &corev1.ContainerStateRunning{}, nil, nil
+			}
+		}, "can't change"},
+		"the pod isn't ready either": {more, func(s *sim) { s.full = true; s.setReady(&s.w.pods[0], false) }, "no room"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSim(t, 2, trialFrom, tt.to)
+			s.e.Automatic = true
+			tt.set(s)
+			s.until(failed)
+			assert.Equal(t, notPossibleP, s.e.Reason, s.e.Message)
+			assert.Contains(t, s.e.Message, tt.cause)
+			assert.True(t, s.e.Untried)
+			assert.Nil(t, s.e.ActiveAt)
+			assert.Zero(t, s.undone)
+			assert.Equal(t, 2, s.count(trialFrom), "%v", s.have())
+		})
+	}
+
+	for name, tt := range map[string]struct {
+		set    func(*sim)
+		reason string
+	}{
+		"no answer": {func(s *sim) { s.kubelet = &corev1.PodCondition{Type: corev1.PodResizeInProgress} }, reasonIncomplete},
+		"evicted, and no room later": {func(s *sim) {
+			s.until(first)
+			s.run(time.Minute)
+			s.full = true
+			s.newPod()
+			s.newPod()
+		}, reasonIncomplete},
+		"one is pending": {func(s *sim) {
+			s.full = true
+			s.until(first)
+			p := s.newPod()
+			p.Status.Phase = corev1.PodPending
+			s.setReady(p, false)
+		}, reasonIncomplete},
+		"one is missing": {func(s *sim) {
+			s.full = true
+			s.until(first)
+			s.w.pods = s.w.pods[1:]
+		}, reasonIncomplete},
+		"not ready at the end": {func(s *sim) {
+			s.until(first)
+			s.run(time.Minute)
+			for i := range s.w.pods {
+				s.setReady(&s.w.pods[i], false)
+			}
+		}, reasonNotReady},
+		"expired in a pause": {func(s *sim) { s.paused = true }, reasonExpired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSim(t, 2, trialFrom, more)
+			s.e.Automatic = true
+			tt.set(s)
+			s.until(failed)
+			assert.Equal(t, tt.reason, s.e.Reason, s.e.Message)
+			assert.Nil(t, s.e.TriedAt)
+		})
+	}
+
+	t.Run("an earlier agent began it", func(t *testing.T) {
+		s := newSim(t, 2, trialFrom, more)
+		s.until(first)
+		s.e.Untried, s.m, s.full = false, &memory{}, true
+		s.w.pods = nil
+		s.start("v1")
+		s.start("v1")
+		s.until(failed)
+		assert.Equal(t, reasonIncomplete, s.e.Reason, "nobody knows whether a pod had them")
+	})
+
+	// What it knew about the pods is gone, and the hour is over.
+	t.Run("another agent after an hour", func(t *testing.T) {
+		s := newSim(t, 1, trialFrom, more)
+		s.full = true
+		s.until(first)
+		s.run(59 * time.Minute)
+		s.m, s.now = &memory{}, s.now.Add(5*time.Minute)
+		s.until(failed)
+		assert.Equal(t, notPossibleP, s.e.Reason, s.e.Message)
+	})
 }

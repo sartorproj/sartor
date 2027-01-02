@@ -174,7 +174,7 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 		c.State = provider.StateClosed
 		c.Applied = &autoscalingv1alpha1.ChangeApplied{
 			Phase: autoscalingv1alpha1.AppliedFailed, Reason: AppliedRefused, Message: result.Message, Since: &metav1.Time{Time: now}, Over: true,
-			Automatic: result.Automatic,
+			Automatic: result.Automatic, Untried: true,
 		}
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonAgentRefused,
 			"Recommendations calculated but nothing applied: the agent of the cluster refused the change: "+result.Message)
@@ -246,7 +246,7 @@ func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv
 			// Its values are taken back together with the change after it.
 			c.Applied = &autoscalingv1alpha1.ChangeApplied{
 				Phase: autoscalingv1alpha1.AppliedUndone, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(), Over: true,
-				Automatic: c.Applied.Automatic, InGit: c.Applied.InGit,
+				Automatic: c.Applied.Automatic, InGit: c.Applied.InGit, Untried: c.Applied.Untried,
 			}
 			closeChange(c)
 			changed = true
@@ -378,7 +378,7 @@ func recordEntry(
 	c.Applied = &autoscalingv1alpha1.ChangeApplied{
 		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
 		Automatic: before.Applied.Automatic || applied.Automatic, // An older agent doesn't know it.
-		InGit:     before.Applied.InGit,
+		InGit:     before.Applied.InGit, TriedAt: applied.TriedAt.DeepCopy(), Wanted: applied.Wanted, Untried: applied.Untried,
 	}
 	if applied.ActiveAt != nil {
 		c.MergedAt = applied.ActiveAt.DeepCopy()
@@ -401,7 +401,8 @@ func recordEntry(
 	if c.State == provider.StateClosed {
 		closeChange(c)
 	}
-	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason {
+	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason &&
+		before.Applied.TriedAt.Equal(c.Applied.TriedAt) && before.Applied.Untried == c.Applied.Untried {
 		before.Applied = c.Applied // How many pods have the values isn't worth a new version.
 	}
 	return !equality.Semantic.DeepEqual(before, c)

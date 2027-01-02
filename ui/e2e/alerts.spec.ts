@@ -281,6 +281,17 @@ test('what the server did not confirm lately is called out of date', async ({ pa
   await expect(page.getByText('This state may be out of date')).toBeVisible();
 });
 
+test('an integration that works says what is missing', async ({ page }) => {
+  await open(page, '/integrations/incidentio');
+  await expect(page.getByRole('heading', { name: 'incident.io', exact: true })).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('not for everything');
+  const integration = await page.evaluate(async () => (await fetch('/api/v2/integrations/incidentio')).json());
+  await reply(page, '/integrations/incidentio', 'GET', 200, { ...integration, message: "Some incidents can be missing or out of date: one incident can't be read (2027-01-02 10:00 UTC)" });
+  await page.reload();
+  await expect(page.getByText('incident.io works, but not for everything')).toBeVisible();
+  await expect(page.locator('main')).toContainText("one incident can't be read");
+});
+
 test('without a service that sends alerts nothing is called quiet', async ({ page }) => {
   await open(page, '/alerts');
   const integrations = await page.evaluate(async () => (await fetch('/api/v2/integrations')).json());
@@ -442,4 +453,19 @@ test('servers of before show no alerts and no integrations, and everything else 
     await expect(navigation.getByRole('link', { name: 'Integrations' })).toHaveCount(0);
     await expect(page.locator('main')).not.toContainText('Could not load');
   }
+});
+
+test('the connections say how alerts are sent on, and an incident leads to its alert', async ({ page }) => {
+  await open(page, '/integrations');
+  await expect(page.getByRole('link', { name: /incident\.io alert source.*Last alert sent/ })).toBeVisible();
+  await page.getByRole('link', { name: /PagerDuty events/ }).click();
+  await expect(page.getByRole('heading', { name: 'Forwarding' })).toBeVisible();
+  await expect(page.getByText('Given up in the last 24 hours')).toBeVisible();
+  await expect(page.getByText('Sartor waits before it sends anything again.')).toBeVisible();
+  expect(await problems(page)).toEqual([]);
+
+  await open(page, '/incidents');
+  await page.getByRole('link', { name: 'Alert in Sartor' }).click();
+  await expect(page).toHaveURL(/\/alerts\/alr_0/);
+  await expect(page.getByText('incident.io alert source')).toBeVisible();
 });

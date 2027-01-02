@@ -64,11 +64,40 @@ function Stages() {
   );
 }
 
+/** How many alerts wait or were given up, and what went wrong last. */
+function Forwarding({ status: s, now }: { status: Schemas['ForwardingStatus']; now: number }) {
+  const facts: Array<[label: string, value: string]> = [
+    ['Last sent', s.lastSentAt ? ago(s.lastSentAt, now) : 'Never'],
+    ['Waiting', String(s.waiting)],
+    ['Given up in the last 24 hours', String(s.failed)],
+  ];
+  return (
+    <Panel title="Forwarding" note="Alerts from Alertmanager, with what Sartor found out about them">
+      <dl className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-3">
+        {facts.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-13 text-muted-foreground">{label}</dt>
+            <dd className="font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {s.lastError && (
+        <p className="mt-3 [overflow-wrap:anywhere]">
+          <span className="text-13 text-muted-foreground">Last problem{s.lastErrorAt && `, ${ago(s.lastErrorAt, now)}`}</span>
+          <span className="block">{sentence(s.lastError)}</span>
+        </p>
+      )}
+      {s.pausedUntil && Date.parse(s.pausedUntil) > now && <p className="mt-3 text-muted-foreground">Sartor waits before it sends anything again.</p>}
+    </Panel>
+  );
+}
+
 function Problem({ integration: i }: { integration: Integration }) {
-  if (i.state !== 'failed') return null;
+  const incomplete = i.state === 'connected' && i.message;
+  if (i.state !== 'failed' && !incomplete) return null;
   return (
     <Panel flush>
-      <State kind="partial" title={`${i.name} doesn't work`}>{i.message ? sentence(i.message) : 'The last check failed.'}</State>
+      <State kind="partial" title={incomplete ? `${i.name} works, but not for everything` : `${i.name} doesn't work`}>{i.message ? sentence(i.message) : 'The last check failed.'}</State>
     </Panel>
   );
 }
@@ -138,6 +167,7 @@ export default function IntegrationDetail() {
         <>
           {!!error && <Panel flush><State kind="away" title="This state may be out of date">The server didn&apos;t answer the last request.</State></Panel>}
           <Problem integration={data} />
+          {data.forwarding && <Forwarding status={data.forwarding} now={now} />}
           {!!data.clusters?.length && <Clusters clusters={data.clusters} now={now} />}
           {data.kinds.includes('promotions') && promotions && <Stages />}
           <SetupGuide integration={data} />

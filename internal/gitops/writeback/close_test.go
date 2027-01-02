@@ -459,3 +459,52 @@ func TestEdited(t *testing.T) {
 		})
 	}
 }
+
+// TestEdited_Gone has a branch whose file somebody has removed or moved.
+func TestEdited_Gone(t *testing.T) {
+	p, req := opened(t)
+	open, err := p.FindOpenPullRequest(t.Context(), req.Repository, req.Branch, "main")
+	require.NoError(t, err)
+	edited, err := Edited(t.Context(), &gone{p}, req, open, req.Change.Written)
+	require.NoError(t, err)
+	assert.True(t, edited, "nobody closes it")
+}
+
+type gone struct{ *failing }
+
+func (g *gone) GetFileContent(context.Context, string, string, string) ([]byte, error) {
+	return nil, provider.ErrNotFound
+}
+
+// TestEdited_Shared has containers that share one place in Helm values, which has the request and
+// the limit of one of them.
+func TestEdited_Shared(t *testing.T) {
+	values := func(request, limit string) string {
+		return "api:\n  resources:\n    requests: {cpu: " + request + "}\n    limits: {cpu: " + limit + "}\n"
+	}
+	p := fake.New("main", map[string]string{"v.yaml": helmValues})
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "v.yaml", "api.resources")
+	req.Updates = cpuUpdate("300m")
+	_, err := Apply(t.Context(), p, req)
+	require.NoError(t, err)
+	other := record("200m", "400m")
+	other.Name = "other"
+	written := []autoscalingv1alpha1.ContainerResourcesRecord{record("300m", "500m"), other}
+	require.True(t, req.SharedValues())
+	for name, tt := range map[string]struct {
+		request, limit string
+		want           bool
+	}{
+		"of the first": {"300m", "500m", false}, "of the other": {"200m", "400m", false},
+		"another limit": {"300m", "600m", true}, "another request": {"250m", "500m", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p.SetFile(req.Branch, "v.yaml", values(tt.request, tt.limit))
+			open, err := p.FindOpenPullRequest(t.Context(), req.Repository, req.Branch, "main")
+			require.NoError(t, err)
+			edited, err := Edited(t.Context(), p, req, open, written)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, edited)
+		})
+	}
+}

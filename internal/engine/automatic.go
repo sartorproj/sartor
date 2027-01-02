@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -27,20 +28,159 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 // AutomaticFailed tells whether the last change was one that the agent applied automatically, and
-// pods couldn't get its values. The next one goes to Git then, and doesn't wait for its cooldown.
+// pods couldn't get its values: some of them, after one had shown that they are good, or all of them,
+// because a resize wasn't possible. The next one goes to Git then, and doesn't wait for its cooldown.
+// When a pod did badly with the values, or the trial was only interrupted, Git gets nothing: the
+// agent tries again after the hold for a failure.
 func AutomaticFailed(s *autoscalingv1alpha1.TailoringStatus) bool {
 	i := slices.IndexFunc(s.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool { return !c.OnlyTrigger() })
 	if i < 0 {
 		return false
 	}
 	a := s.Changes[i].Applied
-	return a != nil && a.Automatic && a.Phase == autoscalingv1alpha1.AppliedFailed
+	if a == nil || !a.Automatic || a.Phase != autoscalingv1alpha1.AppliedFailed {
+		return false
+	}
+	if a.TriedAt != nil {
+		return true
+	}
+	// A resize wasn't possible for these values. But if a pod already ran with about the same
+	// values and that went badly, or was interrupted, a pull request must not say that nothing
+	// has tried them. The agent tries again after its hold instead.
+	return a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible && !triedSameBefore(s.Changes, i)
+}
+
+// triedSameBefore reports whether a pod is known to have run with about the same values as
+// changes[i], and that change then failed or was undone.
+func triedSameBefore(changes []autoscalingv1alpha1.ChangeRecord, i int) bool {
+	for _, c := range changes[i+1:] {
+		a := c.Applied
+		if a == nil || a.Untried || !SameTarget(c.Target, changes[i].Target) || !nearWritten(c.Written, changes[i].Written) {
+			continue
+		}
+		switch a.Phase {
+		case autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedUndoing:
+			return true
+		case autoscalingv1alpha1.AppliedFailed:
+			if a.Reason != autoscalingv1alpha1.AppliedResizeNotPossible && !neverBegan[a.Reason] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// neverBegan are reasons set only before a change began: Expired only while StartedAt is nil, and
+// Refused only by the server. All other reasons trust Untried, which the agent reports correctly
+// since this version. Older records with those reasons block a pull request until they leave the
+// last changes, which is the safe direction.
+var neverBegan = map[string]bool{
+	reasonExpired: true, "Refused": true,
+}
+
+const reasonExpired = "Expired"
+
+const nearPercent = 10
+
+func nearQuantity(a, b *resource.Quantity) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Cmp(*b) == 0 || !a.IsZero() && 100*math.Abs(b.AsApproximateFloat64()/a.AsApproximateFloat64()-1)+1e-9 < nearPercent
+}
+
+func nearWritten(a, b []autoscalingv1alpha1.ContainerResourcesRecord) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	matched := 0
+	for _, w := range a {
+		j := slices.IndexFunc(b, func(x autoscalingv1alpha1.ContainerResourcesRecord) bool { return x.Name == w.Name })
+		if j < 0 {
+			continue
+		}
+		if !nearValues(w.Requests, b[j].Requests) || !nearValues(w.Limits, b[j].Limits) {
+			return false
+		}
+		matched++
+	}
+	return matched > 0
+}
+
+func nearValues(a, b *autoscalingv1alpha1.ResourceValues) bool {
+	a, b = orEmpty(a), orEmpty(b)
+	return nearQuantity(a.CPU, b.CPU) && nearQuantity(a.Memory, b.Memory)
+}
+
+func orEmpty(v *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+	if v == nil {
+		return &autoscalingv1alpha1.ResourceValues{}
+	}
+	return v
+}
+
+// untriedWhy says why no pod could try what a pull request with updates has, or "". When the pull
+// request comes directly from the failed change, it always warns, even if the recommendation moved
+// slightly. When looking past pull requests that weren't merged, it only warns for about the same
+// values.
+func untriedWhy(s *autoscalingv1alpha1.TailoringStatus, updates []writer.ResourceUpdate) string {
+	skippedPR := false
+	for i := range s.Changes {
+		c := &s.Changes[i]
+		if c.OnlyTrigger() {
+			continue
+		}
+		if c.Applied == nil {
+			if c.State == provider.StateMerged {
+				return ""
+			}
+			if c.State != provider.StateOpen {
+				skippedPR = true
+			}
+			continue
+		}
+		a := c.Applied
+		if a.Phase == autoscalingv1alpha1.AppliedFailed && a.Reason == autoscalingv1alpha1.AppliedResizeNotPossible &&
+			!triedSameBefore(s.Changes, i) && (!skippedPR || nearUpdates(c.Written, updates)) {
+			return strings.Join(strings.Fields(strings.TrimPrefix(a.Message, autoscalingv1alpha1.AppliedNoneTried)), " ")
+		}
+		return ""
+	}
+	return ""
+}
+
+func nearUpdates(written []autoscalingv1alpha1.ContainerResourcesRecord, updates []writer.ResourceUpdate) bool {
+	if len(written) == 0 || len(updates) == 0 {
+		return false
+	}
+	same := func(got, want *resource.Quantity) bool {
+		return got == nil || want != nil && nearQuantity(want, got)
+	}
+	for _, u := range updates {
+		if u.Requests == nil && u.Limits == nil {
+			continue
+		}
+		j := slices.IndexFunc(written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool { return w.Name == u.ContainerName })
+		if j < 0 {
+			return false
+		}
+		req, lim := orEmpty(written[j].Requests), orEmpty(written[j].Limits)
+		if u.Requests != nil && (!same(u.Requests.CPU, req.CPU) || !same(u.Requests.Memory, req.Memory)) ||
+			u.Limits != nil && (!same(u.Limits.CPU, lim.CPU) || !same(u.Limits.Memory, lim.Memory)) {
+			return false
+		}
+	}
+	return true
 }
 
 // decideForGit decides once more for a change that the agent can't apply automatically to running

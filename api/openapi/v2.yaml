@@ -7659,9 +7659,10 @@ components:
       type: string
       description: |
         What it is for: `messaging` posts messages, `alerts` sends alerts to Sartor,
+        `forwarding` gets the alerts from Alertmanager with what Sartor found out about them,
         `metrics` and `logs` are read, and `promotions` are read by the agents.
-      enum: [messaging, alerts, metrics, logs, promotions]
-      x-enum-varnames: [IntegrationMessaging, IntegrationAlerts, IntegrationMetrics, IntegrationLogs, IntegrationPromotions]
+      enum: [messaging, alerts, metrics, logs, promotions, forwarding]
+      x-enum-varnames: [IntegrationMessaging, IntegrationAlerts, IntegrationMetrics, IntegrationLogs, IntegrationPromotions, IntegrationForwarding]
     IntegrationState:
       type: string
       description: |
@@ -7690,6 +7691,17 @@ components:
         state: {$ref: "#/components/schemas/IntegrationState"}
         message: {type: string}
         lastContactAt: {type: string, format: date-time}
+    ForwardingStatus:
+      type: object
+      description: How sending alerts on to a service goes.
+      required: [waiting, failed]
+      properties:
+        waiting: {type: integer, description: How many alerts and ends of alerts are to be sent.}
+        failed: {type: integer, description: How many Sartor gave up on in the last day.}
+        lastSentAt: {type: string, format: date-time}
+        lastError: {type: string, description: "The last problem, also if it is over."}
+        lastErrorAt: {type: string, format: date-time}
+        pausedUntil: {type: string, format: date-time, description: "Nothing is sent before, because the service is away or wants fewer requests."}
     IntegrationStatus:
       type: object
       required: [id, name, kinds, docsURL, configuredBy, state, testable, settings]
@@ -7704,7 +7716,7 @@ components:
           type: string
           description: "`environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others."
         state: {$ref: "#/components/schemas/IntegrationState"}
-        message: {type: string, description: "Why it failed, or what is missing."}
+        message: {type: string, description: "Why it failed, or what is missing. Also when it is connected, such as incidents that could not be read."}
         testable: {type: boolean, description: "Whether `/test` can check it."}
         checkedAt:
           type: string
@@ -7714,6 +7726,7 @@ components:
           type: string
           format: date-time
           description: When something was received from it last. Only for alerts.
+        forwarding: {$ref: "#/components/schemas/ForwardingStatus"}
         lastPollAt:
           type: string
           format: date-time
@@ -7816,7 +7829,7 @@ components:
       x-enum-varnames: [MessagePending, MessageSent, MessageFailed]
     AlertMessage:
       type: object
-      description: Where a message about the alert went.
+      description: Where a message about the alert went, or the alert itself if it is forwarded.
       required: [integration, state, at]
       properties:
         integration: {type: string}
@@ -8150,6 +8163,7 @@ components:
         startedAt: {type: string, format: date-time, description: "When it began, or when Sartor first heard of it if the service doesn't say that."}
         endedAt: {type: string, format: date-time}
         lastSeenAt: {type: string, format: date-time}
+        alertId: {type: string, description: "The `id` of the alert that Sartor forwarded to the service, if that opened the incident."}
     IncidentList:
       type: object
       required: [items, total]

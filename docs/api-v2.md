@@ -39,7 +39,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
-| `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
+| `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value. `forwarding` says how [sending alerts on](alert-enrichment.md) goes |
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
 | `/promotion-stages`, `/promotions` | What [Kargo](agent.md#kargo) promoted, for which workloads, and what is in each stage. Needs an agent with `--collect-kargo` |
 | `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows. `gitProvider` has the [reason](configuration.md#without-a-controller) why pull requests can't be opened |
@@ -56,7 +56,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
 | `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
 | `/cluster-changes` | [What changed in the clusters](agent.md#recorded-changes), the newest first. Needs an agent with `--record-changes` |
-| `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first |
+| `/incidents`, `/incidents/{incident}` | Incidents of [incident.io](incident-io.md) and [PagerDuty](pagerduty.md), the newest first. `alertId` is the alert that [Sartor sent](alert-enrichment.md), if one is the reason |
 | `/alerts/{alert}/evidence` | [What happened around the start of an alert](alerts.md#evidence), and its likely cause |
 | `POST /alerts/{alert}/fix` | [Opens a pull request with the fix of an alert](alerts.md#fixes). Needs the role `operator` |
 | `/alert-routes` | [Which chat gets which alerts](alerts.md#routes). Needs a key for all clusters, and the role `admin` to change them |

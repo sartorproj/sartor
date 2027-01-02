@@ -64,6 +64,8 @@ type question struct {
 	fingerprint string
 	// stale means that it is asked because nothing was heard of it.
 	stale bool
+	// alerts means that it is an incident, and that only its alerts are asked for.
+	alerts bool
 }
 
 // asker asks one service for the state of alerts and incidents, one after the other. It
@@ -88,6 +90,9 @@ type asker struct {
 	added  chan struct{}
 	// quiet is until when the service wants nothing to be sent, for whatever reason.
 	quiet time.Time
+
+	// untraced is until when nobody asks for the alerts of incidents.
+	untraced time.Time
 }
 
 func newAsker(a *Alerts, receiver string, r integration.Refresher) *asker {
@@ -182,6 +187,7 @@ func (a *Alerts) Run(ctx context.Context) {
 			// Several servers don't look at the same moment.
 			for wait(ctx, staleEvery/2+rand.N(staleEvery)) {
 				q.addStale(ctx)
+				q.addUnlinked(ctx)
 			}
 		})
 	}
@@ -213,6 +219,10 @@ func (q *asker) run(ctx context.Context) {
 // ask asks until there is an answer or no hope for one. All others wait for that, because
 // a service that is away is away for them too.
 func (q *asker) ask(ctx context.Context, n question) {
+	if n.alerts {
+		q.trace(ctx, n.fingerprint)
+		return
+	}
 	for attempt := range askAttempts {
 		if d := q.held(); d > 0 && !wait(ctx, d) {
 			return
@@ -244,13 +254,13 @@ func (q *asker) ask(ctx context.Context, n question) {
 func (q *asker) once(ctx context.Context, n question) error {
 	asking, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	wanted, link, err := q.alerts.wanted(asking, q.receiver, n)
+	wanted, elsewhere, link, err := q.alerts.wanted(asking, q.receiver, n)
 	if err != nil || !wanted {
 		return err
 	}
 	s, err := q.service.Refresh(asking, n.kind, n.fingerprint)
 	switch {
-	case errors.Is(err, integration.ErrGone) && q.site != "" && siteOf(link) != "" && siteOf(link) != q.site:
+	case errors.Is(err, integration.ErrGone) && (elsewhere || q.site != "" && siteOf(link) != "" && siteOf(link) != q.site):
 		return errOtherAccount
 	case errors.Is(err, integration.ErrGone) && q.proven.Load():
 		s = integration.Signal{Type: n.kind, Fingerprint: n.fingerprint, State: lost, Restricted: true}
@@ -265,7 +275,13 @@ func (q *asker) once(ctx context.Context, n question) error {
 			q.site = cmp.Or(siteOf(s.SourceURL), q.site)
 		}
 	}
-	return q.alerts.refreshed(asking, q.receiver, s)
+	if err := q.alerts.refreshed(asking, q.receiver, s); err != nil {
+		return err
+	}
+	if n.kind == integration.IncidentSignal && q.tracer() != nil {
+		q.add(question{kind: n.kind, fingerprint: n.fingerprint, alerts: true})
+	}
+	return nil
 }
 
 // errOtherAccount is for incidents that the service can't know with this credential. They
@@ -330,17 +346,21 @@ func (a *Alerts) stale(ctx context.Context, receiver string) (list []question, e
 
 // wanted tells whether there is still a reason to ask. There is none for what became
 // private while it waited, and for what something was heard of. link is that of an
-// incident. The links of alerts go to what sent them.
-func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wanted bool, link string, err error) {
-	what, from := "s.source_url", askableIncidents+" AND s.external_id = $3"
+// incident. The links of alerts go to what sent them. elsewhere means that the incident was
+// read from another account than the last ones.
+func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wanted, elsewhere bool, link string, err error) {
+	// An incident read by polling knows its account. One that only came by webhook doesn't, but
+	// its link does when the account is the host of it, as with PagerDuty. All accounts of
+	// incident.io have the same host, so there nothing tells.
+	what, from := "s.source_url, EXISTS (SELECT FROM incident_polls p WHERE p.receiver = s.receiver AND p.account NOT IN ('', s.account) AND (s.account <> '' OR p.account NOT LIKE '%/%' AND s.source_url <> '' AND lower(split_part(s.source_url, '/', 3)) <> p.account))", askableIncidents+" AND s.external_id = $3"
 	if n.kind == integration.AlertSignal {
-		what, from = "''", askableAlerts+" AND s.fingerprint = $3"
+		what, from = "'', false", askableAlerts+" AND s.fingerprint = $3"
 	}
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		wanted = true
-		return rows.Scan(&link)
+		return rows.Scan(&link, &elsewhere)
 	}, "SELECT "+what+" FROM "+from+" AND (NOT $4 OR "+isStale+") LIMIT 1", receiver, staleAfter, n.fingerprint, n.stale)
-	return wanted, link, err
+	return wanted, elsewhere, link, err
 }
 
 // refreshed saves an answer. It isn't a delivery, so it says nothing about whether those
@@ -359,6 +379,9 @@ func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.S
 		if err != nil {
 			return err
 		}
+		if err := u.link(ctx, s); err != nil {
+			return err
+		}
 		// Most answers have nothing new.
 		same, err := u.heard(ctx, s, true)
 		if err != nil || same {
@@ -372,10 +395,12 @@ func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.S
 	})
 }
 
-// heard notes that the service still knows one that is open. If same, it is one with this
-// state since this time instead. It tells whether there is one.
+// heard notes that the service still knows one that is open, with the key that it has now. If
+// same, it is one with this state since this time instead. It tells whether there is one.
 func (u *update) heard(ctx context.Context, s integration.Signal, same bool) (bool, error) {
-	sql := `UPDATE incidents SET last_seen_at = $3 WHERE receiver = $1 AND external_id = $2 AND CASE $4 WHEN '' THEN state = 'firing' ELSE state = $4 AND state_at = $5 END`
+	sql := `UPDATE incidents SET last_seen_at = $3,
+			account = coalesce((SELECT nullif(p.account, '') FROM incident_polls p WHERE p.receiver = $1), account)
+		WHERE receiver = $1 AND external_id = $2 AND CASE $4 WHEN '' THEN state = 'firing' ELSE state = $4 AND state_at = $5 END`
 	if s.Type == integration.AlertSignal {
 		sql = `UPDATE alert_signals s SET last_seen_at = $3 FROM alerts a
 			WHERE a.id = s.alert_id AND a.receiver = $1 AND s.fingerprint = $2 AND CASE $4 WHEN '' THEN s.state = 'firing' ELSE s.state = $4 AND s.state_at = $5 END`

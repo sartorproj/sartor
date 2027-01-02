@@ -18,6 +18,7 @@ package safehttp
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -108,6 +109,16 @@ func (c *Client) limiter(host string) *rate.Limiter {
 
 // Do sends r and reads the answer, whatever its status is. Every error is an *Error.
 func (c *Client) Do(r *http.Request) (*Response, error) {
+	answer, err := c.DoUpTo(r, MaxResponse)
+	if err != nil {
+		return nil, err
+	}
+	return answer, nil
+}
+
+// DoUpTo is Do for an answer that can have up to limit bytes. With ErrTooLarge it also
+// returns the beginning of the answer.
+func (c *Client) DoUpTo(r *http.Request, limit int) (*Response, error) {
 	if _, err := c.networks.ParseURL(r.URL.String()); err != nil {
 		return nil, &Error{text: "The URL can't be used: " + err.Error(), cause: known(err)}
 	}
@@ -125,17 +136,19 @@ func (c *Client) Do(r *http.Request) (*Response, error) {
 		return nil, &Error{text: Describe(err), cause: known(err)}
 	}
 	defer func() { _ = answer.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(answer.Body, MaxResponse+1))
+	body, err := io.ReadAll(io.LimitReader(answer.Body, int64(limit)+1))
 	if err != nil {
 		return nil, &Error{text: Describe(err)}
 	}
-	if len(body) > MaxResponse {
-		return nil, &Error{text: "The answer is larger than 1 MiB", cause: ErrTooLarge}
-	}
-	return &Response{
+	response := &Response{
 		Status: answer.StatusCode, Header: answer.Header, Body: body,
 		RetryAfter: RetryAfter(answer.Header, time.Now()),
-	}, nil
+	}
+	if len(body) > limit {
+		response.Body = body[:limit]
+		return response, &Error{text: fmt.Sprintf("The answer is larger than %d MiB", limit>>20), cause: ErrTooLarge}
+	}
+	return response, nil
 }
 
 func known(err error) error {

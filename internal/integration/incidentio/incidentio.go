@@ -90,7 +90,7 @@ var Provider = integration.Provider{
 			{Variable: varClusterLabel, Default: "cluster", Help: "The attribute of alerts that has the name of their cluster"},
 			{Variable: varCluster, Help: "The cluster of the alerts without that attribute, if all of them are from the same one"},
 		},
-		Rights: []string{rightView, rightOnCall + ", if webhooks are set up"},
+		Rights: []string{rightView, rightOnCall + ", if webhooks are set up or alerts are sent there"},
 	},
 	New: newInstance,
 }
@@ -104,8 +104,9 @@ type instance struct {
 	polling integration.Polling
 	// listing is how often incidents are listed, for which incident.io has its own limit.
 	listing *rate.Limiter
-	// pageSize gets smaller when incidents are so large that an answer is too large.
-	pageSize atomic.Int32
+	pages   *hosted.Pages
+	// account is where the dashboard is, once incident.io has said that.
+	account atomic.Pointer[string]
 }
 
 func newInstance(env integration.Env, deps integration.Deps) (integration.Instance, error) {
@@ -113,7 +114,6 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 		clusterLabel: labelOf(env.Get(varClusterLabel)), cluster: env.Get(varCluster),
 		listing: rate.NewLimiter(rate.Every(listEvery), listAtOnce),
 	}
-	i.pageSize.Store(maxPage)
 	if env.Get(varSecret) == "" && env.Get(varPrevious) != "" {
 		return nil, fmt.Errorf("%s is only for a secret before the one in %s, which isn't set", varPrevious, varSecret)
 	}
@@ -133,6 +133,7 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 			return nil, err
 		}
 		i.api = hosted.NewAPI(deps.HTTP, address, http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}})
+		i.pages = hosted.NewPages(i.api, maxPage)
 	}
 	polling, err := hosted.Polling(env, varEvery, varLookback)
 	switch {
@@ -500,4 +501,30 @@ func (i *instance) Refresh(ctx context.Context, t integration.SignalType, id str
 		return integration.Signal{}, hosted.ErrAnswer
 	}
 	return s, nil
+}
+
+// SentTo implements integration.Tracer. It only looks at the first alerts of an incident.
+func (i *instance) SentTo(ctx context.Context, incident string) (string, error) {
+	if i.api == nil || hosted.CheckID(incident) != nil {
+		return "", integration.ErrNotSupported
+	}
+	var answer struct {
+		Alerts *[]struct {
+			Alert struct {
+				Key string `json:"deduplication_key"`
+			} `json:"alert"`
+		} `json:"incident_alerts"`
+	}
+	if err := i.api.Get(ctx, "/v2/incident_alerts?page_size=50&incident_id="+incident, &answer); err != nil {
+		return "", err
+	}
+	if answer.Alerts == nil {
+		return "", hosted.ErrAnswer
+	}
+	for _, a := range *answer.Alerts {
+		if integration.WasForwarded(a.Alert.Key) {
+			return a.Alert.Key, nil
+		}
+	}
+	return "", nil
 }

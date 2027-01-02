@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -39,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/incluster"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const automatically = `{"priority": 5, "settings": {"applyWith": "agent", "applyAutomatically": true}}`
@@ -240,22 +242,133 @@ func TestAutomatic_UndoneWithOtherValues(t *testing.T) {
 	assert.Equal(t, autoscalingv1alpha1.InGitNotNeeded, a.applied().InGit.State)
 }
 
-// TestAutomatic_Failed has pods that couldn't get the values. Git is the other way, and nobody
-// waits for a cooldown.
+// TestAutomatic_Failed has pods that couldn't get the values, and none showed that they are good.
+// Git gets nothing from it: after the hold the agent tries again, and only a change that a pod
+// showed to be good goes to Git.
 func TestAutomatic_Failed(t *testing.T) {
-	a := newAutomatic(t)
+	a := newApplying(t, shortly)
+	a.killsOf(map[string]int{"app": 0}, "")
 	a.analyzeNow()
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedFailed)
 	a.keep()
 	assert.Zero(t, a.git.Commits())
-	s := a.analyzeNow()
-	require.Len(t, a.git.PullRequests(), 1, readyCondition(t, s).Message)
+	a.analyzeNow()
+	assert.Empty(t, a.git.PullRequests(), "no pod has shown that the values are good")
+	assert.Len(t, a.sent(), 1)
+
+	a.later.Add(int64(25 * time.Hour))
+	a.analyzeNow()
+	a.orders()
+	assert.Len(t, a.sent(), 2, "the agent tries it again")
+	assert.Empty(t, a.git.PullRequests())
+
+	a.reach(autoscalingv1alpha1.AppliedWaiting)
+	a.keep()
+	require.Len(t, a.git.PullRequests(), 1, readyCondition(t, a.analyzeNow()).Message)
 	assert.Contains(t, a.git.PullRequests()[0].Body, "120m")
 	commits := a.git.Commits()
 	a.analyzeNow()
 	a.apply()
 	assert.Equal(t, commits, a.git.Commits())
+	assert.Len(t, a.sent(), 2)
+}
+
+// fail ends the change of the agent before a pod showed that the values are good.
+func (a *applying) fail(reason, message string) {
+	a.t.Helper()
+	a.reach(autoscalingv1alpha1.AppliedFirst)
+	a.agent.Change(a.t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
+		e := r.Workloads["Deployment/api"]
+		e.Phase, e.Reason, e.Message, e.Since = autoscalingv1alpha1.AppliedFailed, reason, message, metav1.NewTime(time.Now().Add(a.agent.Ahead()))
+		r.Workloads["Deployment/api"] = e
+	})
+	a.agent.Report(a.t)
+	a.follow()
+	require.Equal(a.t, reason, a.applied().Reason)
+}
+
+// TestAutomatic_FailedTrial has no pod that did well with the values, or a trial that was only
+// interrupted, so Git doesn't get them either.
+func TestAutomatic_FailedTrial(t *testing.T) {
+	for _, reason := range []string{"NotReady", "NoPodStayed", "Incomplete", "Expired", "ChangedByOthers"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			a := newApplying(t, shortly)
+			a.killsOf(map[string]int{"app": 0}, "")
+			a.analyzeNow()
+			a.fail(reason, "It failed.")
+			a.keep()
+			ready := readyCondition(t, a.analyzeNow())
+			assert.Equal(t, reasonUndone, ready.Reason, ready.Message)
+			assert.Empty(t, a.git.PullRequests())
+			assert.Len(t, a.sent(), 1)
+
+			a.later.Add(int64(24 * time.Hour))
+			a.analyzeNow()
+			a.orders()
+			assert.Empty(t, a.git.PullRequests())
+			assert.Len(t, a.sent(), 2, "the agent tries it again")
+		})
+	}
+}
+
+// TestAutomatic_NotPossible has nodes that don't let a running pod have the values. Git is the other
+// way, nobody waits for a cooldown, and whoever merges it knows that nothing has tried them.
+func TestAutomatic_NotPossible(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.fail(autoscalingv1alpha1.AppliedResizeNotPossible, autoscalingv1alpha1.AppliedNoneTried+"The node has no room for more.")
+	a.keep()
+	assert.Zero(t, a.git.Commits(), "it doesn't follow a change that was applied")
+	s := a.analyzeNow()
+	require.Len(t, a.git.PullRequests(), 1, readyCondition(t, s).Message)
+	const untried = "No pod has tried these values.** The agent was to try them in a running pod first, but the resize wasn't possible: The node has no room for more.\n"
+	assert.Contains(t, a.git.PullRequests()[0].Body, untried)
+	commits := a.git.Commits()
+	for range 5 {
+		a.analyzeNow()
+		a.apply()
+	}
+	assert.Equal(t, commits, a.git.Commits())
+	assert.Len(t, a.git.PullRequests(), 1)
+	assert.Contains(t, a.git.PullRequests()[0].Body, untried)
 	assert.Len(t, a.sent(), 1)
+
+	// Somebody doesn't want it. The cooldown counts for the next one.
+	_, err := a.git.ClosePullRequest(t.Context(), "", a.git.PullRequests()[0].Number, "No.")
+	require.NoError(t, err)
+	for range 5 {
+		a.analyzeNow()
+		a.apply()
+		a.keep()
+	}
+	assert.Len(t, a.git.PullRequests(), 1)
+	assert.Len(t, a.sent(), 1)
+}
+
+// TestAutomatic_UndoneBeforeTried has a first pod that did badly.
+func TestAutomatic_UndoneBeforeTried(t *testing.T) {
+	a := newApplying(t, shortly)
+	a.killsOf(map[string]int{"app": 0}, "")
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedUndone)
+	for range 3 {
+		a.keep()
+		a.analyzeNow()
+		a.apply()
+	}
+	assert.Empty(t, a.git.PullRequests())
+	assert.Len(t, a.sent(), 1)
+}
+
+// TestAutomatic_TriedText has a pull request that follows a trial.
+func TestAutomatic_TriedText(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedWaiting)
+	a.keep()
+	require.Len(t, a.git.PullRequests(), 1)
+	assert.NotContains(t, a.git.PullRequests()[0].Body, "No pod has tried")
 }
 
 // TestAutomatic_FailedWithoutGit has nowhere else to go, and doesn't try the same again right away.
@@ -274,7 +387,8 @@ func TestAutomatic_FailedWithoutGit(t *testing.T) {
 	assert.Empty(t, a.git.PullRequests())
 }
 
-// TestAutomatic_Refused has an agent that doesn't take the change.
+// TestAutomatic_Refused has an agent that doesn't take the change. No pod has shown that the
+// values are good, so Git gets nothing from it.
 func TestAutomatic_Refused(t *testing.T) {
 	a := newAutomatic(t)
 	a.agent.Ahead = func() time.Duration { return time.Duration(a.later.Load()) + time.Hour }
@@ -282,7 +396,7 @@ func TestAutomatic_Refused(t *testing.T) {
 	require.Len(t, a.changes(history.Failed), 1)
 	assert.True(t, a.applied().Automatic)
 	a.analyzeNow()
-	assert.Len(t, a.git.PullRequests(), 1)
+	assert.Empty(t, a.git.PullRequests())
 }
 
 // TestAutomatic_UnknownKills has metrics that don't tell whether pods ran out of memory.
@@ -448,6 +562,22 @@ func TestAutomatic_EarlierAgent(t *testing.T) {
 		assert.True(t, a.applied().Automatic)
 		assert.Len(t, a.git.PullRequests(), 1)
 	})
+	t.Run("done, and it says nothing about a trial", func(t *testing.T) {
+		for pods, requests := range map[int32]int{0: 0, 2: 1} {
+			a := newAutomatic(t)
+			a.agent.Untried = true
+			a.analyzeNow()
+			a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching)
+			a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
+				e := r.Workloads["Deployment/api"]
+				e.Wanted, e.Live = pods, pods
+				r.Workloads["Deployment/api"] = e
+			})
+			a.reach(autoscalingv1alpha1.AppliedDone)
+			a.keep()
+			assert.Len(t, a.git.PullRequests(), requests, "with %d pods", pods)
+		}
+	})
 	t.Run("failed", func(t *testing.T) {
 		a := newAutomatic(t)
 		a.analyzeNow()
@@ -459,7 +589,7 @@ func TestAutomatic_EarlierAgent(t *testing.T) {
 			a.apply()
 		}
 		assert.Len(t, a.sent(), 1)
-		assert.Len(t, a.git.PullRequests(), 1)
+		assert.Empty(t, a.git.PullRequests(), "an earlier agent hasn't shown that the values are good either")
 	})
 }
 
@@ -881,4 +1011,192 @@ func TestAutomatic_UndoneMeanwhile(t *testing.T) {
 		a.keep()
 		assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
 	})
+}
+
+// TestAutomatic_UndoneWhileApproved has an approved pull request that isn't known to be open when
+// the change is undone. What wasn't good must not stay open for somebody to merge.
+func TestAutomatic_UndoneWhileApproved(t *testing.T) {
+	for name, tt := range map[string]struct {
+		breaks  func(*applying) (repair func())
+		open    int
+		between autoscalingv1alpha1.InGitState
+		after   autoscalingv1alpha1.InGitState
+	}{
+		"Git is away": {func(a *applying) func() {
+			working := a.server.NewGitProvider
+			a.server.NewGitProvider = func(provider.Config) (provider.Provider, error) { return nil, assert.AnError }
+			return func() { a.server.NewGitProvider = working }
+		}, 0, autoscalingv1alpha1.InGitNotNeeded, autoscalingv1alpha1.InGitNotNeeded},
+		"its answer got lost": {func(a *applying) func() {
+			a.git.CreatePRErr = assert.AnError
+			return func() { a.git.CreatePRErr = nil }
+		}, 1, autoscalingv1alpha1.InGitWaitingForApproval, autoscalingv1alpha1.InGitClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAutomatic(t)
+			a.analyzeNow()
+			a.policy("ask-all", `{"priority": 1, "guardrails": {"approval": {"required": true}}}`)
+			a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+			a.keep()
+			r := a.request()
+			require.NoError(t, a.decide(bob, r, true))
+			repair := tt.breaks(a)
+			a.apply()
+			require.Len(t, a.git.PullRequests(), tt.open)
+
+			a.reach(autoscalingv1alpha1.AppliedUndone)
+			a.keep()
+			assert.Equal(t, tt.between, a.applied().InGit.State, a.applied().InGit.Message)
+			repair()
+			for range 3 {
+				a.exec("UPDATE approvals SET try_at = now()")
+				a.apply()
+				a.keep()
+			}
+			require.Len(t, a.git.PullRequests(), tt.open)
+			for _, pr := range a.git.PullRequests() {
+				assert.Equal(t, provider.StateClosed, pr.State)
+			}
+			assert.Equal(t, tt.after, a.applied().InGit.State, a.applied().InGit.Message)
+			assert.Len(t, a.sent(), 1)
+		})
+	}
+}
+
+// TestAutomatic_ApprovalExpired has nobody who decides in time. They are asked again, because pods
+// still have the values.
+func TestAutomatic_ApprovalExpired(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.policy("ask-all", `{"priority": 1, "guardrails": {"approval": {"required": true}}}`)
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	a.keep()
+	first := a.request()
+	a.exec("UPDATE approvals SET expires_at = now() WHERE state = 'pending'")
+	require.NoError(t, approval.Sweep(context.WithoutCancel(t.Context()), a.db))
+	a.later.Add(int64(time.Hour))
+	a.keep()
+	assert.Equal(t, autoscalingv1alpha1.InGitWaiting, a.applied().InGit.State)
+	a.keep()
+	r := a.request()
+	assert.NotEqual(t, first.ID, r.ID)
+	assert.Equal(t, approval.Pending, r.State)
+	in := a.applied().InGit
+	assert.Equal(t, autoscalingv1alpha1.InGitWaitingForApproval, in.State)
+	assert.Equal(t, r.ChangeID, in.Change)
+	assert.Empty(t, a.git.PullRequests())
+}
+
+// TestAutomatic_InGitAlready has somebody who put the values into Git by hand.
+func TestAutomatic_InGitAlready(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	a.git.SetFile("main", "east.yaml", strings.NewReplacer("200m", "120m", "1Gi", "512Mi").Replace(manifest))
+	for range 2 {
+		a.keep()
+		a.later.Add(int64(time.Hour))
+	}
+	in := a.applied().InGit
+	assert.Equal(t, autoscalingv1alpha1.InGitNotNeeded, in.State, in.Message)
+	assert.Contains(t, in.Message, "Git has these values already")
+	assert.Zero(t, a.git.Commits())
+}
+
+// TestAutomatic_ShortBeforeGit has a container that runs out of memory before its lower values are
+// in Git. They must not get there.
+func TestAutomatic_ShortBeforeGit(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	a.killsOf(map[string]int{"app": 2}, "")
+	a.analyzeNow()
+	a.keep()
+	in := a.applied().InGit
+	require.NotNil(t, in)
+	assert.Equal(t, autoscalingv1alpha1.InGitWaiting, in.State, in.Message)
+	assert.Contains(t, in.Message, "the container app ran short of resources")
+	for _, pr := range a.git.PullRequests() {
+		assert.NotContains(t, pr.Body, "512Mi")
+	}
+}
+
+// TestAutomatic_CloseNotPossible has an undone change whose pull request can't be looked at. It is
+// still open, so somebody has to see that, and it is tried again.
+func TestAutomatic_CloseNotPossible(t *testing.T) {
+	for name, breaks := range map[string]func(*applying) (repair func()){
+		"no Git provider": func(a *applying) func() {
+			working := a.server.NewGitProvider
+			a.server.NewGitProvider = func(provider.Config) (provider.Provider, error) { return nil, assert.AnError }
+			return func() { a.server.NewGitProvider = working }
+		},
+		"no repository": func(a *applying) func() {
+			tl := written("api", "east.yaml")
+			tl.Spec.WriteBack.Repository = "not a repository"
+			a.east.Send(a.t, tl, deployment("api"), namespaceObject())
+			a.agent.Report(a.t)
+			return func() {
+				a.east.Send(a.t, written("api", "east.yaml"), deployment("api"), namespaceObject())
+				a.agent.Report(a.t)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := opened(t)
+			a.reach(autoscalingv1alpha1.AppliedUndone)
+			repair := breaks(a)
+			require.Error(t, inLanes(context.WithoutCancel(t.Context()), a.server, a.server.keepInGit))
+			in := a.applied().InGit
+			assert.Equal(t, autoscalingv1alpha1.InGitOpened, in.State)
+			assert.Contains(t, in.Message, "It couldn't be closed yet: ")
+			require.NotNil(t, in.TryAt)
+			repair()
+			a.later.Add(int64(time.Hour))
+			a.keep()
+			assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+			assert.Equal(t, autoscalingv1alpha1.InGitClosed, a.applied().InGit.State)
+		})
+	}
+}
+
+// TestAutomatic_ClosedByAnother has two servers that close the same pull request, and the second is later.
+func TestAutomatic_ClosedByAnother(t *testing.T) {
+	a := opened(t)
+	g := a.through(&gitOf{})
+	a.reach(autoscalingv1alpha1.AppliedUndone)
+	row := inGitRow{home: "east"}
+	row.cluster, row.Namespace, row.Name = a.east.ID, appNamespace, "api"
+	due := a.server.dueInGit(row, a.status(a.east, "api").Changes)
+	require.Len(t, due, 1)
+	a.keep()
+	require.NoError(t, a.server.settleInGit(context.WithoutCancel(t.Context()), due[0]))
+	assert.Equal(t, 1, g.closes)
+	assert.Equal(t, autoscalingv1alpha1.InGitClosed, a.applied().InGit.State)
+}
+
+// TestAutomatic_ApprovedOnce has an approval that ended. Sartor can't approve it again itself.
+func TestAutomatic_ApprovedOnce(t *testing.T) {
+	a := newAutomatic(t)
+	a.analyzeNow()
+	r, ctx := a.request(), context.WithoutCancel(t.Context())
+	require.Equal(t, approval.Used, r.State)
+	require.ErrorIs(t, a.db.InTx(ctx, func(tx pgx.Tx) error { return r.ApproveItself(ctx, tx, time.Minute) }), pgx.ErrNoRows)
+	assert.Equal(t, approval.Used, a.request().State)
+	assert.Equal(t, 1, a.count("audit_events WHERE action = 'approval.approve'"))
+}
+
+// TestInCluster_NotInPlace has somebody who asks for a change of which running pods can get nothing,
+// in a cluster that can't give the values to new ones.
+func TestInCluster_NotInPlace(t *testing.T) {
+	a := newApplying(t, withAgent)
+	a.can(agentlink.CapabilityResize)
+	a.scaledOn(corev1.ResourceCPU, corev1.ResourceMemory)
+	a.analyzeNow()
+	item := (&asking{fixture: a.fixture, server: a.server, git: a.git, east: a.east}).applyAs(person(ann), true)
+	assert.Equal(t, service.ResultSkipped, item.Result)
+	assert.Equal(t, service.SkipNotInPlace, item.Reason, item.Message)
+	assert.Contains(t, item.Message, "the HorizontalPodAutoscaler scales")
+	assert.Zero(t, a.count("approvals"))
+	assert.Empty(t, a.sent())
 }

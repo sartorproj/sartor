@@ -89,6 +89,10 @@ func TestPoll(t *testing.T) {
 		return body
 	}
 	i, fake := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/identity" {
+			_, _ = io.WriteString(w, `{"identity": {"dashboard_url": "https://app.example.com/one"}}`)
+			return
+		}
 		w.Header().Set("Date", "Wed, 04 Mar 2026 05:06:07 GMT")
 		_, _ = fmt.Fprintf(w, `{"incidents": [%s], "pagination_meta": {"after": "01NEXT", "page_size": 100, "total_record_count": 238}}`, strings.Join([]string{
 			string(public), change(`"visibility": "public"`, `"visibility": "private"`), change(`"standard"`, `"test"`),
@@ -101,7 +105,7 @@ func TestPoll(t *testing.T) {
 		Type: integration.IncidentSignal, Fingerprint: down.Fingerprint, State: integration.UnknownState, Restricted: true, At: *at("2026-03-04T05:05:00Z"),
 	}
 	assert.Equal(t, integration.PollPage{
-		Signals: []integration.Signal{over(down, *at("2026-03-04T05:05:00Z")), hidden}, Next: "01NEXT", At: *at("2026-03-04T05:06:07Z"), Unreadable: 3,
+		Signals: []integration.Signal{over(down, *at("2026-03-04T05:05:00Z")), hidden}, Next: "01NEXT", At: *at("2026-03-04T05:06:07Z"), Account: "https://app.example.com/one", Unreadable: 3,
 	}, page, "the same as with webhooks")
 
 	_, err = i.Poll(t.Context(), integration.PollFrom{Since: integrationtest.Now, Cursor: "01NEXT"})
@@ -109,10 +113,11 @@ func TestPoll(t *testing.T) {
 	_, err = i.Poll(t.Context(), integration.PollFrom{Since: integrationtest.Now, Cursor: "a&b=c"})
 	require.ErrorIs(t, err, integration.ErrRejected)
 	sent := fake.Requests()
-	require.Len(t, sent, 2)
+	require.Len(t, sent, 3)
 	assert.Equal(t, "/v2/incidents", sent[0].URL.Path)
+	assert.Equal(t, "/v1/identity", sent[1].URL.Path, "only once")
 	assert.Equal(t, map[string][]string{"updated_at[gte]": {"2026-03-03"}, "page_size": {"100"}}, map[string][]string(sent[0].URL.Query()), "the day in UTC")
-	assert.Equal(t, []string{"01NEXT"}, sent[1].URL.Query()["after"])
+	assert.Equal(t, []string{"01NEXT"}, sent[2].URL.Query()["after"])
 
 	_, err = with(t, integration.Deps{}, varAPIKey, "").Instance.(*instance).Poll(t.Context(), integration.PollFrom{})
 	require.ErrorIs(t, err, integration.ErrNotSupported)
@@ -132,7 +137,7 @@ func TestPoll_Failures(t *testing.T) {
 		code   integration.Code
 	}{
 		{401, "", integration.CodeUnauthorized}, {403, "", integration.CodeUnauthorized}, {422, "", integration.CodeRejected}, {500, "", integration.CodeUnavailable},
-		{200, "<html>", integration.CodeUnavailable}, {200, "{}", integration.CodeUnavailable}, {200, `{"incidents": [{}, 7]}`, integration.CodeUnavailable},
+		{200, "<html>", integration.CodeUnavailable}, {200, "{}", integration.CodeUnavailable}, {200, `{"incidents": [{}, 7]}`, ""},
 	} {
 		status, body = c.status, c.body
 		_, err := i.Poll(t.Context(), integration.PollFrom{})
@@ -143,7 +148,7 @@ func TestPoll_Failures(t *testing.T) {
 	var limited *integration.RateLimited
 	require.ErrorAs(t, err, &limited)
 	assert.Equal(t, 7*time.Second, limited.After)
-	assert.Len(t, fake.Requests(), 8, "once each")
+	assert.Len(t, fake.Requests(), 9, "once each, and the account")
 	status, body = 200, `{"incidents": []}`
 	page, err := i.Poll(t.Context(), integration.PollFrom{})
 	require.NoError(t, err)
@@ -164,11 +169,88 @@ func TestPoll_LargeIncidents(t *testing.T) {
 	page, err := i.Poll(t.Context(), integration.PollFrom{})
 	require.NoError(t, err)
 	assert.Len(t, page.Signals, 25)
-	assert.Len(t, fake.Requests(), 3)
+	assert.Len(t, fake.Requests(), 4)
 	_, err = i.Poll(t.Context(), integration.PollFrom{})
 	require.NoError(t, err)
 	assert.Len(t, fake.Requests(), 1, "it remembers that")
 	size = safehttp.MaxResponse
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Len(t, page.Signals, 1, "one alone can be larger")
+	fake.Requests()
+	size = 8 * safehttp.MaxResponse
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Equal(t, integration.PollPage{Next: "01X", Unreadable: 1, At: page.At}, page, "the next one comes after it")
+	size = 1
+	page, err = i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err)
+	assert.Len(t, page.Signals, 100, "one that is left out doesn't make the others slow")
+}
+
+func TestFirstID(t *testing.T) {
+	for start, want := range map[string]string{
+		`{"pagination_meta": {"id": "no"}, "incidents": [{"creator": {"id": "no"}, "id": "01A", "summary": "xxx`: "01A",
+		`{"incidents": [{"creator": {"id": "no"}, "summary": "xxx`:                                               "", `{"incidents": [{"id": 7`: "", `{"incidents": []}`: "", `{"incidents": {}`: "",
+		`[`: "", `{"incidents": [{"id": "01`: "", `{"other": 1}`: "", `{"other`: "", "": "",
+	} {
+		assert.Equal(t, want, firstID([]byte(start)), start)
+	}
+}
+
+// Nobody says whether incident.io also answers with nothing when the incident before the page
+// is gone.
+func TestPoll_EmptyPage(t *testing.T) {
+	status := http.StatusOK
+	i, fake := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/incidents/01BEFORE" {
+			w.WriteHeader(status)
+		}
+		_, _ = io.WriteString(w, `{"incidents": []}`)
+	})
+	from := integration.PollFrom{Cursor: "01BEFORE"}
+	page, err := i.Poll(t.Context(), from)
+	require.NoError(t, err)
+	assert.Empty(t, page.Next)
+	status = http.StatusNotFound
+	_, err = i.Poll(t.Context(), from)
+	require.ErrorIs(t, err, integration.ErrRejected)
+	status = http.StatusBadGateway
+	_, err = i.Poll(t.Context(), from)
+	require.ErrorIs(t, err, integration.ErrUnavailable)
+	fake.Requests()
 	_, err = i.Poll(t.Context(), integration.PollFrom{})
-	require.ErrorIs(t, err, integration.ErrRejected, "one alone is too large")
+	require.NoError(t, err)
+	assert.Len(t, fake.Requests(), 1, "a first page can be empty")
+}
+
+// The incident before an empty page can itself be too large for one answer. That it
+// doesn't fit says that it is there, so the page is the end of the list.
+func TestPoll_EmptyPageAfterLargeIncident(t *testing.T) {
+	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/incidents/01BEFORE" {
+			_, _ = fmt.Fprintf(w, `{"incident": {"id": "01BEFORE", "summary": "%s"}}`, strings.Repeat("x", 2<<20))
+			return
+		}
+		_, _ = io.WriteString(w, `{"incidents": []}`)
+	})
+	page, err := i.Poll(t.Context(), integration.PollFrom{Cursor: "01BEFORE"})
+	require.NoError(t, err)
+	assert.Empty(t, page.Next)
+}
+
+func TestPoll_AccountUnknown(t *testing.T) {
+	status := http.StatusBadGateway
+	i, _ := keyOnly(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/identity" {
+			w.WriteHeader(status)
+		}
+		_, _ = io.WriteString(w, `{"incidents": []}`)
+	})
+	page, err := i.Poll(t.Context(), integration.PollFrom{})
+	require.NoError(t, err, "the incidents matter more")
+	assert.Empty(t, page.Account)
+	status = http.StatusTooManyRequests
+	_, err = i.Poll(t.Context(), integration.PollFrom{})
+	assert.Equal(t, integration.CodeRateLimited, integration.CodeOf(err))
 }

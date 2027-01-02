@@ -127,11 +127,18 @@ func (f *Fleet) dueInGit(row inGitRow, all []autoscalingv1alpha1.ChangeRecord) (
 		case in.State == autoscalingv1alpha1.InGitOpened:
 		case row.open != nil:
 			due = append(due, row)
-		case !later && !c.Applied.Over && c.State == provider.StateMerged && c.MergedAt != nil:
+		case !later && !c.Applied.Over && c.State == provider.StateMerged && c.MergedAt != nil && tried(&c):
 			due = append(due, row)
 		}
 	}
 	return due
+}
+
+// tried tells whether pods have shown that the values of c are good. An agent of an earlier version
+// doesn't say when the first one did, so all of them have to have been watched until the end.
+// With no pods at all nothing has shown it either.
+func tried(c *autoscalingv1alpha1.ChangeRecord) bool {
+	return c.Applied.TriedAt != nil || c.Applied.Phase == autoscalingv1alpha1.AppliedDone && c.Applied.Wanted > 0
 }
 
 // takenBack tells whether the agent takes back the values of c, or has done that.
@@ -227,7 +234,7 @@ func (f *Fleet) settleApproval(ctx context.Context, r inGitRow) error {
 		}
 		out.TryAt = f.nextInGit(nil)
 	case undone:
-		out = autoscalingv1alpha1.AppliedInGit{State: autoscalingv1alpha1.InGitNotNeeded, Message: "The change was undone before the approval"}
+		out = autoscalingv1alpha1.AppliedInGit{State: autoscalingv1alpha1.InGitNotNeeded, Message: "The change was undone before it got into Git"}
 	case asked != nil && asked.State == approval.Rejected:
 		out = autoscalingv1alpha1.AppliedInGit{State: autoscalingv1alpha1.InGitNotNeeded, Message: "Somebody rejected it"}
 	default:

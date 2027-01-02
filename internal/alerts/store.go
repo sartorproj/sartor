@@ -80,7 +80,7 @@ func (a *Alerts) store(ctx context.Context, receiver string, d integration.Deliv
 // asked for it. What may not come in has to be left out here. now is the latest time that
 // the signals can be from.
 func (a *Alerts) incoming(ctx context.Context, receiver string, signals []integration.Signal, now time.Time) ([]placed, error) {
-	return a.placed(ctx, receiver, a.clean(receiver, signals, now))
+	return a.placed(ctx, receiver, a.clean(receiver, withoutOwn(signals), now))
 }
 
 // placed finds out what the signals are about.
@@ -102,6 +102,10 @@ func (a *Alerts) placed(ctx context.Context, receiver string, signals []integrat
 
 // take changes incidents and alerts by what the signals say.
 func (u *update) take(ctx context.Context, list []placed) error {
+	list, err := u.withoutHidden(ctx, list)
+	if err != nil {
+		return err
+	}
 	var alerts []placed
 	for _, s := range list {
 		switch s.Type {
@@ -113,7 +117,7 @@ func (u *update) take(ctx context.Context, list []placed) error {
 			alerts = append(alerts, s)
 		}
 	}
-	alerts, err := u.heartbeats(ctx, alerts)
+	alerts, err = u.heartbeats(ctx, alerts)
 	if err != nil {
 		return err
 	}
@@ -129,6 +133,8 @@ type update struct {
 	receiver string
 	// listed means that the signals are from a list, in which most have nothing new.
 	listed bool
+	// account is the one that the list is from, or empty if nobody knows.
+	account string
 	// now is by the clock of the database, which is the same for all servers.
 	now time.Time
 
@@ -174,8 +180,9 @@ const (
 
 // seenBefore records a delivery and tells whether it was there already.
 func (u *update) seenBefore(ctx context.Context, id string) (seen, error) {
-	// Those of heartbeats are in the same table.
+	// Those of heartbeats and dropped private ends are in the same table.
 	id = strings.Replace(id, heartbeatPrefix, "service-"+heartbeatPrefix, 1)
+	id = strings.Replace(id, endedPrivatePrefix, "service-"+endedPrivatePrefix, 1)
 	var before *time.Time
 	err := u.tx.QueryRow(ctx, `WITH before AS (SELECT received_at FROM alert_deliveries WHERE receiver = $1 AND delivery_id = $2),
 		saved AS (INSERT INTO alert_deliveries AS d (receiver, delivery_id, received_at) VALUES ($1, $2, $3)
@@ -574,16 +581,21 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 	// What is listed again and again is only saved when it has news, or so that it isn't
 	// stale.
 	_, err := u.tx.Exec(ctx, `INSERT INTO incidents AS i (id, receiver, external_id, state, severity, title, source_url, restricted,
-			started_at, ended_at, state_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			started_at, ended_at, state_at, last_seen_at, account)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $16)
 		ON CONFLICT (receiver, external_id) DO UPDATE SET
-			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
+			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8, alert_id = CASE WHEN NOT $8 THEN i.alert_id END,
 			started_at = least(i.started_at, $9), state_at = $11, last_seen_at = $12,
-			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END
+			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END,
+			account = CASE $16 WHEN '' THEN i.account ELSE $16 END
 		WHERE (i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted))
 			AND NOT ($14 AND (i.state, i.severity, i.title, i.source_url, i.restricted, i.state_at) IS NOT DISTINCT FROM ($4, $5, $6, $7, $8, $11)
+				AND $16 IN ('', i.account)
 				AND i.last_seen_at > $12::timestamptz - $15::interval)`,
 		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
-		started, ended, at, u.now, keep, u.listed, staleAfter/2)
-	return err
+		started, ended, at, u.now, keep, u.listed, staleAfter/2, u.account)
+	if err != nil {
+		return err
+	}
+	return u.link(ctx, s)
 }

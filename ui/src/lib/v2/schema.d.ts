@@ -6326,10 +6326,11 @@ export interface components {
         };
         /**
          * @description What it is for: `messaging` posts messages, `alerts` sends alerts to Sartor,
+         *     `forwarding` gets the alerts from Alertmanager with what Sartor found out about them,
          *     `metrics` and `logs` are read, and `promotions` are read by the agents.
          * @enum {string}
          */
-        IntegrationKind: "messaging" | "alerts" | "metrics" | "logs" | "promotions";
+        IntegrationKind: "messaging" | "alerts" | "metrics" | "logs" | "promotions" | "forwarding";
         /**
          * @description `connected` after the last check worked, and `failed` after it didn't or
          *     when the settings are wrong. `notChecked` is set up, but nobody knows yet.
@@ -6360,6 +6361,24 @@ export interface components {
             /** Format: date-time */
             lastContactAt?: string;
         };
+        /** @description How sending alerts on to a service goes. */
+        ForwardingStatus: {
+            /** @description How many alerts and ends of alerts are to be sent. */
+            waiting: number;
+            /** @description How many Sartor gave up on in the last day. */
+            failed: number;
+            /** Format: date-time */
+            lastSentAt?: string;
+            /** @description The last problem, also if it is over. */
+            lastError?: string;
+            /** Format: date-time */
+            lastErrorAt?: string;
+            /**
+             * Format: date-time
+             * @description Nothing is sent before, because the service is away or wants fewer requests.
+             */
+            pausedUntil?: string;
+        };
         IntegrationStatus: {
             id: string;
             name: string;
@@ -6368,7 +6387,7 @@ export interface components {
             /** @description `environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others. */
             configuredBy: string;
             state: components["schemas"]["IntegrationState"];
-            /** @description Why it failed, or what is missing. */
+            /** @description Why it failed, or what is missing. Also when it is connected, such as incidents that could not be read. */
             message?: string;
             /** @description Whether `/test` can check it. */
             testable: boolean;
@@ -6382,6 +6401,7 @@ export interface components {
              * @description When something was received from it last. Only for alerts.
              */
             lastSignalAt?: string;
+            forwarding?: components["schemas"]["ForwardingStatus"];
             /**
              * Format: date-time
              * @description When Sartor last read its incidents to the end. Only when Sartor asks for them regularly.
@@ -6484,7 +6504,7 @@ export interface components {
          * @enum {string}
          */
         MessageState: "pending" | "sent" | "failed";
-        /** @description Where a message about the alert went. */
+        /** @description Where a message about the alert went, or the alert itself if it is forwarded. */
         AlertMessage: {
             integration: string;
             /** @description Such as a channel. Absent for the one in the settings of the integration. */
@@ -6769,6 +6789,8 @@ export interface components {
             endedAt?: string;
             /** Format: date-time */
             lastSeenAt: string;
+            /** @description The `id` of the alert that Sartor forwarded to the service, if that opened the incident. */
+            alertId?: string;
         };
         IncidentList: {
             /** @description How many incidents match on all pages. */

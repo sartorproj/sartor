@@ -614,6 +614,22 @@ spec:
                           description: Since is when the last step was made.
                           format: date-time
                           type: string
+                        triedAt:
+                          description: TriedAt is when a pod had run with all values
+                            for long enough, and was ready.
+                          format: date-time
+                          type: string
+                        untried:
+                          description: |-
+                            Untried is true while no pod is known to have run with the values, however short that was.
+                            An agent of an earlier version doesn't say it, so it is false then too.
+                          type: boolean
+                        wanted:
+                          description: |-
+                            Wanted is how many pods should have the values, from the agent. Zero when the agent
+                            hasn't said it, or an agent of an earlier version hasn't said it any more.
+                          format: int32
+                          type: integer
                       type: object
                     autoscaling:
                       description: |-

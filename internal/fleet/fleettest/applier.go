@@ -65,6 +65,8 @@ type Applier struct {
 	// Lose is asked before and after each message that a real agent would get. When it returns
 	// true, the message or its answer is lost.
 	Lose func(answered bool) bool
+	// Untried is true when no pod has shown yet that the values are good.
+	Untried bool
 	// messages are the ones that arrived.
 	messages []any
 }
@@ -199,8 +201,12 @@ func (x *Applier) Go(t testing.TB, namespace, workload string, phase autoscaling
 				e.Containers[name] = c
 			}
 		}
+		if active && !x.Untried && e.TriedAt == nil {
+			e.TriedAt = &now
+		}
 		if everywhere && e.RolledOutAt == nil {
 			e.RolledOutAt = &now
+			e.Wanted = max(e.Wanted, 1)
 		}
 		e.Phase, e.Since, e.Reason, e.Message = phase, now, "", "It is "+string(phase)+"."
 		r.Workloads[workload] = e

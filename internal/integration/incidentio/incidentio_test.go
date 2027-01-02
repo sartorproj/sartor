@@ -329,6 +329,35 @@ func TestRefresh(t *testing.T) {
 	assert.Equal(t, integration.Resolved, got.State, "it was changed to a test")
 }
 
+func TestSentTo(t *testing.T) {
+	const ours = `{"id": "1", "alert": {"id": "2", "deduplication_key": "sartor-alt_1-2"}}`
+	for answer, want := range map[string]string{
+		`[]`: "", `[{"id": "1", "alert": {"id": "2", "deduplication_key": "shop/web"}}]`: "", `[{"alert": {"deduplication_key": "x"}}, ` + ours + `]`: "sartor-alt_1-2",
+	} {
+		fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"incident_alerts": `+answer+`}`)
+		}))
+		tracer := with(t, fake.Deps()).Instance.(integration.Tracer)
+		got, err := tracer.SentTo(t.Context(), down.Fingerprint)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		assert.Equal(t, "https://api.incident.io/v2/incident_alerts?page_size=50&incident_id="+down.Fingerprint, fake.Requests()[0].URL.String())
+		_, err = tracer.SentTo(t.Context(), "1&x=y")
+		require.Error(t, err)
+		assert.Empty(t, fake.Requests())
+	}
+	for status, answer := range map[int]string{http.StatusOK: `{}`, http.StatusBadGateway: ``} {
+		fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, answer)
+		}))
+		_, err := with(t, fake.Deps()).Instance.(integration.Tracer).SentTo(t.Context(), down.Fingerprint)
+		require.ErrorIs(t, err, integration.ErrUnavailable, "it doesn't say that there are none")
+	}
+	_, err := with(t, integration.Deps{}, varAPIKey, "").Instance.(integration.Tracer).SentTo(t.Context(), "1")
+	assert.ErrorIs(t, err, integration.ErrNotSupported)
+}
+
 func TestCheck_Rights(t *testing.T) {
 	for name, c := range map[string]struct {
 		role   string

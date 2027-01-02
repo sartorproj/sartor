@@ -74,6 +74,19 @@ func TestRecordApplied(t *testing.T) {
 	}
 }
 
+// TestRecordApplied_Tried has a pod that shows that the values are good while nothing else changes.
+func TestRecordApplied_Tried(t *testing.T) {
+	at := &metav1.Time{Time: time.Unix(1_800_000_000, 0)}
+	s := autoscalingv1alpha1.TailoringStatus{Changes: []autoscalingv1alpha1.ChangeRecord{{ID: "c", State: provider.StateOpen, Applied: &autoscalingv1alpha1.ChangeApplied{}}}}
+	entry := &autoscalingv1alpha1.AppliedWorkload{Change: "c", Phase: autoscalingv1alpha1.AppliedWaiting, Active: true, ActiveAt: at}
+	require.True(t, RecordApplied(&s, entry, false))
+	assert.Nil(t, s.Changes[0].Applied.TriedAt)
+	entry.TriedAt = &metav1.Time{Time: at.Add(time.Hour)}
+	require.True(t, RecordApplied(&s, entry, false))
+	assert.Equal(t, entry.TriedAt, s.Changes[0].Applied.TriedAt)
+	assert.False(t, RecordApplied(&s, entry, false), "the same again is nothing new")
+}
+
 // TestRecordApplied_Baseline has a second change before the first was found to be good. What the
 // first one did must not count as normal.
 func TestRecordApplied_Baseline(t *testing.T) {
