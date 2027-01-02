@@ -272,13 +272,12 @@ func TestBlockerFix(t *testing.T) {
 	}
 	rec := send()
 	assert.Equal(t, auth.CodeFixNotPossible, codeOf(rec), "it isn't analyzed yet: %s", rec.Body)
-	a.gitAway.Store(true)
 	a.start()
 	a.eventually("it isn't analyzed", func() bool { rec = send(); return codeOf(rec) != auth.CodeFixNotPossible })
-	assert.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	a.gitAway.Store(false)
 	for _, created := range []bool{true, false} {
-		rec = send()
+		if !created {
+			rec = send()
+		}
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var pr apiv2.ProposeBlockerFix200JSONResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pr))

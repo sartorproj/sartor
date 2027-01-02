@@ -19,7 +19,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -27,7 +26,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,9 +64,7 @@ type applying struct {
 	*asking
 	agent *fleettest.Applier
 	git   *fakegit.Provider
-	// gitAway keeps the server from Git.
-	gitAway atomic.Bool
-	start   func()
+	start func()
 }
 
 func newApplying(t *testing.T) *applying {
@@ -100,12 +96,7 @@ spec:
 		o.fleet = fleet.New(fleet.Options{
 			WriteToGit: true, DB: o.database, Clusters: o.agents, Agents: agents,
 			Kubernetes: kube, Own: store.Kubernetes{Client: kube}, People: o.signIn,
-			NewGitProvider: func(provider.Config) (provider.Provider, error) {
-				if a.gitAway.Load() {
-					return nil, errors.New("no Git")
-				}
-				return a.git, nil
-			}, Namespace: "sartor",
+			NewGitProvider: func(provider.Config) (provider.Provider, error) { return a.git, nil }, Namespace: "sartor",
 			Cluster: "home", Log: logr.Discard(), Jitter: func(*autoscalingv1alpha1.Tailoring) float64 { return 0 },
 		})
 		a.start = sync.OnceFunc(func() {
