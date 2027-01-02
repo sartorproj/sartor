@@ -801,7 +801,7 @@ func TestPoll_AccountUnknown(t *testing.T) {
 	h.polled()
 	n, l2 := polling(t, false)
 	l2.set("B", "live", 2*time.Hour, time.Hour)
-	after := New(Options{DB: h.db, Integrations: n.Integrations, Log: h.Options.Log})
+	after := New(Options{DB: h.db, Integrations: n.Integrations, Log: h.Log})
 	after.asking[incidentIO].settled, after.asking[incidentIO].backoff = 0, time.Millisecond
 	_, err := after.poll(t.Context(), incidentIO, accountUnknown{n.service()}, h.db.InTx)
 	require.NoError(t, err)

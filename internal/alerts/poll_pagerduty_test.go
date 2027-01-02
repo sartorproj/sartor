@@ -389,7 +389,7 @@ func TestPollPagerDuty_WebhooksThenOtherAccount(t *testing.T) {
 		"id": "A", "status": "triggered", "title": "Checkout is down", "urgency": "high",
 		"created_at": ago(time.Hour), "html_url": "https://one.pagerduty.example.com/incidents/A"}))
 	o, l := pollingPagerDuty(t, false)
-	after := New(Options{DB: h.db, Integrations: o.Integrations, Log: h.Options.Log})
+	after := New(Options{DB: h.db, Integrations: o.Integrations, Log: h.Log})
 	after.asking[pagerDuty].settled, after.asking[pagerDuty].backoff = 0, time.Millisecond
 	l.account = "two"
 	l.set("B", "triggered", time.Hour, time.Minute)
