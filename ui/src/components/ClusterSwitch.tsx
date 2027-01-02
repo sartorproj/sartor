@@ -1,11 +1,13 @@
-import { Check, ChevronDown, Server } from 'lucide-react';
+import { Check, ChevronsUpDown, Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Tooltip } from '@/components/ui/tooltip';
 import { formatCount } from '@/lib/format';
 import { useSelectedClusters, useServer } from '@/lib/server';
+import { cn } from '@/lib/utils';
 
 /** Picks one cluster or all; nothing to pick with a single one. The choice is in the URL. */
-export function ClusterSwitch() {
+export function ClusterSwitch({ collapsed = false }: { collapsed?: boolean }) {
   const { clusters, showClusters } = useServer();
   const [selected, select] = useSelectedClusters();
   if (clusters.length === 0 || (!showClusters && selected.length === 0)) return null;
@@ -19,16 +21,37 @@ export function ClusterSwitch() {
       <span className="truncate">{label}</span>
     </DropdownMenuItem>
   );
+
+  const trigger = (
+    <DropdownMenuTrigger asChild>
+      <Button
+        variant="outline"
+        size={collapsed ? 'icon' : 'sm'}
+        className={cn('gap-1.5 text-xs', collapsed ? 'mx-auto size-9' : 'h-9 w-full max-w-full justify-start')}
+        aria-label={`Cluster: ${text}`}
+        title={text}
+      >
+        <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        {!collapsed && (
+          <>
+            <span className="min-w-0 truncate">{text}</span>
+            <ChevronsUpDown className="ml-auto h-3.5 w-3.5 shrink-0 opacity-50" />
+          </>
+        )}
+      </Button>
+    </DropdownMenuTrigger>
+  );
+
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7 max-w-[16rem] gap-1.5 text-xs" aria-label={`Cluster: ${text}`} title={text}>
-          <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">{text}</span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-80">
+      {collapsed ? (
+        <Tooltip text={text} side="right">
+          {trigger}
+        </Tooltip>
+      ) : (
+        trigger
+      )}
+      <DropdownMenuContent align={collapsed ? 'start' : 'start'} className="max-h-80">
         {item('', all, selected.length === 0, () => select([]))}
         <DropdownMenuSeparator />
         {names.map((name) => item(`c:${name}`, name, selected.includes(name), () => select([name])))}

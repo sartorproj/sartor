@@ -41,7 +41,7 @@ export function PageTabs({ label, tabs }: { label: string; tabs: PageTab[] }) {
           className={({ isActive }) =>
             cn(
               '-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 py-2 font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11',
-              isActive ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+              isActive ? 'border-foreground text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
             )
           }
         >
@@ -98,7 +98,7 @@ export function Page({
                 {crumbs.map(({ label, to }, i) => (
                   <li key={i} className="flex min-w-0 items-center gap-1.5">
                     {to ? (
-                      <Link to={to} className="truncate text-primary hover:underline">
+                      <Link to={to} className="truncate text-link hover:underline">
                         {label}
                       </Link>
                     ) : (

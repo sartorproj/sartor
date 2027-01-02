@@ -5,7 +5,6 @@ import { connectionAttention } from './attention';
 export const settings: Area = {
   id: 'settings',
   nav: {
-    group: 'setup',
     label: 'Settings',
     icon: Settings,
     to: '/settings',

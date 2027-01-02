@@ -164,7 +164,7 @@ test('nobody can approve a kept change that could not be checked', async ({ page
   await expect(approve(page)).toBeEnabled();
   let down = true;
   await page.route(CHANGE, (route) => (down ? answer(route, 500, 'internal', 'The server has a problem') : route.fallback()));
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Home' }).click();
+  await page.getByRole('navigation', { name: 'Sidebar' }).getByRole('link', { name: 'Home' }).click();
   await expect(panel(page)).toHaveCount(0);
   await page.goBack();
   await expect(panel(page)).toContainText('could not check whether the change is still the same', { timeout: 15_000 });

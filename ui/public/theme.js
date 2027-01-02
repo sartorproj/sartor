@@ -9,4 +9,9 @@
   }
   if (theme !== 'dark' && theme !== 'light') theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   document.documentElement.classList.add(theme);
+  try {
+    document.documentElement.dataset.sidebar = localStorage.getItem('sartor-ui-sidebar-collapsed') === '1' ? 'collapsed' : 'expanded';
+  } catch (e) {
+    document.documentElement.dataset.sidebar = 'expanded';
+  }
 })();

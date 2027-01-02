@@ -13,7 +13,7 @@ import type { Tone } from '@/lib/format';
 /** Loads a page when it is opened: `() => import('./Alerts')`. */
 export type LoadPage = () => Promise<{ default: ComponentType }>;
 
-export type NavGroup = 'troubleshoot' | 'optimise' | 'setup';
+export type NavGroup = 'optimise' | 'respond' | 'manage' | 'setup';
 
 export interface AreaTab {
   to: string;

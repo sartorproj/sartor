@@ -7,6 +7,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 version=$(node -p 'require("@playwright/test/package.json").version' 2>/dev/null || bun -p 'require("@playwright/test/package.json").version')
-bun run build:mock
+bun run build:mock  # preview serves dist-mock; rebuild so e2e matches the working tree
 exec ${DOCKER:-docker} run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e HOME=/tmp -e COMPARE_PICTURES=1 \
   -v "$PWD:/work" -w /work "mcr.microsoft.com/playwright:v${version}-noble" node node_modules/@playwright/test/cli.js test "$@"

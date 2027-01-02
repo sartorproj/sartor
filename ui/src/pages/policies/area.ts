@@ -4,7 +4,7 @@ import type { Area } from '@/areas/types';
 export const policies: Area = {
   id: 'policies',
   nav: {
-    group: 'setup',
+    group: 'manage',
     label: 'Policies',
     icon: ShieldCheck,
     to: '/policies',

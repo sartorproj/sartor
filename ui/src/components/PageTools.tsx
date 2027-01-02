@@ -2,7 +2,6 @@ import { Search } from 'lucide-react';
 import { searchKeys, useOpenSearch } from '@/lib/searchContext';
 import { useSelectedClusters, useServer } from '@/lib/server';
 import { ClusterNotes } from './ClusterNotes';
-import { ClusterSwitch } from './ClusterSwitch';
 import { Pill } from './ops';
 import { Button } from './ui/button';
 
@@ -36,7 +35,6 @@ function SearchButton() {
 export function PageTools({ clusters }: { clusters?: PageClusters }) {
   return (
     <>
-      {clusters === 'switch' && <ClusterSwitch />}
       {clusters === 'own' && <OwnCluster />}
       <SearchButton />
     </>

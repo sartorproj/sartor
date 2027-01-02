@@ -5,7 +5,7 @@ import { clusterAttention } from './attention';
 
 export const clusters: Area = {
   id: 'clusters',
-  nav: { group: 'setup', label: 'Clusters', icon: Network, to: '/clusters', words: ['agents'] },
+  nav: { group: 'manage', label: 'Clusters', icon: Network, to: '/clusters', words: ['agents'] },
   shown: ({ info, showClusters }) => !!info && (showClusters || (acceptsAgents(info) && !info.caller.clusters)),
   routes: {
     '/clusters': () => import('./Clusters'),
