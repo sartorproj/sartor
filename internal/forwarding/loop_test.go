@@ -158,6 +158,10 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer(http.StatusOK, object{"incident_alerts": list})
+	case path == "api.incident.io/v1/identity":
+		answer(http.StatusOK, object{"identity": object{"dashboard_url": "https://app.example.com/one"}})
+	case r.Header.Get("Authorization") == "Token token="+readKey && (path == "api.pagerduty.com/incidents" || path == "api.pagerduty.com/log_entries"):
+		answer(http.StatusOK, a.listed(path == "api.pagerduty.com/incidents"))
 	default:
 		for _, one := range a.alerts {
 			switch path {
@@ -177,6 +181,21 @@ func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// listed is a list of PagerDuty: the open incidents, or what happened with each.
+func (a *accounts) listed(open bool) object {
+	incidents, entries := []object{}, []object{}
+	for _, one := range a.incidents {
+		if one["status"] == "triggered" {
+			incidents = append(incidents, one)
+		}
+		entries = append(entries, object{"created_at": one["last_status_change_at"], "incident": one})
+	}
+	if open {
+		return object{"incidents": incidents, "more": false}
+	}
+	return object{"log_entries": entries, "more": false}
 }
 
 func (a *accounts) incidentOf(alert object, now string) object {
@@ -399,6 +418,71 @@ func TestNoLoop_Polling(t *testing.T) {
 	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM incidents WHERE alert_id = '"+ids[0]+"'"))
 	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alerts"))
 	assert.Equal(t, "3", w.text1("SELECT count(*)::text FROM alert_forwards"))
+}
+
+// Both services are polled and get alerts at the same time, without webhooks and with them.
+func TestNoLoop_BothPolled(t *testing.T) {
+	for name, without := range map[string][]string{
+		"only polling": {"SARTOR_INCIDENTIO_SIGNING_SECRET", "SARTOR_PAGERDUTY_SIGNING_SECRET"}, "with webhooks": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, a := accountsWith(t, databasetest.New(t), without...)
+			linked := func(state, id string) func() bool {
+				return func() bool {
+					return w.text1("SELECT count(DISTINCT receiver)::text FROM incidents WHERE state = '"+state+"' AND alert_id = '"+id+"'") == "2"
+				}
+			}
+			// round has a server that starts and reads both, and then everything that waits is sent.
+			round := func(until func() bool) {
+				t.Helper()
+				if without == nil {
+					w.told(a)
+				}
+				w.exec("UPDATE jobs SET run_at = now() WHERE kind LIKE 'poll-%'")
+				ctx, stop := context.WithCancel(t.Context())
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					alerts.New(alerts.Options{DB: w.db, Integrations: w.set, Log: logr.Discard()}).Run(ctx)
+				}()
+				require.Eventually(t, func() bool {
+					return w.text1("SELECT count(*)::text FROM jobs WHERE kind LIKE 'poll-%' AND run_at > now() AND leased_until IS NULL") == "2" && until()
+				}, 20*time.Second, 20*time.Millisecond)
+				stop()
+				<-done
+				w.due()
+				w.run()
+			}
+			same := func(forwards string) {
+				t.Helper()
+				assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"), "nothing came back as an alert")
+				assert.Equal(t, "1", w.text1("SELECT count(DISTINCT receiver)::text FROM alerts WHERE receiver = 'alertmanager'"))
+				assert.Equal(t, forwards, w.text1("SELECT count(*)::text FROM alert_forwards"), "nothing is sent again")
+			}
+
+			w.fire("Checkout")
+			w.run()
+			id := w.text1("SELECT id FROM alerts")
+			for range 3 {
+				round(linked("firing", id))
+				same("2")
+			}
+			w.end("Checkout")
+			w.run()
+			round(linked("resolved", id))
+			same("2")
+			assert.Equal(t, "0", w.text1("SELECT count(*)::text FROM incidents WHERE state = 'firing'"))
+
+			w.fire("Checkout")
+			w.run()
+			round(linked("firing", id))
+			same("4")
+			assert.Equal(t, "4", w.text1("SELECT count(*)::text FROM incidents WHERE alert_id = '"+id+"'"))
+			assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM incident_polls WHERE complete"))
+			assert.Len(t, a.alerts, 2)
+			assert.Len(t, a.incidents, 2)
+		})
+	}
 }
 
 // Alerts of others in the same account are still read, and never sent back. One that became private
