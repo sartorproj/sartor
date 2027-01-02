@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
 
 func TestStore_Excerpt(t *testing.T) {
@@ -66,4 +68,30 @@ func TestStore_Excerpt(t *testing.T) {
 	e, ready = excerpt("a", 10)
 	assert.Empty(t, e)
 	assert.True(t, ready, "without a key none ever come")
+}
+
+// Logs that can't be read aren't the same as none, which would be final.
+func TestStore_Excerpt_DatabaseAway(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", time.Minute, labels(pod, ""))
+	f.cluster.set(pod+"/app", []string{"ready"})
+	f.work()
+	want, _, err := f.Excerpt(t.Context(), "a", 10)
+	require.NoError(t, err)
+	require.Len(t, want, 1)
+	proxy := databasetest.NewProxy(t, f.url)
+	f.DB = databasetest.Connect(t, proxy.URL)
+	for n, cut := 1, true; cut; n++ {
+		require.Less(t, n, 100)
+		proxy.CutAt(n)
+		got, ready, err := f.Excerpt(t.Context(), "a", 10)
+		cut = proxy.IsCut()
+		proxy.Restore()
+		if err != nil {
+			assert.False(t, ready)
+			continue
+		}
+		assert.Equal(t, want, got, "cut at message %d", n)
+	}
 }

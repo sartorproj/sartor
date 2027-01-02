@@ -127,3 +127,12 @@ func TestEvent(t *testing.T) {
 	assert.JSONEq(t, `{"routing_key": "`+key+`", "event_action": "resolve", "dedup_key": "sartor-alt_1-3"}`, string(fake.Requests()[0].Body))
 	assert.Equal(t, "error", severityOf(integration.UnknownSeverity), "nobody knows that it is harmless")
 }
+
+// Checking the settings would need an alert that somebody gets.
+func TestCheck(t *testing.T) {
+	fake := integrationtest.NewFake(t, http.HandlerFunc(service))
+	c := with(t, fake.Deps())
+	assert.False(t, c.Instance.(integration.Passive).CanCheck())
+	require.ErrorIs(t, c.Instance.Check(t.Context()), integration.ErrNotSupported)
+	assert.Empty(t, fake.Requests())
+}

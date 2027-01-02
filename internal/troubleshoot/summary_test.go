@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 )
 
@@ -48,4 +49,33 @@ func TestSummary(t *testing.T) {
 	assert.Equal(t, "https://sartor.example.com/alerts/a", s.URL)
 	assert.WithinDuration(t, time.Now().Add(-time.Minute), *s.StartsAt, 10*time.Second)
 	assert.Equal(t, int32(1), s.Generation)
+}
+
+// What can't be read isn't left out without saying so.
+func TestSummary_DatabaseAway(t *testing.T) {
+	url := databasetest.URL(t)
+	w := worldWith(t, databasetest.Connect(t, url))
+	w.cluster()
+	w.alert("a", time.Minute)
+	w.look()
+	w.collect()
+	want, err := w.Summary(t.Context(), "a")
+	require.NoError(t, err)
+	proxy := databasetest.NewProxy(t, url)
+	w.db = databasetest.Connect(t, proxy.URL)
+	behind := w.server()
+	failed := 0
+	for n, cut := 1, true; cut; n++ {
+		require.Less(t, n, 100)
+		proxy.CutAt(n)
+		got, err := behind.Summary(t.Context(), "a")
+		cut = proxy.IsCut()
+		proxy.Restore()
+		if err != nil {
+			failed++
+			continue
+		}
+		assert.Equal(t, want, got, "cut at message %d", n)
+	}
+	assert.Greater(t, failed, 3)
 }

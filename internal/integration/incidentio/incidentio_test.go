@@ -342,6 +342,14 @@ func TestSentTo(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, fake.Requests())
 	}
+	for status, answer := range map[int]string{http.StatusOK: `{}`, http.StatusBadGateway: ``} {
+		fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, answer)
+		}))
+		_, err := with(t, fake.Deps()).Instance.(integration.Tracer).SentTo(t.Context(), down.Fingerprint)
+		require.ErrorIs(t, err, integration.ErrUnavailable, "it doesn't say that there are none")
+	}
 	_, err := with(t, integration.Deps{}, varAPIKey, "").Instance.(integration.Tracer).SentTo(t.Context(), "1")
 	assert.ErrorIs(t, err, integration.ErrNotSupported)
 }

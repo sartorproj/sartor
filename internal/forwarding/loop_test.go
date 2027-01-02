@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/alerts"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/alertmanager"
@@ -176,30 +177,36 @@ func (w *world) told(a *accounts) {
 	hooks := a.hooks
 	a.hooks = nil
 	a.mu.Unlock()
-	for i, one := range hooks {
-		now := time.Now()
-		id := fmt.Sprint(one.event, i, now.UnixNano())
-		h := http.Header{}
-		var body []byte
-		if one.receiver == "incidentio" {
-			body, _ = json.Marshal(object{"event_type": one.event, one.event: one.content})
-			key, _ := base64.StdEncoding.DecodeString(ioSecret)
-			mac := hmac.New(sha256.New, key)
-			_, _ = fmt.Fprintf(mac, "%s.%d.%s", id, now.Unix(), body)
-			h.Set("webhook-id", id)
-			h.Set("webhook-timestamp", fmt.Sprint(now.Unix()))
-			h.Set("webhook-signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
-		} else {
-			body, _ = json.Marshal(object{"event": object{"id": id, "event_type": one.event, "occurred_at": now.UTC().Format(time.RFC3339Nano), "data": one.content}})
-			mac := hmac.New(sha256.New, []byte(pdSecret))
-			_, _ = mac.Write(body)
-			h.Set("X-PagerDuty-Signature", "v1="+hex.EncodeToString(mac.Sum(nil)))
-		}
-		v, err := w.alerts.Begin(one.receiver, "192.0.2.1:1234", h)
-		require.NoError(w, err)
-		require.NoError(w, v.Deliver(w.Context(), h, body), one.event)
-		v.End()
+	for _, one := range hooks {
+		require.NoError(w, w.hear(w.alerts, one), one.event)
 	}
+}
+
+// hear delivers a webhook to a server.
+func (w *world) hear(server *alerts.Alerts, one hook) error {
+	w.Helper()
+	now := time.Now()
+	id := fmt.Sprint(one.event, now.UnixNano())
+	h := http.Header{}
+	var body []byte
+	if one.receiver == "incidentio" {
+		body, _ = json.Marshal(object{"event_type": one.event, one.event: one.content})
+		key, _ := base64.StdEncoding.DecodeString(ioSecret)
+		mac := hmac.New(sha256.New, key)
+		_, _ = fmt.Fprintf(mac, "%s.%d.%s", id, now.Unix(), body)
+		h.Set("webhook-id", id)
+		h.Set("webhook-timestamp", fmt.Sprint(now.Unix()))
+		h.Set("webhook-signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	} else {
+		body, _ = json.Marshal(object{"event": object{"id": id, "event_type": one.event, "occurred_at": now.UTC().Format(time.RFC3339Nano), "data": one.content}})
+		mac := hmac.New(sha256.New, []byte(pdSecret))
+		_, _ = mac.Write(body)
+		h.Set("X-PagerDuty-Signature", "v1="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	v, err := server.Begin(one.receiver, "192.0.2.1:1234", h)
+	require.NoError(w, err)
+	defer v.End()
+	return v.Deliver(w.Context(), h, body)
 }
 
 func (w *world) incidents() []alerts.Incident {
@@ -211,9 +218,11 @@ func (w *world) incidents() []alerts.Incident {
 }
 
 // newAccounts has everything turned on for the same accounts: reading, webhooks and forwarding.
-func newAccounts(t *testing.T) (*world, *accounts) {
+func newAccounts(t *testing.T) (*world, *accounts) { return accountsWith(t, databasetest.New(t)) }
+
+func accountsWith(t *testing.T, db *database.DB) (*world, *accounts) {
 	a := &accounts{alerts: map[string]object{}, incidents: map[string]object{}}
-	w := &world{T: t, db: databasetest.New(t), complete: true, logsReady: true}
+	w := &world{T: t, db: db, complete: true, logsReady: true}
 	deps := integrationtest.NewFake(t, a).Deps()
 	deps.Clock, deps.Log = time.Now, logr.Discard()
 	settings := map[string]string{
@@ -350,4 +359,45 @@ func TestIncidentLink(t *testing.T) {
 	w.run()
 	assert.Contains(t, a.events(), "incident.resolved")
 	assert.Contains(t, a.events(), "public_alert.alert_resolved_v1")
+}
+
+// Nothing of what Sartor sent gets in while the database comes and goes, and the service delivers
+// again what wasn't saved.
+func TestNoLoop_DatabaseAway(t *testing.T) {
+	url := databasetest.URL(t)
+	proxy := databasetest.NewProxy(t, url)
+	w, a := accountsWith(t, databasetest.Connect(t, url))
+	a.private = true // Nothing but the database can tell that these are from Sartor.
+	w.fire("Checkout")
+	w.run()
+	a.mu.Lock()
+	hooks := a.hooks
+	a.mu.Unlock()
+	require.Len(t, hooks, 3)
+	behind := alerts.New(alerts.Options{DB: databasetest.Connect(t, proxy.URL), Integrations: w.set, Log: logr.Discard()})
+	for _, one := range hooks {
+		for n, cut := 1, true; cut; n++ {
+			require.Less(t, n, 200)
+			w.exec("DELETE FROM incidents")
+			proxy.CutAt(n)
+			err := w.hear(behind, one)
+			cut = proxy.IsCut()
+			proxy.Restore()
+			if err != nil {
+				require.NoError(t, w.hear(behind, one), "cut at message %d", n)
+			}
+			assert.Equal(t, "1", w.text1("SELECT count(*)::text FROM alerts"), "%s cut at message %d", one.event, n)
+			switch one.event {
+			case "incident.triggered":
+				require.Len(t, w.incidents(), 1, "cut at message %d", n)
+				assert.Equal(t, w.text1("SELECT id FROM alerts"), w.incidents()[0].AlertID, "cut at message %d", n)
+			case "public_incident.incident_created_v2":
+				require.Len(t, w.incidents(), 1, "cut at message %d", n)
+			default:
+				assert.Empty(t, w.incidents())
+			}
+		}
+	}
+	w.run()
+	assert.Equal(t, "2", w.text1("SELECT count(*)::text FROM alert_forwards"))
 }

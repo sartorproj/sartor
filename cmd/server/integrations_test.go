@@ -25,8 +25,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/alertlogs"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/safehttp"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
 type working struct{}
@@ -62,4 +65,17 @@ func TestWireIntegrations(t *testing.T) {
 	off, _ := c.Get("test-off")
 	require.NoError(t, off.Err)
 	assert.Nil(t, off.Instance)
+}
+
+func TestNewForwarding(t *testing.T) {
+	db := databasetest.New(t)
+	watcher := troubleshoot.New(troubleshoot.Options{DB: db, Log: testr.New(t)})
+	q := newForwarding(db, nil, watcher, nil, testr.New(t))
+	assert.Nil(t, q.Logs)
+	assert.Len(t, q.Jobs(), 1, "what was forwarded is removed also when no service is set up any more")
+	q = newForwarding(db, nil, watcher, alertlogs.New(alertlogs.Options{DB: db, Log: testr.New(t)}), testr.New(t))
+	require.NotNil(t, q.Logs)
+	s, err := q.Summary(t.Context(), "nothing")
+	require.NoError(t, err)
+	assert.Nil(t, s)
 }

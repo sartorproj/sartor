@@ -169,6 +169,19 @@ func TestFires(t *testing.T) {
 		assert.Equal(t, want, got, alerts)
 		assert.Equal(t, "k", fake.Requests()[0].URL.Query().Get("deduplication_key[is]"))
 	}
+	for status, answer := range map[int]string{http.StatusOK: `{}`, http.StatusBadGateway: ``} {
+		fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, answer)
+		}))
+		fires, err := with(t, fake.Deps()).Instance.(integration.StateReader).Fires(t.Context(), "k")
+		require.ErrorIs(t, err, integration.ErrUnavailable)
+		assert.False(t, fires, "an update could open it again")
+	}
+	r := with(t, integration.Deps{}, varAPIKey, "").Instance.(integration.StateReader)
+	assert.False(t, r.CanRead())
+	_, err := r.Fires(t.Context(), "k")
+	assert.ErrorIs(t, err, integration.ErrNotSupported)
 }
 
 func TestAnswers(t *testing.T) {
@@ -180,4 +193,13 @@ func TestAnswers(t *testing.T) {
 	require.ErrorContains(t, err, varSource)
 	status = http.StatusPaymentRequired
 	assert.ErrorIs(t, f.Forward(t.Context(), integrationtest.ForwardedAlert()), integration.ErrUnauthorized, "it is as wrong for all alerts")
+}
+
+// Checking the settings would need an alert that somebody gets.
+func TestCheck(t *testing.T) {
+	fake := integrationtest.NewFake(t, service(""))
+	c := with(t, fake.Deps())
+	assert.False(t, c.Instance.(integration.Passive).CanCheck())
+	require.ErrorIs(t, c.Instance.Check(t.Context()), integration.ErrNotSupported)
+	assert.Empty(t, fake.Requests())
 }
