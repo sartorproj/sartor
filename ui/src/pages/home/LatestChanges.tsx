@@ -56,7 +56,7 @@ export function LatestChanges() {
       title="Latest changes"
       flush
       note={
-        <Link to={withClusters('/changes', selected)} className="text-primary hover:underline">
+        <Link to={withClusters('/changes', selected)} className="text-link hover:underline">
           All changes
         </Link>
       }

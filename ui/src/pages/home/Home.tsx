@@ -4,12 +4,11 @@ import { ComingWorkloads } from '@/components/ComingWorkloads';
 import { Page } from '@/components/Page';
 import { useSelectedClusters, useServer } from '@/lib/server';
 import { allChangesQuery, savingsQuery } from '@/lib/v2/queries';
-import { AttentionList } from './AttentionList';
+import { HomeWorkbench } from './HomeWorkbench';
+import { LatestChanges } from './LatestChanges';
 import { besidesSteps, missingAtStart } from './firstStart';
 import { GettingStarted } from './GettingStarted';
 import { headline } from './headline';
-import { LatestChanges } from './LatestChanges';
-import { SavingsSummary } from './SavingsSummary';
 import { startSentence } from './startSteps';
 import { useAttention } from './useAttention';
 import { useStart } from './useStart';
@@ -36,13 +35,9 @@ export default function Home() {
   return (
     <Page {...head} clusters="switch">
       <ComingWorkloads />
-      <AttentionList attention={attention} />
       <GettingStarted missing={missing} start={start} main={attention.items.length === 0} />
-      {(!missing || !!changes?.pages[0].items.length) && (
-        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-2">
-          <LatestChanges />
-          <SavingsSummary />
-        </div>
+      {(!missing || !!changes?.pages[0].items.length || attention.items.length > 0) && (
+        <HomeWorkbench attention={attention} footer={!missing || !!changes?.pages[0].items.length ? <LatestChanges /> : undefined} />
       )}
     </Page>
   );

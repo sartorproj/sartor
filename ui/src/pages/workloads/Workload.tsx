@@ -83,7 +83,7 @@ function PullRequest({ status }: { status: WorkloadView['tailoring']['status'] }
 }
 
 /** The numbers people open the page for, above its timeline. */
-function WorkloadFacts({ view }: { view: WorkloadView }) {
+export function WorkloadFacts({ view }: { view: WorkloadView }) {
   const { workload, recommendation, tailoring, containers, ctx, analyzed } = view;
   const { status } = tailoring;
   const absent = isAbsent(workload);
