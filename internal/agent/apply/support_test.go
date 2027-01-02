@@ -615,6 +615,22 @@ func TestStep_Drained(t *testing.T) {
 	s.until(done)
 	assert.Equal(t, 1, s.count(to))
 
+	// A pending replacement after an eviction is tried before new pods get the values.
+	s = newSim(t, 1, git, to)
+	on(s, 0)
+	s.run(5 * time.Minute)
+	p := s.newPod()
+	p.Status.Phase = corev1.PodPending
+	s.setReady(p, false)
+	s.m.drained = nil
+	s.run(10 * time.Minute)
+	assert.Equal(t, first, s.e.Phase)
+	assert.False(t, s.e.Active)
+	p.Status.Phase = corev1.PodRunning
+	s.setReady(p, true)
+	s.until(done)
+	assert.Equal(t, 1, s.count(to))
+
 	// An automatic change doesn't give up because of a drain.
 	s = newSim(t, 3, git, to)
 	s.e.Automatic = true

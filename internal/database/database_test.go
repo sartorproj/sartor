@@ -312,7 +312,7 @@ func TestPrepare_ApprovalsBeforeDrains(t *testing.T) {
 	defer pool.Close()
 	before, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(pool), os.DirFS("migrations"))
 	require.NoError(t, err)
-	_, err = before.UpTo(t.Context(), 22)
+	_, err = before.UpTo(t.Context(), 24)
 	require.NoError(t, err)
 	const old = `INSERT INTO approvals (change_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
 		SELECT $1, id, 'sha256:1', '{}', '[]', false, false, '1 day', now() + interval '1 day' FROM workloads`

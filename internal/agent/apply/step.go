@@ -796,8 +796,7 @@ func (s *stepper) group(can []podWrite) []podWrite {
 // first changes one pod, and lets new ones have the values when that went well.
 func (s *stepper) first(p *progress) {
 	e := &s.decision.entry
-	waited := s.memory == nil || s.now.Sub(s.memory.spared) >= s.firstMost
-	over := e.StartedAt != nil && s.trialElapsed(e) >= s.firstMost && waited
+	over := s.trialOver(e)
 	switch {
 	case p.busy:
 	case len(p.tried) > 0:
@@ -914,7 +913,7 @@ func (s *stepper) progress(goals map[string]values) progress {
 			s.decision.entry.Untried, s.decision.entry.AskedPod = false, ""
 		}
 		s.noteShown(p, mine, is, next, goals)
-		if s.memory.drained[p.Spec.NodeName] && (is != resizeDone || len(next) > 0) {
+		if s.onDrainedNode(p, is, next) {
 			out.drained = true
 			out.notes.add(reasonDrained, "", p.Name)
 			continue
@@ -951,20 +950,24 @@ func (s *stepper) progress(goals map[string]values) progress {
 			next = out.hold(b, blocked, p.Name, next)
 		}
 		out.notes.addAll(reasons, p.Name)
-		switch {
-		case len(next) > 0 && len(s.memory.drained) > 0 && grows(p, next):
-			out.drained = true
-			out.notes.add(reasonDrained, "", p.Name)
-		case len(next) > 0 && (ready(p) || !less):
-			out.can = append(out.can, podWrite{pod: p, next: next})
-			out.unasked = out.unasked || !known
-		case !ready(p):
-			out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
-			out.open = out.open || !anyNotPossible(append(reasons, b.reason))
-		}
+		s.classifyPod(&out, p, next, reasons, b, known, less)
 	}
 	s.spare(&out)
 	return out
+}
+
+func (s *stepper) classifyPod(out *progress, p *corev1.Pod, next map[string]values, reasons []string, b block, known, less bool) {
+	switch {
+	case s.sparedByDrain(p, next):
+		out.drained = true
+		out.notes.add(reasonDrained, "", p.Name)
+	case len(next) > 0 && (ready(p) || !less):
+		out.can = append(out.can, podWrite{pod: p, next: next})
+		out.unasked = out.unasked || !known
+	case !ready(p):
+		out.coming = fmt.Sprintf("The pod %s isn't ready.", p.Name)
+		out.open = out.open || !anyNotPossible(append(reasons, b.reason))
+	}
 }
 
 // spare remembers until when a change had to wait for a drain. The notice is in the record, so that an
@@ -974,6 +977,21 @@ func (s *stepper) spare(p *progress) {
 	if p.drained || told {
 		s.memory.spared = s.now
 	}
+}
+
+func (s *stepper) trialOver(e *autoscalingv1alpha1.AppliedWorkload) bool {
+	if e.StartedAt == nil || s.trialElapsed(e) < s.firstMost {
+		return false
+	}
+	return s.memory == nil || s.now.Sub(s.memory.spared) >= s.firstMost
+}
+
+func (s *stepper) onDrainedNode(p *corev1.Pod, is resize, next map[string]values) bool {
+	return s.memory.drained[p.Spec.NodeName] && (is != resizeDone || len(next) > 0)
+}
+
+func (s *stepper) sparedByDrain(p *corev1.Pod, next map[string]values) bool {
+	return len(next) > 0 && len(s.memory.drained) > 0 && grows(p, next)
 }
 
 // grows reports whether a pod would ask for more.
