@@ -85,6 +85,8 @@ type pollState struct {
 	// What was on these pages.
 	readable, unreadable int
 	cutOff               bool
+	// progressed means that this run has read a page after the first one.
+	progressed bool
 	// missing says what was left out the last time that something was.
 	missing   string
 	missingAt *time.Time
@@ -122,7 +124,7 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 			}
 			a.Log.Info("The API key is for another account than before, so its incidents are read from the beginning", "receiver", receiver)
 			// The page is thrown away, because it begins where one of the other account ended.
-			moved, state.account = true, page.Account
+			moved, state.account, state.progressed = true, page.Account, false
 			state.since, state.cursor = state.now.Add(-service.Polling().Lookback), ""
 			continue
 		}
@@ -140,6 +142,7 @@ func (a *Alerts) poll(ctx context.Context, receiver string, service integration.
 			return a.pollFailed(ctx, receiver, state, fmt.Errorf("%w: its pages don't end", integration.ErrUnavailable), do)
 		}
 		state.account = cmp.Or(page.Account, state.account)
+		state.progressed = state.progressed || state.cursor != ""
 		state.readable += len(page.Signals) + len(page.Changed)
 		state.unreadable += page.Unreadable
 		state.cutOff = state.cutOff || page.CutOff
@@ -305,8 +308,9 @@ func (a *Alerts) pollFailed(ctx context.Context, receiver string, state pollStat
 	case code == integration.CodeRejected && state.cursor != "":
 		// What the page begins after can be gone. Everything is listed again then.
 		state.cursor, state.next, lasting = "", nil, false
-	case state.failures >= pollFailures:
-		// This page may never be readable. What is new is on the first ones.
+	case state.failures >= pollFailures && !state.progressed:
+		// This page may never be readable. What is new is on the first ones. Failures that
+		// are not in a row don't count, because this run got further than the first page.
 		state.cursor, state.next = "", nil
 	}
 	return pause, do(ctx, func(tx pgx.Tx) error {

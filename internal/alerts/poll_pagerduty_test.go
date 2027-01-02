@@ -342,6 +342,32 @@ func TestPollPagerDuty_BareEntries(t *testing.T) {
 	assert.Empty(t, h.result().PollMessage)
 }
 
+// Short outages that are far apart don't start a long list again. Every sixth request
+// fails, and there are 40 pages of open incidents.
+func TestPollPagerDuty_ScatteredFailures(t *testing.T) {
+	h, l := pollingPagerDuty(t, false)
+	l.perPage = 1
+	for n := range 40 {
+		l.set(fmt.Sprintf("I%02d", n), "triggered", time.Duration(n+1)*time.Hour, 40*24*time.Hour)
+	}
+	l.entries = nil
+	total := 0
+	l.during = func(int) int {
+		if total++; total%6 == 0 {
+			return http.StatusBadGateway
+		}
+		return 0
+	}
+	for range 25 {
+		h.polled()
+		if h.result().LastPollAt != nil {
+			break
+		}
+	}
+	assert.NotNil(t, h.result().LastPollAt, "it gets to the end")
+	assert.Len(t, h.states(), 40)
+}
+
 // What is from before the account was changed stays as it is, and the new one is read from
 // the beginning.
 func TestPollPagerDuty_AnotherAccount(t *testing.T) {
